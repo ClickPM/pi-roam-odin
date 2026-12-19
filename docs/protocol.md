@@ -26,7 +26,7 @@
 | `route` | `{ entry: string }` | 初始挂载及浏览器导航接口 (Navigation API) `currententrychange` 触发时上报当前路径 (`pathname + search + hash`) |
 | `areas` | `{ insets: [t,r,b,l], titlebar: [x,y,w,h], dpr: number }` | `:root` 上的 `--safe-area-inset-*`、`--titlebar-area-*` 或像素比变化时上报（单位均为网页布局视口 CSS 像素） |
 | `theme` | `{ resolved: "light" \| "dark" }` | 网页主题变化时同步给 Odin 渲染器 |
-| `ticket` | `{ url: string }` | 响应宿主的票据请求，返回带单次 `?pi-roam-token=` 的 `/x/clickpm.odin/stream` 完整地址 |
+| `ticket` | `{ url: string }` | 响应宿主的票据请求，返回带单次 `?pi-roam-token=` 的 `/x/clickpm.odin/stream` 完整 `ws://` / `wss://` 地址（由探针按 `window.location.origin` 解析；宿主亦兼容相对路径兜底） |
 | `toggle` | `{}` | 用户点击网页标题栏 `TitleBarItem` 切换按钮或触发 `ToggleEngine` 快捷键 (`F5` / `⌥⌘G`) |
 | `painted` | `{}` | 响应宿主 `reveal` 指令，在连续两次 `requestAnimationFrame` 完成后回传，通知宿主可安全隐藏 Odin 图层 |
 
@@ -40,6 +40,20 @@
 | `ticket` | `{}` | 请求签发一张新的单次数据流 WebSocket 票据（首次连接或断线重连时发送） |
 | `reveal` | `{}` | 切回经典模式第一阶段：要求刚恢复可见的网页等待两帧绘制完成后回传 `painted` |
 
+### 1.4 宿主 ↔ Odin C ABI 控制面信封 (`pi_odin_view_page_message` / `host.page_send`)
+
+为保持 `odin/abi/pi_odin.h` (`v1`) 二进制布局冻结稳定，宿主与 Odin 之间通过 `pi_odin_view_page_message` 与 `host.page_send` 复用的 JSON 信封遵循以下约定：
+
+- **宿主 → Odin (`pi_odin_view_page_message`)**：
+  - 原样透传探针发来的 `live`、`route`、`areas`、`theme`、`painted` 消息；
+  - 附加宿主初始上下文帧：`{ "type": "host", "platform": "windows" | "macos", "dark": boolean, "backdrop": "mica" | "acrylic" | "vibrancy" | "none" }`（在视图创建及系统外观变化时下发）。
+- **Odin → 宿主 (`host.page_send`)**：宿主按 `type` 分流处理：
+  - `{ "type": "navigate", "entry": string, "replace"?: boolean }`：转发给隐藏经典页探针执行导航；
+  - `{ "type": "toggle" }`：宿主本地拦截，触发两阶段无闪烁切回经典模式（不转发给探针）；
+  - `{ "type": "fallback", "reason": string }`：宿主本地拦截，记录诊断日志并锁定退回经典模式；
+  - `{ "type": "backdrop", "material": "mica" | "acrylic" | "vibrancy" | "none" }`：宿主本地拦截并切换 L1 系统透光背板材质；
+  - `{ "type": "wakeup", "delayMs": number }`：宿主本地拦截并在 UI 线程注册单次定时器，到期调用 `pi_odin_view_frame`（用于二级/三级菜单 `200 ms` 安全三角定时唤醒，避免持续空转 VSync）。
+
 ---
 
 ## 2. 数据流平面 (`/x/clickpm.odin/stream`)
@@ -51,11 +65,11 @@
 ### 2.1 服务端 → Odin 帧 (`Server -> Odin`)
 
 ```jsonc
-// 1. 握手首帧（连接建立后立即下发；Odin 校验 v == 1 且 p4 版本兼容，否则通知宿主退回经典模式）
-{ "kind": "hello", "v": 1, "p4": "1.10.x" }
+// 1. 握手首帧（连接建立后立即下发；Odin 校验 v == 1 且 p4 版本兼容，否则发送 fallback 通知宿主退回经典模式）
+{ "kind": "hello", "v": 1, "p4": "1.10.x", "piName": "My Pi", "rootWorkspace": "ws_..." }
 
 // 2. 订阅初始全量快照
-{ "kind": "snap", "subId": "s1", "topic": "sessions.list", "data": { "rows": [] } }
+{ "kind": "snap", "subId": "s1", "topic": "sessions.list", "data": { "projects": [], "rows": [] } }
 
 // 3. 增量变更与流式文本追加（避免每个流式词元全量重传整条消息）
 { "kind": "ops", "subId": "s2", "ops": [
@@ -81,3 +95,23 @@
   "text": "Explain this module"
 }}
 ```
+
+### 2.3 Phase 1–3 冻结主题快照与方法 Schema (`v1`)
+
+| 主题 (`topic`) | 订阅参数 (`params`) | `snap.data` 结构 | 支持的 `ops` 操作 |
+| :--- | :--- | :--- | :--- |
+| `sessions.list` | `{ workspace?: string }` | `{ projects: Array<{ id, name, archived? }>, rows: Array<{ id, title, projectId?, projectName?, pinned?, archived?, run: "idle"\|"busy"\|"failed"\|"stopped", unread?, updatedAt, mainConversation? }> }` | `upsert_session`, `remove_session`, `upsert_project`, `remove_project` |
+| `transcript.entries` | `{ session: string, conversation?: string }` | `{ session, conversation, run, entries: Array<{ id, role: "user"\|"assistant"\|"tool"\|"system", text, thinking?, toolName?, toolStatus?, createdAt }> }` | `append_text`, `append_thinking`, `upsert_entry`, `set_run` |
+| `inbox.list` | `{}` | `{ waiting: Array<{ id, sessionId, sessionTitle, kind, title, summary?, createdAt }>, unreadCount }` | `upsert_inbox`, `remove_inbox` |
+| `files.tree` | `{ session: string, path?: string }` | `{ session, path, entries: Array<{ name, path, kind: "file"\|"dir", size? }> }` | `replace_tree` |
+| `git.status` | `{ session: string }` | `{ session, branch?, baseBranch?, changedFiles: Array<{ path, status, additions?, deletions? }> }` | `replace_git` |
+| `terminals.list` | `{ session: string }` | `{ session, rows: Array<{ id, title, running }> }` | `upsert_terminal`, `remove_terminal` |
+| `settings.overview` | `{}` | `{ pluginsCount?, pendingApply?, things: Array<{ id, kind, title, enabled? }> }` | `replace_settings` |
+
+**动作方法 (`call.method`)**：
+- `transcript.send`: `{ session: string, text: string, mode?: "steer" | "follow-up" | "chat" }` -> `{ ok: true }`
+- `transcript.stop`: `{ session: string }` -> `{ ok: true }`
+- `sessions.create`: `{ projectId?: string, title?: string, text?: string }` -> `{ id: string, route: string }`
+- `sessions.pin`: `{ session: string, pinned: boolean }` -> `{ ok: true }`
+- `sessions.archive`: `{ session: string, archived: boolean }` -> `{ ok: true }`
+- `inbox.respond`: `{ id: string, decision: "approve" | "reject", note?: string }` -> `{ ok: true }`

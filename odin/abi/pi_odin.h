@@ -83,7 +83,12 @@ typedef struct pi_odin_host {
 	/* Sends a frame over the host-owned WebSocket (`/x/clickpm.odin/stream`). */
 	void (*transport_send)(void *user_data, pi_odin_view *view, const uint8_t *bytes, size_t len, bool is_text);
 
-	/* Sends a control-plane JSON message to the hidden Classic WebView probe (`pi-odin`). */
+	/*
+	 * Sends a control-plane JSON message from Odin (`docs/protocol.md` §1.4):
+	 * - `{"type":"navigate",...}` is forwarded to the hidden Classic WebView probe (`pi-odin`);
+	 * - `{"type":"toggle"}`, `{"type":"fallback",...}`, `{"type":"backdrop",...}`, and
+	 *   `{"type":"wakeup","delayMs":...}` are intercepted locally by the native host shell.
+	 */
 	void (*page_send)(void *user_data, pi_odin_view *view, pi_odin_str json);
 
 	/* Reports interactive control rectangles inside the titlebar row (in CSS px) for DOM mirror & Passthrough. */
@@ -152,7 +157,7 @@ void pi_odin_view_set_live_resize(pi_odin_view *view, bool in_live_resize);
 /* Renders if dirty or animating. Returns `true` when another vsync frame is needed immediately. */
 bool pi_odin_view_frame(pi_odin_view *view, double now_seconds);
 
-/* Control-plane message from hidden Classic WebView probe (`live`, `route`, `areas`, `theme`, `ticket`, `painted`). */
+/* Control-plane message from host/Classic probe (`host`, `live`, `route`, `areas`, `theme`, `painted`). */
 void pi_odin_view_page_message(pi_odin_view *view, pi_odin_str json);
 
 /* Data-plane WebSocket lifecycle events driven by the host shell. */
