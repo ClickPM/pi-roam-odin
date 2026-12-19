@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.clickpm.pi-roam-odin</string>
+	<key>CFBundleName</key>
+	<string>Pi Roam Remastered</string>
+	<key>CFBundleDisplayName</key>
+	<string>Pi Roam Remastered</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.2</string>
+	<!-- Debug builds resolve `pi-roam` directly from the read-only `vendor/pi` checkout via PiKit's P4Command.swift -->
+	<key>PiCheckout</key>
+	<string>$(SRCROOT)/../../vendor/pi</string>
+	<!-- Disable upstream Sparkle feed for custom builds -->
+	<key>SUFeedURL</key>
+	<string></string>
+</dict>
+</plist>

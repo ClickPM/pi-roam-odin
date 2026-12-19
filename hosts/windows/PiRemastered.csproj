@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Mirrors upstream `vendor/pi/apps/p4-windows/Pi/Pi.csproj` compiler & WinUI 3 settings -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
+    <RootNamespace>Pi</RootNamespace>
+    <AssemblyName>PiRemastered</AssemblyName>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsSdkPackageVersion>10.0.26100.87</WindowsSdkPackageVersion>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PublishAot>true</PublishAot>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Platforms>ARM64;x64</Platforms>
+    <RuntimeIdentifiers>win-arm64;win-x64</RuntimeIdentifiers>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PiWin>$(MSBuildThisFileDirectory)..\..\vendor\pi\apps\p4-windows\</PiWin>
+    <P4Fixture>$(MSBuildThisFileDirectory)..\..\vendor\pi\apps\p4\plugins\host-bridge\spec\fixture\</P4Fixture>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 100% Zero-Fork Import of Pi.Core and linked compilation of upstream PiWindow -->
+    <ProjectReference Include="$(PiWin)Pi.Core\Pi.Core.csproj" />
+    <Compile Include="$(PiWin)Pi\*.cs" Exclude="$(PiWin)Pi\App.xaml.cs" LinkBase="Upstream" />
+    <Page Include="$(PiWin)Pi\PiWindow.xaml" Link="PiWindow.xaml" />
+    <Content Include="$(PiWin)Pi\Assets\Pi.ico" Link="Assets\Pi.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(P4Fixture)stand-in.html;$(P4Fixture)stand-in.js;$(P4Fixture)stand-in-signed-out.html;$(P4Fixture)stand-in-signed-out.js"
+             Link="StandIn\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

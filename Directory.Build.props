@@ -1,0 +1,14 @@
+<Project>
+  <!--
+    Zero-Fork Guarantee for MSBuild:
+    `vendor/pi` does not contain its own Directory.Build.props. Redirecting ArtifactsPath
+    at the repository root ensures that building `hosts/windows/PiRemastered.csproj`
+    (which ProjectReferences `vendor/pi/apps/p4-windows/Pi.Core/Pi.Core.csproj`) NEVER writes
+    `bin/` or `obj/` directories inside the read-only `vendor/pi` submodule.
+    Do NOT add semantic compiler flags here that would alter upstream `Pi.Core` behavior.
+  -->
+  <PropertyGroup>
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath>$(MSBuildThisFileDirectory).artifacts\dotnet</ArtifactsPath>
+  </PropertyGroup>
+</Project>

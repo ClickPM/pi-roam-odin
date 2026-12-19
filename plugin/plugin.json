@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "clickpm.odin",
+	"version": "0.1.0",
+	"title": "Odin Remastered bridge",
+	"description": "Streams sessions and transcripts to the Remastered native UI of Pi Roam Remastered, and synchronizes route and titlebar state. Does nothing in a browser tab.",
+	"icon": "layers",
+	"default": "on"
+}

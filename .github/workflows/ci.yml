@@ -1,0 +1,17 @@
+name: Zero-Fork & ABI Guard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      - name: Run zero-fork and C ABI checks
+        run: bash scripts/check-zero-fork.sh

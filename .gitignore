@@ -1,0 +1,52 @@
+# Build & Artifacts (kept strictly outside vendor/pi)
+.artifacts/
+build/
+dist/
+out/
+
+# macOS / Xcode / SwiftPM
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.dSYM
+
+# Windows / .NET / Visual Studio
+.vs/
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+
+# Windows reserved device names (guard against Git Bash `> nul` accidents)
+nul
+NUL
+con
+CON
+prn
+PRN
+aux
+AUX
+
+# Odin native outputs
+odin/build/
+*.o
+*.obj
+*.a
+*.lib
+*.dylib
+*.dll
+*.so
+*.pdb
+*.exp
+
+# Node / Plugin
+node_modules/
+*.tsbuildinfo
+.npm/
+
+# Editor & Temporary files
+.idea/
+*.swp
+*~
