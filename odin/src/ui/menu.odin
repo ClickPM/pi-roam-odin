@@ -489,8 +489,8 @@ schedule_menu_wakeup :: proc(m: ^Menu_State, wakeup_at_s, now_s: f64) {
 		return
 	}
 	m.scheduled_wakeup_at_s = wakeup_at_s
-	ms := int(math.ceil((wakeup_at_s - now_s) * 1000.0))
-	m.pending_wakeup_ms = clamp(ms, 10, 500)
+	ms := int(math.round((wakeup_at_s - now_s) * 1000.0))
+	m.pending_wakeup_ms = clamp(ms, 10, 200)
 }
 
 @(private)
@@ -828,6 +828,14 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 	for row in store.sessions {
 		if row.archived do continue
 		sub := len(row.project_name) > 0 ? row.project_name : "Session"
+		if len(row.project_name) == 0 && len(row.project_id) > 0 {
+			for proj in store.projects {
+				if proj.id == row.project_id && len(proj.name) > 0 {
+					sub = proj.name
+					break
+				}
+			}
+		}
 		title := len(row.title) > 0 ? row.title : row.id
 		add_if_match(p, q, title, sub, "", .Message_Square, {kind = .Select_Session, arg_str = row.id})
 	}

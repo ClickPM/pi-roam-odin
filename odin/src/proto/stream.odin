@@ -328,6 +328,11 @@ parse_page_message :: proc(s: ^Stream_Store, msg_json: string) -> Page_Event {
 				s.areas.inset_right = json_to_f32(arr[1])
 				s.areas.inset_bottom = json_to_f32(arr[2])
 				s.areas.inset_left = json_to_f32(arr[3])
+			} else if io, is_obj := insets_v.(json.Object); is_obj {
+				if v, ok := io["top"]; ok do s.areas.inset_top = json_to_f32(v)
+				if v, ok := io["right"]; ok do s.areas.inset_right = json_to_f32(v)
+				if v, ok := io["bottom"]; ok do s.areas.inset_bottom = json_to_f32(v)
+				if v, ok := io["left"]; ok do s.areas.inset_left = json_to_f32(v)
 			}
 		}
 		if tb_v, has_tb := obj["titlebar"]; has_tb {
@@ -336,6 +341,11 @@ parse_page_message :: proc(s: ^Stream_Store, msg_json: string) -> Page_Event {
 				s.areas.titlebar_y = json_to_f32(arr[1])
 				s.areas.titlebar_w = json_to_f32(arr[2])
 				s.areas.titlebar_h = json_to_f32(arr[3])
+			} else if to, is_obj := tb_v.(json.Object); is_obj {
+				if v, ok := to["x"]; ok do s.areas.titlebar_x = json_to_f32(v)
+				if v, ok := to["y"]; ok do s.areas.titlebar_y = json_to_f32(v)
+				if v, ok := to["w"]; ok do s.areas.titlebar_w = json_to_f32(v)
+				if v, ok := to["h"]; ok do s.areas.titlebar_h = json_to_f32(v)
 			}
 		}
 		if dpr_v, has_dpr := obj["dpr"]; has_dpr {
@@ -366,7 +376,7 @@ classify_route :: proc(entry: string) -> Route_Kind {
 	if len(entry) == 0 || entry == "/" {
 		return .Coding_Session
 	}
-	if strings.contains(entry, "~inbox") {
+	if strings.contains(entry, "~inbox") || strings.has_suffix(entry, "/inbox") || strings.contains(entry, "/inbox?") {
 		return .Inbox
 	}
 	// Uncovered Phase 1 routes -> Progressive fallback native card ("在经典模式中打开")

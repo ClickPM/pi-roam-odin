@@ -155,7 +155,17 @@ layout_resolve_axis :: proc(ctx: ^UI_Context, box: ^UI_Box, axis: UI_Axis) {
 	inner := max(0.0, box.computed_size[ai] - pad)
 
 	if box.style.direction == axis {
-		// Main axis: compute fixed sum + grow weights
+		// Main axis: first resolve any `.Percent_Of_Parent` children (needed when parent itself came from `.Grow`),
+		// then compute fixed sum + grow/shrink weights.
+		for c := box.first_child; c != nil; c = c.next {
+			if .Hidden in c.flags || is_floating_on_axis(c, axis) do continue
+			csz := axis == .X ? c.style.size.width : c.style.size.height
+			if csz.kind == .Percent_Of_Parent && inner > 0 {
+				c.computed_size[ai] = inner * csz.value
+				clamp_box_min_max(c, axis)
+			}
+		}
+
 		fixed_sum: f32 = 0
 		grow_weight: f32 = 0
 		shrink_weight: f32 = 0
@@ -727,7 +737,8 @@ ui_export_a11y_tree :: proc(ctx: ^UI_Context, tree: ^a11y.Tree) -> (changed: boo
 			nid := box.a11y_id
 			if nid == 0 {
 				if box.key.u64 != 0 {
-					nid = (box.key.u64 & 0x7FFFFFFFFFFFFFFF) | 0x4000000000000000
+					// Keep auto-assigned IDs within IEEE-754 53-bit safe integer range for JSON bridges.
+					nid = (box.key.u64 & 0x000FFFFFFFFFFFFF) | 0x0010000000000000
 				} else {
 					nid = next_auto_id^
 					next_auto_id^ += 1

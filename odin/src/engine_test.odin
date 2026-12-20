@@ -568,8 +568,10 @@ test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 	// internal first-chance C++ exceptions (`0xE06D7363`) are handled by DX12's SEH
 	// rather than intercepted by Odin's test runner VEH on the test thread.
 	Smoke_Job :: struct {
-		dl:  ^ui.Draw_List,
-		ok:  bool,
+		dl:          ^ui.Draw_List,
+		ok:          bool,
+		readback_ok: bool,
+		non_zero_px: int,
 	}
 
 	store: proto.Stream_Store
@@ -577,7 +579,7 @@ test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 	defer proto.store_destroy(&store)
 
 	sh: ui.Shell
-	ui.shell_init(&sh, 960, 640, 1.5)
+	ui.shell_init(&sh, 640, 400, 1.0)
 	defer ui.shell_destroy(&sh)
 
 	tree: a11y.Tree
@@ -593,9 +595,21 @@ test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 		gpu.gpu_context_init(&ctx)
 		defer gpu.gpu_context_destroy(&ctx)
 		j.ok = gpu.gpu_smoke_test_offscreen(&ctx, j.dl)
+
+		rgba := make([]u8, 640 * 400 * 4)
+		defer delete(rgba)
+		j.readback_ok = gpu.gpu_render_offscreen_rgba(&ctx, j.dl, 640, 400, {0.10, 0.13, 0.20, 1.0}, rgba)
+		if j.readback_ok {
+			for i := 0; i < len(rgba); i += 4 {
+				if (rgba[i] | rgba[i + 1] | rgba[i + 2]) != 0 && rgba[i + 3] == 255 {
+					j.non_zero_px += 1
+				}
+			}
+		}
 	})
 	thread.join(worker)
 	thread.destroy(worker)
 
 	testing.expect(t, job.ok, "DX12/Metal wgpu shaders (ui_uber.wgsl, glass_blur.wgsl, blit.wgsl), Lucide icons, CJK font atlas, and 3-step glass blur must execute cleanly")
+	testing.expect(t, job.readback_ok && job.non_zero_px > 10000, "gpu_render_offscreen_rgba must read back valid composited RGBA8 pixels")
 }

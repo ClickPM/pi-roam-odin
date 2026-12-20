@@ -64,6 +64,7 @@ titlebar_build :: proc(
 	host_ctx: proto.Host_Context,
 	areas: proto.Safe_Areas,
 	active_title: string,
+	active_icon: Icon_Kind,
 	pi_name: string,
 	rail_collapsed: bool,
 	menu_open: bool,
@@ -90,18 +91,20 @@ titlebar_build :: proc(
 	}
 
 	// Fused L2 active session tab (`6dp` top radius, flush with solid L2 Reading Pod beneath)
-	tab := ui_make_box_s(ctx, "##tb_active_tab", {.Draw_Background, .Draw_Text, .Text_Truncate, .Titlebar_Drag})
+	tab := ui_make_box_s(ctx, "##tb_active_tab", {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Truncate, .Titlebar_Drag})
 	tab.style.size = {ui_text_sz(8.0, 0.3), ui_px(min(32.0, tb.height_dp - 4.0), 1.0)}
-	tab.style.min_size = {112.0, 26.0}
-	tab.style.max_size = {240.0, 34.0}
+	tab.style.min_size = {120.0, 28.0}
+	tab.style.max_size = {256.0, 34.0}
 	tab.style.align_self = {.None, .End}
 	tab.style.padding = {12.0, 0, 12.0, 0}
 	tab.style.border_radius = {6.0, 6.0, 0.0, 0.0}
 	tab.style.background_color = theme.background
+	tab.style.border_color = theme.hairline_color
+	tab.style.border_width = 1.0
 	tab.style.font = {size_dp = 11.5}
 	tab.style.text_color = theme.text_color
 	tab.style.text_align = .Center_Left
-	tab.icon = .Message_Square
+	tab.icon = active_icon
 	tab.icon_size = 13.0
 	tab.icon_color = theme.accent_color
 	title := len(active_title) > 0 ? active_title : (len(pi_name) > 0 ? pi_name : "Pi Roam · Remastered")

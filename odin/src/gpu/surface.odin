@@ -57,6 +57,9 @@ Gpu_Context :: struct {
 
 	// Reusable per-frame unified `R_Instance` staging buffer (quads + vector icons + glyphs)
 	inst_scratch: [dynamic]R_Instance,
+
+	// Reusable offscreen surface for headless GPU readback (`gpu_render_offscreen_rgba`)
+	offscreen_gs: Gpu_Surface,
 }
 
 // Per-window GPU surface and offscreen textures owned by `View`.
@@ -87,6 +90,7 @@ gpu_context_init :: proc(ctx: ^Gpu_Context) {
 }
 
 gpu_context_destroy :: proc(ctx: ^Gpu_Context) {
+	release_offscreen_resources(&ctx.offscreen_gs)
 	delete(ctx.inst_scratch)
 	blit_pipeline_destroy(&ctx.blit)
 	uber_pipeline_destroy(&ctx.uber)
@@ -317,7 +321,7 @@ gpu_surface_render_frame :: proc(ctx: ^Gpu_Context, gs: ^Gpu_Surface, dl: ^ui.Dr
 	if swap_view == nil do return false
 	defer wgpu.TextureViewRelease(swap_view)
 
-	if !encode_draw_list_to_scene(ctx, gs, dl, swap_view) {
+	if !encode_draw_list_to_scene(ctx, gs, dl, swap_view, nil, 0) {
 		return false
 	}
 	_ = wgpu.SurfacePresent(gs.surface)
@@ -345,15 +349,185 @@ gpu_smoke_test_offscreen :: proc(ctx: ^Gpu_Context, dl: ^ui.Draw_List) -> bool {
 		return false
 	}
 
-	if !encode_draw_list_to_scene(ctx, &gs, dl, nil) {
+	if !encode_draw_list_to_scene(ctx, &gs, dl, nil, nil, 0) {
 		return false
 	}
 	_ = wgpu.DevicePoll(ctx.device, true)
 	return true
 }
 
+// Renders `dl` through the exact production `vendor:wgpu` pipeline (`scene_color_tex` -> unified
+// `R_Instance` uber + `stb_truetype` font atlas + `.Capture -> Scrim/Shadow -> .Draw` `glass_blur.wgsl`),
+// copies the rendered `RGBA8Unorm` texture to a 256-byte-aligned `MapRead` staging buffer, maps it
+// synchronously, unpads rows, and composites premultiplied L1 translucency over a simulated OS
+// Mica/Vibrancy desktop wallpaper backdrop anchored on `backdrop_rgba` (pass `backdrop_rgba.a == 0`
+// to skip wallpaper compositing and receive raw premultiplied RGBA8).
+gpu_render_offscreen_rgba :: proc(
+	ctx: ^Gpu_Context,
+	dl: ^ui.Draw_List,
+	width_px, height_px: u32,
+	backdrop_rgba: [4]f32,
+	out_rgba: []u8,
+) -> bool {
+	if ctx == nil || dl == nil || width_px == 0 || height_px == 0 {
+		return false
+	}
+	needed := int(width_px) * int(height_px) * 4
+	if len(out_rgba) < needed {
+		return false
+	}
+	if !gpu_context_ensure_device(ctx, nil) {
+		return false
+	}
+	if !ctx.blit.ready {
+		if !blit_pipeline_init(&ctx.blit, ctx.device, OFFSCREEN_FORMAT) {
+			return false
+		}
+	}
+
+	ctx.offscreen_gs.headless = true
+	ctx.offscreen_gs.phys_size = Physical_Size{width_px = width_px, height_px = height_px}
+	ensure_offscreen_resources(ctx, &ctx.offscreen_gs)
+	if ctx.offscreen_gs.scene_color_tex == nil || ctx.offscreen_gs.blur_src_tex == nil || ctx.offscreen_gs.blur_temp_tex == nil {
+		return false
+	}
+
+	unpadded_bpr := width_px * 4
+	padded_bpr := ((unpadded_bpr + 255) / 256) * 256
+	buf_size := u64(padded_bpr) * u64(height_px)
+
+	staging_buf := wgpu.DeviceCreateBuffer(ctx.device, &wgpu.BufferDescriptor{
+		label            = "pi_odin_offscreen_readback",
+		usage            = {.CopyDst, .MapRead},
+		size             = buf_size,
+		mappedAtCreation = false,
+	})
+	if staging_buf == nil {
+		return false
+	}
+	defer wgpu.BufferRelease(staging_buf)
+
+	if !encode_draw_list_to_scene(ctx, &ctx.offscreen_gs, dl, nil, staging_buf, padded_bpr) {
+		return false
+	}
+
+	Map_State :: struct {
+		done:   bool,
+		status: wgpu.MapAsyncStatus,
+	}
+	ms: Map_State
+	_ = wgpu.BufferMapAsync(
+		staging_buf,
+		{.Read},
+		0,
+		uint(buf_size),
+		wgpu.BufferMapCallbackInfo{
+			mode      = .AllowSpontaneos,
+			userdata1 = &ms,
+			callback  = proc "c" (status: wgpu.MapAsyncStatus, _msg: wgpu.StringView, ud1, _ud2: rawptr) {
+				s := (^Map_State)(ud1)
+				s.status = status
+				s.done = true
+			},
+		},
+	)
+	for !ms.done {
+		_ = wgpu.DevicePoll(ctx.device, true)
+	}
+	if ms.status != .Success {
+		return false
+	}
+	defer wgpu.BufferUnmap(staging_buf)
+
+	mapped := wgpu.BufferGetConstMappedRange(staging_buf, 0, uint(buf_size))
+	if len(mapped) < int(buf_size) {
+		return false
+	}
+
+	composite_backdrop := backdrop_rgba.a > 0.001
+	inv_w := width_px > 1 ? 1.0 / f32(width_px - 1) : 0.0
+	inv_h := height_px > 1 ? 1.0 / f32(height_px - 1) : 0.0
+	is_light_bg := (backdrop_rgba.r * 0.2126 + backdrop_rgba.g * 0.7152 + backdrop_rgba.b * 0.0722) > 0.5
+
+	for y in u32(0) ..< height_px {
+		src_row := mapped[int(y * padded_bpr) : int(y * padded_bpr + unpadded_bpr)]
+		dst_row := out_rgba[int(y * unpadded_bpr) : int((y + 1) * unpadded_bpr)]
+		if !composite_backdrop {
+			copy(dst_row, src_row)
+			continue
+		}
+
+		ny := f32(y) * inv_h
+		for x in u32(0) ..< width_px {
+			nx := f32(x) * inv_w
+			off := int(x * 4)
+
+			src_r := f32(src_row[off + 0]) * (1.0 / 255.0)
+			src_g := f32(src_row[off + 1]) * (1.0 / 255.0)
+			src_b := f32(src_row[off + 2]) * (1.0 / 255.0)
+			src_a := f32(src_row[off + 3]) * (1.0 / 255.0)
+
+			// Fast path for fully opaque L2/L3 pixels
+			if src_row[off + 3] == 255 {
+				dst_row[off + 0] = src_row[off + 0]
+				dst_row[off + 1] = src_row[off + 1]
+				dst_row[off + 2] = src_row[off + 2]
+				dst_row[off + 3] = 255
+				continue
+			}
+
+			// Simulated OS Mica / Vibrancy desktop wallpaper ambiance behind L1 translucent areas
+			bg_r, bg_g, bg_b := sample_simulated_wallpaper(backdrop_rgba, nx, ny, is_light_bg)
+			inv_a := 1.0 - src_a
+			out_r := clamp(src_r + bg_r * inv_a, 0.0, 1.0)
+			out_g := clamp(src_g + bg_g * inv_a, 0.0, 1.0)
+			out_b := clamp(src_b + bg_b * inv_a, 0.0, 1.0)
+
+			dst_row[off + 0] = u8(math.round(out_r * 255.0))
+			dst_row[off + 1] = u8(math.round(out_g * 255.0))
+			dst_row[off + 2] = u8(math.round(out_b * 255.0))
+			dst_row[off + 3] = 255
+		}
+	}
+
+	return true
+}
+
 @(private)
-encode_draw_list_to_scene :: proc(ctx: ^Gpu_Context, gs: ^Gpu_Surface, dl: ^ui.Draw_List, swap_view: wgpu.TextureView) -> bool {
+sample_simulated_wallpaper :: proc(base: [4]f32, nx, ny: f32, is_light: bool) -> (r, g, b: f32) {
+	// Soft multi-lobe desktop ambiance mimicking blurred OS wallpaper through Mica/Vibrancy.
+	dx1 := nx - 0.18
+	dy1 := ny - 0.22
+	glow1 := math.exp(-(dx1 * dx1 * 4.5 + dy1 * dy1 * 3.8))
+
+	dx2 := nx - 0.82
+	dy2 := ny - 0.78
+	glow2 := math.exp(-(dx2 * dx2 * 3.8 + dy2 * dy2 * 4.2))
+
+	grad := (nx * 0.55 + ny * 0.45) - 0.5
+	if is_light {
+		// Airy pearl-sky & warm-ivory daylight ambiance
+		r = clamp(base.r - grad * 0.05 + glow1 * 0.04 + glow2 * 0.05, 0.0, 1.0)
+		g = clamp(base.g - grad * 0.04 + glow1 * 0.05 + glow2 * 0.03, 0.0, 1.0)
+		b = clamp(base.b - grad * 0.02 + glow1 * 0.08 + glow2 * 0.01, 0.0, 1.0)
+	} else {
+		// Subtle cool-indigo & slate dark Mica ambiance
+		r = clamp(base.r - grad * 0.04 + glow1 * 0.03 + glow2 * 0.05, 0.0, 1.0)
+		g = clamp(base.g - grad * 0.03 + glow1 * 0.05 + glow2 * 0.03, 0.0, 1.0)
+		b = clamp(base.b - grad * 0.02 + glow1 * 0.09 + glow2 * 0.06, 0.0, 1.0)
+	}
+	return
+}
+
+@(private)
+encode_draw_list_to_scene :: proc(
+	ctx: ^Gpu_Context,
+	gs: ^Gpu_Surface,
+	dl: ^ui.Draw_List,
+	swap_view: wgpu.TextureView,
+	copy_dst_buf: wgpu.Buffer,
+	copy_bpr: u32,
+) -> bool {
 	tex_w := gs.phys_size.width_px
 	tex_h := gs.phys_size.height_px
 	dpi := dl.dpi_scale > 0 ? dl.dpi_scale : 1.0
@@ -570,6 +744,27 @@ encode_draw_list_to_scene :: proc(ctx: ^Gpu_Context, gs: ^Gpu_Surface, dl: ^ui.D
 		wgpu.RenderPassEncoderEnd(pass)
 		wgpu.RenderPassEncoderRelease(pass)
 		pass = nil
+	}
+
+	if copy_dst_buf != nil && copy_bpr > 0 {
+		wgpu.CommandEncoderCopyTextureToBuffer(
+			enc,
+			&wgpu.TexelCopyTextureInfo{
+				texture  = gs.scene_color_tex,
+				mipLevel = 0,
+				origin   = {0, 0, 0},
+				aspect   = .All,
+			},
+			&wgpu.TexelCopyBufferInfo{
+				layout = wgpu.TexelCopyBufferLayout{
+					offset       = 0,
+					bytesPerRow  = copy_bpr,
+					rowsPerImage = tex_h,
+				},
+				buffer = copy_dst_buf,
+			},
+			&wgpu.Extent3D{tex_w, tex_h, 1},
+		)
 	}
 
 	// Premultiplied blit (`scene_color_tex` -> SwapChain `SurfaceTexture`)

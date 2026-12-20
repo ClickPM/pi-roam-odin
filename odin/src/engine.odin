@@ -170,6 +170,17 @@ view_render_frame :: proc(v: ^View, now_seconds: f64) -> bool {
 	return ui.shell_needs_next_frame(&v.shell, now_seconds) || v.dirty
 }
 
+// Headless offscreen GPU render-and-readback helper for visual review tooling and tests.
+// Renders `v.shell.draw_list` through the exact production `vendor:wgpu` pipeline into `out_rgba`.
+view_render_offscreen_rgba :: proc(v: ^View, backdrop_rgba: [4]f32, out_rgba: []u8) -> (width_px: u32, height_px: u32, ok: bool) {
+	if v == nil || v.engine == nil || v.surface.width <= 0 || v.surface.height <= 0 {
+		return 0, 0, false
+	}
+	phys := gpu.physical_pixels(v.surface.width, v.surface.height, v.surface.scale)
+	ok = gpu.gpu_render_offscreen_rgba(&v.engine.gpu_ctx, &v.shell.draw_list, phys.width_px, phys.height_px, backdrop_rgba, out_rgba)
+	return phys.width_px, phys.height_px, ok
+}
+
 // ============================================================================
 // Control Plane (`pi_odin_view_page_message`)
 // ============================================================================

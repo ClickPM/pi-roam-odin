@@ -188,13 +188,13 @@ ui_pill_badge :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string, tone: P
 ui_kbd_chip :: proc(ctx: ^UI_Context, theme: ^Theme, id, keys: string) -> ^UI_Box {
 	box := ui_make_box_s(ctx, id, {.Draw_Background, .Draw_Border, .Draw_Text, .No_Touchy})
 	box.text = ui_frame_string(ctx, keys)
-	box.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
-	box.style.padding = {5.0, 0, 5.0, 0}
+	box.style.size = {ui_text_sz(0, 1.0), ui_px(19.0, 1.0)}
+	box.style.padding = {6.0, 0, 6.0, 0}
 	box.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-	box.style.background_color = color_with_alpha(theme.overlay_tint_color, 0.05)
-	box.style.border_color = color_with_alpha(theme.divider_color, theme.divider_color.a * 0.85)
+	box.style.background_color = color_with_alpha(theme.overlay_tint_color, 0.06)
+	box.style.border_color = color_with_alpha(theme.divider_color, theme.divider_color.a * 0.9)
 	box.style.border_width = 1.0
-	box.style.font = {size_dp = 9.0}
+	box.style.font = {size_dp = 10.0}
 	box.style.text_color = theme.text_muted_color
 	box.style.text_align = .Center
 	return box
@@ -288,19 +288,29 @@ ui_session_row :: proc(
 	lbl.style.text_color = (is_active || sig.hovered) ? theme.text_color : theme.text_muted_color
 	lbl.style.text_align = .Center_Left
 
-	// Right accessory: Pin icon or hover `⋯` indicator
+	// Right accessory: hover `⋯`, or subtle timestamp + optional pin icon
 	if sig.hovered {
 		more := ui_make_box_f(ctx, {.No_Touchy}, "%s##more", id)
 		more.icon = .Ellipsis
 		more.icon_size = 13.0
 		more.icon_color = theme.text_muted_color
 		more.style.size = {ui_px(18.0), ui_px(18.0)}
-	} else if row.pinned {
-		pin := ui_make_box_f(ctx, {.No_Touchy}, "%s##pin", id)
-		pin.icon = .Pin
-		pin.icon_size = 11.0
-		pin.icon_color = color_with_alpha(theme.text_muted_color, 0.65)
-		pin.style.size = {ui_px(14.0), ui_px(14.0)}
+	} else {
+		if len(row.updated_at) > 0 {
+			ts := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "%s##ts", id)
+			ts.text = ui_frame_string(ctx, row.updated_at)
+			ts.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
+			ts.style.font = {size_dp = 9.5}
+			ts.style.text_color = color_with_alpha(theme.text_muted_color, 0.68)
+			ts.style.text_align = .Center_Right
+		}
+		if row.pinned {
+			pin := ui_make_box_f(ctx, {.No_Touchy}, "%s##pin", id)
+			pin.icon = .Pin
+			pin.icon_size = 10.5
+			pin.icon_color = color_with_alpha(theme.text_muted_color, 0.62)
+			pin.style.size = {ui_px(12.0), ui_px(12.0)}
+		}
 	}
 
 	ui_pop_parent(ctx)

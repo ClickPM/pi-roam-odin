@@ -231,7 +231,18 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	ui_push_parent(&sh.ui, main_col)
 
 	active_title := get_active_session_title(store)
-	tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, active_title, store.pi_name, sh.rail_collapsed, sh.menu.open)
+	tab_title := active_title
+	tab_icon := Icon_Kind.Message_Square
+	switch store.route_kind {
+	case .Inbox:
+		tab_title = "收件箱 · Inbox"
+		tab_icon = .Inbox
+	case .Fallback_Classic:
+		tab_title = "经典模式视图"
+		tab_icon = .Layers
+	case .Coding_Session:
+	}
+	tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, tab_title, tab_icon, store.pi_name, sh.rail_collapsed, sh.menu.open)
 	handle_titlebar_action(sh, store, tb_act, now_s)
 
 	// L2 Content Area with exact `6dp` L1 breathing gap on right & bottom (`docs/design-system.md` §1)
@@ -242,6 +253,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	ui_push_parent(&sh.ui, content_wrap)
 
 	// L2 Solid `6dp` Rounded Content Reading Pod (`100%` opaque `theme.background` + `1px` inset hairline border)
+	// Top-left radius is `0dp` so the active titlebar tab fuses seamlessly into the solid L2 reading pod.
 	pod := ui_make_box_s(&sh.ui, "##content_pod", {.Clip, .Draw_Background, .Draw_Border})
 	pod.role = .Group
 	pod.aria.label = "Workspace Content"
@@ -251,7 +263,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	pod.style.background_color = sh.theme.background
 	pod.style.border_color = sh.theme.hairline_color
 	pod.style.border_width = 1.0
-	pod.style.border_radius = {PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
+	pod.style.border_radius = {0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
 	ui_push_parent(&sh.ui, pod)
 
 	switch store.route_kind {
@@ -271,10 +283,12 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	if sh.palette.open {
 		activated, pact, hov_changed, dismissed := palette_build_ui(&sh.palette, &sh.ui, &sh.theme, &sh.ime_comp, &sh.live_caret)
 		if dismissed {
+			ime.composition_destroy(&sh.ime_comp)
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
 			sh.effects.dirty = true
 		} else if activated {
+			ime.composition_destroy(&sh.ime_comp)
 			execute_menu_action(sh, store, pact, now_s)
 			sh.effects.dirty = true
 		} else if hov_changed {
@@ -446,6 +460,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 
 	if primary_mod && is_k {
 		menu_close(&sh.menu)
+		ime.composition_destroy(&sh.ime_comp)
 		if sh.palette.open {
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
@@ -469,6 +484,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			return true
 		}
 		if sh.palette.open {
+			ime.composition_destroy(&sh.ime_comp)
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
 			sh.effects.dirty = true
@@ -687,14 +703,16 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	ui_push_parent(&sh.ui, rtop)
 
 	if !mini {
-		brand := ui_make_box_s(&sh.ui, "##rail_brand", {.Draw_Text, .Titlebar_Drag})
+		brand := ui_make_box_s(&sh.ui, "##rail_brand", {.Draw_Text, .Text_Truncate, .Titlebar_Drag})
 		brand.text = len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : "Pi Roam"
 		brand.style.size = {ui_grow(1.0, 0.0), ui_px(24.0, 1.0)}
 		brand.style.font = {size_dp = 12.0, weight = 600}
 		brand.style.text_color = sh.theme.text_color
 		brand.style.text_align = .Center_Left
 		if store.host_ctx.platform == .MacOS {
-			brand.text = "" // Leave clean breathing room beside macOS traffic lights
+			// `rtop` already indents by `left_safe` (`78dp`), keeping brand cleanly right of traffic lights.
+			brand.text = "Pi Roam"
+			brand.style.text_color = sh.theme.text_muted_color
 		}
 	}
 	ui_pop_parent(&sh.ui) // rtop
@@ -724,6 +742,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		ssig := ui_signal_from_box(&sh.ui, sbtn)
 		sbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, ssig.pressed ? 0.16 : (ssig.hovered ? 0.12 : 0.06))
 		if ssig.clicked {
+			ime.composition_destroy(&sh.ime_comp)
 			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
 			sh.effects.dirty = true
 		}
@@ -1051,12 +1070,12 @@ build_coding_view :: proc(sh: ^Shell, store: ^proto.Stream_Store, active_title: 
 	}
 	sh.composer_draw = Text_Input_Draw_Data{
 		buf         = &sh.composer,
-		comp        = &sh.ime_comp,
+		comp        = sh.palette.open ? nil : &sh.ime_comp,
 		theme       = &sh.theme,
 		placeholder = "输入消息发送给智能体… (Enter 发送 · Shift+Enter 换行 · ⌘K 命令面板)",
 		font_size   = 12.5,
 		focused     = sh.composer_focused && !sh.palette.open,
-		caret_out   = &sh.live_caret,
+		caret_out   = sh.palette.open ? nil : &sh.live_caret,
 	}
 	ed.custom_draw = ui_text_input_custom_draw
 	ed.custom_user = &sh.composer_draw
@@ -1106,13 +1125,15 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 		row.style.align = {.End, .Start}
 		ui_push_parent(&sh.ui, row)
 
-		bub := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Text, .Text_Wrap}, "##msg_u_%d", idx)
+		bub := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Wrap}, "##msg_u_%d", idx)
 		bub.text = ui_frame_string(&sh.ui, entry.text)
 		bub.role = .Paragraph
-		bub.style.size = {ui_pct(0.82, 0.0), ui_text_sz(0, 1.0)}
-		bub.style.padding = {12.0, 8.0, 12.0, 8.0}
-		bub.style.border_radius = {8.0, 8.0, 8.0, 8.0}
-		bub.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.08)
+		bub.style.size = {ui_pct(0.76, 0.0), ui_text_sz(0, 1.0)}
+		bub.style.padding = {14.0, 10.0, 14.0, 10.0}
+		bub.style.border_radius = {10.0, 10.0, 10.0, 10.0}
+		bub.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, sh.theme.is_dark ? 0.08 : 0.06)
+		bub.style.border_color = sh.theme.hairline_color
+		bub.style.border_width = 1.0
 		bub.style.font = {size_dp = 12.5}
 		bub.style.text_color = sh.theme.text_color
 		ui_pop_parent(&sh.ui)
@@ -1148,7 +1169,13 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 		tn.style.text_color = sh.theme.text_color
 
 		if len(entry.tool_status) > 0 {
-			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d", idx), entry.tool_status, entry.tool_status == "error" ? .Red : .Neutral)
+			st_tone := Pill_Tone.Neutral
+			if entry.tool_status == "error" || entry.tool_status == "failed" {
+				st_tone = .Red
+			} else if entry.tool_status == "ok" || entry.tool_status == "done" {
+				st_tone = .Green
+			}
+			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d", idx), entry.tool_status, st_tone)
 		}
 		ui_pop_parent(&sh.ui) // thdr
 
@@ -1168,7 +1195,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 		grp := ui_make_box_f(&sh.ui, {}, "##msg_a_%d", idx)
 		grp.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		grp.style.direction = .Y
-		grp.style.gap = 6.0
+		grp.style.gap = 8.0
 		ui_push_parent(&sh.ui, grp)
 
 		if len(entry.thinking) > 0 {
@@ -1181,7 +1208,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 			bar := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##msg_thk_bar_%d", idx)
 			bar.style.size = {ui_px(2.0), ui_pct(1.0, 0.0)}
 			bar.style.border_radius = {1.0, 1.0, 1.0, 1.0}
-			bar.style.background_color = sh.theme.divider_color
+			bar.style.background_color = color_with_alpha(sh.theme.accent_color, 0.45)
 
 			th_txt := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##msg_thk_txt_%d", idx)
 			th_txt.text = ui_frame_string(&sh.ui, entry.thinking)
@@ -1224,7 +1251,14 @@ build_inbox_view :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 
 	_ = ui_divider(&sh.ui, &sh.theme, "##inbox_div", true, true)
 
-	_ = ui_scroll_begin(&sh.ui, "##inbox_scroll", {20.0, 14.0, 20.0, 14.0}, 10.0)
+	_ = ui_scroll_begin(&sh.ui, "##inbox_scroll", {22.0, 18.0, 22.0, 18.0}, 12.0)
+	icol := ui_make_box_s(&sh.ui, "##inbox_col", {})
+	icol.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	icol.style.max_size = {760.0, 0}
+	icol.style.align_self = {.Center, .None}
+	icol.style.direction = .Y
+	icol.style.gap = 12.0
+	ui_push_parent(&sh.ui, icol)
 	if len(store.inbox_waiting) == 0 {
 		em := ui_make_box_s(&sh.ui, "##inbox_empty", {.Draw_Text, .No_Touchy})
 		em.text = "当前没有待审批项 / All caught up"
@@ -1235,12 +1269,11 @@ build_inbox_view :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		for item, idx in store.inbox_waiting {
 			card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##inbox_card_%d", idx)
 			card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-			card.style.max_size = {720.0, 0}
 			card.style.direction = .X
 			card.style.align = {.Start, .Center}
-			card.style.padding = {14.0, 12.0, 14.0, 12.0}
-			card.style.gap = 12.0
-			card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+			card.style.padding = {16.0, 14.0, 16.0, 14.0}
+			card.style.gap = 14.0
+			card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
 			card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.045)
 			card.style.border_color = sh.theme.hairline_color
 			card.style.border_width = 1.0
@@ -1249,17 +1282,17 @@ build_inbox_view :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			info := ui_make_box_f(&sh.ui, {}, "##inbox_info_%d", idx)
 			info.style.size = {ui_grow(1.0, 0.0), ui_children_sum(1.0)}
 			info.style.direction = .Y
-			info.style.gap = 4.0
+			info.style.gap = 5.0
 			ui_push_parent(&sh.ui, info)
 
-			it_t := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate}, "##inbox_it_%d", idx)
+			it_t := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##inbox_it_%d", idx)
 			it_t.text = ui_frame_string(&sh.ui, item.title)
-			it_t.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
-			it_t.style.font = {size_dp = 12.5, weight = 600}
+			it_t.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+			it_t.style.font = {size_dp = 13.0, weight = 600}
 			it_t.style.text_color = sh.theme.text_color
 
 			it_m := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate}, "##inbox_im_%d", idx)
-			it_m.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · %s", item.session_title, item.kind))
+			it_m.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · %s · %s", item.session_title, item.kind, len(item.created_at) > 0 ? item.created_at : "now"))
 			it_m.style.size = {ui_pct(1.0, 0.0), ui_px(18.0)}
 			it_m.style.font = {size_dp = 10.5}
 			it_m.style.text_color = sh.theme.text_muted_color
@@ -1288,6 +1321,7 @@ build_inbox_view :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			ui_pop_parent(&sh.ui) // card
 		}
 	}
+	ui_pop_parent(&sh.ui) // icol
 	ui_scroll_end(&sh.ui)
 }
 
@@ -1331,6 +1365,13 @@ build_fallback_view :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	h.style.font = {size_dp = 14.0, weight = 600}
 	h.style.text_color = sh.theme.text_color
 	h.style.text_align = .Center
+
+	sub := ui_make_box_s(&sh.ui, "##fb_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+	sub.text = "您可以在经典模式中完成此页面配置，切回重制模式后会话状态将无缝保留。"
+	sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	sub.style.font = {size_dp = 11.5}
+	sub.style.text_color = sh.theme.text_muted_color
+	sub.style.text_align = .Center
 
 	route_str := len(store.route) > 0 ? store.route : "(custom route)"
 	rp := ui_make_box_s(&sh.ui, "##fb_route", {.Draw_Background, .Draw_Text, .Text_Truncate, .No_Touchy})
@@ -1404,6 +1445,7 @@ handle_titlebar_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Titl
 		}
 		sh.effects.dirty = true
 	case .Open_Palette:
+		ime.composition_destroy(&sh.ime_comp)
 		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
 		sh.effects.dirty = true
 	case .Toggle_Rail:
@@ -1421,6 +1463,7 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 	case .New_Session:
 		create_new_session(sh, store, "")
 	case .Open_Command_Palette:
+		ime.composition_destroy(&sh.ime_comp)
 		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
 	case .Open_Inbox:
 		navigate_to_route(sh, store, "/~inbox")

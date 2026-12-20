@@ -22,7 +22,7 @@ endif
 ODIN_ROOT := $(patsubst %/,%,$(shell $(ODIN) root))
 SRCS := $(shell find src -type f \( -name '*.odin' -o -name '*.wgsl' \)) ../docs/design-tokens.json
 
-.PHONY: all clean check-abi test
+.PHONY: all clean check-abi test visual-review
 
 all: check-abi $(OUT_DIR)/libpi_odin.a
 
@@ -32,6 +32,11 @@ check-abi:
 
 test:
 	$(ODIN) test src -all-packages -define:ODIN_TEST_THREADS=1
+
+visual-review:
+	@mkdir -p $(OUT_DIR) ../.artifacts/visual-review
+	$(ODIN) build tools/visual_review -out:$(OUT_DIR)/visual_review $(OPT_FLAG)
+	$(OUT_DIR)/visual_review --out ../.artifacts/visual-review
 
 # Builds Odin core static archive and merges vendor static archives (`libwgpu_native.a`,
 # `stb_truetype.a`, `stb_rect_pack.a`) on macOS via `libtool -static` so SwiftPM links `-lpi_odin`

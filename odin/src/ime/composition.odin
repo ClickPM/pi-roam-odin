@@ -219,8 +219,8 @@ build_display_text :: proc(buf: ^Text_Buffer, comp: ^Composition, allocator := c
 	pre_end := strings.builder_len(b)
 	strings.write_string(&b, src[pos:])
 
-	// Map `sel_start` (UTF-8 rune or byte clamped safely) inside pre-edit range.
-	rel_caret := clamp(int(comp.sel_start + comp.sel_len), 0, len(comp.marked))
+	// Map `sel_start + sel_len` (UTF-8 rune count from platform IME) to exact byte offset in `comp.marked`.
+	rel_caret := rune_index_to_byte_offset(comp.marked, int(comp.sel_start + comp.sel_len))
 	caret_byte := pre_start + rel_caret
 
 	return Display_Composition{
@@ -229,6 +229,19 @@ build_display_text :: proc(buf: ^Text_Buffer, comp: ^Composition, allocator := c
 		preedit_end   = pre_end,
 		caret_byte    = caret_byte,
 	}
+}
+
+@(private)
+rune_index_to_byte_offset :: proc(s: string, rune_idx: int) -> int {
+	if rune_idx <= 0 || len(s) == 0 do return 0
+	count := 0
+	for _, bi in s {
+		if count == rune_idx {
+			return bi
+		}
+		count += 1
+	}
+	return len(s)
 }
 
 caret_rect_changed :: proc(a, b: Caret_Rect) -> bool {
