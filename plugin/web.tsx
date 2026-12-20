@@ -61,19 +61,38 @@ export default defineFacet((_host, self) => {
 
 const NO_READ = [] as const;
 
-function RemasteredProbe() {
+export function RemasteredProbe() {
 	const [host, setHost] = useState<OdinHostBridge | undefined>(() =>
 		typeof window === "undefined" ? undefined : resolveOdinHost(window),
 	);
 	const bridge = useHeld(OdinBridge, {}, NO_READ);
 	const bridgeHeld = bridge.kind === "ready" ? bridge.held : undefined;
 	const bridgeAction = useAction(bridgeHeld);
+	const runBridgeOverlap = bridgeAction.overlap;
 	const { t } = useMessages(messages);
 
 	const [remastered, setRemastered] = useState(false);
 	const [mirrorRects, setMirrorRects] = useState<readonly ControlRect[]>([]);
 	const [titlebarHeight, setTitlebarHeight] = useState(52);
-	const [ticketQueued, setTicketQueued] = useState(false);
+
+	const mountedRef = useRef(false);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
+	const hostRef = useRef<OdinHostBridge | undefined>(host);
+	useEffect(() => {
+		hostRef.current = host;
+	}, [host]);
+
+	const latestTicketSeqRef = useRef(0);
+	const handledTicketSeqRef = useRef(0);
+	const issuingTicketRef = useRef(false);
+	const [ticketRequestSeq, setTicketRequestSeq] = useState(0);
+	const [ticketRetrySeq, setTicketRetrySeq] = useState(0);
 
 	// Track late `__piOdinHost` updates or `pi-odin-ready` notifications cleanly.
 	useEffect(() => {
@@ -84,8 +103,60 @@ function RemasteredProbe() {
 	}, []);
 
 	useCommand(ToggleEngine, () => {
-		host?.send({ type: "toggle" });
+		(hostRef.current ?? host)?.send({ type: "toggle" });
 	});
+
+	// Listen for host control-plane commands (`engine`, `navigate`, `mirror`, `ticket`, `reveal`).
+	// Registered before announcing `live` so synchronous host replies to `live` cannot miss this listener.
+	useEffect(() => {
+		if (host === undefined) return;
+		let cancelReveal: (() => void) | undefined;
+
+		const onHostEvent = (raw: Event) => {
+			const detail = (raw as CustomEvent<Record<string, unknown>>).detail;
+			if (!detail || typeof detail !== "object" || typeof detail.type !== "string") return;
+			switch (detail.type) {
+				case "engine":
+					setRemastered(Boolean(detail.remastered));
+					break;
+				case "navigate":
+					if (typeof detail.entry === "string" && detail.entry !== "") {
+						if (detail.replace === true) replaceAddress(detail.entry);
+						else navigate(detail.entry);
+					}
+					break;
+				case "mirror": {
+					const sanitized = sanitizeMirrorPayload(detail);
+					if (sanitized.titlebarHeight !== undefined) setTitlebarHeight(sanitized.titlebarHeight);
+					if (sanitized.rects !== undefined) setMirrorRects(sanitized.rects);
+					break;
+				}
+				case "reveal":
+					cancelReveal?.();
+					cancelReveal = schedulePaintedHandshake(
+						(cb) => window.requestAnimationFrame(cb),
+						(id) => window.cancelAnimationFrame(id),
+						() => {
+							cancelReveal = undefined;
+							(hostRef.current ?? host).send({ type: "painted" });
+						},
+					);
+					break;
+				case "ticket": {
+					const nextSeq = latestTicketSeqRef.current + 1;
+					latestTicketSeqRef.current = nextSeq;
+					setTicketRequestSeq(nextSeq);
+					break;
+				}
+			}
+		};
+
+		window.addEventListener("pi-odin", onHostEvent);
+		return () => {
+			window.removeEventListener("pi-odin", onHostEvent);
+			cancelReveal?.();
+		};
+	}, [host]);
 
 	// Ensure unmodified F5 always calls `preventDefault()` so WebView2 never refreshes the page,
 	// even when an overlay sheet temporarily suspends page-level command dispatch.
@@ -95,7 +166,7 @@ function RemasteredProbe() {
 			if (event.key !== "F5" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
 			if (!event.defaultPrevented) {
 				event.preventDefault();
-				if (!event.repeat) host.send({ type: "toggle" });
+				if (!event.repeat) (hostRef.current ?? host).send({ type: "toggle" });
 			}
 		};
 		window.addEventListener("keydown", onKeyDown);
@@ -110,7 +181,7 @@ function RemasteredProbe() {
 			const entry = currentRouteEntry(window.location);
 			if (entry === lastEntry) return;
 			lastEntry = entry;
-			host.send({ type: "route", entry });
+			(hostRef.current ?? host).send({ type: "route", entry });
 		};
 
 		host.send({ type: "live" });
@@ -138,7 +209,7 @@ function RemasteredProbe() {
 			const next = readSafeAreas(window, document);
 			if (sameSafeAreas(lastAreas, next)) return;
 			lastAreas = next;
-			host.send({
+			(hostRef.current ?? host).send({
 				type: "areas",
 				insets: next.insets,
 				titlebar: next.titlebar,
@@ -196,7 +267,7 @@ function RemasteredProbe() {
 			const next = readResolvedTheme(window, document);
 			if (next === lastTheme) return;
 			lastTheme = next;
-			host.send({ type: "theme", resolved: next });
+			(hostRef.current ?? host).send({ type: "theme", resolved: next });
 		};
 
 		reportTheme();
@@ -224,79 +295,45 @@ function RemasteredProbe() {
 	}, [host]);
 
 	// Flush queued single-use stream ticket requests as soon as `OdinBridge` is ready.
-	const issuingTicketRef = useRef(false);
+	// Tracks component lifetime via `mountedRef` (not a per-effect cleanup flag that re-renders would
+	// cancel mid-RPC) and checks `latestTicketSeqRef` in `.finally()` so tickets requested while an
+	// earlier RPC is in flight are issued immediately next.
 	useEffect(() => {
-		if (!ticketQueued || host === undefined || bridgeHeld === undefined || issuingTicketRef.current) return;
-		let active = true;
+		if (
+			ticketRequestSeq <= handledTicketSeqRef.current ||
+			host === undefined ||
+			bridgeHeld === undefined ||
+			issuingTicketRef.current ||
+			ticketRetrySeq < 0
+		) {
+			return;
+		}
+		handledTicketSeqRef.current = ticketRequestSeq;
 		issuingTicketRef.current = true;
-		setTicketQueued(false);
-		void bridgeAction
-			.overlap((ctx) => bridgeHeld.plain.ticket({}, ctx))
+		void runBridgeOverlap((ctx) => bridgeHeld.plain.ticket({}, ctx))
 			.then((reply) => {
-				if (!active || reply.kind !== "done") return;
+				if (!mountedRef.current || reply.kind !== "done") return;
+				const activeHost = hostRef.current;
+				if (activeHost === undefined) return;
 				const url = toStreamWebSocketUrl(reply.value.url, window.location.origin);
-				host.send({ type: "ticket", url });
+				activeHost.send({ type: "ticket", url });
 			})
 			.finally(() => {
 				issuingTicketRef.current = false;
-			});
-		return () => {
-			active = false;
-		};
-	}, [ticketQueued, host, bridgeHeld, bridgeAction]);
-
-	// Listen for host control-plane commands (`engine`, `navigate`, `mirror`, `ticket`, `reveal`).
-	useEffect(() => {
-		if (host === undefined) return;
-		let cancelReveal: (() => void) | undefined;
-
-		const onHostEvent = (raw: Event) => {
-			const detail = (raw as CustomEvent<Record<string, unknown>>).detail;
-			if (!detail || typeof detail !== "object" || typeof detail.type !== "string") return;
-			switch (detail.type) {
-				case "engine":
-					setRemastered(Boolean(detail.remastered));
-					break;
-				case "navigate":
-					if (typeof detail.entry === "string" && detail.entry !== "") {
-						if (detail.replace === true) replaceAddress(detail.entry);
-						else navigate(detail.entry);
-					}
-					break;
-				case "mirror": {
-					const sanitized = sanitizeMirrorPayload(detail);
-					if (sanitized.titlebarHeight !== undefined) setTitlebarHeight(sanitized.titlebarHeight);
-					if (sanitized.rects !== undefined) setMirrorRects(sanitized.rects);
-					break;
+				if (mountedRef.current && latestTicketSeqRef.current > handledTicketSeqRef.current) {
+					setTicketRetrySeq((n) => n + 1);
 				}
-				case "reveal":
-					cancelReveal?.();
-					cancelReveal = schedulePaintedHandshake(
-						(cb) => window.requestAnimationFrame(cb),
-						(id) => window.cancelAnimationFrame(id),
-						() => {
-							cancelReveal = undefined;
-							host.send({ type: "painted" });
-						},
-					);
-					break;
-				case "ticket":
-					setTicketQueued(true);
-					break;
-			}
-		};
-
-		window.addEventListener("pi-odin", onHostEvent);
-		return () => {
-			window.removeEventListener("pi-odin", onHostEvent);
-			cancelReveal?.();
-		};
-	}, [host]);
+			});
+	}, [ticketRequestSeq, ticketRetrySeq, host, bridgeHeld, runBridgeOverlap]);
 
 	return (
 		<>
 			<TitleBarItem id="clickpm.odin.toggle">
-				<Button hierarchy="tertiary" iconStart={<LayersIcon />} onClick={() => host?.send({ type: "toggle" })}>
+				<Button
+					hierarchy="tertiary"
+					iconStart={<LayersIcon />}
+					onClick={() => (hostRef.current ?? host)?.send({ type: "toggle" })}
+				>
 					{t("toggleBadge")}
 				</Button>
 			</TitleBarItem>

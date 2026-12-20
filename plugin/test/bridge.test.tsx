@@ -7,7 +7,22 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import type { FacetHost, FacetSelf, P4Principal } from "@earendil-works/p4/v1";
+import {
+	type Admission,
+	allow,
+	constant,
+	BACKGROUND_CONTEXT as context,
+	defineFacet,
+	deny,
+	type FacetHost,
+	type FacetSelf,
+	type P4Principal,
+} from "@earendil-works/p4/v1";
+import { type PageStandIns, pageStandIns } from "@earendil-works/p4/v1/testing/page";
+import { componentOf } from "@earendil-works/p4/v1/web";
+import { TitleBarItem } from "@earendil-works/p4/v1/web/chrome";
+import { waitFor } from "@testing-library/dom";
+import { OdinBridge, STREAM_ROUTE } from "../contract.ts";
 import {
 	observeOdinHost,
 	parseCssLengthPx,
@@ -29,10 +44,6 @@ function restoreGlobalWindow(): void {
 		Reflect.deleteProperty(globalThis, "window");
 	}
 }
-
-afterEach(() => {
-	restoreGlobalWindow();
-});
 
 function createRecordingFacetEnv() {
 	const contributions: Array<{ readonly registry: string; readonly value: unknown }> = [];
@@ -75,6 +86,10 @@ describe("toStreamWebSocketUrl", () => {
 });
 
 describe("Browser zero-side-effect guard & host injection", () => {
+	afterEach(() => {
+		restoreGlobalWindow();
+	});
+
 	it("performs zero registrations when window is undefined", () => {
 		Reflect.deleteProperty(globalThis, "window");
 		const env = createRecordingFacetEnv();
@@ -295,5 +310,225 @@ describe("Safe areas, CSS calc(100vw), theme resolution, and mirror sanitization
 			titlebarHeight: 44,
 			rects: [{ x: 10, y: 6, w: 32, h: 28 }],
 		});
+	});
+});
+
+describe("RemasteredProbe React component & async ticket flush", () => {
+	let page: PageStandIns | undefined;
+
+	afterEach(async () => {
+		const open = page;
+		page = undefined;
+		if (open !== undefined) {
+			await open.close(context);
+		}
+	});
+
+	it("delivers async ticket() URLs requested BEFORE OdinBridge is ready, AFTER ready, and mid-flight", async () => {
+		const sent: Array<Record<string, unknown>> = [];
+		let ticketCalls = 0;
+		let holdSecondTicket = false;
+		let releaseSecondTicket: (() => void) | undefined;
+
+		const hostInjectedFacet = defineFacet((host, self) => {
+			window.__piOdinHost = {
+				platform: "macos",
+				send: (payload) => {
+					sent.push(payload);
+				},
+			};
+			webFacet.setup(host, self);
+		});
+
+		page = await pageStandIns(
+			{
+				serve: [
+					{
+						serve: (host, calls) => {
+							host.serve(
+								OdinBridge,
+								() => ({
+									ticket: async (args) => {
+										calls.record({ contract: OdinBridge.name, params: {}, method: "ticket", args });
+										const seq = ++ticketCalls;
+										if (seq === 2 && holdSecondTicket) {
+											await new Promise<void>((resolve) => {
+												releaseSecondTicket = resolve;
+											});
+										}
+										// Resolve on a separate macrotask after React commits state transitions.
+										await new Promise<void>((resolve) => setTimeout(resolve, 25));
+										return { url: `${STREAM_ROUTE}?pi-roam-token=tok_${seq}` };
+									},
+								}),
+								{
+									admit: (_params, principal) =>
+										constant(
+											principal.kind === "person"
+												? (allow({}) as Admission<Record<string, never>>)
+												: (deny("sign_in_required") as Admission<never>),
+										),
+								},
+							);
+						},
+					},
+				],
+				components: [
+					componentOf(TitleBarItem, ({ id, children }) => (
+						<div data-testid={id ?? "titlebar-item"}>{children}</div>
+					)),
+				],
+				facets: [{ name: "clickpm.odin", facet: hostInjectedFacet }],
+				address: "/sessions",
+			},
+			context,
+		);
+
+		// Gate the `OdinBridge` hold so `bridge.kind` starts in `"loading"` (`bridgeHeld === undefined`).
+		page.frames.gate(OdinBridge.name);
+		page.render(<div />);
+
+		await waitFor(() => {
+			assert.ok(
+				sent.some((m) => m.type === "live"),
+				"Expected RemasteredProbe to emit live on mount",
+			);
+		});
+		assert.ok(
+			sent.some((m) => m.type === "route" && m.entry === "/sessions"),
+			"Expected initial route entry",
+		);
+		assert.ok(page.frames.held().length > 0, "Expected OdinBridge hold frame to still be gated");
+
+		// 1. Dispatch `{"type":"ticket"}` BEFORE `OdinBridge` becomes ready.
+		window.dispatchEvent(new window.CustomEvent("pi-odin", { detail: { type: "ticket" } }));
+		assert.equal(ticketCalls, 0, "Must queue ticket request while OdinBridge is not ready");
+
+		// Release the `OdinBridge` hold gate and wait for the async macrotask `ticket()` RPC to deliver `ws://...`.
+		page.frames.release();
+		const expectedOriginWs = toStreamWebSocketUrl(STREAM_ROUTE, window.location.origin);
+
+		await waitFor(() => {
+			const tickets = sent.filter((m) => m.type === "ticket");
+			assert.equal(tickets.length, 1);
+			assert.equal(tickets[0]?.url, `${expectedOriginWs}?pi-roam-token=tok_1`);
+		});
+
+		// 2. Dispatch `{"type":"ticket"}` AFTER `OdinBridge` is ready, and queue another ticket mid-flight
+		// while `issuingTicketRef.current === true`.
+		holdSecondTicket = true;
+		window.dispatchEvent(new window.CustomEvent("pi-odin", { detail: { type: "ticket" } }));
+		await waitFor(() => {
+			assert.equal(ticketCalls, 2, "Expected second ticket() RPC to start immediately");
+		});
+		assert.equal(sent.filter((m) => m.type === "ticket").length, 1, "Second ticket must still be in-flight");
+
+		// Request a third ticket while the second RPC is still awaiting resolution.
+		window.dispatchEvent(new window.CustomEvent("pi-odin", { detail: { type: "ticket" } }));
+		releaseSecondTicket?.();
+
+		await waitFor(() => {
+			const tickets = sent.filter((m) => m.type === "ticket");
+			assert.equal(tickets.length, 3);
+			assert.deepEqual(
+				tickets.map((m) => m.url),
+				[
+					`${expectedOriginWs}?pi-roam-token=tok_1`,
+					`${expectedOriginWs}?pi-roam-token=tok_2`,
+					`${expectedOriginWs}?pi-roam-token=tok_3`,
+				],
+			);
+		});
+
+		// Verify titlebar button, F5 preventDefault(), and `--app-region` mirror inside the real React tree.
+		await page.user.click(await page.screen.findByRole("button", { name: "Remastered" }));
+		assert.ok(sent.some((m) => m.type === "toggle"));
+
+		const f5Event = new window.KeyboardEvent("keydown", { key: "F5", cancelable: true });
+		const notCancelled = window.dispatchEvent(f5Event);
+		assert.equal(notCancelled, false, "F5 keydown must call preventDefault()");
+
+		window.dispatchEvent(new window.CustomEvent("pi-odin", { detail: { type: "engine", remastered: true } }));
+		window.dispatchEvent(
+			new window.CustomEvent("pi-odin", {
+				detail: { type: "mirror", titlebarHeight: 44, rects: [{ x: 10, y: 6, w: 32, h: 28 }] },
+			}),
+		);
+		await waitFor(() => {
+			const mirror = document.querySelector("[data-odin-titlebar-mirror]");
+			assert.ok(mirror !== null, "Expected titlebar mirror overlay when remastered === true");
+			assert.equal(mirror.querySelectorAll("button").length, 1);
+		});
+
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("does not emit a late ticket after RemasteredProbe unmounts while ticket() is pending", async () => {
+		const sent: Array<Record<string, unknown>> = [];
+		let releaseTicket: (() => void) | undefined;
+		let started = false;
+
+		const hostInjectedFacet = defineFacet((host, self) => {
+			window.__piOdinHost = {
+				platform: "windows",
+				send: (payload) => {
+					sent.push(payload);
+				},
+			};
+			webFacet.setup(host, self);
+		});
+
+		const activePage = await pageStandIns(
+			{
+				serve: [
+					{
+						serve: (host) => {
+							host.serve(
+								OdinBridge,
+								() => ({
+									ticket: async () => {
+										started = true;
+										await new Promise<void>((resolve) => {
+											releaseTicket = resolve;
+										});
+										return { url: `${STREAM_ROUTE}?pi-roam-token=tok_late` };
+									},
+								}),
+								{
+									admit: (_params, principal) =>
+										constant(
+											principal.kind === "person"
+												? (allow({}) as Admission<Record<string, never>>)
+												: (deny("sign_in_required") as Admission<never>),
+										),
+								},
+							);
+						},
+					},
+				],
+				components: [componentOf(TitleBarItem, ({ children }) => <div>{children}</div>)],
+				facets: [{ name: "clickpm.odin", facet: hostInjectedFacet }],
+			},
+			context,
+		);
+		page = activePage;
+
+		activePage.render(<div />);
+		await waitFor(() => assert.ok(sent.some((m) => m.type === "live")));
+
+		window.dispatchEvent(new window.CustomEvent("pi-odin", { detail: { type: "ticket" } }));
+		await waitFor(() => assert.equal(started, true));
+
+		// Unmount page first (`close` unmounts the React root synchronously, then awaits server RPC drain),
+		// and resolve the pending server `ticket()` RPC on a later macrotask after unmount.
+		page = undefined;
+		const closing = activePage.close(context);
+		await new Promise<void>((resolve) => setTimeout(resolve, 15));
+		releaseTicket?.();
+		await closing;
+		await new Promise<void>((resolve) => setTimeout(resolve, 20));
+
+		assert.equal(sent.filter((m) => m.type === "ticket").length, 0, "Unmounted probe must not send late ticket");
+		assert.deepEqual(activePage.errors, []);
 	});
 });
