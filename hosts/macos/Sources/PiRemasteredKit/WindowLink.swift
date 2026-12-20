@@ -31,6 +31,7 @@ public final class WindowLink {
 	private var titlebarBand = CGRect(x: 0, y: 0, width: 0, height: 52)
 	private var lastTitlebarHeight = 52.0
 	private var backdrop = "vibrancy"
+	private var resolvedTheme: String?
 	private let logger = Logger(subsystem: "com.clickpm.pi-roam-odin", category: "window")
 
 	public init() {
@@ -62,6 +63,10 @@ public final class WindowLink {
 
 	func attachSurface(_ surface: OdinSurfaceNSView) {
 		self.surface = surface
+		if let resolvedTheme {
+			surface.updateThemeAppearance(resolvedTheme)
+		}
+		surface.updateBackdrop(backdrop)
 	}
 
 	public func setPreferredMode(remastered: Bool) {
@@ -86,8 +91,13 @@ public final class WindowLink {
 
 	func pushHostFrame(to view: (any OdinViewAPI)?) {
 		guard let view else { return }
-		let appearance = surface?.effectiveAppearance ?? window?.effectiveAppearance ?? NSApp?.effectiveAppearance
-		let dark = appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+		let dark: Bool
+		if let resolvedTheme {
+			dark = resolvedTheme.lowercased() != "light"
+		} else {
+			let appearance = surface?.effectiveAppearance ?? window?.effectiveAppearance ?? NSApp?.effectiveAppearance
+			dark = appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+		}
 		view.pageMessage(ControlPlane.encodeHostFrame(dark: dark, backdrop: backdrop))
 	}
 
@@ -111,7 +121,7 @@ public final class WindowLink {
 		sendToPage(payload)
 	}
 
-	private func dispatchOdinCommand(_ json: String) {
+	func dispatchOdinCommand(_ json: String) {
 		switch ControlPlane.decodeOdinCommand(json) {
 		case .navigate(let entry, let replace):
 			sendToPage(["type": "navigate", "entry": entry, "replace": replace])
@@ -160,8 +170,9 @@ public final class WindowLink {
 			titlebarBand = titlebar
 			lastTitlebarHeight = titlebar.height > 0 ? titlebar.height : 52
 			monitor?.updateBand(titlebar)
-		case .theme:
-			break
+		case .theme(let resolved):
+			resolvedTheme = resolved
+			surface?.updateThemeAppearance(resolved)
 		case .ticket(let url):
 			guard let webView, let page = webView.url else { return }
 			transport.start(ticket: url, pageURL: page, webView: webView)

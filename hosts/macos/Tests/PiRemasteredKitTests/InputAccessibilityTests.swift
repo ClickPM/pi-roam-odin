@@ -125,5 +125,205 @@ extension OnScreen {
 		#expect(fake.keys.isEmpty)
 	}
 
+	@Test func clickCountMapsSingleDoubleTripleClicks() throws {
+		let location = CGPoint(x: 20, y: 20)
+		for count in [1, 2, 3] {
+			let event = try #require(NSEvent.mouseEvent(
+				with: .leftMouseDown, location: location, modifierFlags: [], timestamp: Double(count),
+				windowNumber: 0, context: nil, eventNumber: count, clickCount: count, pressure: 1))
+			let mapped = OdinInputMapping.pointer(from: event, phase: 1, cssPoint: location)
+			#expect(mapped.clickCount == UInt32(count))
+			#expect(mapped.button == 1)
+		}
+	}
+
+	@Test func trackpadPreciseScrollMapsPointerType3AndPixelDeltas() throws {
+		let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 12, wheel2: -5, wheel3: 0)
+		let event = try #require(cg.flatMap(NSEvent.init(cgEvent:)))
+		#expect(event.hasPreciseScrollingDeltas)
+		let mapped = OdinInputMapping.pointer(from: event, phase: 4, cssPoint: .zero)
+		#expect(mapped.pointerType == 3)
+		#expect(mapped.dy == -12)
+		#expect(mapped.dx == 5)
+	}
+
+	@Test func shortcutForwardingAndHostReservedBypass() throws {
+		let fake = FakeOdinView()
+		let surface = OdinSurfaceNSView(link: nil) { _, _, _ in fake }
+		let window = surfaceInWindow(surface)
+		defer { window.orderOut(nil) }
+		surface.setEngineActive(true)
+		#expect(window.makeFirstResponder(surface))
+
+		// Consumed Odin shortcuts: ⌘K, ⌘N, ⌘B, ⌘W, Esc return true from performKeyEquivalent with no beep.
+		fake.keyHandler = { _ in true }
+		let shortcuts: [(UInt16, NSEvent.ModifierFlags, String, UInt32)] = [
+			(40, .command, "k", 8),
+			(45, .command, "n", 8),
+			(11, .command, "b", 8),
+			(13, .command, "w", 8),
+			(53, [], "\u{1B}", 0),
+		]
+		for (index, item) in shortcuts.enumerated() {
+			let event = try #require(NSEvent.keyEvent(
+				with: .keyDown, location: .zero, modifierFlags: item.1, timestamp: Double(index + 1),
+				windowNumber: window.windowNumber, context: nil, characters: item.2,
+				charactersIgnoringModifiers: item.2, isARepeat: false, keyCode: item.0))
+			#expect(surface.performKeyEquivalent(with: event))
+			#expect(fake.keys.last?.keyCode == UInt32(item.0))
+			#expect(fake.keys.last?.modifiers == item.3)
+		}
+
+		// Unconsumed ⌘W returns false so File -> Close can handle it, and subsequent keyDown does not double-deliver.
+		fake.keys.removeAll()
+		fake.keyHandler = { _ in false }
+		let cmdW = try #require(NSEvent.keyEvent(
+			with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 42,
+			windowNumber: window.windowNumber, context: nil, characters: "w",
+			charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13))
+		#expect(!surface.performKeyEquivalent(with: cmdW))
+		#expect(fake.keys.count == 1)
+		surface.keyDown(with: cmdW)
+		#expect(fake.keys.count == 1, "rejected key equivalent must not be sent twice in keyDown")
+
+		// Host-reserved menu shortcuts (⌥⌘G, F5, ⌘Q, ⌘H, ⌘M) bypass Odin interception.
+		fake.keys.removeAll()
+		fake.keyHandler = { _ in true }
+		let reserved: [(UInt16, NSEvent.ModifierFlags, String)] = [
+			(5, [.command, .option], "g"),
+			(96, [], String(UnicodeScalar(NSF5FunctionKey)!)),
+			(12, .command, "q"),
+			(4, .command, "h"),
+			(46, .command, "m"),
+		]
+		for (index, item) in reserved.enumerated() {
+			#expect(OdinShortcutPolicy.isHostReserved(keyCode: item.0, modifiers: item.1))
+			let event = try #require(NSEvent.keyEvent(
+				with: .keyDown, location: .zero, modifierFlags: item.1, timestamp: Double(100 + index),
+				windowNumber: window.windowNumber, context: nil, characters: item.2,
+				charactersIgnoringModifiers: item.2, isARepeat: false, keyCode: item.0))
+			#expect(!surface.performKeyEquivalent(with: event))
+		}
+		#expect(fake.keys.isEmpty)
+	}
+
+	@Test func tabShiftTabAndArrowsForwardWithoutKeyLoopStealing() throws {
+		let fake = FakeOdinView()
+		fake.keyHandler = { _ in false }
+		let surface = OdinSurfaceNSView(link: nil) { _, _, _ in fake }
+		let window = surfaceInWindow(surface)
+		defer { window.orderOut(nil) }
+		let sibling = NSTextField(frame: CGRect(x: 0, y: 0, width: 100, height: 24))
+		window.contentView?.addSubview(sibling)
+		surface.nextKeyView = sibling
+		sibling.nextKeyView = surface
+
+		surface.setEngineActive(true)
+		#expect(window.makeFirstResponder(surface))
+		#expect(surface.nextValidKeyView == nil)
+		#expect(surface.previousValidKeyView == nil)
+
+		let tab = try #require(NSEvent.keyEvent(
+			with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
+			windowNumber: window.windowNumber, context: nil, characters: "\t",
+			charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+		let shiftTab = try #require(NSEvent.keyEvent(
+			with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 2,
+			windowNumber: window.windowNumber, context: nil, characters: "\u{19}",
+			charactersIgnoringModifiers: "\u{19}", isARepeat: false, keyCode: 48))
+		window.sendEvent(tab)
+		#expect(window.firstResponder === surface, "AppKit key-view loop must not steal Tab from active Odin surface")
+		window.sendEvent(shiftTab)
+		#expect(window.firstResponder === surface, "AppKit key-view loop must not steal Shift+Tab from active Odin surface")
+
+		let arrows: [(UInt16, Int)] = [
+			(123, NSLeftArrowFunctionKey),
+			(124, NSRightArrowFunctionKey),
+			(125, NSDownArrowFunctionKey),
+			(126, NSUpArrowFunctionKey),
+		]
+		for (index, arrow) in arrows.enumerated() {
+			let ch = String(UnicodeScalar(arrow.1)!)
+			let event = try #require(NSEvent.keyEvent(
+				with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: Double(10 + index),
+				windowNumber: window.windowNumber, context: nil, characters: ch,
+				charactersIgnoringModifiers: ch, isARepeat: false, keyCode: arrow.0))
+			window.sendEvent(event)
+		}
+
+		#expect(fake.keys.map(\.keyCode) == [48, 48, 123, 124, 125, 126])
+		#expect(fake.keys[0].modifiers == 0)
+		#expect(fake.keys[1].modifiers == 1)
+	}
+
+	@Test func canonicalSection15RolesAndStatesMapOntoNSAccessibility() {
+		let json = Data("""
+		{"version":1,"nodes":[
+		 {"id":1,"parent":0,"role":"window","name":"Pi Roam","rect":[0,0,1280,800],"enabled":true,"focused":false,"selected":false,"expanded":false},
+		 {"id":2,"parent":1,"role":"group","name":"Sidebar","rect":[0,52,240,748],"enabled":true,"focused":false,"selected":false,"expanded":true},
+		 {"id":3,"parent":2,"role":"button","name":"New Session","rect":[12,60,200,32],"enabled":true,"focused":false,"selected":false,"expanded":false},
+		 {"id":4,"parent":2,"role":"textInput","name":"Prompt","value":"hello","rect":[260,720,900,48],"enabled":true,"focused":true,"selected":false,"expanded":false},
+		 {"id":5,"parent":2,"role":"list","name":"Sessions","rect":[0,100,240,600],"enabled":true,"focused":false,"selected":false,"expanded":false},
+		 {"id":6,"parent":5,"role":"listItem","name":"Session A","rect":[8,108,224,36],"enabled":true,"focused":false,"selected":true,"expanded":false},
+		 {"id":7,"parent":1,"role":"staticText","name":"Status","value":"Idle","rect":[260,12,120,20],"enabled":true,"focused":false,"selected":false,"expanded":false},
+		 {"id":8,"parent":1,"role":"menu","name":"Quick Menu","rect":[900,52,220,180],"enabled":true,"focused":false,"selected":false,"expanded":true},
+		 {"id":9,"parent":8,"role":"menuItem","name":"Switch Theme","rect":[904,56,212,28],"enabled":true,"focused":false,"selected":false,"expanded":false},
+		 {"id":10,"parent":1,"role":"dialog","name":"Command Palette","rect":[340,120,600,360],"enabled":true,"focused":false,"selected":false,"expanded":true},
+		 {"id":11,"parent":1,"role":"button","name":"Disabled Btn","rect":[10,10,40,20],"enabled":false,"focused":false,"selected":false,"expanded":false}
+		]}
+		""".utf8)
+		let fake = FakeOdinView()
+		fake.snapshot = json
+		let surface = OdinSurfaceNSView(link: nil) { _, _, _ in fake }
+		let window = surfaceInWindow(surface)
+		defer { window.orderOut(nil) }
+
+		let roots = surface.accessibilityChildren() ?? []
+		#expect(roots.count == 1)
+
+		var allByID: [UInt64: OdinA11yElement] = [:]
+		func collect(_ items: [Any]) {
+			for item in items {
+				guard let element = item as? OdinA11yElement else { continue }
+				allByID[element.node.id] = element
+				if let children = element.accessibilityChildren() { collect(children) }
+			}
+		}
+		collect(roots)
+
+		#expect(allByID.count == 11)
+		#expect(allByID[1]?.accessibilityRole() == .window)
+		#expect(allByID[2]?.accessibilityRole() == .group)
+		#expect(allByID[2]?.isAccessibilityExpanded() == true)
+		#expect(allByID[3]?.accessibilityRole() == .button)
+		#expect(allByID[3]?.accessibilityIdentifier() == "pi-odin-3")
+		#expect(allByID[4]?.accessibilityRole() == .textField)
+		#expect(allByID[4]?.accessibilityValue() as? String == "hello")
+		#expect(allByID[4]?.isAccessibilityFocused() == true)
+		#expect((surface.accessibilityFocusedUIElement as? OdinA11yElement)?.node.id == 4)
+		#expect(allByID[5]?.accessibilityRole() == .list)
+		#expect(allByID[6]?.accessibilityRole() == .row)
+		#expect(allByID[6]?.isAccessibilitySelected() == true)
+		#expect(allByID[7]?.accessibilityRole() == .staticText)
+		#expect(allByID[7]?.accessibilityValue() as? String == "Idle")
+		#expect(allByID[8]?.accessibilityRole() == .menu)
+		#expect(allByID[8]?.isAccessibilityExpanded() == true)
+		#expect(allByID[9]?.accessibilityRole() == .menuItem)
+		#expect(allByID[10]?.accessibilityRole() == .sheet)
+		#expect(allByID[10]?.accessibilitySubrole() == .dialog)
+		#expect(allByID[11]?.isAccessibilityEnabled() == false)
+
+		// Action routing: press on button/menuItem/listItem, focus, select, expand/collapse, disabled rejection.
+		#expect(allByID[3]?.accessibilityPerformPress() == true)
+		#expect(allByID[9]?.accessibilityPerformPress() == true)
+		#expect(allByID[6]?.accessibilityPerformPress() == true)
+		#expect(allByID[11]?.accessibilityPerformPress() == false)
+		allByID[4]?.setAccessibilityFocused(true)
+		allByID[6]?.setAccessibilitySelected(true)
+		allByID[8]?.setAccessibilityExpanded(false)
+		#expect(fake.actions.map(\.0) == [3, 9, 6, 4, 6, 8])
+		#expect(fake.actions.map(\.1) == [1, 1, 1, 2, 3, 6])
+	}
+
 	}
 }

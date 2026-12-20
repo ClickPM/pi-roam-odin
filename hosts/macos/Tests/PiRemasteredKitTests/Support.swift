@@ -64,6 +64,7 @@ final class FakeOdinView: OdinViewAPI {
 	var messages: [String] = []
 	var pointers: [OdinPointerEvent] = []
 	var keys: [OdinKeyEvent] = []
+	var keyHandler: ((OdinKeyEvent) -> Bool)?
 	var texts: [String] = []
 	var committed: [String] = []
 	var composed: [(String, Int32, Int32)] = []
@@ -82,7 +83,10 @@ final class FakeOdinView: OdinViewAPI {
 	func transportRecv(_ data: Data, isText: Bool) {}
 	func transportClosed(_ code: Int32) {}
 	func pointer(_ event: OdinPointerEvent) -> Bool { pointers.append(event); return hit == .control || hit == .text }
-	func key(_ event: OdinKeyEvent) -> Bool { keys.append(event); return false }
+	func key(_ event: OdinKeyEvent) -> Bool {
+		keys.append(event)
+		return keyHandler?(event) ?? false
+	}
 	func text(_ utf8: String) { texts.append(utf8) }
 	func imeCompose(marked: String, selStart: Int32, selLen: Int32) { composed.append((marked, selStart, selLen)) }
 	func imeCommit(_ committed: String) { self.committed.append(committed) }

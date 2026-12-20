@@ -52,7 +52,13 @@ private final class LocalHTTPTestServer: @unchecked Sendable {
 		"""
 		<!doctype html><meta charset="utf-8"><script>
 		window.__probeSawHost = typeof window.__piOdinHost;
+		window.__probeReady = false;
+		window.__probeReadySawHost = false;
 		window.__probeHostReady = false;
+		window.addEventListener('pi-odin-ready', () => {
+			window.__probeReady = true;
+			window.__probeReadySawHost = typeof window.__piOdinHost === 'object' && window.__piOdinHost.platform === 'macos';
+		});
 		window.addEventListener('pi-odin-host-ready', () => { window.__probeHostReady = true; });
 		\(extra)
 		</script><body>probe</body>
@@ -125,6 +131,21 @@ private final class LocalHTTPTestServer: @unchecked Sendable {
 		try await until("host-ready event reached completed document") {
 			await self.boolValue(webView, "window.__probeHostReady === true")
 		}
+	}
+
+	@Test func completedDocumentReceivesCanonicalPiOdinReadyAndLegacyHostReady() async throws {
+		let webView = makeWebView()
+		webView.loadHTMLString(pageHTML(), baseURL: base)
+		try await waitForLoad(webView)
+		#expect(await stringValue(webView, "window.__probeSawHost") == "undefined")
+		#expect(await boolValue(webView, "window.__probeReady === false"))
+		#expect(await boolValue(webView, "window.__probeHostReady === false"))
+		let bridge = WebProbeBridge()
+		bridge.install(on: webView)
+		try await until("both pi-odin-ready and pi-odin-host-ready fired on completed document") {
+			await self.boolValue(webView, "window.__probeReady === true && window.__probeHostReady === true")
+		}
+		#expect(await boolValue(webView, "window.__probeReadySawHost === true"))
 	}
 
 	@Test func historyPushStateDoesNotFlipIsLoading() async throws {
