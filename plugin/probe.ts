@@ -74,9 +74,11 @@ export function observeOdinHost(win: Window, onHost: (host: OdinHostBridge) => v
 	};
 	check();
 	win.addEventListener("pi-odin-ready", check);
+	win.addEventListener("pi-odin-host-ready", check);
 	win.addEventListener("pi-odin", check);
 	return () => {
 		win.removeEventListener("pi-odin-ready", check);
+		win.removeEventListener("pi-odin-host-ready", check);
 		win.removeEventListener("pi-odin", check);
 	};
 }

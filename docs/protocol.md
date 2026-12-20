@@ -54,6 +54,24 @@
   - `{ "type": "backdrop", "material": "mica" | "acrylic" | "vibrancy" | "none" }`：宿主本地拦截并切换 L1 系统透光背板材质；
   - `{ "type": "wakeup", "delayMs": number }`：宿主本地拦截并在 UI 线程注册单次定时器，到期调用 `pi_odin_view_frame`（用于二级/三级菜单 `200 ms` 安全三角定时唤醒，避免持续空转 VSync）。
 
+### 1.5 语义无障碍快照与晚注入约定 (`pi_odin_view_a11y_snapshot` / `pi-odin-ready`)
+
+- **无障碍快照 JSON 规范**：`pi_odin_view_a11y_snapshot` 输出 UTF-8 编码 JSON：
+  ```jsonc
+  {
+    "version": 1,
+    "nodes": [
+      {
+        "id": 11, "parent": 10, "role": "button", "name": "Classic / 经典",
+        "value": "", "rect": [1180.5, 8.0, 112.0, 28.0],
+        "enabled": true, "focused": false, "selected": false, "expanded": false
+      }
+    ]
+  }
+  ```
+  其中 `role` 取 `"group" | "button" | "textInput" | "list" | "listItem" | "staticText" | "window" | "menu" | "menuItem" | "dialog"`，`pi_odin_view_a11y_action` 中 `action = 1` 表示按压/激活（Press/Invoke）。
+- **晚注入唤醒事件**：双端宿主向已加载文档补注入 `window.__piOdinHost` 时统一在 `window` 上派发 `pi-odin-ready` 事件。
+
 ---
 
 ## 2. 数据流平面 (`/x/clickpm.odin/stream`)

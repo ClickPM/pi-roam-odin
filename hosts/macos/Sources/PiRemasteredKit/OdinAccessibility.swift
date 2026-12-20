@@ -30,18 +30,36 @@ enum OdinAccessibilityParser {
 
 	private static func parseNode(_ node: [String: Any]) -> OdinA11yNode? {
 		guard let idNumber = number(node["id"]), let parentNumber = number(node["parent"]),
-			let id = UInt64(exactly: idNumber), let parent = UInt64(exactly: parentNumber),
-			let x = number(node["x"]), let y = number(node["y"]),
-			let w = number(node["w"]), let h = number(node["h"])
+			let id = UInt64(exactly: idNumber), let parent = UInt64(exactly: parentNumber)
 		else { return nil }
+		let rect: CGRect
+		if let arr = node["rect"] as? [Any], arr.count >= 4,
+			let x = number(arr[0]), let y = number(arr[1]),
+			let w = number(arr[2]), let h = number(arr[3])
+		{
+			rect = CGRect(x: x, y: y, width: w, height: h)
+		} else if let x = number(node["x"]), let y = number(node["y"]),
+			let w = number(node["w"]), let h = number(node["h"])
+		{
+			rect = CGRect(x: x, y: y, width: w, height: h)
+		} else {
+			return nil
+		}
 		let role: OdinA11yNode.Role
 		if let string = node["role"] as? String {
-			role = OdinA11yNode.Role(rawValue: string) ?? .group
+			role = switch string {
+			case "button", "menuItem": .button
+			case "textInput", "text_input": .textInput
+			case "list", "menu": .list
+			case "listItem", "list_item": .listItem
+			case "staticText", "static": .static
+			default: OdinA11yNode.Role(rawValue: string) ?? .group
+			}
 		} else if let raw = number(node["role"]) {
 			role = switch Int(raw) {
-			case 2: .button
+			case 2, 9: .button
 			case 3: .textInput
-			case 4: .list
+			case 4, 8: .list
 			case 5: .listItem
 			case 6: .static
 			default: .group
@@ -49,12 +67,13 @@ enum OdinAccessibilityParser {
 		} else {
 			role = .group
 		}
+		let label = (node["name"] as? String) ?? (node["label"] as? String)
 		return OdinA11yNode(
 			id: id,
 			parent: parent,
 			role: role,
-			label: node["label"] as? String,
-			rect: CGRect(x: x, y: y, width: w, height: h))
+			label: label,
+			rect: rect)
 	}
 
 	private static func number(_ value: Any?) -> Double? {

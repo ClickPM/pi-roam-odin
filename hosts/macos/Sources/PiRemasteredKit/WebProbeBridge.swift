@@ -14,6 +14,7 @@ final class WebProbeBridge {
 			send(payload) { window.webkit.messageHandlers.piOdin.postMessage(payload); }
 		};
 	}
+	window.dispatchEvent(new CustomEvent("pi-odin-ready"));
 	window.dispatchEvent(new CustomEvent("pi-odin-host-ready"));
 	"""
 

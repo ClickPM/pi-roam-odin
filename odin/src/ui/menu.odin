@@ -1058,7 +1058,7 @@ palette_build_ui :: proc(
 	fl1.style.size = {ui_text_sz(4.0, 1.0), ui_px(20.0)}
 	fl1.style.font = {size_dp = 9.5}
 	fl1.style.text_color = theme.text_muted_color
-	_ = ui_kbd_chip(ctx, theme, "##pal_f2", "↵")
+	_ = ui_kbd_chip(ctx, theme, "##pal_f2", "Enter")
 	fl2 := ui_make_box_s(ctx, "##pal_fl2", {.Draw_Text, .No_Touchy})
 	fl2.text = "执行"
 	fl2.style.size = {ui_text_sz(4.0, 1.0), ui_px(20.0)}

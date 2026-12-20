@@ -102,12 +102,16 @@ ui_button :: proc(
 		box.icon_color = theme.on_accent_color
 
 	case .Danger:
-		a: f32 = 0.14
-		if sig.hovered do a = 0.22
-		if sig.pressed do a = 0.30
+		a: f32 = 0.16
+		if sig.hovered do a = 0.24
+		if sig.pressed do a = 0.32
+		fg := theme.is_dark ? color_lerp(theme.danger_color, Color{1.0, 0.76, 0.78, 1.0}, 0.45) : color_lerp(theme.danger_color, Color{0.52, 0.05, 0.08, 1.0}, 0.22)
+		box.flags += {.Draw_Border}
 		box.style.background_color = color_with_alpha(theme.danger_color, a)
-		box.style.text_color = theme.danger_color
-		box.icon_color = theme.danger_color
+		box.style.border_color = color_with_alpha(theme.danger_color, theme.is_dark ? 0.38 : 0.32)
+		box.style.border_width = 1.0
+		box.style.text_color = fg
+		box.icon_color = fg
 	}
 
 	return sig
