@@ -304,31 +304,35 @@ public final class WindowLink {
 		guard let rootLayer = scrim.layer else { return }
 		rootLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
 		let dimColor = NSColor(white: 0, alpha: 0.40).cgColor
-		var coveredAnyCapsule = false
+		var rawRects: [CGRect] = []
 		if let items = window?.toolbar?.items {
 			for item in items {
 				guard let itemView = item.view, !itemView.isHidden, itemView.window === window else { continue }
-				// Prefer the `NSToolbarItemViewer` wrapper (which bounds the Liquid Glass pill) when narrow enough.
-				let targetView: NSView
-				if let sup = itemView.superview,
-					NSStringFromClass(type(of: sup)).contains("ToolbarItemViewer"),
-					sup.bounds.width > 4, sup.bounds.width <= 360
-				{
-					targetView = sup
-				} else {
-					targetView = itemView
-				}
-				let rect = scrim.convert(targetView.bounds, from: targetView).intersection(scrim.bounds)
+				// Use `item.view` directly (y≈8..44) rather than the 52pt `NSToolbarItemViewer` wrapper
+				// so only the Liquid Glass capsules themselves are dimmed with zero y=52 seam (`M-32`).
+				let rect = scrim.convert(itemView.bounds, from: itemView).intersection(scrim.bounds)
 				guard rect.width >= 4, rect.height >= 4 else { continue }
-				let pill = CALayer()
-				pill.frame = rect
-				pill.cornerRadius = min(rect.height * 0.5, 16)
-				pill.backgroundColor = dimColor
-				rootLayer.addSublayer(pill)
-				coveredAnyCapsule = true
+				rawRects.append(rect)
 			}
 		}
-		if !coveredAnyCapsule && titlebarBand.minX > 84 {
+		// Merge adjacent toolbar item views (e.g. Home + Pi Switcher touching at x≈213) into one seamless pill.
+		rawRects.sort { $0.minX < $1.minX }
+		var mergedRects: [CGRect] = []
+		for rect in rawRects {
+			if let last = mergedRects.last, rect.minX <= last.maxX + 4, abs(rect.midY - last.midY) <= 6 {
+				mergedRects[mergedRects.count - 1] = last.union(rect)
+			} else {
+				mergedRects.append(rect)
+			}
+		}
+		for rect in mergedRects {
+			let pill = CALayer()
+			pill.frame = rect
+			pill.cornerRadius = rect.height * 0.5
+			pill.backgroundColor = dimColor
+			rootLayer.addSublayer(pill)
+		}
+		if mergedRects.isEmpty && titlebarBand.minX > 84 {
 			// Fallback when toolbar views are not yet laid out: cover only the native toolbar strip (past traffic lights).
 			let pill = CALayer()
 			pill.frame = CGRect(x: 78, y: max(0, (h - 32) * 0.5), width: max(0, titlebarBand.minX - 84), height: min(32, h))

@@ -629,16 +629,16 @@ build_pane_group_column :: proc(
 			tab.role = .Tab
 			tab.aria.label = pane_kind_label(tk)
 			tab.aria.selected = on
-			tab_strict: f32 = compact_icon ? 1.0 : (multi_tabs ? (on ? (crowded ? 0.55 : 0.65) : (crowded ? 0.05 : 0.15)) : 1.0)
+			tab_strict: f32 = compact_icon ? 1.0 : (multi_tabs ? (on ? (icon_only_inactive ? 0.85 : (crowded ? 0.55 : 0.65)) : (crowded ? 0.05 : 0.15)) : 1.0)
 			tab.style.size = {UI_Size{kind = .Children_Sum, strictness = tab_strict}, ui_px(32.0, 1.0)}
-			tab.style.min_size = {compact_icon ? 28.0 : (on ? (crowded ? 84.0 : 58.0) : (crowded ? 40.0 : 46.0)), 28.0}
+			tab.style.min_size = {compact_icon ? 24.0 : (on ? (crowded ? 84.0 : 58.0) : (crowded ? 40.0 : 46.0)), 28.0}
 			tab.style.max_size = {crowded ? 168.0 : 180.0, 34.0}
 			tab.style.align_self = {.None, .End}
 			tab.style.direction = .X
 			tab.style.align = {.Center, .Center}
-			hpad: f32 = compact_icon ? 7.0 : (crowded ? 6.0 : 8.0)
+			hpad: f32 = compact_icon ? 5.5 : ((crowded || icon_only_inactive) ? 6.0 : 8.0)
 			tab.style.padding = {hpad, 0, (tk != .Chat && on) ? 4.0 : hpad, 0}
-			tab.style.gap = crowded ? 3.0 : 4.0
+			tab.style.gap = (crowded || icon_only_inactive) ? 3.0 : 4.0
 			tab.style.border_radius = {6.0, 6.0, 0.0, 0.0}
 			tab.style.cursor = .Pointer
 
