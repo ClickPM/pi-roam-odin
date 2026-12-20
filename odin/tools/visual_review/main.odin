@@ -239,7 +239,7 @@ capture_and_save_png :: proc(
 
 	full_path, _ := filepath.join({out_dir, filename}, context.temp_allocator)
 	cpath := cstr_temp(full_path)
-	wrote := stbi.write_png(cpath, c.int(got_w), c.int(got_h), 4, raw_data(rgba_scratch^), c.int(got_w * 4))
+	wrote := stbi.write_png(cpath, c.int(got_w), c.int(got_h), 4, raw_data(rgba_scratch^), auto_cast (got_w * 4))
 	if wrote == 0 {
 		return full_path, got_w, got_h, elapsed_ms, false
 	}
@@ -347,7 +347,7 @@ main :: proc() {
 		}
 	}
 
-	if err := os.make_directory_all(out_dir); err != nil {
+	if err := os.make_directory_all(out_dir); err != nil && err != .Exist {
 		fmt.eprintf("error: failed to create output directory '%s': %v\n", out_dir, err)
 		os.exit(1)
 	}
