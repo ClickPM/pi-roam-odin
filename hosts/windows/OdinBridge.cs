@@ -28,8 +28,10 @@ interface IOdinHostSink
 	void OnA11yChanged();
 }
 
-sealed class OdinBridge : IDisposable
+sealed partial class OdinBridge : IDisposable
 {
+	const uint CF_UNICODETEXT = 13u;
+
 	static readonly object EngineGate = new();
 	static nint SharedEngine;
 	static int EngineRefCount;
@@ -201,10 +203,10 @@ sealed class OdinBridge : IDisposable
 		}
 	}
 
-	public void SetFocus(bool focused)
+	public void SetFocus(bool focused, nint hwnd = 0)
 	{
 		if (!IsReady) return;
-		if (focused) RefreshClipboardCacheAsync();
+		if (focused) RefreshClipboardCacheSync(hwnd);
 		OdinNative.pi_odin_view_focus(view, focused);
 	}
 
@@ -328,6 +330,51 @@ sealed class OdinBridge : IDisposable
 
 	static unsafe string ReadUtf8(OdinNative.PiOdinStr s) =>
 		s.Ptr == null || s.Len == 0 ? "" : Encoding.UTF8.GetString(s.Ptr, checked((int)s.Len));
+
+	/// <summary>
+	/// Synchronously refreshes the UTF-8 clipboard cache via Win32 `CF_UNICODETEXT` so `clipboard_get`
+	/// returns up-to-date text immediately on window activation and right before `Ctrl+V` / paste.
+	/// Falls back to async WinRT `Clipboard.GetContent()` only if another process transiently holds
+	/// the Win32 clipboard lock.
+	/// </summary>
+	public static unsafe void RefreshClipboardCacheSync(nint hwnd = 0)
+	{
+		if (!OpenClipboard(hwnd))
+		{
+			RefreshClipboardCacheAsync();
+			return;
+		}
+		try
+		{
+			if (!IsClipboardFormatAvailable(CF_UNICODETEXT))
+			{
+				lock (ClipboardGate) CachedClipboardUtf8 = [];
+				return;
+			}
+			nint handle = GetClipboardData(CF_UNICODETEXT);
+			if (handle == 0)
+			{
+				lock (ClipboardGate) CachedClipboardUtf8 = [];
+				return;
+			}
+			char* locked = (char*)GlobalLock(handle);
+			if (locked == null) return;
+			try
+			{
+				string text = new(locked);
+				byte[] utf8 = Encoding.UTF8.GetBytes(text);
+				lock (ClipboardGate) CachedClipboardUtf8 = utf8;
+			}
+			finally
+			{
+				GlobalUnlock(handle);
+			}
+		}
+		finally
+		{
+			CloseClipboard();
+		}
+	}
 
 	static async void RefreshClipboardCacheAsync()
 	{
@@ -474,4 +521,26 @@ sealed class OdinBridge : IDisposable
 		string tag = level switch { 0 => "DBG", 1 => "INF", 2 => "WRN", 3 => "ERR", _ => "LOG" };
 		Trace.WriteLine($"[pi_odin:{tag}] {ReadUtf8(msg)}");
 	}
+
+	[LibraryImport("user32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool OpenClipboard(nint hWndNewOwner);
+
+	[LibraryImport("user32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool CloseClipboard();
+
+	[LibraryImport("user32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool IsClipboardFormatAvailable(uint format);
+
+	[LibraryImport("user32.dll")]
+	private static partial nint GetClipboardData(uint uFormat);
+
+	[LibraryImport("kernel32.dll")]
+	private static partial nint GlobalLock(nint hMem);
+
+	[LibraryImport("kernel32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool GlobalUnlock(nint hMem);
 }

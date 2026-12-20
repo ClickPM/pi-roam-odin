@@ -28,6 +28,7 @@ enum OdinPageCommandKind
 	Fallback = 3,
 	Backdrop = 4,
 	Wakeup = 5,
+	Theme = 6,
 }
 
 readonly record struct OdinPageCommand(
@@ -125,7 +126,9 @@ static class OdinControlPlane
 					Text: root.TryGetProperty("reason", out var rs) && rs.ValueKind == JsonValueKind.String ? rs.GetString() : "incompatible"),
 				"backdrop" => new OdinPageCommand(
 					OdinPageCommandKind.Backdrop,
-					Text: root.TryGetProperty("material", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : "mica"),
+					Text: NormalizeBackdropMaterial(
+						root.TryGetProperty("material", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : "mica")),
+				"theme" => ParseOdinThemeCommand(root),
 				"wakeup" => new OdinPageCommand(
 					OdinPageCommandKind.Wakeup,
 					Number: root.TryGetProperty("delayMs", out var d) && d.ValueKind == JsonValueKind.Number && d.TryGetDouble(out double ms)
@@ -139,6 +142,31 @@ static class OdinControlPlane
 			return new OdinPageCommand(OdinPageCommandKind.Unknown);
 		}
 	}
+
+	static OdinPageCommand ParseOdinThemeCommand(JsonElement root)
+	{
+		if (root.TryGetProperty("resolved", out var res) && res.ValueKind == JsonValueKind.String)
+		{
+			bool dark = !res.ValueEquals("light");
+			return new OdinPageCommand(OdinPageCommandKind.Theme, Text: dark ? "dark" : "light", Flag: dark);
+		}
+		if (root.TryGetProperty("dark", out var d) && (d.ValueKind == JsonValueKind.True || d.ValueKind == JsonValueKind.False))
+		{
+			bool dark = d.ValueKind == JsonValueKind.True;
+			return new OdinPageCommand(OdinPageCommandKind.Theme, Text: dark ? "dark" : "light", Flag: dark);
+		}
+		return new OdinPageCommand(OdinPageCommandKind.Unknown);
+	}
+
+	public static string NormalizeBackdropMaterial(string? material) =>
+		material?.Trim().ToLowerInvariant() switch
+		{
+			"mica" or "mica-alt" or "base-alt" => "mica",
+			"mica-base" or "base" => "mica-base",
+			"acrylic" or "vibrancy" => "acrylic",
+			"none" or "solid" => "none",
+			_ => "mica",
+		};
 
 	public static string BuildHostContextJson(bool dark, string backdrop) => WriteJson(w =>
 	{
@@ -230,20 +258,24 @@ static class OdinControlPlane
 		ReadOnlySpan<OdinCssRect> controlRectsCss,
 		double cssToPhysicalScale)
 	{
-		double scale = cssToPhysicalScale > 0 ? cssToPhysicalScale : 1.0;
+		if (titlebarPx.Width <= 0 || titlebarPx.Height <= 0)
+			return ([], []);
+
+		double scale = cssToPhysicalScale > 0 && double.IsFinite(cssToPhysicalScale) ? cssToPhysicalScale : 1.0;
 		var passthrough = new List<RectInt32>(controlRectsCss.Length);
 		foreach (var r in controlRectsCss)
 		{
-			int x = (int)Math.Floor(r.X * scale);
-			int y = (int)Math.Floor(r.Y * scale);
+			if (!float.IsFinite(r.X) || !float.IsFinite(r.Y) || !float.IsFinite(r.W) || !float.IsFinite(r.H))
+				continue;
+			if (r.W <= 0f || r.H <= 0f)
+				continue;
+			int x = Math.Max(0, (int)Math.Floor(r.X * scale));
+			int y = Math.Max(0, (int)Math.Floor(r.Y * scale));
 			int right = (int)Math.Ceiling((r.X + r.W) * scale);
 			int bottom = (int)Math.Ceiling((r.Y + r.H) * scale);
 			if (right > x && bottom > y)
 				passthrough.Add(new RectInt32(x, y, right - x, bottom - y));
 		}
-
-		if (titlebarPx.Width <= 0 || titlebarPx.Height <= 0)
-			return ([.. passthrough], []);
 
 		// Subtract horizontal projections of controls intersecting the titlebar band.
 		int barLeft = titlebarPx.X;
@@ -425,5 +457,161 @@ static class OdinControlPlane
 		using var ms = new MemoryStream();
 		using (var writer = new Utf8JsonWriter(ms)) write(writer);
 		return Encoding.UTF8.GetString(ms.ToArray());
+	}
+}
+
+/// <summary>
+/// Pure multi-click detection state machine (single = 1, double = 2, triple = 3) matching Windows
+/// `GetDoubleClickTime()` and system double-click radius (`SM_CXDOUBLECLK` / `SM_CYDOUBLECLK`).
+/// </summary>
+sealed class OdinClickTracker
+{
+	int lastButton;
+	double lastX;
+	double lastY;
+	double lastTimestampSec = double.NegativeInfinity;
+	uint clickCount;
+
+	public uint RecordPress(
+		int button,
+		double x,
+		double y,
+		double timestampSec,
+		double maxIntervalSec,
+		double maxRadiusX,
+		double maxRadiusY)
+	{
+		if (button <= 0) return 0u;
+
+		double dt = timestampSec - lastTimestampSec;
+		double rx = Math.Max(0.0, maxRadiusX);
+		double ry = Math.Max(0.0, maxRadiusY);
+		bool withinTime = dt >= 0.0 && dt <= Math.Max(0.0, maxIntervalSec);
+		bool withinRadius = Math.Abs(x - lastX) <= rx && Math.Abs(y - lastY) <= ry;
+
+		if (button == lastButton && withinTime && withinRadius)
+			clickCount = clickCount >= 3u ? 1u : clickCount + 1u;
+		else
+			clickCount = 1u;
+
+		lastButton = button;
+		lastX = x;
+		lastY = y;
+		lastTimestampSec = timestampSec;
+		return clickCount;
+	}
+
+	public void Reset()
+	{
+		lastButton = 0;
+		lastX = 0;
+		lastY = 0;
+		lastTimestampSec = double.NegativeInfinity;
+		clickCount = 0;
+	}
+}
+
+/// <summary>
+/// Classifies mouse-wheel vs precision-trackpad smooth scroll events (`PointerType = 0` vs `3`)
+/// and converts Win32 `WHEEL_DELTA` increments into CSS-pixel scroll deltas.
+/// </summary>
+sealed class OdinWheelTracker
+{
+	public const int WheelDetent = 120;
+	public const float PixelsPerDetent = 48f;
+	public const double TrackpadGestureHoldSec = 0.25;
+
+	double lastSmoothSec = double.NegativeInfinity;
+
+	public (int PointerType, float Dx, float Dy) ClassifyAndCompute(
+		int wheelDelta,
+		bool isHorizontal,
+		double timestampSec,
+		bool shiftHeld = false)
+	{
+		if (wheelDelta == 0) return (0, 0f, 0f);
+
+		bool isFractional = Math.Abs(wheelDelta) % WheelDetent != 0;
+		double sinceSmooth = timestampSec - lastSmoothSec;
+		bool inSmoothGesture = sinceSmooth >= 0.0 && sinceSmooth <= TrackpadGestureHoldSec;
+		bool isTrackpad = isFractional || inSmoothGesture;
+		if (isFractional) lastSmoothSec = timestampSec;
+
+		int pointerType = isTrackpad ? 3 : 0;
+		float magnitude = (wheelDelta / (float)WheelDetent) * PixelsPerDetent;
+
+		if (isHorizontal)
+			return (pointerType, magnitude, 0f);
+		if (shiftHeld && !isTrackpad)
+			return (pointerType, -magnitude, 0f);
+		return (pointerType, 0f, -magnitude);
+	}
+
+	public void Reset()
+	{
+		lastSmoothSec = double.NegativeInfinity;
+	}
+}
+
+/// <summary>
+/// Pure Win32 VirtualKey classification ensuring WinUI focus traversal never steals navigation or
+/// shortcut keys from `OdinFocusHost`, and identifying paste shortcuts for synchronous clipboard refresh.
+/// </summary>
+static class OdinKeyForwarding
+{
+	public const uint ModShift = 1u;
+	public const uint ModCtrl = 2u;
+	public const uint ModAlt = 4u;
+	public const uint ModMeta = 8u;
+	public const uint VkProcessKey = 0xE5u;
+
+	public static bool IsPasteShortcut(uint vk, uint modifiers)
+	{
+		bool primary = (modifiers & (ModCtrl | ModMeta)) != 0 && (modifiers & ModAlt) == 0;
+		if (primary && vk == 0x56u) return true; // Ctrl+V / Meta+V
+		bool shiftOnly = (modifiers & ModShift) != 0 && (modifiers & (ModCtrl | ModAlt | ModMeta)) == 0;
+		return shiftOnly && vk == 0x2Du; // Shift+Insert
+	}
+
+	public static bool IsProtectedNavigationOrShortcut(uint vk, uint modifiers)
+	{
+		if (vk == VkProcessKey) return false;
+
+		// Navigation / editing keys that WinUI FocusManager or parent containers may steal.
+		switch (vk)
+		{
+			case 0x08u: // Backspace
+			case 0x09u: // Tab / Shift+Tab
+			case 0x0Du: // Enter
+			case 0x1Bu: // Escape
+			case 0x21u: // PageUp
+			case 0x22u: // PageDown
+			case 0x23u: // End
+			case 0x24u: // Home
+			case 0x25u: // Left
+			case 0x26u: // Up
+			case 0x27u: // Right
+			case 0x28u: // Down
+			case 0x2Du: // Insert
+			case 0x2Eu: // Delete
+				return true;
+		}
+
+		// Primary-modifier shortcuts (`Ctrl+K/N/B/W/C/V/X/A/Z/Y/F/T`).
+		bool primary = (modifiers & (ModCtrl | ModMeta)) != 0 && (modifiers & ModAlt) == 0;
+		if (!primary) return false;
+
+		return vk is 0x41u // A
+			or 0x42u       // B
+			or 0x43u       // C
+			or 0x46u       // F
+			or 0x4Bu       // K
+			or 0x4Eu       // N
+			or 0x54u       // T
+			or 0x56u       // V
+			or 0x57u       // W
+			or 0x58u       // X
+			or 0x59u       // Y
+			or 0x5Au;      // Z
 	}
 }
