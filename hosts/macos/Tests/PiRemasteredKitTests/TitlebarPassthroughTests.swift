@@ -141,5 +141,21 @@ extension OnScreen {
 		#expect(try passthrough.handle(event(.leftMouseDown, at: outside, in: window)) != nil)
 		#expect(window.drags == 0)
 	}
+
+	@Test func modalActiveInterceptsNativeToolbarLeftOfTitlebarBand() throws {
+		let (window, _, fake, passthrough) = fixture(hit: .none)
+		defer { passthrough.stop() }
+		// Real macOS PiWindow reports titlebar starting past the 329pt native toolbar (`M-32`)
+		passthrough.updateBand(CGRect(x: 329, y: 0, width: 271, height: 52))
+		let switcherPt = try bandWindowPoint(in: window, x: 260, y: 26)
+		// Inactive modal passes native toolbar click through to AppKit/SwiftUI
+		#expect(try passthrough.handle(event(.leftMouseDown, at: switcherPt, in: window)) != nil)
+		#expect(fake.pointers.isEmpty)
+		// Active modal intercepts native toolbar click and forwards it to Odin to dismiss the modal
+		passthrough.setModalActive(true)
+		#expect(try passthrough.handle(event(.leftMouseDown, at: switcherPt, in: window)) == nil)
+		#expect(try passthrough.handle(event(.leftMouseUp, at: switcherPt, in: window)) == nil)
+		#expect(fake.pointers.map(\.phase) == [1, 2])
+	}
 }
 }

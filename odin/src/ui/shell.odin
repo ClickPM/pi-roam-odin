@@ -593,7 +593,10 @@ build_pane_group_column :: proc(
 	want_close_tab := false
 	multi_tabs := len(grp.tabs) > 1
 	crowded := len(grp.tabs) >= 4
-	icon_only_inactive := crowded && !tabs_on_row2 && est_strip_w < 340.0
+	// Switch inactive tabs to crisp icon-only mode based on actual per-tab width (handles 3 tabs at 960–1100dp
+	// AND 4 tabs at 1440dp while keeping full 3-tab labels at 1440dp! `M-37`)
+	per_tab_w := (est_strip_w - 26.0) / f32(max(len(grp.tabs), 1))
+	icon_only_inactive := len(grp.tabs) >= 3 && !tabs_on_row2 && per_tab_w < 90.0
 
 	emit_pane_tab_strip_contents :: proc(
 		sh: ^Shell,

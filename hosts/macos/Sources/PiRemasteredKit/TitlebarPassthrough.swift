@@ -144,7 +144,9 @@ final class TitlebarPassthrough {
 		else { return event }
 		let band = titlebarBand ?? defaultBand(for: window)
 		guard let band else { return event }
-		let inBand = band.contains(point)
+		// When a modal scrim is active, extend the intercept band across x=0..band.minX (native toolbar
+		// capsules such as Back/Forward & Pi Switcher) while still exempting traffic lights below (`M-32`).
+		let inBand = band.contains(point) || (modalActive && point.y >= 0 && point.y < max(52, band.maxY))
 		guard inBand || captured else {
 			if event.type == .mouseMoved { window.isMovable = true }
 			return event

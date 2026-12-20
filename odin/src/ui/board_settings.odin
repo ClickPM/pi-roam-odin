@@ -446,12 +446,22 @@ build_settings_device_form :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 
 @(private)
 build_settings_vault_form :: proc(sh: ^Shell, now_s: f64) {
+	_ = now_s
 	_ = ui_section_heading(&sh.ui, &sh.theme, "##sv_h1", "SECRETS VAULT & BACKUP")
-	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sv_1", "本地密钥库已加密锁定", "使用系统 Keychain / DPAPI 保护模型供应商 API Key", true)
-	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sv_2", "配置快照自动备份", "每日仅备份偏好与主题选择，不包含任何明文凭证", false)
-	exp_btn := ui_button(&sh.ui, &sh.theme, "##sv_exp", "导出配置快照", .Shield, .Secondary, .Default)
-	if exp_btn.clicked {
-		shell_show_toast(sh, "已导出只读配置快照", now_s)
+	note := ui_make_box_s(&sh.ui, "##sv_note", {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Wrap, .No_Touchy})
+	note.text = "Vault & Backup 尚未接入本地数据面。密钥管理与配置导出功能暂未在重制引擎中实现，可切换至经典模式（F5）进行操作。"
+	note.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	note.style.padding = {12.0, 10.0, 12.0, 10.0}
+	note.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+	note.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.04)
+	note.style.border_color = sh.theme.hairline_color
+	note.style.border_width = 1.0
+	note.style.font = {size_dp = 11.0}
+	note.style.text_color = sh.theme.text_muted_color
+
+	open_cls := ui_button(&sh.ui, &sh.theme, "##sv_open_cls", "在经典模式中打开", .Globe, .Secondary, .Default)
+	if open_cls.clicked {
+		emit_page_msg(sh, proto.build_page_toggle())
 	}
 }
 

@@ -277,9 +277,10 @@ public final class WindowLink {
 			} else {
 				let created = ModalToolbarScrimView(frame: .zero)
 				created.wantsLayer = true
-				created.layer?.backgroundColor = NSColor(white: 0, alpha: 0.40).cgColor
+				// Keep the container layer clear and dim ONLY native toolbar item capsules so Odin's
+				// already-scrimmed titlebar area (`x >= titlebarBand.minX`) is NEVER double-dimmed (`M-32`).
+				created.layer?.backgroundColor = nil
 				created.autoresizingMask = [.width, .minYMargin]
-				// Insert above the native titlebar container so Liquid Glass capsules dim evenly with Odin's modal scrim (`M-32`).
 				if let titlebarContainer = frameView.subviews.first(where: { NSStringFromClass(type(of: $0)).contains("TitlebarContainer") }) {
 					frameView.addSubview(created, positioned: .above, relativeTo: titlebarContainer)
 				} else {
@@ -300,6 +301,41 @@ public final class WindowLink {
 		let h = max(CGFloat(lastTitlebarHeight), titlebarBand.height)
 		let y = max(0, frameView.bounds.height - h)
 		scrim.frame = CGRect(x: 0, y: y, width: frameView.bounds.width, height: h)
+		guard let rootLayer = scrim.layer else { return }
+		rootLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
+		let dimColor = NSColor(white: 0, alpha: 0.40).cgColor
+		var coveredAnyCapsule = false
+		if let items = window?.toolbar?.items {
+			for item in items {
+				guard let itemView = item.view, !itemView.isHidden, itemView.window === window else { continue }
+				// Prefer the `NSToolbarItemViewer` wrapper (which bounds the Liquid Glass pill) when narrow enough.
+				let targetView: NSView
+				if let sup = itemView.superview,
+					NSStringFromClass(type(of: sup)).contains("ToolbarItemViewer"),
+					sup.bounds.width > 4, sup.bounds.width <= 360
+				{
+					targetView = sup
+				} else {
+					targetView = itemView
+				}
+				let rect = scrim.convert(targetView.bounds, from: targetView).intersection(scrim.bounds)
+				guard rect.width >= 4, rect.height >= 4 else { continue }
+				let pill = CALayer()
+				pill.frame = rect
+				pill.cornerRadius = min(rect.height * 0.5, 16)
+				pill.backgroundColor = dimColor
+				rootLayer.addSublayer(pill)
+				coveredAnyCapsule = true
+			}
+		}
+		if !coveredAnyCapsule && titlebarBand.minX > 84 {
+			// Fallback when toolbar views are not yet laid out: cover only the native toolbar strip (past traffic lights).
+			let pill = CALayer()
+			pill.frame = CGRect(x: 78, y: max(0, (h - 32) * 0.5), width: max(0, titlebarBand.minX - 84), height: min(32, h))
+			pill.cornerRadius = pill.frame.height * 0.5
+			pill.backgroundColor = dimColor
+			rootLayer.addSublayer(pill)
+		}
 	}
 
 	private func installMonitor() {

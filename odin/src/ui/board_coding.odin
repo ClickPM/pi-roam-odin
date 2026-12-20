@@ -121,27 +121,31 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	sl.style.text_color = sc_sig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
 	ui_pop_parent(&sh.ui) // sub_cap
 
-	// `@` Mention Context Chip
-	mchip := ui_make_box_s(&sh.ui, "##mention_chip", {.Draw_Background, .No_Touchy})
-	mchip.style.size = {ui_children_sum(1.0), ui_px(22.0, 1.0)}
-	mchip.style.direction = .X
-	mchip.style.align = {.Start, .Center}
-	mchip.style.padding = {6.0, 0, 6.0, 0}
-	mchip.style.gap = 4.0
-	mchip.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-	mchip.style.background_color = color_with_alpha(sh.theme.accent_color, 0.16)
-	ui_push_parent(&sh.ui, mchip)
-	mic := ui_make_box_s(&sh.ui, "##mchip_ic", {.No_Touchy})
-	mic.icon = .File_Code
-	mic.icon_size = 11.5
-	mic.icon_color = sh.theme.accent_color
-	mic.style.size = {ui_px(12.0), ui_px(12.0)}
-	ml := ui_make_box_s(&sh.ui, "##mchip_l", {.Draw_Text, .No_Touchy})
-	ml.text = "@src/ui/menu.odin"
-	ml.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
-	ml.style.font = {size_dp = 10.0, is_mono = true}
-	ml.style.text_color = sh.theme.accent_color
-	ui_pop_parent(&sh.ui)
+	// `@` Mention Context Chip (hide when pane is narrow `<380dp` so right-edge share icon never clips! `M-38`)
+	sub_avail_w := sh.win_w - shell_effective_rail_width(sh)
+	sub_pane_w := (sh.panes.split_count > 1 && !sh.panes.zoomed && sh.win_w >= 860.0) ? sub_avail_w * clamp(sh.panes.divider.ratio, 0.28, 0.72) : sub_avail_w
+	if sub_pane_w >= 380.0 {
+		mchip := ui_make_box_s(&sh.ui, "##mention_chip", {.Draw_Background, .No_Touchy})
+		mchip.style.size = {ui_children_sum(1.0), ui_px(22.0, 1.0)}
+		mchip.style.direction = .X
+		mchip.style.align = {.Start, .Center}
+		mchip.style.padding = {6.0, 0, 6.0, 0}
+		mchip.style.gap = 4.0
+		mchip.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+		mchip.style.background_color = color_with_alpha(sh.theme.accent_color, 0.16)
+		ui_push_parent(&sh.ui, mchip)
+		mic := ui_make_box_s(&sh.ui, "##mchip_ic", {.No_Touchy})
+		mic.icon = .File_Code
+		mic.icon_size = 11.5
+		mic.icon_color = sh.theme.accent_color
+		mic.style.size = {ui_px(12.0), ui_px(12.0)}
+		ml := ui_make_box_s(&sh.ui, "##mchip_l", {.Draw_Text, .No_Touchy})
+		ml.text = "@src/ui/menu.odin"
+		ml.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+		ml.style.font = {size_dp = 10.0, is_mono = true}
+		ml.style.text_color = sh.theme.accent_color
+		ui_pop_parent(&sh.ui)
+	}
 
 	sp := ui_make_box_s(&sh.ui, "##sub_sp", {.No_Touchy})
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
