@@ -528,10 +528,10 @@ safe_tri_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	// Apex & aim dots
 	dl_push_rect(dl, Rect{d.apex.x - 3.5, d.apex.y - 3.5, d.apex.x + 3.5, d.apex.y + 3.5}, d.accent, 3.5, clip)
 	dl_push_rect(dl, Rect{d.aim.x - 2.8, d.aim.y - 2.8, d.aim.x + 2.8, d.aim.y + 2.8}, Color{1, 1, 1, 0.95}, 2.8, clip)
-	// Label chip `aim -8 dp` placed neatly below the apex so it never covers menu text
+	// Label chip `aim -8 dp` anchored cleanly at the triangle's lower corner outside menu text
 	lbl := d.on_left ? "aim +8 dp" : "aim -8 dp"
-	lx := d.on_left ? d.apex.x + 8.0 : d.apex.x - 68.0
-	ly := d.apex.y + 14.0
+	lx := d.on_left ? d.c_bot.x + 6.0 : d.c_bot.x - 70.0
+	ly := d.c_bot.y + 6.0
 	pill_r := Rect{lx, ly, lx + 64.0, ly + 18.0}
 	dl_push_rect(dl, pill_r, d.tip_bg, 4.0, clip)
 	dl_push_border(dl, pill_r, d.tip_bd, 4.0, 1.0, clip)
