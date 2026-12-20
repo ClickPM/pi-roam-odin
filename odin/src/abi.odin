@@ -3,6 +3,9 @@ package pi_odin
 import "base:runtime"
 import "core:c"
 
+// C ABI v1 bindings matching `odin/abi/pi_odin.h` (Frozen Contract Baseline 529b6c6).
+// Every struct layout, enum size, and exported symbol is 1:1 binary compatible with C11 / C++20.
+
 ABI_VERSION :: u32(1)
 
 Str :: struct {
@@ -27,6 +30,14 @@ Hit_Kind :: enum c.int32_t {
 	Drag    = 1,
 	Control = 2,
 	Text    = 3,
+}
+
+Cursor_Kind :: enum c.int32_t {
+	Default   = 0,
+	Pointer   = 1,
+	IBeam     = 2,
+	Resize_EW = 3,
+	Resize_NS = 4,
 }
 
 Surface_Desc :: struct {
@@ -78,6 +89,26 @@ Key_Event :: struct {
 	is_repeat:   bool,
 }
 
+// Compile-time C ABI layout verification (64-bit Windows/macOS).
+when size_of(rawptr) == 8 {
+	#assert(size_of(Str) == 16)
+	#assert(size_of(Rect) == 16)
+	#assert(size_of(Surface_Kind) == 4)
+	#assert(size_of(Hit_Kind) == 4)
+	#assert(size_of(Cursor_Kind) == 4)
+	#assert(size_of(Surface_Desc) == 32)
+	#assert(offset_of(Surface_Desc, native_handle) == 8)
+	#assert(offset_of(Surface_Desc, width) == 16)
+	#assert(size_of(Host_Callbacks) == 104)
+	#assert(offset_of(Host_Callbacks, user_data) == 8)
+	#assert(offset_of(Host_Callbacks, request_frame) == 16)
+	#assert(offset_of(Host_Callbacks, log) == 96)
+	#assert(size_of(Pointer_Event) == 56)
+	#assert(offset_of(Pointer_Event, timestamp_sec) == 48)
+	#assert(size_of(Key_Event) == 24)
+	#assert(offset_of(Key_Event, is_repeat) == 20)
+}
+
 @(export, link_name = "pi_odin_abi_version")
 pi_odin_abi_version :: proc "c" () -> u32 {
 	return ABI_VERSION
@@ -105,6 +136,7 @@ pi_odin_view_create :: proc "c" (engine: ^Engine, desc: ^Surface_Desc) -> ^View 
 		return nil
 	}
 	context = engine.ctx
+	defer free_all(context.temp_allocator)
 	return view_create(engine, desc^)
 }
 
@@ -112,6 +144,7 @@ pi_odin_view_create :: proc "c" (engine: ^Engine, desc: ^Surface_Desc) -> ^View 
 pi_odin_view_destroy :: proc "c" (view: ^View) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	view_destroy(view)
 }
 
@@ -119,6 +152,7 @@ pi_odin_view_destroy :: proc "c" (view: ^View) {
 pi_odin_view_resize :: proc "c" (view: ^View, width, height, scale: f32) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	view_resize(view, width, height, scale)
 }
 
@@ -126,6 +160,7 @@ pi_odin_view_resize :: proc "c" (view: ^View, width, height, scale: f32) {
 pi_odin_view_set_active :: proc "c" (view: ^View, active: bool) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	view_set_active(view, active)
 }
 
@@ -133,13 +168,14 @@ pi_odin_view_set_active :: proc "c" (view: ^View, active: bool) {
 pi_odin_view_set_live_resize :: proc "c" (view: ^View, in_live_resize: bool) {
 	if view == nil do return
 	context = view.ctx
-	view.in_live_resize = in_live_resize
+	view_set_live_resize(view, in_live_resize)
 }
 
 @(export, link_name = "pi_odin_view_frame")
 pi_odin_view_frame :: proc "c" (view: ^View, now_seconds: f64) -> bool {
 	if view == nil do return false
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	return view_render_frame(view, now_seconds)
 }
 
@@ -147,6 +183,7 @@ pi_odin_view_frame :: proc "c" (view: ^View, now_seconds: f64) -> bool {
 pi_odin_view_page_message :: proc "c" (view: ^View, json: Str) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	view_handle_page_message(view, str_to_string(json))
 }
 
@@ -154,14 +191,19 @@ pi_odin_view_page_message :: proc "c" (view: ^View, json: Str) {
 pi_odin_view_transport_open :: proc "c" (view: ^View) {
 	if view == nil do return
 	context = view.ctx
-	view.transport_connected = true
-	view_mark_dirty(view)
+	defer free_all(context.temp_allocator)
+	view_handle_transport_open(view)
 }
 
 @(export, link_name = "pi_odin_view_transport_recv")
 pi_odin_view_transport_recv :: proc "c" (view: ^View, bytes: [^]u8, len: c.size_t, is_text: bool) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
+	if bytes == nil || len == 0 {
+		view_handle_transport_frame(view, nil, is_text)
+		return
+	}
 	view_handle_transport_frame(view, bytes[:len], is_text)
 }
 
@@ -169,22 +211,27 @@ pi_odin_view_transport_recv :: proc "c" (view: ^View, bytes: [^]u8, len: c.size_
 pi_odin_view_transport_closed :: proc "c" (view: ^View, close_code: c.int32_t) {
 	if view == nil do return
 	context = view.ctx
-	view.transport_connected = false
-	view.last_close_code = close_code
-	view_mark_dirty(view)
+	defer free_all(context.temp_allocator)
+	view_handle_transport_closed(view, close_code)
 }
 
 @(export, link_name = "pi_odin_view_pointer")
 pi_odin_view_pointer :: proc "c" (view: ^View, event: ^Pointer_Event) -> bool {
-	if view == nil || event == nil do return false
+	if view == nil || event == nil || event.struct_size < size_of(Pointer_Event) {
+		return false
+	}
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	return view_handle_pointer(view, event^)
 }
 
 @(export, link_name = "pi_odin_view_key")
 pi_odin_view_key :: proc "c" (view: ^View, event: ^Key_Event) -> bool {
-	if view == nil || event == nil do return false
+	if view == nil || event == nil || event.struct_size < size_of(Key_Event) {
+		return false
+	}
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	return view_handle_key(view, event^)
 }
 
@@ -192,6 +239,7 @@ pi_odin_view_key :: proc "c" (view: ^View, event: ^Key_Event) -> bool {
 pi_odin_view_text :: proc "c" (view: ^View, utf8: Str) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	view_insert_text(view, str_to_string(utf8))
 }
 
@@ -199,6 +247,7 @@ pi_odin_view_text :: proc "c" (view: ^View, utf8: Str) {
 pi_odin_view_ime_compose :: proc "c" (view: ^View, marked_utf8: Str, sel_start, sel_len: c.int32_t) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	view_set_ime_composition(view, str_to_string(marked_utf8), sel_start, sel_len)
 }
 
@@ -206,6 +255,7 @@ pi_odin_view_ime_compose :: proc "c" (view: ^View, marked_utf8: Str, sel_start, 
 pi_odin_view_ime_commit :: proc "c" (view: ^View, committed_utf8: Str) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
 	view_commit_ime_text(view, str_to_string(committed_utf8))
 }
 
@@ -213,8 +263,8 @@ pi_odin_view_ime_commit :: proc "c" (view: ^View, committed_utf8: Str) {
 pi_odin_view_focus :: proc "c" (view: ^View, focused: bool) {
 	if view == nil do return
 	context = view.ctx
-	view.focused = focused
-	view_mark_dirty(view)
+	defer free_all(context.temp_allocator)
+	view_set_focus(view, focused)
 }
 
 @(export, link_name = "pi_odin_view_hit_test")
@@ -228,13 +278,16 @@ pi_odin_view_hit_test :: proc "c" (view: ^View, x, y: f32) -> Hit_Kind {
 pi_odin_view_a11y_snapshot :: proc "c" (view: ^View, buf: [^]u8, cap: c.size_t) -> c.size_t {
 	if view == nil do return 0
 	context = view.ctx
-	return 0
+	defer free_all(context.temp_allocator)
+	return view_a11y_snapshot(view, buf, cap)
 }
 
 @(export, link_name = "pi_odin_view_a11y_action")
 pi_odin_view_a11y_action :: proc "c" (view: ^View, node_id: u64, action: c.int32_t) {
 	if view == nil do return
 	context = view.ctx
+	defer free_all(context.temp_allocator)
+	view_a11y_action(view, node_id, action)
 }
 
 str_to_string :: proc(s: Str) -> string {
@@ -242,4 +295,11 @@ str_to_string :: proc(s: Str) -> string {
 		return ""
 	}
 	return string(s.ptr[:s.len])
+}
+
+string_to_str :: proc(s: string) -> Str {
+	if len(s) == 0 {
+		return Str{ptr = nil, len = 0}
+	}
+	return Str{ptr = raw_data(s), len = c.size_t(len(s))}
 }
