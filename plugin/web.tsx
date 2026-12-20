@@ -1,120 +1,341 @@
 // Web facet: inert in ordinary browsers; inside Pi Roam Remastered (`__piOdinHost`), bridges
-// titlebar toggle, navigation lockstep, CSS safe areas, DOM `--app-region` mirror, and stream tickets.
+// titlebar toggle, navigation lockstep, CSS safe areas & DPR, theme sync, DOM `--app-region`
+// mirror, two-rAF `reveal -> painted` handshake, and queued single-use stream tickets.
 
 import { Button } from "@earendil-works/elanor-react";
 import { defineFacet, Translations } from "@earendil-works/p4/v1";
 import {
 	type Command,
 	command,
+	LayersIcon,
 	navigate,
 	pageHold,
 	replaceAddress,
+	useAction,
 	useCommand,
 	useHeld,
 	useMessages,
 } from "@earendil-works/p4/v1/web";
 import { TitleBarItem } from "@earendil-works/p4/v1/web/chrome";
-import { useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { OdinBridge } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { odinPlugin } from "./plugin.ts";
+import {
+	type ControlRect,
+	currentRouteEntry,
+	type OdinHostBridge,
+	observeOdinHost,
+	type ResolvedTheme,
+	readResolvedTheme,
+	readSafeAreas,
+	resolveOdinHost,
+	type SafeAreasPayload,
+	sameSafeAreas,
+	sanitizeMirrorPayload,
+	schedulePaintedHandshake,
+	toStreamWebSocketUrl,
+} from "./probe.ts";
 
 declare global {
 	interface Window {
-		__piOdinHost?: {
-			readonly platform: "macos" | "windows";
-			readonly send: (payload: Record<string, unknown>) => void;
-		};
+		__piOdinHost?: OdinHostBridge;
 	}
 }
 
 export const ToggleEngine: Command = {
 	id: odinPlugin.id("toggle-engine"),
 	title: messages.message("toggleEngine"),
+	icon: LayersIcon,
 	keys: ["f5", { key: "alt+mod+g", platform: "mac" }],
 };
 
 export default defineFacet((_host, self) => {
-	self.contribute(Translations, messages.translations);
-	if (typeof window === "undefined" || window.__piOdinHost === undefined) {
+	if (typeof window === "undefined" || resolveOdinHost(window) === undefined) {
 		return;
 	}
+	self.contribute(Translations, messages.translations);
 	command(self, ToggleEngine);
 	pageHold(self, RemasteredProbe);
 });
 
-type ControlRect = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+const NO_READ = [] as const;
 
-function RemasteredProbe() {
-	const host = window.__piOdinHost;
-	const bridge = useHeld(OdinBridge, {});
+export function RemasteredProbe() {
+	const [host, setHost] = useState<OdinHostBridge | undefined>(() =>
+		typeof window === "undefined" ? undefined : resolveOdinHost(window),
+	);
+	const bridge = useHeld(OdinBridge, {}, NO_READ);
+	const bridgeHeld = bridge.kind === "ready" ? bridge.held : undefined;
+	const bridgeAction = useAction(bridgeHeld);
+	const runBridgeOverlap = bridgeAction.overlap;
 	const { t } = useMessages(messages);
+
 	const [remastered, setRemastered] = useState(false);
 	const [mirrorRects, setMirrorRects] = useState<readonly ControlRect[]>([]);
 	const [titlebarHeight, setTitlebarHeight] = useState(52);
 
-	useCommand(ToggleEngine, () => {
-		host?.send({ type: "toggle" });
-	});
-
-	// Report route changes from the authoritative browser Navigation API to the host shell.
+	const mountedRef = useRef(false);
 	useEffect(() => {
-		if (host === undefined) return;
-		const reportRoute = () => {
-			host.send({
-				type: "route",
-				entry: `${window.location.pathname}${window.location.search}${window.location.hash}`,
-			});
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
 		};
-		host.send({ type: "live" });
-		reportRoute();
-		const nav = (window as unknown as { navigation?: EventTarget }).navigation;
-		nav?.addEventListener("currententrychange", reportRoute);
-		return () => nav?.removeEventListener("currententrychange", reportRoute);
+	}, []);
+
+	const hostRef = useRef<OdinHostBridge | undefined>(host);
+	useEffect(() => {
+		hostRef.current = host;
 	}, [host]);
 
-	// Listen for host control-plane commands (`engine`, `navigate`, `mirror`, `ticket?`, `reveal?`).
+	const latestTicketSeqRef = useRef(0);
+	const handledTicketSeqRef = useRef(0);
+	const issuingTicketRef = useRef(false);
+	const [ticketRequestSeq, setTicketRequestSeq] = useState(0);
+	const [ticketRetrySeq, setTicketRetrySeq] = useState(0);
+
+	// Track late `__piOdinHost` updates or `pi-odin-ready` notifications cleanly.
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		return observeOdinHost(window, (next) => {
+			setHost((prev) => (prev === next ? prev : next));
+		});
+	}, []);
+
+	useCommand(ToggleEngine, () => {
+		(hostRef.current ?? host)?.send({ type: "toggle" });
+	});
+
+	// Listen for host control-plane commands (`engine`, `navigate`, `mirror`, `ticket`, `reveal`).
+	// Registered before announcing `live` so synchronous host replies to `live` cannot miss this listener.
 	useEffect(() => {
 		if (host === undefined) return;
+		let cancelReveal: (() => void) | undefined;
+
 		const onHostEvent = (raw: Event) => {
 			const detail = (raw as CustomEvent<Record<string, unknown>>).detail;
-			if (!detail || typeof detail.type !== "string") return;
+			if (!detail || typeof detail !== "object" || typeof detail.type !== "string") return;
 			switch (detail.type) {
 				case "engine":
 					setRemastered(Boolean(detail.remastered));
 					break;
 				case "navigate":
-					if (typeof detail.entry === "string") {
+					if (typeof detail.entry === "string" && detail.entry !== "") {
 						if (detail.replace === true) replaceAddress(detail.entry);
 						else navigate(detail.entry);
 					}
 					break;
-				case "mirror":
-					if (typeof detail.titlebarHeight === "number") setTitlebarHeight(detail.titlebarHeight);
-					if (Array.isArray(detail.rects)) setMirrorRects(detail.rects as ControlRect[]);
+				case "mirror": {
+					const sanitized = sanitizeMirrorPayload(detail);
+					if (sanitized.titlebarHeight !== undefined) setTitlebarHeight(sanitized.titlebarHeight);
+					if (sanitized.rects !== undefined) setMirrorRects(sanitized.rects);
 					break;
+				}
 				case "reveal":
-					requestAnimationFrame(() => {
-						requestAnimationFrame(() => host.send({ type: "painted" }));
-					});
+					cancelReveal?.();
+					cancelReveal = schedulePaintedHandshake(
+						(cb) => window.requestAnimationFrame(cb),
+						(id) => window.cancelAnimationFrame(id),
+						() => {
+							cancelReveal = undefined;
+							(hostRef.current ?? host).send({ type: "painted" });
+						},
+					);
 					break;
-				case "ticket":
-					if (bridge.kind === "ready") {
-						void bridge.held.plain.ticket({}, undefined as never).then(({ url }) => {
-							host.send({ type: "ticket", url });
-						});
-					}
+				case "ticket": {
+					const nextSeq = latestTicketSeqRef.current + 1;
+					latestTicketSeqRef.current = nextSeq;
+					setTicketRequestSeq(nextSeq);
 					break;
+				}
 			}
 		};
+
 		window.addEventListener("pi-odin", onHostEvent);
-		return () => window.removeEventListener("pi-odin", onHostEvent);
-	}, [host, bridge]);
+		return () => {
+			window.removeEventListener("pi-odin", onHostEvent);
+			cancelReveal?.();
+		};
+	}, [host]);
+
+	// Ensure unmodified F5 always calls `preventDefault()` so WebView2 never refreshes the page,
+	// even when an overlay sheet temporarily suspends page-level command dispatch.
+	useEffect(() => {
+		if (host === undefined) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "F5" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+			if (!event.defaultPrevented) {
+				event.preventDefault();
+				if (!event.repeat) (hostRef.current ?? host).send({ type: "toggle" });
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [host]);
+
+	// Announce `live` once and lockstep route reporting via authoritative Navigation API (+ popstate/poll fallbacks).
+	useEffect(() => {
+		if (host === undefined) return;
+		let lastEntry: string | undefined;
+		const reportRoute = () => {
+			const entry = currentRouteEntry(window.location);
+			if (entry === lastEntry) return;
+			lastEntry = entry;
+			(hostRef.current ?? host).send({ type: "route", entry });
+		};
+
+		host.send({ type: "live" });
+		reportRoute();
+
+		const nav = (window as unknown as { readonly navigation?: EventTarget }).navigation;
+		nav?.addEventListener("currententrychange", reportRoute);
+		window.addEventListener("popstate", reportRoute);
+		window.addEventListener("hashchange", reportRoute);
+		const pollTimer = nav === undefined ? window.setInterval(reportRoute, 250) : undefined;
+
+		return () => {
+			nav?.removeEventListener("currententrychange", reportRoute);
+			window.removeEventListener("popstate", reportRoute);
+			window.removeEventListener("hashchange", reportRoute);
+			if (pollTimer !== undefined) window.clearInterval(pollTimer);
+		};
+	}, [host]);
+
+	// Observe `:root` safe-area & titlebar CSS custom properties and `devicePixelRatio`.
+	useEffect(() => {
+		if (host === undefined) return;
+		let lastAreas: SafeAreasPayload | undefined;
+		const reportAreas = () => {
+			const next = readSafeAreas(window, document);
+			if (sameSafeAreas(lastAreas, next)) return;
+			lastAreas = next;
+			(hostRef.current ?? host).send({
+				type: "areas",
+				insets: next.insets,
+				titlebar: next.titlebar,
+				dpr: next.dpr,
+			});
+		};
+
+		reportAreas();
+
+		const root = document.documentElement;
+		const resizeObserver =
+			typeof ResizeObserver === "function"
+				? new ResizeObserver(() => {
+						reportAreas();
+					})
+				: undefined;
+		resizeObserver?.observe(root);
+
+		const mutationObserver =
+			typeof MutationObserver === "function"
+				? new MutationObserver(() => {
+						reportAreas();
+					})
+				: undefined;
+		mutationObserver?.observe(root, { attributes: true, attributeFilter: ["style", "class"] });
+
+		window.addEventListener("resize", reportAreas);
+
+		let mediaQuery: MediaQueryList | undefined;
+		const bindDprMedia = () => {
+			mediaQuery?.removeEventListener("change", onDprChange);
+			if (typeof window.matchMedia !== "function") return;
+			mediaQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+			mediaQuery.addEventListener("change", onDprChange);
+		};
+		const onDprChange = () => {
+			bindDprMedia();
+			reportAreas();
+		};
+		bindDprMedia();
+
+		return () => {
+			resizeObserver?.disconnect();
+			mutationObserver?.disconnect();
+			window.removeEventListener("resize", reportAreas);
+			mediaQuery?.removeEventListener("change", onDprChange);
+		};
+	}, [host]);
+
+	// Observe resolved light/dark theme on `:root` + `prefers-color-scheme: dark`.
+	useEffect(() => {
+		if (host === undefined) return;
+		let lastTheme: ResolvedTheme | undefined;
+		const reportTheme = () => {
+			const next = readResolvedTheme(window, document);
+			if (next === lastTheme) return;
+			lastTheme = next;
+			(hostRef.current ?? host).send({ type: "theme", resolved: next });
+		};
+
+		reportTheme();
+
+		const root = document.documentElement;
+		const mutationObserver =
+			typeof MutationObserver === "function"
+				? new MutationObserver(() => {
+						reportTheme();
+					})
+				: undefined;
+		mutationObserver?.observe(root, {
+			attributes: true,
+			attributeFilter: ["data-color-scheme", "data-theme", "class", "style"],
+		});
+
+		const schemeMedia =
+			typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : undefined;
+		schemeMedia?.addEventListener("change", reportTheme);
+
+		return () => {
+			mutationObserver?.disconnect();
+			schemeMedia?.removeEventListener("change", reportTheme);
+		};
+	}, [host]);
+
+	// Flush queued single-use stream ticket requests as soon as `OdinBridge` is ready.
+	// Tracks component lifetime via `mountedRef` (not a per-effect cleanup flag that re-renders would
+	// cancel mid-RPC) and checks `latestTicketSeqRef` in `.finally()` so tickets requested while an
+	// earlier RPC is in flight are issued immediately next.
+	useEffect(() => {
+		if (
+			ticketRequestSeq <= handledTicketSeqRef.current ||
+			host === undefined ||
+			bridgeHeld === undefined ||
+			issuingTicketRef.current ||
+			ticketRetrySeq < 0
+		) {
+			return;
+		}
+		handledTicketSeqRef.current = ticketRequestSeq;
+		issuingTicketRef.current = true;
+		void runBridgeOverlap((ctx) => bridgeHeld.plain.ticket({}, ctx))
+			.then((reply) => {
+				if (!mountedRef.current || reply.kind !== "done") return;
+				const activeHost = hostRef.current;
+				if (activeHost === undefined) return;
+				const url = toStreamWebSocketUrl(reply.value.url, window.location.origin);
+				activeHost.send({ type: "ticket", url });
+			})
+			.finally(() => {
+				issuingTicketRef.current = false;
+				if (mountedRef.current && latestTicketSeqRef.current > handledTicketSeqRef.current) {
+					setTicketRetrySeq((n) => n + 1);
+				}
+			});
+	}, [ticketRequestSeq, ticketRetrySeq, host, bridgeHeld, runBridgeOverlap]);
 
 	return (
 		<>
 			<TitleBarItem id="clickpm.odin.toggle">
-				<Button onClick={() => host?.send({ type: "toggle" })}>{t("toggleBadge")}</Button>
+				<Button
+					hierarchy="tertiary"
+					iconStart={<LayersIcon />}
+					onClick={() => (hostRef.current ?? host)?.send({ type: "toggle" })}
+				>
+					{t("toggleBadge")}
+				</Button>
 			</TitleBarItem>
 			{remastered && <TitlebarDomMirror height={titlebarHeight} rects={mirrorRects} />}
 		</>
@@ -130,6 +351,7 @@ function TitlebarDomMirror({ height, rects }: { readonly height: number; readonl
 	return (
 		<div
 			aria-hidden="true"
+			data-odin-titlebar-mirror=""
 			style={
 				{
 					position: "fixed",
@@ -140,12 +362,12 @@ function TitlebarDomMirror({ height, rects }: { readonly height: number; readonl
 					zIndex: 2147483647,
 					pointerEvents: "auto",
 					"--app-region": "drag",
-				} as React.CSSProperties
+				} as CSSProperties
 			}
 		>
 			{rects.map((r, idx) => (
 				<button
-					key={idx}
+					key={`${idx}:${r.x}:${r.y}:${r.w}:${r.h}`}
 					tabIndex={-1}
 					type="button"
 					style={
@@ -155,9 +377,14 @@ function TitlebarDomMirror({ height, rects }: { readonly height: number; readonl
 							top: `${r.y}px`,
 							width: `${r.w}px`,
 							height: `${r.h}px`,
+							boxSizing: "border-box",
+							padding: 0,
+							margin: 0,
+							border: 0,
 							opacity: 0,
+							pointerEvents: "auto",
 							"--app-region": "no-drag",
-						} as React.CSSProperties
+						} as CSSProperties
 					}
 				/>
 			))}

@@ -11,4 +11,12 @@ export const messages = odinPlugin.messages({
 		toggleEngine: "Zur Remastered-Oberfläche wechseln",
 		toggleBadge: "Remastered",
 	},
+	zh: {
+		toggleEngine: "切换至重制界面",
+		toggleBadge: "重制版",
+	},
+	"zh-CN": {
+		toggleEngine: "切换至重制界面",
+		toggleBadge: "重制版",
+	},
 });

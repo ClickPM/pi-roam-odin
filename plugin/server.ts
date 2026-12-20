@@ -1,45 +1,102 @@
-// Server facet: serves single-use stream tickets and the `/x/clickpm.odin/stream` WebSocket data plane.
+// Server facet: serves single-use stream tickets (`OdinBridge.ticket`) and the `/x/clickpm.odin/stream`
+// WebSocket data plane. Never touches `owner-link`; every stream socket and RPC runs as `ctx.principal`.
 
-import { contribute, defineFacet, forbidden } from "@earendil-works/p4/v1";
-import { Http, type WebSocketHandle } from "@earendil-works/p4/v1/server";
+import {
+	type Admission,
+	allow,
+	type Ctx,
+	constant,
+	contribute,
+	defineFacet,
+	deny,
+	forbidden,
+	isChordError,
+	type P4Principal,
+	untilAborted,
+} from "@earendil-works/p4/v1";
+import { Http, LinkOpened, ServerRuntime, Things } from "@earendil-works/p4/v1/server";
+import { MachineConnections, type MachineKeep } from "@earendil-works/p4/v1/server/environments";
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
 import { OdinBridge, STREAM_ROUTE } from "./contract.ts";
 import { odinPlugin } from "./plugin.ts";
+import { createChordStreamBackend, handleOdinStream } from "./stream.ts";
 
-const PROTOCOL_VERSION = 1;
-const P4_TARGET_RANGE = "1.10.x";
+const PERSON_ADMITTED: Admission<Record<string, never>> = allow({});
+const NOT_PERSON: Admission<never> = deny("clickpm.odin: OdinBridge is available to signed-in persons only");
 
-export default defineFacet((host, self) => {
-	host.serve(OdinBridge, () => ({
-		ticket: async (_args, ctx) => {
-			if (ctx.principal?.kind !== "person" || ctx.principal.signIn === undefined) {
-				throw forbidden("A signed-in person session is required to open an Odin stream.");
-			}
-			const signIns = await self.get(SignIns, {}, ctx);
-			try {
-				return await signIns.urlToken(
-					{ signIn: ctx.principal.signIn, path: STREAM_ROUTE, lasts: "once" },
-					ctx,
-				);
-			} finally {
-				signIns.release();
-			}
+export default defineFacet((host) => {
+	host.serve(
+		OdinBridge,
+		(_params, _principal, _admitted, self) => {
+			const signIns = self.get(SignIns, {});
+			return {
+				ticket: async (_args, ctx) => {
+					if (ctx.principal?.kind !== "person" || ctx.principal.signIn === undefined) {
+						throw forbidden("A signed-in person session is required to open an Odin stream.");
+					}
+					return signIns.urlToken({ signIn: ctx.principal.signIn, path: STREAM_ROUTE, lasts: "once" }, ctx);
+				},
+			};
 		},
-	}));
+		{
+			admit: (_params, principal) => constant(principal.kind === "person" ? PERSON_ADMITTED : NOT_PERSON),
+		},
+	);
 
 	contribute(host, odinPlugin.id("stream-socket"), (part) => {
+		const things = part.get(Things, {});
+		const runtime = part.registry(ServerRuntime);
+		const linkOpened = part.registry(LinkOpened);
+		const machineKeep = part.registry(MachineConnections);
+
+		let liveServerCtx: Ctx<P4Principal> | undefined;
+		part.onLive(async (ctx) => {
+			liveServerCtx = ctx;
+			try {
+				await untilAborted(ctx);
+			} finally {
+				if (liveServerCtx === ctx) liveServerCtx = undefined;
+			}
+		});
+
+		const readMachineKeep = (): MachineKeep | undefined => {
+			try {
+				return machineKeep.value;
+			} catch (error) {
+				if (isChordError(error, "unavailable") && error.reason === "undeclared") return undefined;
+				throw error;
+			}
+		};
+
+		const fallbackPiName = (): string => {
+			try {
+				return runtime.value.machine.hostname || "Pi";
+			} catch {
+				return "Pi";
+			}
+		};
+
 		part.contribute(Http, {
 			sockets: {
-				[STREAM_ROUTE]: (socket, _request, ctx) => handleStream(socket, ctx.principal?.kind),
+				[STREAM_ROUTE]: async (socket, request, ctx) => {
+					let onLinkClosed: (() => void) | undefined;
+					try {
+						onLinkClosed = linkOpened.value(request, () => socket.close(4403, "forbidden"));
+					} catch {
+						// Ignore if LinkOpened is not composed in a minimal test host.
+					}
+					if (onLinkClosed !== undefined) {
+						socket.once("close", onLinkClosed);
+					}
+					const backend = createChordStreamBackend(ctx as Ctx<P4Principal>, {
+						things,
+						serverCtx: () => liveServerCtx,
+						machineKeep: readMachineKeep,
+						fallbackPiName,
+					});
+					await handleOdinStream(socket, ctx.principal?.kind, backend);
+				},
 			},
 		});
 	});
 });
-
-function handleStream(socket: WebSocketHandle, principalKind: string | undefined): void {
-	if (principalKind !== "person") {
-		socket.close(4403, "forbidden");
-		return;
-	}
-	socket.send(JSON.stringify({ kind: "hello", v: PROTOCOL_VERSION, p4: P4_TARGET_RANGE }));
-}
