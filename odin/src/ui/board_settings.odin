@@ -141,6 +141,7 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	body := ui_make_box_s(&sh.ui, "##set_body", {})
 	body.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	body.style.direction = .Y
+	body.style.padding = {0, 0, 0, 8.0} // Breathing inset so bottom scroll edge never hard-cuts against modal border (`W-18`)
 	ui_push_parent(&sh.ui, body)
 
 	bh := ui_make_box_s(&sh.ui, "##set_bhdr", {})
@@ -174,7 +175,7 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	_ = ui_scroll_begin(&sh.ui, "##set_scroll", {24.0, 4.0, 24.0, 24.0}, 8.0)
 	switch sh.settings_section {
 	case .Appearance:
-		build_settings_appearance_form(sh, now_s)
+		build_settings_appearance_form(sh, store, now_s)
 	case .Providers:
 		build_settings_providers_form(sh, now_s)
 	case .Coding_Tools:
@@ -193,8 +194,8 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 }
 
 @(private)
-build_settings_appearance_form :: proc(sh: ^Shell, now_s: f64) {
-	// 1. OS Translucent Backdrop Material Selector (Mica / Acrylic / Vibrancy / Opaque)
+build_settings_appearance_form :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	// 1. OS Translucent Backdrop Material Selector (platform-filtered so Windows hides Vibrancy & macOS hides Mica! `M-27`, `W-18`)
 	_ = ui_section_heading(&sh.ui, &sh.theme, "##app_bd_h", "L1 SYSTEM BACKDROP MATERIAL · 系统透光背板")
 	bd_row := ui_make_box_s(&sh.ui, "##app_bd_row", {})
 	bd_row.style.size = {ui_pct(1.0, 0.0), ui_px(32.0)}
@@ -209,6 +210,8 @@ build_settings_appearance_form :: proc(sh: ^Shell, now_s: f64) {
 		{.None, "Opaque"},
 	}
 	for b, bi in bds {
+		if store.host_ctx.platform == .MacOS && b.k == .Mica do continue
+		if store.host_ctx.platform == .Windows && b.k == .Vibrancy do continue
 		on := sh.backdrop == b.k
 		sig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##app_bd_%d", bi), b.lbl, on ? .Check : .Layers, on ? .Primary : .Secondary, .Default, on)
 		if sig.clicked {
@@ -262,12 +265,11 @@ build_settings_appearance_form :: proc(sh: ^Shell, now_s: f64) {
 			card.style.cursor = .Pointer
 			sig := ui_signal_from_box(&sh.ui, card)
 			if sig.clicked {
-				sh.theme = pal
+				shell_apply_theme(sh, pal)
 				shell_show_toast(sh, fmt.tprintf("主题: %s", pal.name), now_s)
-				sh.effects.dirty = true
 			}
 			ui_push_parent(&sh.ui, card)
-			// Mini swatch color bar (surface + accent + foreground)
+			// Mini swatch color bar with crisp `1px` border so surface swatch stays distinct from matching card bg (`M-16`)
 			sbar := ui_make_box_f(&sh.ui, {.No_Touchy}, "##pal_sb_%d", idx)
 			sbar.style.size = {ui_pct(1.0, 0.0), ui_px(12.0)}
 			sbar.style.direction = .X
@@ -275,10 +277,12 @@ build_settings_appearance_form :: proc(sh: ^Shell, now_s: f64) {
 			sbar.style.gap = 4.0
 			ui_push_parent(&sh.ui, sbar)
 			for sc, sci in ([3]Color{pal.surface_color, pal.accent_color, pal.foreground}) {
-				dot := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##pal_d_%d_%d", idx, sci)
-				dot.style.size = {ui_px(sci == 0 ? 22.0 : 12.0), ui_px(8.0)}
+				dot := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .No_Touchy}, "##pal_d_%d_%d", idx, sci)
+				dot.style.size = {ui_px(sci == 0 ? 22.0 : 12.0), ui_px(9.0)}
 				dot.style.border_radius = {2.5, 2.5, 2.5, 2.5}
 				dot.style.background_color = sc
+				dot.style.border_color = pal.divider_color
+				dot.style.border_width = 1.0
 			}
 			ui_pop_parent(&sh.ui)
 			nm := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##pal_nm_%d", idx)
@@ -541,7 +545,7 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 		l.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
 		l.style.font = {size_dp = 11.5}
 		l.style.text_color = sh.theme.text_color
-		_ = ui_kbd_chip(&sh.ui, &sh.theme, fmt.tprintf("##akk_%d", ki), k[1])
+		_ = ui_kbd_chip(&sh.ui, &sh.theme, fmt.tprintf("##akk_%d", ki), format_shortcut(store.host_ctx.platform, k[1]))
 		_ = ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##akr_%d", ki), .Rotate_CCW, "Reset shortcut", 22.0)
 		ui_pop_parent(&sh.ui)
 		_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##akd_%d", ki), true, true)

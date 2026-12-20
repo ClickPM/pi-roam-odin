@@ -18,6 +18,8 @@ enum OdinPageCommand: Equatable {
 	case toggle
 	case fallback(reason: String)
 	case backdrop(material: String)
+	case theme(dark: Bool)
+	case modal(open: Bool)
 	case wakeup(delayMs: Double)
 	case unknown(type: String)
 	case malformed
@@ -86,6 +88,17 @@ enum ControlPlane {
 		case "backdrop":
 			guard let material = dictionary["material"] as? String else { return .malformed }
 			return .backdrop(material: material)
+		case "theme":
+			if let dark = dictionary["dark"] as? Bool {
+				return .theme(dark: dark)
+			}
+			if let resolved = dictionary["resolved"] as? String {
+				return .theme(dark: resolved.lowercased() != "light")
+			}
+			return .malformed
+		case "modal":
+			guard let open = dictionary["open"] as? Bool else { return .malformed }
+			return .modal(open: open)
 		case "wakeup":
 			guard let delay = (dictionary["delayMs"] as? NSNumber)?.doubleValue ?? dictionary["delayMs"] as? Double else {
 				return .malformed

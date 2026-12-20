@@ -122,6 +122,8 @@ sealed partial class OdinLayer : IOdinHostSink
 		{
 			clickTracker.Reset();
 			wheelTracker.Reset();
+			OdinImeBridge.CancelComposition(hwnd);
+			bridge?.DispatchImeCompose("", 0, 0);
 			bridge?.SetFocus(false, hwnd);
 		};
 
@@ -230,8 +232,9 @@ sealed partial class OdinLayer : IOdinHostSink
 	public void OnTitlebarControls(OdinCssRect[] rects)
 	{
 		lastTitlebarControls = rects;
-		double barHeight = window.CurrentSafeAreas?.TitlebarArea.Height ?? 52.0;
-		SendToPage(OdinControlPlane.BuildMirrorJson(barHeight, rects));
+		double textScale = window.CurrentTextScale;
+		double barHeightCss = (window.CurrentSafeAreas?.TitlebarArea.Height ?? 52.0) / textScale;
+		SendToPage(OdinControlPlane.BuildMirrorJson(barHeightCss, rects));
 		if (remasteredShown) ApplyNonClientRegions();
 	}
 
@@ -295,8 +298,8 @@ sealed partial class OdinLayer : IOdinHostSink
 
 			remasteredShown = true;
 			SendToPage(OdinControlPlane.BuildEngineJson(remastered: true));
-			double barHeight = window.CurrentSafeAreas?.TitlebarArea.Height ?? 52.0;
-			SendToPage(OdinControlPlane.BuildMirrorJson(barHeight, lastTitlebarControls));
+			double barHeightCss = (window.CurrentSafeAreas?.TitlebarArea.Height ?? 52.0) / window.CurrentTextScale;
+			SendToPage(OdinControlPlane.BuildMirrorJson(barHeightCss, lastTitlebarControls));
 			SyncRemasteredAppearance();
 
 			focusHost.Visibility = Visibility.Visible;
@@ -343,6 +346,8 @@ sealed partial class OdinLayer : IOdinHostSink
 		wakeupTimer.Stop();
 		clickTracker.Reset();
 		wheelTracker.Reset();
+		OdinImeBridge.CancelComposition(hwnd);
+		bridge?.DispatchImeCompose("", 0, 0);
 		remasteredShown = false;
 		UnhookRendering();
 		bridge?.SetActive(false);
@@ -412,15 +417,18 @@ sealed partial class OdinLayer : IOdinHostSink
 	{
 		if (!remasteredShown) return;
 		var source = InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id);
+		// `areas.TitlebarArea` is already in WinUI DIPs (not divided by TextScaleFactor), so convert with
+		// pure `dipToPx = RasterScale()` while Odin CSS control rects convert with `cssToPx = dipToPx * textScale` (`W-03`).
+		double dipToPx = RasterScale();
 		double cssToPx = CssToPhysicalScale();
 		RectInt32 titlebarPx = default;
 		if (!window.IsFullScreen && window.CurrentSafeAreas is { } areas)
 		{
 			var bar = areas.TitlebarArea;
-			int x = (int)Math.Ceiling(bar.X * cssToPx);
-			int y = (int)Math.Ceiling(bar.Y * cssToPx);
-			int r = (int)Math.Round(bar.Right * cssToPx);
-			int b = (int)Math.Round(bar.Bottom * cssToPx);
+			int x = (int)Math.Ceiling(bar.X * dipToPx);
+			int y = (int)Math.Ceiling(bar.Y * dipToPx);
+			int r = (int)Math.Round(bar.Right * dipToPx);
+			int b = (int)Math.Round(bar.Bottom * dipToPx);
 			if (r > x && b > y) titlebarPx = new RectInt32(x, y, r - x, b - y);
 		}
 
@@ -433,7 +441,7 @@ sealed partial class OdinLayer : IOdinHostSink
 		if (caption.Length > 0)
 			source.SetRegionRects(NonClientRegionKind.Caption, caption);
 		else
-			source.SetRegionRects(NonClientRegionKind.Caption, [new RectInt32(0, 0, 0, 0)]);
+			source.ClearRegionRects(NonClientRegionKind.Caption);
 	}
 
 	void ClearPassthroughRegions()
@@ -442,6 +450,7 @@ sealed partial class OdinLayer : IOdinHostSink
 		{
 			var source = InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id);
 			source.ClearRegionRects(NonClientRegionKind.Passthrough);
+			source.ClearRegionRects(NonClientRegionKind.Caption);
 		}
 		catch { }
 	}
@@ -642,10 +651,11 @@ sealed partial class OdinLayer : IOdinHostSink
 	void SyncSafeAreasToOdin()
 	{
 		if (bridge is null || window.CurrentSafeAreas is not { } areas) return;
+		double ts = window.CurrentTextScale;
 		var bar = areas.TitlebarArea;
 		bridge.SendPageMessage(OdinControlPlane.BuildAreasJson(
-			areas.Insets.Top, areas.Insets.Right, areas.Insets.Bottom, areas.Insets.Left,
-			bar.X, bar.Y, bar.Width, bar.Height,
+			areas.Insets.Top / ts, areas.Insets.Right / ts, areas.Insets.Bottom / ts, areas.Insets.Left / ts,
+			bar.X / ts, bar.Y / ts, bar.Width / ts, bar.Height / ts,
 			CssToPhysicalScale()));
 	}
 
@@ -653,11 +663,14 @@ sealed partial class OdinLayer : IOdinHostSink
 	// Geometry, Pointer, Keyboard, and IME Coordinate Mapping (P0 Spike #7)
 	// -------------------------------------------------------------------------
 
-	double CssToPhysicalScale()
+	double RasterScale()
 	{
-		double raster = window.RemasteredRoot.XamlRoot?.RasterizationScale ?? focusHost.CompositionScaleX;
-		return Math.Max(0.5, raster * window.CurrentTextScale);
+		double sx = focusHost.CompositionScaleX;
+		if (sx > 0.0) return sx;
+		return window.RemasteredRoot.XamlRoot?.RasterizationScale ?? 1.0;
 	}
+
+	double CssToPhysicalScale() => Math.Max(0.5, RasterScale() * window.CurrentTextScale);
 
 	(float CssWidth, float CssHeight, float Scale) CurrentMetrics()
 	{
@@ -1035,9 +1048,17 @@ sealed partial class OdinLayer : IOdinHostSink
 				}
 				else if (message == OdinImeBridge.WM_IME_COMPOSITION)
 				{
-					var (comp, cursorPos, result) = OdinImeBridge.ReadComposition(hwnd, lParam);
-					if (comp is not null) self.bridge.DispatchImeCompose(comp, cursorPos, 0);
-					if (result is not null) self.bridge.DispatchImeCommit(result);
+					if (lParam == 0)
+					{
+						self.bridge.DispatchImeCompose("", 0, 0);
+					}
+					else
+					{
+						// Commit finalized result FIRST, then apply any remaining composition segment (`W-04`)!
+						var (comp, cursorPos, result) = OdinImeBridge.ReadComposition(hwnd, lParam);
+						if (result is not null) self.bridge.DispatchImeCommit(result);
+						if (comp is not null) self.bridge.DispatchImeCompose(comp, cursorPos, 0);
+					}
 					self.OnImeCaret(self.lastImeCaret);
 					return 0;
 				}

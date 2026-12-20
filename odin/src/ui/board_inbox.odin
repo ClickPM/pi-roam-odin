@@ -247,9 +247,15 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 			}
 			ui_pop_parent(&sh.ui)
 		} else {
-			// Interactive Question Radio Options + Note Box + Submit/Decline
+			// Interactive Question Radio Options + Note Box + Submit/Decline (matched dynamically to item, `W-12`)
 			_ = ui_divider(&sh.ui, &sh.theme, "##inb_qdiv", true, true)
-			opts := [?][2]string{
+			is_blur_q := strings.contains(strings.to_lower(item.title, context.temp_allocator), "blur") ||
+			             strings.contains(item.title, "毛玻璃") ||
+			             strings.contains(item.session_title, "毛玻璃")
+			opts := is_blur_q ? [2][2]string{
+				{"全分辨率 2-Pass 高斯模糊（推荐）", "4K 下 scissor 裁剪仅增 0.14 ms，亮色 L3 保持通透"},
+				{"集显降级半分辨率模糊", "进一步降低显存带宽占用，但浅色毛玻璃边缘略软"},
+			} : [2][2]string{
 				{"保留 7 天兼容层", "旧客户端继续可用，到期后自动清理旧会话索引"},
 				{"立即删除旧索引", "释放约 1.2 GB 存储，1.9 之前的客户端需重新登录"},
 			}
@@ -267,8 +273,8 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 			nlbl.style.font = {size_dp = 11.0, weight = 600}
 			nlbl.style.text_color = sh.theme.text_color
 
-			ta := ui_make_box_s(&sh.ui, "##inb_note_ta", {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Input})
-			ta.text = "请在兼容层到期前 24 小时发送提醒到 Inbox。"
+			ta := ui_make_box_s(&sh.ui, "##inb_note_ta", {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Wrap, .Text_Input})
+			ta.text = is_blur_q ? "优先保障浅色主题 backdrop_lift = 0.40 质感，若帧耗超过 1.5 ms 再回退。" : "请在兼容层到期前 24 小时发送提醒到 Inbox。"
 			ta.style.size = {ui_pct(1.0, 0.0), ui_px(64.0, 1.0)}
 			ta.style.padding = {10.0, 8.0, 10.0, 8.0}
 			ta.style.border_radius = {6.0, 6.0, 6.0, 6.0}
@@ -297,7 +303,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 			ui_pop_parent(&sh.ui)
 		}
 
-		// Context Attribution Card
+		// Context Attribution Card (consistent with selected item!)
 		_ = ui_section_heading(&sh.ui, &sh.theme, "##inb_ctx_h", "CONTEXT · 上下文溯源")
 		cbtn := ui_make_box_s(&sh.ui, "##inb_ctx_row", {.Clickable, .Hoverable, .Draw_Background, .Draw_Border})
 		cbtn.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
@@ -319,7 +325,8 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		cic.icon = .Message_Square; cic.icon_size = 14.0; cic.icon_color = sh.theme.text_muted_color
 		cic.style.size = {ui_px(15.0), ui_px(15.0)}
 		ct := ui_make_box_s(&sh.ui, "##inb_ctx_t", {.Draw_Text, .Text_Wrap, .No_Touchy})
-		ct.text = "“迁移脚本第 3/5 步需要决定旧会话索引的处理方式，我先暂停部署等待你在 Inbox 中确认。”"
+		ctx_quote := len(item.summary) > 0 ? fmt.tprintf("“来自会话「%s」：%s”", item.session_title, item.summary) : "“迁移脚本第 3/5 步需要决定旧会话索引的处理方式，我先暂停部署等待你在 Inbox 中确认。”"
+		ct.text = ui_frame_string(&sh.ui, ctx_quote)
 		ct.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
 		ct.style.font = {size_dp = 11.0}
 		ct.style.text_color = sh.theme.text_muted_color
@@ -432,7 +439,7 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	ss.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · ~/Projects/pi-roam-odin", item.session_title))
 	ss.style.size = {ui_grow(1.0, 0.0), ui_px(16.0)}
 	ss.style.font = {size_dp = 9.5}
-	ss.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.72)
+	ss.style.text_color = sh.theme.text_muted_color
 
 	if sig.hovered {
 		qrej := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##inb_qrej_%d", idx), .Ellipsis, "Quick reject", 20.0)
@@ -444,7 +451,7 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 		tm.text = ui_frame_string(&sh.ui, len(item.created_at) > 0 ? item.created_at : "now")
 		tm.style.size = {ui_text_sz(0, 1.0), ui_px(16.0)}
 		tm.style.font = {size_dp = 9.5}
-		tm.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.68)
+		tm.style.text_color = sh.theme.text_muted_color
 	}
 	ui_pop_parent(&sh.ui)
 

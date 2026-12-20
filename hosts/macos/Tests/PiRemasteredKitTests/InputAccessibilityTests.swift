@@ -113,6 +113,9 @@ extension OnScreen {
 		#expect(fake.committed == ["に"])
 		#expect(!surface.hasMarkedText())
 		#expect(surface.selectedRange().location == NSNotFound)
+		var actual = NSRange(location: NSNotFound, length: 99)
+		#expect(surface.firstRect(forCharacterRange: NSRange(location: 0, length: 1), actualRange: &actual) == .zero)
+		#expect(actual == NSRange(location: 0, length: 0))
 		surface.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0))
 		#expect(fake.texts == ["a"])
 

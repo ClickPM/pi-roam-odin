@@ -83,6 +83,29 @@ extension OnScreen {
 			#expect(OdinEngine.shared.isAvailable)
 		}
 
+		@Test func metalLayerStaysNonOpaqueAcrossCreateAndResize() throws {
+			let container = OdinContainerView(frame: NSRect(x: 0, y: 0, width: 1100, height: 720))
+			let surface = OdinSurfaceNSView(link: nil)
+			container.installSurface(surface)
+			container.isHidden = false
+			let window = NSWindow(
+				contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
+				styleMask: [.titled, .closable, .resizable],
+				backing: .buffered,
+				defer: false)
+			window.contentView = container
+			defer { window.orderOut(nil) }
+
+			_ = try #require(surface.odinView)
+			#expect(surface.metalLayer.isOpaque == false, "vibrancy surface must stay non-opaque right after creation (M-01)")
+			surface.setFrameSize(NSSize(width: 1280, height: 800))
+			#expect(surface.metalLayer.isOpaque == false, "vibrancy surface must stay non-opaque after resize (M-01)")
+			surface.updateBackdrop("none")
+			#expect(surface.metalLayer.isOpaque == true, "opaque backdrop must set metalLayer.isOpaque = true")
+			surface.updateBackdrop("vibrancy")
+			#expect(surface.metalLayer.isOpaque == false, "restoring vibrancy must restore non-opaque Metal compositing")
+		}
+
 		@Test func liveA11ySnapshotCanonicalJSONAndNSAccessibilityMapping() throws {
 			let surface = OdinSurfaceNSView(link: nil)
 			let window = surfaceInWindow(surface, width: 1280, height: 800)

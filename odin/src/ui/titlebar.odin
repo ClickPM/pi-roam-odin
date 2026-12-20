@@ -132,8 +132,8 @@ titlebar_build_right_controls :: proc(
 	}
 	ui_pop_parent(ctx)
 
-	// Segmented Engine Toggle Pill: [ 重制 | Classic ]
-	eng_pill := ui_make_box_s(ctx, "##tb_engine_seg", {.Draw_Background, .Draw_Border, .Titlebar_Control})
+	// Segmented Engine Toggle Pill: [ 重制 | Classic ] (individual halves mark `.Titlebar_Control` without overlap!)
+	eng_pill := ui_make_box_s(ctx, "##tb_engine_seg", {.Draw_Background, .Draw_Border})
 	eng_pill.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
 	eng_pill.style.direction = .X
 	eng_pill.style.align = {.Start, .Center}
@@ -145,12 +145,16 @@ titlebar_build_right_controls :: proc(
 	eng_pill.style.border_width = 1.0
 
 	ui_push_parent(ctx, eng_pill)
-	rem_box := ui_make_box_s(ctx, "##tb_engine_rem", {.Draw_Background, .Draw_Text, .No_Touchy})
+	rem_flags := UI_Box_Flags{.Draw_Background, .Draw_Text, .Titlebar_Control}
+	if !theme.is_dark do rem_flags += {.Draw_Border}
+	rem_box := ui_make_box_s(ctx, "##tb_engine_rem", rem_flags)
 	rem_box.text = "重制"
 	rem_box.style.size = {ui_text_sz(0, 1.0), ui_px(20.0, 1.0)}
 	rem_box.style.padding = {compact ? 5.0 : 7.0, 0, compact ? 5.0 : 7.0, 0}
 	rem_box.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-	rem_box.style.background_color = color_with_alpha(theme.overlay_tint_color, 0.14)
+	rem_box.style.background_color = theme.is_dark ? color_with_alpha(theme.overlay_tint_color, 0.14) : Color{1.0, 1.0, 1.0, 1.0}
+	rem_box.style.border_color = theme.hairline_color
+	rem_box.style.border_width = 1.0
 	rem_box.style.font = {size_dp = 10.0, weight = 600}
 	rem_box.style.text_color = theme.text_color
 	rem_box.style.text_align = .Center
@@ -192,10 +196,18 @@ titlebar_build :: proc(
 	no_rail: bool = false,
 	show_back_home: bool = false,
 	pending_plugins: int = 0,
+	rail_w_dp: f32 = 0.0,
 ) -> (action: Titlebar_Action) {
 	tb.height_dp = titlebar_compute_height(areas)
 	right_safe := titlebar_compute_windows_right_inset(ctx.win_w, host_ctx, areas)
-	left_pad: f32 = no_rail ? titlebar_compute_macos_left_inset(host_ctx, areas) : 0.0
+	mac_left := titlebar_compute_macos_left_inset(host_ctx, areas)
+	left_pad: f32 = 0.0
+	if host_ctx.platform == .MacOS {
+		left_pad = max(0.0, mac_left - (no_rail ? 0.0 : rail_w_dp))
+	} else if no_rail {
+		left_pad = max(10.0, areas.inset_left)
+	}
+	top_band_pad := max(0.0, tb.height_dp - 36.0)
 
 	row := ui_make_box_s(ctx, "##titlebar_row", {.Titlebar_Drag})
 	row.role = .Toolbar
@@ -204,7 +216,7 @@ titlebar_build :: proc(
 	row.style.size = {ui_pct(1.0, 0.0), ui_px(tb.height_dp, 1.0)}
 	row.style.direction = .X
 	row.style.align = {.Start, .Center}
-	row.style.padding = {left_pad, 0, right_safe, 0}
+	row.style.padding = {left_pad, top_band_pad, right_safe, 0}
 	row.style.gap = 6.0
 
 	ui_push_parent(ctx, row)
@@ -213,13 +225,13 @@ titlebar_build :: proc(
 		hb := ui_button(ctx, theme, "##tb_back_home", "Home", .Chevron_Left, .Ghost, .Small, false, {.Titlebar_Control})
 		if hb.clicked do action = .Go_Home
 	} else if rail_collapsed && !no_rail {
-		sig := ui_icon_button(ctx, theme, "##tb_rail_toggle", .Panel_Left, "Expand Sidebar", 26.0, false, false, {.Titlebar_Control}, a11y.NODE_BTN_TOGGLE_RAIL)
+		sig := ui_icon_button(ctx, theme, "##tb_rail_toggle", .Panel_Left, "Expand Sidebar", 24.0, false, false, {.Titlebar_Control}, a11y.NODE_BTN_TOGGLE_RAIL)
 		if sig.clicked do action = .Toggle_Rail
 	}
 
 	if len(active_title) > 0 {
 		tab := ui_make_box_s(ctx, "##tb_active_tab", {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Truncate, .Titlebar_Drag})
-		tab.style.size = {ui_text_sz(8.0, 0.3), ui_px(min(32.0, tb.height_dp - 4.0), 1.0)}
+		tab.style.size = {ui_text_sz(8.0, 0.3), ui_px(32.0, 1.0)}
 		tab.style.min_size = {110.0, 28.0}
 		tab.style.max_size = {260.0, 34.0}
 		tab.style.align_self = {.None, .End}
@@ -240,7 +252,8 @@ titlebar_build :: proc(
 	spacer := ui_make_box_s(ctx, "##tb_drag_spacer", {.Titlebar_Drag})
 	spacer.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 
-	ract := titlebar_build_right_controls(tb, ctx, theme, menu_open, pending_plugins)
+	// Keep unified compact right controls consistent across every board (`W-16`).
+	ract := titlebar_build_right_controls(tb, ctx, theme, menu_open, pending_plugins, compact = true)
 	if ract != .None do action = ract
 
 	ui_pop_parent(ctx) // row

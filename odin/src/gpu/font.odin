@@ -7,13 +7,19 @@ import stbtt "vendor:stb/truetype"
 import "vendor:wgpu"
 import ui "../ui"
 
-// Cross-platform High-DPI UTF-8 & CJK Font Atlas (`vendor:stb/truetype`).
-// Features 2x2 oversampled glyph rasterization for print-sharp 9dp-12dp Latin/CJK/Mono text
-// at 1x & 2x DPI, genuine system Regular + Bold font faces, and exact ascent-snapped baselines.
+// Cross-platform High-DPI UTF-8 & CJK Font Atlas.
+// - Windows: `vendor:stb/truetype` with CSS em-mapped sizing (`ScaleForMappingEmToPixels`),
+//   even-aligned zero-padded 2x2 oversampling (exact integer `xoff`/`yoff`, zero 1px baseline jitter),
+//   4-phase 1/4-px horizontal subpixel positioning, and pairwise kerning.
+// - macOS (`ODIN_OS == .Darwin`): native CoreText + CoreGraphics rasterizer (`font_darwin.odin`)
+//   for authentic PingFang SC Regular/Semibold, SF Pro Text Regular/Semibold, SF Mono/Menlo Regular,
+//   and automatic system fallback.
+// - GPU sync: dirty-row partial `QueueWriteTexture` uploads & frame-boundary deferred atlas reset.
 
 ATLAS_SIZE     :: 2048
 ATLAS_PAD      :: 2
 OVERSAMPLE_MAX :: u16(40)
+SUBPIXEL_MAX   :: u16(20)
 
 Font_Face :: struct {
 	loaded:  bool,
@@ -27,6 +33,7 @@ Font_Face :: struct {
 Glyph_Key :: struct {
 	codepoint: rune,
 	size_px:   u16,
+	sub_x:     u8, // 0..3 -> 0.00, 0.25, 0.50, 0.75 px horizontal phase
 	is_mono:   bool,
 	is_bold:   bool,
 }
@@ -46,13 +53,17 @@ Font_Atlas :: struct {
 	cjk_bold_face: Font_Face,
 	mono_face:     Font_Face,
 	symbol_face:   Font_Face,
+	platform:      Font_Platform_State,
 
 	pixels:        []u8,
-	os_scratch:    [dynamic]u8, // Reusable 2x2 oversampling raster scratch buffer
+	os_scratch:    [dynamic]u8, // Reusable oversampling / CoreGraphics raster scratch buffer
 	pen_x:         int,
 	pen_y:         int,
 	row_h:         int,
 	dirty_gpu:     bool,
+	dirty_y0:      int,
+	dirty_y1:      int,
+	needs_reset:   bool,
 	glyphs:        map[Glyph_Key]Glyph_Entry,
 
 	gpu_ready:     bool,
@@ -61,18 +72,82 @@ Font_Atlas :: struct {
 	sampler:       wgpu.Sampler,
 }
 
-font_atlas_init_cpu :: proc(fa: ^Font_Atlas) {
-	fa.pixels = make([]u8, ATLAS_SIZE * ATLAS_SIZE)
-	fa.pen_x = ATLAS_PAD + 4
-	fa.pen_y = ATLAS_PAD
-	fa.row_h = 0
-	fa.dirty_gpu = true
+@(private)
+floor_even :: #force_inline proc(v: int) -> int {
+	return v & ~int(1)
+}
 
+@(private)
+ceil_even :: #force_inline proc(v: int) -> int {
+	return (v + 1) & ~int(1)
+}
+
+font_atlas_mark_dirty_rows :: proc(fa: ^Font_Atlas, y0, y1: int) {
+	cy0 := clamp(y0, 0, ATLAS_SIZE)
+	cy1 := clamp(y1, 0, ATLAS_SIZE)
+	if cy1 <= cy0 do return
+	if !fa.dirty_gpu {
+		fa.dirty_y0 = cy0
+		fa.dirty_y1 = cy1
+		fa.dirty_gpu = true
+	} else {
+		if cy0 < fa.dirty_y0 do fa.dirty_y0 = cy0
+		if cy1 > fa.dirty_y1 do fa.dirty_y1 = cy1
+	}
+}
+
+font_atlas_reset_contents :: proc(fa: ^Font_Atlas) {
+	clear(&fa.glyphs)
+	for i in 0 ..< len(fa.pixels) do fa.pixels[i] = 0
 	// Seed 2x2 solid white texel at (0,0)
 	fa.pixels[0] = 255
 	fa.pixels[1] = 255
 	fa.pixels[ATLAS_SIZE] = 255
 	fa.pixels[ATLAS_SIZE + 1] = 255
+	fa.pen_x = ATLAS_PAD + 4
+	fa.pen_y = ATLAS_PAD
+	fa.row_h = 0
+	fa.needs_reset = false
+	fa.dirty_gpu = true
+	fa.dirty_y0 = 0
+	fa.dirty_y1 = ATLAS_SIZE
+}
+
+font_atlas_begin_frame :: proc(fa: ^Font_Atlas) {
+	if fa.needs_reset {
+		font_atlas_reset_contents(fa)
+	}
+}
+
+font_atlas_alloc_rect :: proc(fa: ^Font_Atlas, gw, gh: int) -> (dst_x, dst_y: int, ok: bool) {
+	if gw <= 0 || gh <= 0 || gw + ATLAS_PAD * 2 > ATLAS_SIZE || gh + ATLAS_PAD * 2 > ATLAS_SIZE {
+		return 0, 0, false
+	}
+	if fa.needs_reset {
+		// Defer clearing until start of next frame so already-emitted UVs this frame remain valid!
+		return 0, 0, false
+	}
+	if fa.pen_x + gw + ATLAS_PAD > ATLAS_SIZE {
+		fa.pen_x = ATLAS_PAD
+		fa.pen_y += fa.row_h + ATLAS_PAD
+		fa.row_h = 0
+	}
+	if fa.pen_y + gh + ATLAS_PAD > ATLAS_SIZE {
+		fa.needs_reset = true
+		return 0, 0, false
+	}
+	dst_x = fa.pen_x
+	dst_y = fa.pen_y
+	fa.pen_x += gw + ATLAS_PAD
+	if gh > fa.row_h do fa.row_h = gh
+	return dst_x, dst_y, true
+}
+
+font_atlas_init_cpu :: proc(fa: ^Font_Atlas) {
+	fa.pixels = make([]u8, ATLAS_SIZE * ATLAS_SIZE)
+	font_atlas_reset_contents(fa)
+
+	font_platform_init(&fa.platform)
 
 	when ODIN_OS == .Windows {
 		load_first_font(&fa.ui_face, {
@@ -105,34 +180,36 @@ font_atlas_init_cpu :: proc(fa: ^Font_Atlas) {
 			`C:\Windows\Fonts\segmdl2.ttf`,
 		}, 0)
 	} else when ODIN_OS == .Darwin {
-		load_first_font(&fa.ui_face, {
-			"/System/Library/Fonts/SFNS.ttf",
-			"/System/Library/Fonts/Helvetica.ttc",
-			"/Library/Fonts/Arial.ttf",
-		}, 0)
-		load_first_font(&fa.ui_bold_face, {
-			"/System/Library/Fonts/SFNS.ttf",
-			"/System/Library/Fonts/Helvetica.ttc",
-			"/Library/Fonts/Arial Bold.ttf",
-		}, 1)
-		load_first_font(&fa.cjk_face, {
-			"/System/Library/Fonts/PingFang.ttc",
-			"/System/Library/Fonts/STHeiti Medium.ttc",
-			"/System/Library/Fonts/Hiragino Sans GB.ttc",
-		}, 0)
-		load_first_font(&fa.cjk_bold_face, {
-			"/System/Library/Fonts/PingFang.ttc",
-			"/System/Library/Fonts/STHeiti Medium.ttc",
-		}, 2)
-		load_first_font(&fa.mono_face, {
-			"/System/Library/Fonts/SFNSMono.ttf",
-			"/System/Library/Fonts/Menlo.ttc",
-			"/System/Library/Fonts/Monaco.ttf",
-		}, 0)
-		load_first_font(&fa.symbol_face, {
-			"/System/Library/Fonts/Apple Symbols.ttf",
-			"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-		}, 0)
+		// Fallback stb_truetype faces only if CoreText is somehow unavailable.
+		if !font_platform_is_ready(&fa.platform) {
+			load_first_font(&fa.ui_face, {
+				"/System/Library/Fonts/SFNS.ttf",
+				"/System/Library/Fonts/Helvetica.ttc",
+				"/Library/Fonts/Arial.ttf",
+			}, 0)
+			load_first_font(&fa.ui_bold_face, {
+				"/System/Library/Fonts/Helvetica.ttc",
+				"/Library/Fonts/Arial Bold.ttf",
+				"/System/Library/Fonts/SFNS.ttf",
+			}, 1)
+			load_first_font(&fa.cjk_face, {
+				"/System/Library/Fonts/Hiragino Sans GB.ttc",
+				"/System/Library/Fonts/PingFang.ttc",
+			}, 0)
+			load_first_font(&fa.cjk_bold_face, {
+				"/System/Library/Fonts/Hiragino Sans GB.ttc",
+				"/System/Library/Fonts/PingFang.ttc",
+			}, 2)
+			load_first_font(&fa.mono_face, {
+				"/System/Library/Fonts/Menlo.ttc",
+				"/System/Library/Fonts/SFNSMono.ttf",
+				"/System/Library/Fonts/Monaco.ttf",
+			}, 0)
+			load_first_font(&fa.symbol_face, {
+				"/System/Library/Fonts/Apple Symbols.ttf",
+				"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+			}, 0)
+		}
 	}
 }
 
@@ -164,6 +241,8 @@ font_atlas_init_gpu :: proc(fa: ^Font_Atlas, device: wgpu.Device) -> bool {
 		maxAnisotropy = 1,
 	})
 	fa.dirty_gpu = true
+	fa.dirty_y0 = 0
+	fa.dirty_y1 = ATLAS_SIZE
 	fa.gpu_ready = fa.tex_view != nil && fa.sampler != nil
 	return fa.gpu_ready
 }
@@ -173,6 +252,7 @@ font_atlas_destroy :: proc(fa: ^Font_Atlas) {
 	if fa.tex_view != nil do wgpu.TextureViewRelease(fa.tex_view)
 	if fa.texture != nil do wgpu.TextureRelease(fa.texture)
 
+	font_platform_destroy(&fa.platform)
 	delete(fa.glyphs)
 	delete(fa.pixels)
 	delete(fa.os_scratch)
@@ -187,43 +267,64 @@ font_atlas_destroy :: proc(fa: ^Font_Atlas) {
 
 font_atlas_upload_if_dirty :: proc(fa: ^Font_Atlas, queue: wgpu.Queue) {
 	if !fa.gpu_ready || !fa.dirty_gpu || queue == nil || fa.texture == nil do return
+	y0 := clamp(fa.dirty_y0, 0, ATLAS_SIZE)
+	y1 := clamp(fa.dirty_y1, y0, ATLAS_SIZE)
+	rows := y1 - y0
+	if rows <= 0 {
+		fa.dirty_gpu = false
+		return
+	}
+	byte_offset := y0 * ATLAS_SIZE
+	byte_len := uint(rows * ATLAS_SIZE)
 	wgpu.QueueWriteTexture(
 		queue,
 		&wgpu.TexelCopyTextureInfo{
 			texture  = fa.texture,
 			mipLevel = 0,
-			origin   = {0, 0, 0},
+			origin   = {0, u32(y0), 0},
 			aspect   = .All,
 		},
-		raw_data(fa.pixels),
-		uint(len(fa.pixels)),
+		&fa.pixels[byte_offset],
+		byte_len,
 		&wgpu.TexelCopyBufferLayout{
 			offset       = 0,
 			bytesPerRow  = ATLAS_SIZE,
-			rowsPerImage = ATLAS_SIZE,
+			rowsPerImage = u32(rows),
 		},
-		&wgpu.Extent3D{ATLAS_SIZE, ATLAS_SIZE, 1},
+		&wgpu.Extent3D{ATLAS_SIZE, u32(rows), 1},
 	)
 	fa.dirty_gpu = false
+	fa.dirty_y0 = 0
+	fa.dirty_y1 = 0
 }
 
 font_atlas_measure_text :: proc(fa: ^Font_Atlas, text: string, font_size_dp: f32, is_mono: bool, dpi_scale: f32, is_bold: bool = false) -> f32 {
 	if len(text) == 0 do return 0
-	if !fa.ui_face.loaded && !fa.cjk_face.loaded && !fa.mono_face.loaded {
-		return ui.fallback_measure_text(text, font_size_dp, is_mono)
+	use_platform := font_platform_is_ready(&fa.platform)
+	if !use_platform && !fa.ui_face.loaded && !fa.cjk_face.loaded && !fa.mono_face.loaded {
+		return ui.fallback_measure_text(text, font_size_dp, is_mono, is_bold)
 	}
 	s := dpi_scale > 0 ? dpi_scale : 1.0
 	size_px := u16(clamp(int(math.round(font_size_dp * s)), 8, 128))
 	total_px: f32 = 0
+	prev_r: rune = 0
 	for r in text {
-		if r == '\n' || r == '\r' do continue
-		if r == '\t' {
-			g := font_atlas_get_glyph(fa, ' ', size_px, is_mono, is_bold)
-			total_px += g.advance_px * 4.0
+		if r == '\n' || r == '\r' {
+			prev_r = 0
 			continue
 		}
-		g := font_atlas_get_glyph(fa, r, size_px, is_mono, is_bold)
+		if r == '\t' {
+			g := font_atlas_get_glyph(fa, ' ', size_px, 0, is_mono, is_bold)
+			total_px += g.advance_px * 4.0
+			prev_r = 0
+			continue
+		}
+		if prev_r != 0 && !is_mono && !use_platform {
+			total_px += stb_kern_advance_px(fa, prev_r, r, size_px, is_mono, is_bold)
+		}
+		g := font_atlas_get_glyph(fa, r, size_px, 0, is_mono, is_bold)
 		total_px += g.advance_px
+		prev_r = r
 	}
 	return total_px / s
 }
@@ -243,29 +344,50 @@ font_atlas_emit_text_instances :: proc(
 	if len(text) == 0 do return
 	s := dpi_scale > 0 ? dpi_scale : 1.0
 	size_px := u16(clamp(int(math.round(font_size_dp * s)), 8, 128))
+	use_platform := font_platform_is_ready(&fa.platform)
 
-	// Compute real ascent baseline snapped cleanly to physical pixel grid
-	ascent_ratio: f32 = 0.80
-	ref_face := is_mono ? &fa.mono_face : (is_bold && fa.ui_bold_face.loaded ? &fa.ui_bold_face : &fa.ui_face)
-	if ref_face.loaded && ref_face.ascent > ref_face.descent {
-		scale := stbtt.ScaleForPixelHeight(&ref_face.info, f32(size_px))
-		ascent_ratio = clamp((f32(ref_face.ascent) * scale) / f32(size_px), 0.72, 0.90)
+	// Optically balanced CSS em-box baseline (`0.84 * em` centers both Latin caps and CJK ideographs cleanly!)
+	ascent_ratio: f32 = 0.84
+	if use_platform {
+		ascent_ratio = font_platform_ascent_ratio(&fa.platform, size_px, is_mono, is_bold)
 	}
 
 	pen_x := math.round(x_dp * s)
 	baseline_y := math.round(y_dp * s + f32(size_px) * ascent_ratio)
+	prev_r: rune = 0
 
 	for r in text {
-		if r == '\n' || r == '\r' do continue
-		if r == '\t' {
-			g := font_atlas_get_glyph(fa, ' ', size_px, is_mono, is_bold)
-			pen_x += g.advance_px * 4.0
+		if r == '\n' || r == '\r' {
+			prev_r = 0
 			continue
 		}
-		g := font_atlas_get_glyph(fa, r, size_px, is_mono, is_bold)
+		if r == '\t' {
+			g := font_atlas_get_glyph(fa, ' ', size_px, 0, is_mono, is_bold)
+			pen_x += g.advance_px * 4.0
+			prev_r = 0
+			continue
+		}
+		if prev_r != 0 && !is_mono && !use_platform {
+			pen_x += stb_kern_advance_px(fa, prev_r, r, size_px, is_mono, is_bold)
+		}
+
+		sub_x: u8 = 0
+		px_floor := math.floor(pen_x)
+		if size_px <= SUBPIXEL_MAX {
+			q := int(math.floor((pen_x - px_floor) * 4.0 + 0.5))
+			if q >= 4 {
+				px_floor += 1.0
+				q = 0
+			}
+			sub_x = u8(q)
+		} else {
+			px_floor = math.round(pen_x)
+		}
+
+		g := font_atlas_get_glyph(fa, r, size_px, sub_x, is_mono, is_bold)
 		if g.has_bitmap && g.w > 0 && g.h > 0 {
-			gx0 := math.round(pen_x + g.xoff)
-			gy0 := math.round(baseline_y + g.yoff)
+			gx0 := px_floor + g.xoff
+			gy0 := baseline_y + g.yoff
 			gx1 := gx0 + g.w
 			gy1 := gy0 + g.h
 			append(out, R_Instance{
@@ -282,13 +404,23 @@ font_atlas_emit_text_instances :: proc(
 			})
 		}
 		pen_x += g.advance_px
+		prev_r = r
 	}
 }
 
-font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, is_mono: bool, is_bold: bool = false) -> Glyph_Entry {
-	key := Glyph_Key{codepoint = codepoint, size_px = size_px, is_mono = is_mono, is_bold = is_bold}
+font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, sub_x: u8 = 0, is_mono: bool = false, is_bold: bool = false) -> Glyph_Entry {
+	eff_sub := size_px <= SUBPIXEL_MAX ? (sub_x & 3) : 0
+	key := Glyph_Key{codepoint = codepoint, size_px = size_px, sub_x = eff_sub, is_mono = is_mono, is_bold = is_bold}
 	if existing, ok := fa.glyphs[key]; ok {
 		return existing
+	}
+
+	if font_platform_is_ready(&fa.platform) {
+		ent := font_platform_rasterize_glyph(fa, codepoint, size_px, eff_sub, is_mono, is_bold)
+		if !fa.needs_reset {
+			fa.glyphs[key] = ent
+		}
+		return ent
 	}
 
 	face, glyph_idx := pick_face_for_rune(fa, codepoint, is_mono, is_bold)
@@ -299,17 +431,19 @@ font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, is_
 		return ent
 	}
 
-	scale := stbtt.ScaleForPixelHeight(&face.info, f32(size_px))
+	// Use CSS-standard `ScaleForMappingEmToPixels` so Latin, CJK & Mono sizes match `index.html` 1:1!
+	scale := stbtt.ScaleForMappingEmToPixels(&face.info, f32(size_px))
 	adv_i, lsb_i: c.int
 	stbtt.GetGlyphHMetrics(&face.info, glyph_idx, &adv_i, &lsb_i)
 	adv_px := f32(adv_i) * scale
+	shift_x := f32(eff_sub) * 0.25
 
-	// Use 2x2 oversampling for small/medium UI sizes (`<= 40px`) for crisp subpixel-quality stems!
+	// Use even-aligned, zero-padded 2x2 oversampling for crisp stems with exact integer offsets!
 	oversample := size_px <= OVERSAMPLE_MAX ? 2 : 1
 	os_f := f32(oversample)
 
 	ix0, iy0, ix1, iy1: c.int
-	stbtt.GetGlyphBitmapBox(&face.info, glyph_idx, scale * os_f, scale * os_f, &ix0, &iy0, &ix1, &iy1)
+	stbtt.GetGlyphBitmapBoxSubpixel(&face.info, glyph_idx, scale * os_f, scale * os_f, shift_x * os_f, 0.0, &ix0, &iy0, &ix1, &iy1)
 	os_w := int(ix1 - ix0)
 	os_h := int(iy1 - iy0)
 
@@ -319,57 +453,60 @@ font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, is_
 		return ent
 	}
 
-	gw := oversample == 2 ? ((os_w + 1) / 2) : os_w
-	gh := oversample == 2 ? ((os_h + 1) / 2) : os_h
+	aligned_ix0 := oversample == 2 ? floor_even(int(ix0)) : int(ix0)
+	aligned_iy0 := oversample == 2 ? floor_even(int(iy0)) : int(iy0)
+	aligned_ix1 := oversample == 2 ? ceil_even(int(ix1)) : int(ix1)
+	aligned_iy1 := oversample == 2 ? ceil_even(int(iy1)) : int(iy1)
 
-	if fa.pen_x + gw + ATLAS_PAD > ATLAS_SIZE {
-		fa.pen_x = ATLAS_PAD
-		fa.pen_y += fa.row_h + ATLAS_PAD
-		fa.row_h = 0
-	}
-	if fa.pen_y + gh + ATLAS_PAD > ATLAS_SIZE {
-		clear(&fa.glyphs)
-		for i in 0 ..< len(fa.pixels) do fa.pixels[i] = 0
-		fa.pixels[0] = 255
-		fa.pixels[1] = 255
-		fa.pixels[ATLAS_SIZE] = 255
-		fa.pixels[ATLAS_SIZE + 1] = 255
-		fa.pen_x = ATLAS_PAD + 4
-		fa.pen_y = ATLAS_PAD
-		fa.row_h = 0
-	}
+	buf_w := aligned_ix1 - aligned_ix0
+	buf_h := aligned_iy1 - aligned_iy0
+	gw := oversample == 2 ? (buf_w / 2) : buf_w
+	gh := oversample == 2 ? (buf_h / 2) : buf_h
 
-	dst_x := fa.pen_x
-	dst_y := fa.pen_y
-	fa.pen_x += gw + ATLAS_PAD
-	if gh > fa.row_h do fa.row_h = gh
+	dst_x, dst_y, alloc_ok := font_atlas_alloc_rect(fa, gw, gh)
+	if !alloc_ok {
+		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}
+	}
 
 	if oversample == 2 {
-		needed := os_w * os_h
+		needed := buf_w * buf_h
 		if len(fa.os_scratch) < needed {
 			resize(&fa.os_scratch, needed)
 		}
 		for i in 0 ..< needed do fa.os_scratch[i] = 0
-		stbtt.MakeGlyphBitmap(&face.info, raw_data(fa.os_scratch), c.int(os_w), c.int(os_h), c.int(os_w), scale * 2.0, scale * 2.0, glyph_idx)
+		pad_l := int(ix0) - aligned_ix0
+		pad_t := int(iy0) - aligned_iy0
+		stbtt.MakeGlyphBitmapSubpixel(
+			&face.info,
+			&fa.os_scratch[pad_t * buf_w + pad_l],
+			c.int(os_w),
+			c.int(os_h),
+			c.int(buf_w),
+			scale * 2.0,
+			scale * 2.0,
+			shift_x * 2.0,
+			0.0,
+			glyph_idx,
+		)
 
 		for y in 0 ..< gh {
-			sy0 := y * 2
-			sy1 := min(sy0 + 1, os_h - 1)
+			r0 := (y * 2) * buf_w
+			r1 := (y * 2 + 1) * buf_w
+			dst_row := (dst_y + y) * ATLAS_SIZE + dst_x
 			for x in 0 ..< gw {
-				sx0 := x * 2
-				sx1 := min(sx0 + 1, os_w - 1)
-				sum := u32(fa.os_scratch[sy0 * os_w + sx0]) +
-				       u32(fa.os_scratch[sy0 * os_w + sx1]) +
-				       u32(fa.os_scratch[sy1 * os_w + sx0]) +
-				       u32(fa.os_scratch[sy1 * os_w + sx1])
-				fa.pixels[(dst_y + y) * ATLAS_SIZE + (dst_x + x)] = u8((sum + 2) >> 2)
+				sx := x * 2
+				sum := u32(fa.os_scratch[r0 + sx]) +
+				       u32(fa.os_scratch[r0 + sx + 1]) +
+				       u32(fa.os_scratch[r1 + sx]) +
+				       u32(fa.os_scratch[r1 + sx + 1])
+				fa.pixels[dst_row + x] = u8((sum + 2) >> 2)
 			}
 		}
 	} else {
 		dst_ptr := &fa.pixels[dst_y * ATLAS_SIZE + dst_x]
-		stbtt.MakeGlyphBitmap(&face.info, dst_ptr, c.int(gw), c.int(gh), ATLAS_SIZE, scale, scale, glyph_idx)
+		stbtt.MakeGlyphBitmapSubpixel(&face.info, dst_ptr, c.int(gw), c.int(gh), ATLAS_SIZE, scale, scale, shift_x, 0.0, glyph_idx)
 	}
-	fa.dirty_gpu = true
+	font_atlas_mark_dirty_rows(fa, dst_y, dst_y + gh)
 
 	inv := f32(1.0) / f32(ATLAS_SIZE)
 	ent := Glyph_Entry{
@@ -377,8 +514,8 @@ font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, is_
 		v0         = f32(dst_y) * inv,
 		u1         = f32(dst_x + gw) * inv,
 		v1         = f32(dst_y + gh) * inv,
-		xoff       = f32(ix0) / os_f,
-		yoff       = f32(iy0) / os_f,
+		xoff       = f32(oversample == 2 ? (aligned_ix0 / 2) : aligned_ix0),
+		yoff       = f32(oversample == 2 ? (aligned_iy0 / 2) : aligned_iy0),
 		w          = f32(gw),
 		h          = f32(gh),
 		advance_px = adv_px,
@@ -386,6 +523,17 @@ font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, is_
 	}
 	fa.glyphs[key] = ent
 	return ent
+}
+
+@(private)
+stb_kern_advance_px :: proc(fa: ^Font_Atlas, prev_r, cur_r: rune, size_px: u16, is_mono, is_bold: bool) -> f32 {
+	f1, g1 := pick_face_for_rune(fa, prev_r, is_mono, is_bold)
+	f2, g2 := pick_face_for_rune(fa, cur_r, is_mono, is_bold)
+	if f1 == nil || f1 != f2 || g1 == 0 || g2 == 0 do return 0
+	kern := stbtt.GetGlyphKernAdvance(&f1.info, g1, g2)
+	if kern == 0 do return 0
+	scale := stbtt.ScaleForMappingEmToPixels(&f1.info, f32(size_px))
+	return f32(kern) * scale
 }
 
 @(private)

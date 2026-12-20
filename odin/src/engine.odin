@@ -367,7 +367,7 @@ view_commit_ime_text :: proc(v: ^View, text: string) {
 
 view_set_focus :: proc(v: ^View, focused: bool) {
 	v.focused = focused
-	v.shell.composer_focused = focused && v.store.route_kind == .Coding_Session
+	v.shell.composer_focused = focused && (v.store.route_kind == .Coding_Session || v.store.route_kind == .Start_Project)
 	view_mark_dirty(v)
 }
 
@@ -504,10 +504,10 @@ host_log :: proc(v: ^View, level: c.int32_t, msg: string) {
 }
 
 @(private)
-view_measure_text_cb :: proc(user_data: rawptr, text: string, font_size_dp: f32, is_mono: bool) -> f32 {
+view_measure_text_cb :: proc(user_data: rawptr, text: string, font_size_dp: f32, is_mono: bool, is_bold: bool) -> f32 {
 	v := (^View)(user_data)
 	if v == nil || v.engine == nil {
-		return ui.fallback_measure_text(text, font_size_dp, is_mono)
+		return ui.fallback_measure_text(text, font_size_dp, is_mono, is_bold)
 	}
-	return gpu.font_atlas_measure_text(&v.engine.gpu_ctx.font, text, font_size_dp, is_mono, v.surface.scale)
+	return gpu.font_atlas_measure_text(&v.engine.gpu_ctx.font, text, font_size_dp, is_mono, v.surface.scale, is_bold)
 }

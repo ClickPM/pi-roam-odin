@@ -196,15 +196,33 @@ layout_resolve_axis :: proc(ctx: ^UI_Context, box: ^UI_Box, axis: UI_Axis) {
 				}
 			}
 		} else if remaining < 0 && !is_scroll_on_axis(box, axis) && shrink_weight > 0 {
-			overflow := -remaining
-			for c := box.first_child; c != nil; c = c.next {
-				if .Hidden in c.flags || is_floating_on_axis(c, axis) do continue
-				csz := axis == .X ? c.style.size.width : c.style.size.height
-				if csz.kind != .Grow && csz.strictness < 1.0 {
-					cap_shrink := c.computed_size[ai] * (1.0 - csz.strictness)
-					delta := min(cap_shrink, overflow * (cap_shrink / shrink_weight))
-					c.computed_size[ai] = max(0.0, c.computed_size[ai] - delta)
-					clamp_box_min_max(c, axis)
+			// Iterative shrink (up to 3 passes) so when one child hits `min_size`, residual overflow redistributes cleanly.
+			for _ in 0 ..< 3 {
+				cur_sum: f32 = 0
+				avail_weight: f32 = 0
+				for c := box.first_child; c != nil; c = c.next {
+					if .Hidden in c.flags || is_floating_on_axis(c, axis) do continue
+					csz := axis == .X ? c.style.size.width : c.style.size.height
+					if csz.kind != .Grow {
+						cur_sum += c.computed_size[ai]
+						min_lim := c.style.min_size[ai]
+						if csz.strictness < 1.0 && c.computed_size[ai] > min_lim + 0.01 {
+							avail_weight += (c.computed_size[ai] - min_lim) * (1.0 - csz.strictness)
+						}
+					}
+				}
+				overflow := cur_sum + gaps - inner
+				if overflow <= 0.1 || avail_weight <= 0.01 do break
+				for c := box.first_child; c != nil; c = c.next {
+					if .Hidden in c.flags || is_floating_on_axis(c, axis) do continue
+					csz := axis == .X ? c.style.size.width : c.style.size.height
+					min_lim := c.style.min_size[ai]
+					if csz.kind != .Grow && csz.strictness < 1.0 && c.computed_size[ai] > min_lim + 0.01 {
+						slack := (c.computed_size[ai] - min_lim) * (1.0 - csz.strictness)
+						delta := min(c.computed_size[ai] - min_lim, overflow * (slack / avail_weight))
+						c.computed_size[ai] = max(min_lim, c.computed_size[ai] - delta)
+						clamp_box_min_max(c, axis)
+					}
 				}
 			}
 		}
@@ -479,6 +497,8 @@ emit_box_subtree :: proc(
 	clip := parent_clip
 	if (.No_Clip in box.flags) {
 		clip = Rect{0, 0, ctx.win_w, ctx.win_h}
+	} else if rect_is_empty(clip) {
+		return
 	}
 
 	// ---- Glass-Odin R_Backdrop_Part 3-Step Ordering: `.Capture -> Scrim & Shadow -> .Draw` ----
@@ -516,16 +536,26 @@ emit_box_subtree :: proc(
 		dl_push_border_radii(dl, r, bc, box.style.border_radius, max(box.style.border_width, 1.0), false, clip)
 	}
 
-	// Step 4c: Flagship L3 Frosted Glass subtle `1px` top inner specular edge sheen
-	// (`rgba(255,255,255,0.07)` dark / `rgba(255,255,255,0.70)` light) inside the inset border!
-	if has_glass && rect_w(r) > 8.0 && rect_h(r) > 6.0 {
-		sheen_a: f32 = (theme.is_dark ? 0.07 : 0.70) * eff_opacity
-		sheen_col := Color{1.0, 1.0, 1.0, sheen_a}
+	// Step 4c: Flagship L3 Frosted Glass soft-fading `1px` top inner specular edge sheen
+	// (`rgba(255,255,255,0.11)` dark / `rgba(255,255,255,0.72)` light) inside the inset border!
+	if has_glass && rect_w(r) > 12.0 && rect_h(r) > 6.0 {
+		sheen_a: f32 = (theme.is_dark ? 0.11 : 0.72) * eff_opacity
+		sheen_mid := Color{1.0, 1.0, 1.0, sheen_a}
+		sheen_end := Color{1.0, 1.0, 1.0, 0.0}
 		inset_x := max(box.style.border_radius[0] * 0.55, 2.0)
 		sheen_h := 1.0 / max(dl.dpi_scale, 1.0)
-		sheen_r := Rect{r.x0 + inset_x, r.y0 + sheen_h, r.x1 - inset_x, r.y0 + sheen_h * 2.0}
-		if rect_w(sheen_r) > 2.0 {
-			dl_push_rect(dl, sheen_r, sheen_col, 0, clip)
+		sx0 := r.x0 + inset_x
+		sx1 := r.x1 - inset_x
+		sw := sx1 - sx0
+		if sw > 4.0 {
+			sy0 := r.y0 + sheen_h
+			sy1 := r.y0 + sheen_h * 2.0
+			fade_w := min(sw * 0.22, 28.0)
+			dl_push_rect_gradient_h(dl, Rect{sx0, sy0, sx0 + fade_w, sy1}, sheen_end, sheen_mid, {}, clip)
+			if sw > fade_w * 2.0 {
+				dl_push_rect(dl, Rect{sx0 + fade_w, sy0, sx1 - fade_w, sy1}, sheen_mid, 0, clip)
+			}
+			dl_push_rect_gradient_h(dl, Rect{sx1 - fade_w, sy0, sx1, sy1}, sheen_mid, sheen_end, {}, clip)
 		}
 	}
 
@@ -572,11 +602,11 @@ emit_box_subtree :: proc(
 		} else {
 			draw_str := box.text
 			if .Text_Truncate in box.flags {
-				draw_str = ellipsize_text(box.text, avail_w, font_sz, box.style.font.is_mono, ctx.measure_fn, ctx.measure_ud)
+				draw_str = ellipsize_text(box.text, avail_w, font_sz, box.style.font.is_mono, ctx.measure_fn, ctx.measure_ud, is_bold)
 			}
-			tw := ui_measure_text(ctx, draw_str, UI_Font_Spec{size_dp = font_sz, is_mono = box.style.font.is_mono})
+			tw := ui_measure_text(ctx, draw_str, UI_Font_Spec{size_dp = font_sz, weight = box.style.font.weight, is_mono = box.style.font.is_mono})
 			tx := r.x0 + left_pad
-			ty := r.y0 + (rect_h(r) - font_sz) * 0.5 - 1.0
+			ty := r.y0 + (rect_h(r) - font_sz) * 0.5 - 0.25
 			switch box.style.text_align {
 			case .Center, .Top_Center, .Bottom_Center:
 				tx = r.x0 + left_pad + max(0.0, (avail_w - tw) * 0.5)
@@ -689,7 +719,8 @@ ui_hit_test :: proc(ctx: ^UI_Context, x, y: f32) -> Ui_Hit_Kind {
 
 	walk_hit :: proc(box: ^UI_Box, p: Vec2, best_layer: ^i32, best_kind: ^Ui_Hit_Kind, found: ^bool) {
 		if .Hidden in box.flags || .No_Touchy in box.flags do return
-		if !rect_is_empty(box.scissor_rect) && !rect_contains(box.scissor_rect, p) && box.effective_layer == LAYER_MAIN {
+		if rect_is_empty(box.scissor_rect) do return
+		if !rect_contains(box.scissor_rect, p) && box.effective_layer == LAYER_MAIN {
 			return
 		}
 		if rect_contains(box.rect, p) {
@@ -722,14 +753,17 @@ ui_hit_test :: proc(ctx: ^UI_Context, x, y: f32) -> Ui_Hit_Kind {
 	return best_kind
 }
 
-// Automatically extracts all `.Titlebar_Control` boxes in CSS px for `host.titlebar_controls`.
+// Automatically extracts all visible `.Titlebar_Control` boxes in CSS px for `host.titlebar_controls`.
 ui_collect_titlebar_rects :: proc(ctx: ^UI_Context, out: ^[dynamic]Rect) {
 	clear(out)
 	if ctx.root == nil do return
 	walk :: proc(box: ^UI_Box, out: ^[dynamic]Rect) {
 		if .Hidden in box.flags do return
 		if (.Titlebar_Control in box.flags) && !rect_is_empty(box.rect) {
-			append(out, box.rect)
+			vis := rect_intersect(box.rect, box.scissor_rect)
+			if rect_w(vis) >= 2.0 && rect_h(vis) >= 2.0 {
+				append(out, vis)
+			}
 		}
 		for c := box.first_child; c != nil; c = c.next {
 			walk(c, out)
@@ -748,6 +782,14 @@ ui_export_a11y_tree :: proc(ctx: ^UI_Context, tree: ^a11y.Tree) -> (changed: boo
 		if .Hidden in box.flags do return
 		cur_parent := parent_a11y_id
 		if box.role != .None {
+			vis := rect_intersect(box.rect, box.scissor_rect)
+			if box.role != .Window && (rect_w(vis) < 1.0 || rect_h(vis) < 1.0) {
+				// Clipped completely out of viewport/container — omit from A11y tree!
+				for c := box.first_child; c != nil; c = c.next {
+					export_walk(ctx, c, cur_parent, tree, next_auto_id)
+				}
+				return
+			}
 			nid := box.a11y_id
 			if nid == 0 {
 				if box.key.u64 != 0 {
@@ -759,16 +801,17 @@ ui_export_a11y_tree :: proc(ctx: ^UI_Context, tree: ^a11y.Tree) -> (changed: boo
 				}
 			}
 			lbl := len(box.aria.label) > 0 ? box.aria.label : box.text
+			r := box.role == .Window ? box.rect : vis
 			a11y.tree_push(tree, a11y.Node{
 				id       = nid,
 				parent   = parent_a11y_id,
 				role     = map_ui_role_to_a11y(box.role),
 				name     = lbl,
 				value    = box.aria.value_text,
-				x        = box.rect.x0,
-				y        = box.rect.y0,
-				w        = rect_w(box.rect),
-				h        = rect_h(box.rect),
+				x        = r.x0,
+				y        = r.y0,
+				w        = rect_w(r),
+				h        = rect_h(r),
 				enabled  = !box.aria.disabled && !(.Disabled in box.flags),
 				focused  = box.key.u64 != 0 && ui_key_eq(ctx.focus_key, box.key),
 				selected = box.aria.selected,

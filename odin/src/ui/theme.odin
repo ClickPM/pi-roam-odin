@@ -66,6 +66,7 @@ Theme :: struct {
 	// Derived convenience tokens
 	on_accent_color:               Color,
 	hairline_color:                Color,
+	line_number_color:             Color,
 	status_green:                  Color,
 	status_yellow:                 Color,
 	status_red:                    Color,
@@ -305,6 +306,18 @@ finalize_theme_derived :: proc(t: ^Theme) {
 	} else {
 		t.on_accent_color = dark_on_accent
 	}
+
+	// Guarantee WCAG AA (>= 4.55:1) for `text_muted_color` against both L2 `background` and L3 `surface_color`
+	// across all 43 palettes; align Merino Dark muted tone with prototype (`#9098a1`, ~5.5:1).
+	min_muted_ratio: f32 = t.id == "merino_dark" ? 5.40 : 4.60
+	if wcag_contrast_ratio(t.text_muted_color, t.background) < min_muted_ratio {
+		t.text_muted_color = solve_oklab_contrast(t.text_muted_color, t.background, min_muted_ratio, t.is_dark)
+	}
+	if wcag_contrast_ratio(t.text_muted_color, t.surface_color) < 4.55 {
+		t.text_muted_color = solve_oklab_contrast(t.text_muted_color, t.surface_color, 4.55, t.is_dark)
+	}
+	// Dedicated solid non-body line number color (meets >= 3.3:1 without alpha stacking).
+	t.line_number_color = solve_oklab_contrast(t.text_muted_color, t.background, 3.35, t.is_dark)
 
 	if t.is_dark {
 		t.hairline_color = Color{1, 1, 1, 0.08}

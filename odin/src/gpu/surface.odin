@@ -27,8 +27,8 @@ Physical_Size :: struct {
 
 physical_pixels :: proc(css_w, css_h, scale: f32) -> Physical_Size {
 	s := scale > 0 ? scale : 1.0
-	w := u32(max(1.0, math.round(css_w * s)))
-	h := u32(max(1.0, math.round(css_h * s)))
+	w := u32(max(1.0, math.ceil(css_w * s)))
+	h := u32(max(1.0, math.ceil(css_h * s)))
 	return Physical_Size{width_px = w, height_px = h}
 }
 
@@ -253,10 +253,22 @@ gpu_surface_configure :: proc(ctx: ^Gpu_Context, gs: ^Gpu_Surface, css_w, css_h,
 	chosen_alpha := wgpu.CompositeAlphaMode.Auto
 	if caps.alphaModeCount > 0 {
 		chosen_alpha = caps.alphaModes[0]
+		found_pre := false
 		for i in 0 ..< caps.alphaModeCount {
 			if caps.alphaModes[i] == .Premultiplied {
 				chosen_alpha = .Premultiplied
+				found_pre = true
 				break
+			}
+		}
+		// macOS Metal exposes `[.Opaque, .Unpremultiplied]`; selecting `.Unpremultiplied`
+		// configures `CAMetalLayer.opaque = NO` so L1 NSVisualEffectView translucency shines through.
+		if !found_pre {
+			for i in 0 ..< caps.alphaModeCount {
+				if caps.alphaModes[i] == .Unpremultiplied {
+					chosen_alpha = .Unpremultiplied
+					break
+				}
 			}
 		}
 	}
@@ -532,6 +544,7 @@ encode_draw_list_to_scene :: proc(
 	tex_h := gs.phys_size.height_px
 	dpi := dl.dpi_scale > 0 ? dl.dpi_scale : 1.0
 
+	font_atlas_begin_frame(&ctx.font)
 	clear(&ctx.inst_scratch)
 
 	Draw_Segment_Kind :: enum u8 {
@@ -1005,6 +1018,7 @@ blit_create_bind_group :: proc(bp: ^Blit_Pipeline, device: wgpu.Device, scene_vi
 
 @(private)
 clip_rect_to_scissor_px :: proc(clip: ui.Rect, dpi: f32, tex_w, tex_h: u32) -> [4]u32 {
+	if ui.rect_is_empty(clip) do return {0, 0, 0, 0}
 	x0 := u32(clamp(int(math.floor(clip.x0 * dpi)), 0, int(tex_w)))
 	y0 := u32(clamp(int(math.floor(clip.y0 * dpi)), 0, int(tex_h)))
 	x1 := u32(clamp(int(math.ceil(clip.x1 * dpi)), 0, int(tex_w)))

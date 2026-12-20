@@ -164,6 +164,9 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	wrap.style.gap = 5.0
 	ui_push_parent(&sh.ui, wrap)
 
+	has_modal := sh.palette.open || store.route_kind == .Settings_Center || store.route_kind == .Account_Modal
+	comp_active := sh.composer_focused && !has_modal
+
 	comp_card := ui_make_box_s(&sh.ui, "##composer_card", {.Clickable, .Draw_Background, .Draw_Border})
 	comp_card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	comp_card.style.direction = .Y
@@ -171,7 +174,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	comp_card.style.gap = 6.0
 	comp_card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
 	comp_card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.05)
-	comp_card.style.border_color = sh.composer_focused ? sh.theme.outline_color : sh.theme.divider_color
+	comp_card.style.border_color = comp_active ? sh.theme.outline_color : sh.theme.divider_color
 	comp_card.style.border_width = 1.0
 	csig := ui_signal_from_box(&sh.ui, comp_card)
 	if csig.pressed {
@@ -193,17 +196,18 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	if esig.pressed {
 		sh.composer_focused = true
 	}
-	if sh.composer_focused && !sh.palette.open {
+	if comp_active {
 		sh.ui.focus_key = ed.key
 	}
+	ph_kbd := format_shortcut(store.host_ctx.platform, "⌘K")
 	sh.composer_draw = Text_Input_Draw_Data{
 		buf         = &sh.composer,
-		comp        = sh.palette.open ? nil : &sh.ime_comp,
+		comp        = has_modal ? nil : &sh.ime_comp,
 		theme       = &sh.theme,
-		placeholder = is_start ? "Work on pi-roam-odin… (输入任务或按 ⌘K 搜索)" : "Message Pi… (Enter 发送 · Shift+Enter 换行)",
+		placeholder = is_start ? ui_frame_string(&sh.ui, fmt.tprintf("Work on %s… (输入任务或按 %s 搜索)", sh.start_project_name, ph_kbd)) : "Message Pi… (Enter 发送 · Shift+Enter 换行)",
 		font_size   = 12.0,
-		focused     = sh.composer_focused && !sh.palette.open,
-		caret_out   = sh.palette.open ? nil : &sh.live_caret,
+		focused     = comp_active,
+		caret_out   = has_modal ? nil : &sh.live_caret,
 	}
 	ed.custom_draw = ui_text_input_custom_draw
 	ed.custom_user = &sh.composer_draw
@@ -349,7 +353,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		meta.text = ui_frame_string(&sh.ui, fmt.tprintf("CH 91%% · $%.2f", cost))
 		meta.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
 		meta.style.font = {size_dp = 9.5}
-		meta.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.78)
+		meta.style.text_color = sh.theme.text_muted_color
 	}
 	ui_pop_parent(&sh.ui) // under
 	ui_pop_parent(&sh.ui) // wrap
@@ -377,7 +381,7 @@ build_compaction_marker :: proc(sh: ^Shell) {
 	lbl.text = "Context compacted · Summary #3"
 	lbl.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
 	lbl.style.font = {size_dp = 9.5}
-	lbl.style.text_color = sig.hovered ? sh.theme.text_color : color_with_alpha(sh.theme.text_muted_color, 0.72)
+	lbl.style.text_color = sig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
 
 	l2 := ui_make_box_s(&sh.ui, "##cm_l2", {.Draw_Background, .No_Touchy})
 	l2.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
@@ -400,7 +404,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 		who.text = ui_frame_string(&sh.ui, fmt.tprintf("Click · %s", len(entry.created_at) > 0 ? entry.created_at : "14:28"))
 		who.style.size = {ui_text_sz(0, 1.0), ui_px(14.0)}
 		who.style.font = {size_dp = 9.5}
-		who.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.68)
+		who.style.text_color = sh.theme.text_muted_color
 
 		bub := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Wrap}, "##msg_u_%d", idx)
 		bub.text = ui_frame_string(&sh.ui, entry.text)
@@ -545,7 +549,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 			st.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · 18.4K tokens · $0.06", len(entry.created_at) > 0 ? entry.created_at : "14:32"))
 			st.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
 			st.style.font = {size_dp = 9.5}
-			st.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.65)
+			st.style.text_color = sh.theme.text_muted_color
 			ui_pop_parent(&sh.ui)
 		}
 		ui_pop_parent(&sh.ui)
@@ -584,12 +588,12 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	to_lbl.text = ui_frame_string(&sh.ui, fmt.tprintf("→ %s", base))
 	to_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(22.0)}
 	to_lbl.style.font = {size_dp = 11.0, is_mono = true}
-	to_lbl.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.72)
+	to_lbl.style.text_color = sh.theme.text_muted_color
 
 	sp := ui_make_box_s(&sh.ui, "##diff_sp", {.No_Touchy})
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-	// Unified / Split segmented toggle
+	// Unified / Split segmented toggle (pure white raised card in Light mode matching prototype, `W-17`)
 	seg := ui_make_box_s(&sh.ui, "##diff_seg", {.Draw_Background})
 	seg.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
 	seg.style.direction = .X
@@ -601,16 +605,24 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	ui_push_parent(&sh.ui, seg)
 	for lbl, si in ([2]string{"Unified", "Split"}) {
 		on := (si == 1) == sh.diff_split_mode
-		b := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Text}, "##diff_m_%d", si)
+		bflags := UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Text}
+		if on && !sh.theme.is_dark do bflags += {.Draw_Border}
+		b := ui_make_box_f(&sh.ui, bflags, "##diff_m_%d", si)
 		b.text = lbl
 		b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 		b.style.padding = {8.0, 0, 8.0, 0}
 		b.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-		b.style.font = {size_dp = 10.0}
+		b.style.font = {size_dp = 10.0, weight = on ? 600 : 400}
 		b.style.text_align = .Center
 		b.style.cursor = .Pointer
 		s := ui_signal_from_box(&sh.ui, b)
-		b.style.background_color = on ? color_with_alpha(sh.theme.overlay_tint_color, 0.14) : Color{}
+		if on {
+			b.style.background_color = sh.theme.is_dark ? color_with_alpha(sh.theme.overlay_tint_color, 0.14) : Color{1.0, 1.0, 1.0, 1.0}
+			b.style.border_color = sh.theme.hairline_color
+			b.style.border_width = 1.0
+		} else {
+			b.style.background_color = Color{}
+		}
 		b.style.text_color = (on || s.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
 		if s.clicked {
 			sh.diff_split_mode = si == 1
@@ -621,6 +633,31 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	ui_pop_parent(&sh.ui)
 
 	_ = ui_divider(&sh.ui, &sh.theme, "##diff_div1", true, true)
+
+	File_Stat :: struct { path: string, a, d: int, is_new: bool }
+	changed_list := make([dynamic]File_Stat, context.temp_allocator)
+	tot_add := 0
+	tot_del := 0
+	if len(store.git_changed_files) > 0 {
+		for cf in store.git_changed_files {
+			append(&changed_list, File_Stat{
+				path   = ui_frame_string(&sh.ui, cf.path),
+				a      = cf.additions,
+				d      = cf.deletions,
+				is_new = cf.status == "A" || cf.status == "added" || cf.status == "??",
+			})
+			tot_add += cf.additions
+			tot_del += cf.deletions
+		}
+	} else {
+		append(&changed_list,
+			File_Stat{"odin/src/ui/menu.odin", 14, 5, false},
+			File_Stat{"odin/src/gpu/shaders/glass_blur.wgsl", 4, 2, false},
+			File_Stat{"odin/src/ui/panes.odin", 9, 0, true},
+		)
+		tot_add = 27
+		tot_del = 7
+	}
 
 	// 2. Commit & Stats Sub-bar (`32dp`)
 	sub := ui_make_box_s(&sh.ui, "##diff_sub", {})
@@ -638,7 +675,8 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	cic.style.size = {ui_px(14.0), ui_px(14.0)}
 
 	cl := ui_make_box_s(&sh.ui, "##diff_cl", {.Draw_Text, .No_Touchy})
-	cl.text = "All changes · 3 commits"
+	commit_n := len(store.git_commits) > 0 ? len(store.git_commits) : 3
+	cl.text = ui_frame_string(&sh.ui, fmt.tprintf("All changes · %d %s", commit_n, commit_n == 1 ? "commit" : "commits"))
 	cl.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 	cl.style.font = {size_dp = 10.5}
 	cl.style.text_color = sh.theme.text_muted_color
@@ -647,19 +685,19 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	sp2.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
 	fc := ui_make_box_s(&sh.ui, "##diff_fc", {.Draw_Text, .No_Touchy})
-	fc.text = "3 files"
+	fc.text = ui_frame_string(&sh.ui, fmt.tprintf("%d files", len(changed_list)))
 	fc.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 	fc.style.font = {size_dp = 10.5}
 	fc.style.text_color = sh.theme.text_muted_color
 
 	add_b := ui_make_box_s(&sh.ui, "##diff_add_tot", {.Draw_Text, .No_Touchy})
-	add_b.text = "+27"
+	add_b.text = ui_frame_string(&sh.ui, fmt.tprintf("+%d", tot_add))
 	add_b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 	add_b.style.font = {size_dp = 10.5, is_mono = true, weight = 600}
 	add_b.style.text_color = sh.theme.status_green
 
 	del_b := ui_make_box_s(&sh.ui, "##diff_del_tot", {.Draw_Text, .No_Touchy})
-	del_b.text = "−7"
+	del_b.text = ui_frame_string(&sh.ui, fmt.tprintf("−%d", tot_del))
 	del_b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 	del_b.style.font = {size_dp = 10.5, is_mono = true, weight = 600}
 	del_b.style.text_color = sh.theme.status_red
@@ -670,7 +708,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	// 3. Scrollable File Tree + Diff Hunks + Inline Review Comment Card
 	_ = ui_scroll_begin(&sh.ui, "##diff_scroll", {0, 0, 0, 12.0}, 0)
 
-	// Changed Files Summary List
+	// Changed Files Summary List (strictly synchronized with `store.git_changed_files`, `W-12`)
 	flist := ui_make_box_s(&sh.ui, "##diff_flist", {})
 	flist.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	flist.style.direction = .Y
@@ -678,13 +716,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	flist.style.gap = 1.0
 	ui_push_parent(&sh.ui, flist)
 
-	File_Stat :: struct { path: string, a, d: int, is_new: bool }
-	sample_files := [?]File_Stat{
-		{"odin/src/ui/menu.odin", 14, 5, false},
-		{"odin/src/gpu/shaders/glass_blur.wgsl", 4, 2, false},
-		{"odin/src/ui/panes.odin", 9, 0, true},
-	}
-	for sf, fi in sample_files {
+	for sf, fi in changed_list {
 		fr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##df_row_%d", fi)
 		fr.style.size = {ui_pct(1.0, 0.0), ui_px(24.0, 1.0)}
 		fr.style.direction = .X
@@ -727,7 +759,8 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 
 	_ = ui_divider(&sh.ui, &sh.theme, "##diff_div3", true, true)
 
-	// File Diff Header (`odin/src/ui/menu.odin`)
+	// File Diff Header & Hunks (keep file header strictly consistent with displayed hunks! `W-12`)
+	use_store_diff := len(store.git_diff_path) > 0 && len(store.git_hunks) > 0
 	fh := ui_make_box_s(&sh.ui, "##diff_fh0", {.Draw_Background})
 	fh.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
 	fh.style.direction = .X
@@ -742,7 +775,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	fch.icon_color = sh.theme.text_muted_color
 	fch.style.size = {ui_px(14.0), ui_px(14.0)}
 	fn := ui_make_box_s(&sh.ui, "##df_fn0", {.Draw_Text, .No_Touchy})
-	fn.text = len(store.git_diff_path) > 0 ? ui_frame_string(&sh.ui, store.git_diff_path) : "odin/src/ui/menu.odin"
+	fn.text = use_store_diff ? ui_frame_string(&sh.ui, store.git_diff_path) : "odin/src/ui/menu.odin"
 	fn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
 	fn.style.font = {size_dp = 11.5, is_mono = true, weight = 600}
 	fn.style.text_color = sh.theme.text_color
@@ -751,77 +784,96 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 
 	// Hunk Header Bar
 	hk := ui_make_box_s(&sh.ui, "##diff_hunk0", {.Draw_Background, .Draw_Text, .Text_Truncate, .No_Touchy})
-	hk.text = "@@ -241,4 +241,12 @@ update_menu_safe_triangle :: proc(tr: ^Safe_Triangle_Tracker)"
+	hk.text = (use_store_diff && len(store.git_hunks[0].header) > 0) ? ui_frame_string(&sh.ui, store.git_hunks[0].header) : "@@ -241,4 +241,12 @@ update_menu_safe_triangle :: proc(tr: ^Safe_Triangle_Tracker)"
 	hk.style.size = {ui_pct(1.0, 0.0), ui_px(22.0, 1.0)}
 	hk.style.padding = {12.0, 0, 10.0, 0}
 	hk.style.background_color = color_with_alpha(sh.theme.accent_color, 0.08)
 	hk.style.font = {size_dp = 10.5, is_mono = true}
-	hk.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.85)
+	hk.style.text_color = sh.theme.text_muted_color
 
 	Diff_Row :: struct { kind: u8, o, n: string, code: string }
-	rows := [?]Diff_Row{
-		{' ', "241", "241", "  hit := menu_hit_item_index(m, hit_level, pos)"},
-		{'-', "242", "",    "  if hit != lvl.hovered_idx {"},
-		{'-', "243", "",    "    sync_child_submenu(m, hit_level, hit)"},
-		{'-', "244", "",    "  }"},
-		{'+', "",    "242", "  apex := tr.aim_point - {8.0 * dpi_scale, 0} // 8dp forgiveness"},
-		{'+', "",    "243", "  if point_in_triangle(cursor, apex, c_top, c_bot) {"},
-		{'+', "",    "244", "    if now_s < tr.aim_timestamp_s + 0.200 {"},
-		{'+', "",    "245", "      schedule_menu_wakeup(m, deadline, now_s)"},
-		{'+', "",    "246", "      return tr.active_parent_idx, deadline"},
-		{'+', "",    "247", "    }"},
-		{'+', "",    "248", "  }"},
-		{' ', "245", "249", "  return hovered_idx, 0"},
+	rows_dyn := make([dynamic]Diff_Row, context.temp_allocator)
+	if use_store_diff {
+		for dl_item in store.git_hunks[0].lines {
+			k: u8 = ' '
+			if dl_item.kind == "add" || dl_item.kind == "+" do k = '+'
+			else if dl_item.kind == "del" || dl_item.kind == "-" do k = '-'
+			o_str := dl_item.old_line > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.old_line)) : ""
+			n_str := dl_item.new_line > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.new_line)) : ""
+			append(&rows_dyn, Diff_Row{kind = k, o = o_str, n = n_str, code = ui_frame_string(&sh.ui, dl_item.text)})
+		}
 	}
+	if len(rows_dyn) == 0 {
+		sample_rows := [?]Diff_Row{
+			{' ', "241", "241", "  hit := menu_hit_item_index(m, hit_level, pos)"},
+			{'-', "242", "",    "  if hit != lvl.hovered_idx {"},
+			{'-', "243", "",    "    sync_child_submenu(m, hit_level, hit)"},
+			{'-', "244", "",    "  }"},
+			{'+', "",    "242", "  apex := tr.aim_point - {8.0, 0} // 8dp forgiveness"},
+			{'+', "",    "243", "  if point_in_triangle(cursor, apex, c_top, c_bot) {"},
+			{'+', "",    "244", "    if now_s < tr.aim_timestamp_s + 0.200 {"},
+			{'+', "",    "245", "      schedule_menu_wakeup(m, deadline, now_s)"},
+			{'+', "",    "246", "      return tr.active_parent_idx, deadline"},
+			{'+', "",    "247", "    }"},
+			{'+', "",    "248", "  }"},
+			{' ', "245", "249", "  return hovered_idx, 0"},
+		}
+		for sr in sample_rows do append(&rows_dyn, sr)
+	}
+	rows := rows_dyn[:]
 
 	add_bg := color_with_alpha(sh.theme.status_green, sh.theme.is_dark ? 0.13 : 0.11)
 	del_bg := color_with_alpha(sh.theme.status_red, sh.theme.is_dark ? 0.13 : 0.10)
 
 	for r, ri in rows {
 		ln := ui_make_box_f(&sh.ui, {.Draw_Background}, "##dln_%d", ri)
-		ln.style.size = {ui_pct(1.0, 0.0), ui_px(20.0, 1.0)}
+		ln.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		ln.style.min_size = {0, 20.0}
 		ln.style.direction = .X
-		ln.style.align = {.Start, .Center}
+		ln.style.align = {.Start, .Start}
 		ln.style.background_color = r.kind == '+' ? add_bg : (r.kind == '-' ? del_bg : Color{})
 		ui_push_parent(&sh.ui, ln)
 
-		// Left 2px diff indicator stripe on +/- rows
+		// Left 2.5px diff indicator stripe on +/- rows
 		st := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##dlns_%d", ri)
-		st.style.size = {ui_px(2.5), ui_px(20.0)}
+		st.style.size = {ui_px(2.5), ui_pct(1.0, 0.0)}
+		st.style.min_size = {2.5, 20.0}
 		st.style.background_color = r.kind == '+' ? sh.theme.status_green : (r.kind == '-' ? sh.theme.status_red : Color{})
 
 		lo := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlno_%d", ri)
 		lo.text = r.o
 		lo.style.size = {ui_px(32.0), ui_px(20.0)}
-		lo.style.padding = {0, 0, 6.0, 0}
+		lo.style.padding = {0, 2.0, 6.0, 0}
 		lo.style.font = {size_dp = 10.0, is_mono = true}
-		lo.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.55)
-		lo.style.text_align = .Center_Right
+		lo.style.text_color = sh.theme.line_number_color
+		lo.style.text_align = .Top_Right
 
 		lnew := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnn_%d", ri)
 		lnew.text = r.n
 		lnew.style.size = {ui_px(32.0), ui_px(20.0)}
-		lnew.style.padding = {0, 0, 6.0, 0}
+		lnew.style.padding = {0, 2.0, 6.0, 0}
 		lnew.style.font = {size_dp = 10.0, is_mono = true}
-		lnew.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.55)
-		lnew.style.text_align = .Center_Right
+		lnew.style.text_color = sh.theme.line_number_color
+		lnew.style.text_align = .Top_Right
 
 		pm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnpm_%d", ri)
 		pm.text = r.kind == '+' ? "+" : (r.kind == '-' ? "−" : " ")
 		pm.style.size = {ui_px(14.0), ui_px(20.0)}
+		pm.style.padding = {0, 2.0, 0, 0}
 		pm.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
 		pm.style.text_color = r.kind == '+' ? sh.theme.status_green : (r.kind == '-' ? sh.theme.status_red : sh.theme.text_muted_color)
-		pm.style.text_align = .Center
+		pm.style.text_align = .Top_Center
 
-		cd := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##dlnc_%d", ri)
+		cd := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##dlnc_%d", ri)
 		cd.text = r.code
-		cd.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+		cd.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
+		cd.style.padding = {0, 2.0, 8.0, 2.0}
 		cd.style.font = {size_dp = 11.0, is_mono = true}
 		cd.style.text_color = sh.theme.foreground
 		ui_pop_parent(&sh.ui)
 
-		// Anchored Inline Review Comment Card right under line 245!
-		if ri == 7 {
+		// Anchored Inline Review Comment Card right under line 245 (or last hunk line if shorter)!
+		if ri == min(7, len(rows) - 1) {
 			twrap := ui_make_box_s(&sh.ui, "##diff_thr_wrap", {})
 			twrap.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 			twrap.style.padding = {42.0, 6.0, 14.0, 8.0}
@@ -854,7 +906,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			c1h.style.font = {size_dp = 10.0, weight = 600}
 			c1h.style.text_color = sh.theme.text_color
 			c1t := ui_make_box_s(&sh.ui, "##diff_c1t", {.Draw_Text, .Text_Wrap, .No_Touchy})
-			c1t.text = "这里用 aim_timestamp_s 配合 200ms 硬件 wakeup，斜移向子菜单时非常跟手。"
+			c1t.text = (use_store_diff && strings.contains(store.git_diff_path, "font")) ? "这里用 2×2 过采样配合 4 相位子像素偏移，9–12dp 中英文字形在 1x 与 2x 屏上都非常锐利。" : "这里用 aim_timestamp_s 配合 200ms 硬件 wakeup，斜移向子菜单时非常跟手。"
 			c1t.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 			c1t.style.font = {size_dp = 10.5}
 			c1t.style.text_color = sh.theme.text_muted_color
@@ -878,7 +930,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			rinp.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.05)
 			rinp.style.border_color = sh.theme.hairline_color
 			rinp.style.font = {size_dp = 10.0}
-			rinp.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.65)
+			rinp.style.text_color = sh.theme.text_muted_color
 			rsig := ui_button(&sh.ui, &sh.theme, "##diff_reply", "Reply", .None, .Primary, .Small)
 			if rsig.clicked do shell_show_toast(sh, "已回复代码评审 / Reply posted", now_s)
 			_ = ui_button(&sh.ui, &sh.theme, "##diff_resolve", "Resolve", .None, .Ghost, .Small)
@@ -920,37 +972,41 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	}
 	for r, ri in rows2 {
 		ln := ui_make_box_f(&sh.ui, {.Draw_Background}, "##dln2_%d", ri)
-		ln.style.size = {ui_pct(1.0, 0.0), ui_px(20.0, 1.0)}
+		ln.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		ln.style.min_size = {0, 20.0}
 		ln.style.direction = .X
-		ln.style.align = {.Start, .Center}
+		ln.style.align = {.Start, .Start}
 		ln.style.background_color = r.kind == '+' ? add_bg : (r.kind == '-' ? del_bg : Color{})
 		ui_push_parent(&sh.ui, ln)
 		st := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##dln2s_%d", ri)
-		st.style.size = {ui_px(2.5), ui_px(20.0)}
+		st.style.size = {ui_px(2.5), ui_pct(1.0, 0.0)}
+		st.style.min_size = {2.5, 20.0}
 		st.style.background_color = r.kind == '+' ? sh.theme.status_green : (r.kind == '-' ? sh.theme.status_red : Color{})
 		lo := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dln2o_%d", ri)
 		lo.text = r.o
 		lo.style.size = {ui_px(32.0), ui_px(20.0)}
-		lo.style.padding = {0, 0, 6.0, 0}
+		lo.style.padding = {0, 2.0, 6.0, 0}
 		lo.style.font = {size_dp = 10.0, is_mono = true}
-		lo.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.55)
-		lo.style.text_align = .Center_Right
+		lo.style.text_color = sh.theme.line_number_color
+		lo.style.text_align = .Top_Right
 		lnew := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dln2n_%d", ri)
 		lnew.text = r.n
 		lnew.style.size = {ui_px(32.0), ui_px(20.0)}
-		lnew.style.padding = {0, 0, 6.0, 0}
+		lnew.style.padding = {0, 2.0, 6.0, 0}
 		lnew.style.font = {size_dp = 10.0, is_mono = true}
-		lnew.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.55)
-		lnew.style.text_align = .Center_Right
+		lnew.style.text_color = sh.theme.line_number_color
+		lnew.style.text_align = .Top_Right
 		pm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dln2p_%d", ri)
 		pm.text = r.kind == '+' ? "+" : (r.kind == '-' ? "−" : " ")
 		pm.style.size = {ui_px(14.0), ui_px(20.0)}
+		pm.style.padding = {0, 2.0, 0, 0}
 		pm.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
 		pm.style.text_color = r.kind == '+' ? sh.theme.status_green : (r.kind == '-' ? sh.theme.status_red : sh.theme.text_muted_color)
-		pm.style.text_align = .Center
-		cd := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##dln2c_%d", ri)
+		pm.style.text_align = .Top_Center
+		cd := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##dln2c_%d", ri)
 		cd.text = r.code
-		cd.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+		cd.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
+		cd.style.padding = {0, 2.0, 8.0, 2.0}
 		cd.style.font = {size_dp = 11.0, is_mono = true}
 		cd.style.text_color = sh.theme.foreground
 		ui_pop_parent(&sh.ui)
@@ -1136,29 +1192,30 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 @(private)
 build_code_line :: proc(ctx: ^UI_Context, theme: ^Theme, num: int, text: string) {
 	row := ui_make_box_f(ctx, {}, "##cln_%d", num)
-	row.style.size = {ui_pct(1.0, 0.0), ui_px(20.0, 1.0)}
+	row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	row.style.min_size = {0, 20.0}
 	row.style.direction = .X
-	row.style.align = {.Start, .Center}
+	row.style.align = {.Start, .Start}
 	ui_push_parent(ctx, row)
 
 	nbox := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##clnn_%d", num)
 	nbox.text = ui_frame_string(ctx, fmt.tprintf("%d", num))
 	nbox.style.size = {ui_px(38.0), ui_px(20.0)}
-	nbox.style.padding = {0, 0, 10.0, 0}
+	nbox.style.padding = {0, 2.0, 10.0, 0}
 	nbox.style.font = {size_dp = 10.5, is_mono = true}
-	nbox.style.text_color = color_with_alpha(theme.text_muted_color, 0.50)
-	nbox.style.text_align = .Center_Right
+	nbox.style.text_color = theme.line_number_color
+	nbox.style.text_align = .Top_Right
 
-	cbox := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##clnc_%d", num)
+	cbox := ui_make_box_f(ctx, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##clnc_%d", num)
 	cbox.text = ui_frame_string(ctx, text)
-	cbox.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-	cbox.style.padding = {0, 0, 10.0, 0}
+	cbox.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
+	cbox.style.padding = {0, 2.0, 12.0, 2.0}
 	cbox.style.font = {size_dp = 11.5, is_mono = true}
-	// Subtle syntax coloring based on line prefix
+	// Subtle syntax coloring based on line prefix (solid WCAG-compliant colors, `W-06`, `W-11`)
 	trimmed := strings.trim_left_space(text)
 	col := theme.foreground
 	if strings.has_prefix(trimmed, "//") {
-		col = color_with_alpha(theme.text_muted_color, 0.72)
+		col = theme.text_muted_color
 	} else if strings.has_prefix(trimmed, "package ") || strings.has_prefix(trimmed, "if ") || strings.has_prefix(trimmed, "return ") {
 		col = theme.ansi[5].a > 0.1 ? theme.ansi[5] : theme.accent_color
 	} else if strings.contains(trimmed, ":: proc") {
@@ -1307,7 +1364,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64)
 			t2.text = sm[1]
 			t2.style.size = {ui_pct(1.0, 0.0), ui_px(13.0)}
 			t2.style.font = {size_dp = 9.0}
-			t2.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.68)
+			t2.style.text_color = sh.theme.text_muted_color
 			ui_pop_parent(&sh.ui)
 			if si == 1 {
 				rd := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##tms_d_%d", si)
@@ -1351,7 +1408,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64)
 	l2.text = "zsh · 120×40"
 	l2.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
 	l2.style.font = {size_dp = 10.0, is_mono = true}
-	l2.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.70)
+	l2.style.text_color = sh.theme.text_muted_color
 	ui_pop_parent(&sh.ui)
 }
 

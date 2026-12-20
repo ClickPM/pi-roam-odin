@@ -35,7 +35,8 @@ extension OdinSurfaceNSView: NSTextInputClient {
 	}
 
 	func selectedRange() -> NSRange {
-		markedText == nil ? NSRange(location: NSNotFound, length: 0) : markedSelection
+		if markedText != nil { return markedSelection }
+		return imeCaretCSS != nil ? NSRange(location: 0, length: 0) : NSRange(location: NSNotFound, length: 0)
 	}
 
 	func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
@@ -45,7 +46,14 @@ extension OdinSurfaceNSView: NSTextInputClient {
 	func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 
 	func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-		let css = imeCaretCSS ?? CGRect(x: 0, y: bounds.height, width: 1, height: 0)
+		if let marked = markedText {
+			let len = marked.utf16.count
+			let loc = min(max(0, range.location), len)
+			actualRange?.pointee = NSRange(location: loc, length: min(range.length, len - loc))
+		} else {
+			actualRange?.pointee = NSRange(location: 0, length: 0)
+		}
+		guard let css = imeCaretCSS, css.height > 0.1 else { return .zero }
 		return screenRect(forCSSRect: css)
 	}
 }

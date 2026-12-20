@@ -184,6 +184,7 @@ final class OdinSurfaceNSView: NSView {
 		guard odinView == nil, let window else { return }
 		let scale = window.backingScaleFactor
 		odinView = factory(metalLayer, bounds.size, scale)
+		reassertMetalOpacity()
 		if let real = odinView as? OdinView {
 			OdinEngine.shared.register(real, delegate: self)
 			registeredRealView = real
@@ -276,6 +277,16 @@ final class OdinSurfaceNSView: NSView {
 		resizeOdin()
 	}
 
+	private func reassertMetalOpacity() {
+		let wantOpaque = (superview as? OdinContainerView)?.currentBackdropStyle.isOpaqueMetal ?? false
+		if metalLayer.isOpaque != wantOpaque {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			metalLayer.isOpaque = wantOpaque
+			CATransaction.commit()
+		}
+	}
+
 	private func resizeOdin() {
 		let scale = window?.backingScaleFactor ?? 1
 		metalLayer.contentsScale = scale
@@ -284,7 +295,8 @@ final class OdinSurfaceNSView: NSView {
 		if changed {
 			lastResize = next
 			odinView?.resize(width: next.width, height: next.height, scale: next.scale)
-			if inLiveResize { frameLoop?.renderNow() }
+			reassertMetalOpacity()
+			if engineActive { frameLoop?.renderNow() }
 		}
 		updateGate()
 	}
@@ -504,7 +516,7 @@ extension OdinSurfaceNSView: OdinViewDelegate {
 	}
 
 	func imeCaret(_ rect: CGRect, for view: any OdinViewAPI) {
-		imeCaretCSS = rect
+		imeCaretCSS = rect.height > 0.1 ? rect : nil
 		inputContext?.invalidateCharacterCoordinates()
 	}
 

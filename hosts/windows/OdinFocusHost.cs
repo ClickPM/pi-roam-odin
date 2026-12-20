@@ -71,8 +71,9 @@ sealed partial class OdinFocusHost : ContentControl
 		double sy = CompositionScaleY;
 		inverseDpiTransform.ScaleX = 1.0 / sx;
 		inverseDpiTransform.ScaleY = 1.0 / sy;
-		panel.Width = Math.Max(1.0, rootWidthDip * sx);
-		panel.Height = Math.Max(1.0, rootHeightDip * sy);
+		// Ceiling physical pixels matches Odin `physical_pixels` (`math.ceil`) to eliminate 1px fractional-DPI seams (`W-14`).
+		panel.Width = Math.Max(1.0, Math.Ceiling(rootWidthDip * sx));
+		panel.Height = Math.Max(1.0, Math.Ceiling(rootHeightDip * sy));
 	}
 
 	public void SetCursor(OdinNative.CursorKind cursor)
@@ -207,6 +208,23 @@ static unsafe partial class OdinImeBridge
 	const uint GCS_RESULTSTR = 0x0800;
 	const uint CFS_POINT = 0x0002;
 	const uint CFS_EXCLUDE = 0x0080;
+	const uint NI_COMPOSITIONSTR = 0x0015;
+	const uint CPS_CANCEL = 0x0004;
+
+	public static void CancelComposition(nint hwnd)
+	{
+		if (hwnd == 0) return;
+		nint himc = ImmGetContext(hwnd);
+		if (himc == 0) return;
+		try
+		{
+			_ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+		}
+		finally
+		{
+			ImmReleaseContext(hwnd, himc);
+		}
+	}
 
 	public static void UpdateCaretPosition(nint hwnd, int clientX, int clientY, int clientHeight)
 	{
@@ -252,14 +270,28 @@ static unsafe partial class OdinImeBridge
 		{
 			uint flags = (uint)lParam;
 			string? comp = (flags & GCS_COMPSTR) != 0 ? ReadImmString(himc, GCS_COMPSTR) : null;
-			int cursorPos = (flags & GCS_CURSORPOS) != 0 ? (int)ImmGetCompositionStringW(himc, GCS_CURSORPOS, null, 0) : (comp?.Length ?? 0);
+			int utf16Cursor = (flags & GCS_CURSORPOS) != 0 ? (int)ImmGetCompositionStringW(himc, GCS_CURSORPOS, null, 0) : (comp?.Length ?? 0);
+			int cursorRunes = comp is not null ? CountRunesInUtf16Prefix(comp, utf16Cursor) : 0;
 			string? result = (flags & GCS_RESULTSTR) != 0 ? ReadImmString(himc, GCS_RESULTSTR) : null;
-			return (comp, Math.Max(0, cursorPos), result);
+			return (comp, cursorRunes, result);
 		}
 		finally
 		{
 			ImmReleaseContext(hwnd, himc);
 		}
+	}
+
+	static int CountRunesInUtf16Prefix(string text, int utf16Len)
+	{
+		int limit = Math.Clamp(utf16Len, 0, text.Length);
+		int runes = 0;
+		for (int i = 0; i < limit; i++)
+		{
+			if (char.IsHighSurrogate(text[i]) && i + 1 < limit && char.IsLowSurrogate(text[i + 1]))
+				i++;
+			runes++;
+		}
+		return runes;
 	}
 
 	static string ReadImmString(nint himc, uint index)
@@ -314,4 +346,8 @@ static unsafe partial class OdinImeBridge
 
 	[LibraryImport("imm32.dll")]
 	private static partial int ImmGetCompositionStringW(nint himc, uint dwIndex, void* lpBuf, uint dwBufLen);
+
+	[LibraryImport("imm32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool ImmNotifyIME(nint himc, uint dwAction, uint dwIndex, uint dwValue);
 }

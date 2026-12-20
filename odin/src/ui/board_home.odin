@@ -28,7 +28,7 @@ pi_logo_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	ox := r.x0 + (rect_w(r) - sz) * 0.5
 	oy := r.y0 + (rect_h(r) - sz) * 0.5
 	clip := rect_intersect(box.scissor_rect, r)
-	if rect_is_empty(clip) do clip = r
+	if rect_is_empty(clip) do return
 	draw_pi_logo(dl, ox, oy, sz, d.multicolor, color_with_alpha(d.mono_color, d.mono_color.a * box.draw_opacity), clip)
 }
 
@@ -44,8 +44,24 @@ pixel_glyph_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) 
 	if d == nil do return
 	r := box.draw_rect
 	clip := rect_intersect(box.scissor_rect, r)
-	if rect_is_empty(clip) do clip = r
+	if rect_is_empty(clip) do return
 	draw_home_pixel_glyph(dl, r.x0, r.y0, d.unit, d.is_coding, clip)
+}
+
+@(private)
+around_gradient_border_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	_ = ctx
+	r := box.draw_rect
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do return
+	op := box.draw_opacity
+	cols := [4]Color{
+		color_with_alpha(PI_GOLD, op),  // TL
+		color_with_alpha(PI_CORAL, op), // BL
+		color_with_alpha(PI_SKY, op),   // TR
+		color_with_alpha(PI_AQUA, op),  // BR
+	}
+	dl_push_border_gradient_radii(dl, r, cols, {17.0, 17.0, 17.0, 17.0}, 1.35, true, clip)
 }
 
 // ============================================================================
@@ -147,16 +163,17 @@ build_start_project_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	sp := ui_make_box_s(&sh.ui, "##start_sp", {.No_Touchy})
 	sp.style.size = {ui_px(1.0), ui_px(16.0)}
 
-	ar := ui_make_box_s(&sh.ui, "##start_around", {.Clickable, .Hoverable, .Draw_Background, .Draw_Border})
+	ar := ui_make_box_s(&sh.ui, "##start_around", {.Clickable, .Hoverable, .Draw_Background})
+	ar.role = .Button
+	ar.aria.label = "Show me around"
 	ar.style.size = {ui_children_sum(1.0), ui_px(34.0, 1.0)}
 	ar.style.direction = .X
 	ar.style.align = {.Center, .Center}
 	ar.style.padding = {12.0, 0, 16.0, 0}
 	ar.style.gap = 8.0
 	ar.style.border_radius = {17.0, 17.0, 17.0, 17.0}
-	ar.style.border_color = PI_SKY
-	ar.style.border_width = 1.25
 	ar.style.cursor = .Pointer
+	ar.custom_draw = around_gradient_border_draw
 	asig := ui_signal_from_box(&sh.ui, ar)
 	ar.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, asig.hovered ? 0.08 : 0.02)
 	if asig.clicked {
@@ -318,6 +335,10 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 		for c_idx in 0 ..< 7 {
 			cell := cells[r_idx][c_idx]
 			sq := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Border}, "##hsq_%d_%d", r_idx, c_idx)
+			if cell.filled {
+				sq.role = .Button
+				sq.aria.label = cell.label
+			}
 			sq.style.size = {ui_px(58.0, 1.0), ui_px(58.0, 1.0)}
 			sq.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 			sq.style.cursor = cell.filled ? .Pointer : .Default
@@ -373,6 +394,8 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 
 	// Featured Radius Card (`80dp`)
 	rad := ui_make_box_s(&sh.ui, "##home_radius", {.Clickable, .Hoverable, .Draw_Background, .Draw_Border})
+	rad.role = .Button
+	rad.aria.label = "Radius — Inference, Roaming, Multiplayer"
 	rad.style.size = {ui_pct(1.0, 0.0), ui_px(80.0, 1.0)}
 	rad.style.direction = .X
 	rad.style.align = {.Start, .Center}
@@ -439,6 +462,9 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	}
 	for pv, pi in provs {
 		pr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##home_pv_%d", pi)
+		pr.role = .Button
+		pr.aria.label = pv.name
+		pr.aria.value_text = pv.sub
 		pr.style.size = {ui_pct(1.0, 0.0), ui_px(42.0, 1.0)}
 		pr.style.direction = .X
 		pr.style.align = {.Start, .Center}
@@ -483,6 +509,8 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 
 	// "All model providers" link row
 	allp := ui_make_box_s(&sh.ui, "##home_all_prov", {.Clickable, .Hoverable, .Draw_Background})
+	allp.role = .Button
+	allp.aria.label = "All model providers"
 	allp.style.size = {ui_pct(1.0, 0.0), ui_px(42.0, 1.0)}
 	allp.style.direction = .X
 	allp.style.align = {.Start, .Center}
@@ -511,7 +539,7 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	as2.text = "Or a compatible endpoint"
 	as2.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 	as2.style.font = {size_dp = 10.0}
-	as2.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.72)
+	as2.style.text_color = sh.theme.text_muted_color
 	ui_pop_parent(&sh.ui)
 
 	ui_pop_parent(&sh.ui) // plist
@@ -523,6 +551,9 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 @(private)
 build_home_app_tile :: proc(sh: ^Shell, store: ^proto.Stream_Store, id, title, desc: string, gd: ^Pixel_Glyph_Draw, is_coding: bool) {
 	t := ui_make_box_s(&sh.ui, id, {.Clickable, .Hoverable, .Draw_Background, .Draw_Border})
+	t.role = .Button
+	t.aria.label = ui_frame_string(&sh.ui, title)
+	t.aria.value_text = ui_frame_string(&sh.ui, desc)
 	t.style.size = {ui_grow(1.0, 0.0), ui_px(126.0, 1.0)}
 	t.style.direction = .Y
 	t.style.align = {.Start, .Space_Between}

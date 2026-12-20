@@ -1657,6 +1657,14 @@ build_page_backdrop :: proc(material: Backdrop_Kind, allocator := context.alloca
 	return strings.to_string(b)
 }
 
+build_page_theme :: proc(dark: bool, allocator := context.allocator) -> string {
+	return strings.clone(dark ? `{"type":"theme","dark":true}` : `{"type":"theme","dark":false}`, allocator)
+}
+
+build_page_modal :: proc(open: bool, allocator := context.allocator) -> string {
+	return strings.clone(open ? `{"type":"modal","open":true}` : `{"type":"modal","open":false}`, allocator)
+}
+
 build_page_wakeup :: proc(delay_ms: int, allocator := context.allocator) -> string {
 	clamped := max(1, delay_ms)
 	b: strings.Builder

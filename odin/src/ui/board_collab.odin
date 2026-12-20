@@ -40,7 +40,7 @@ build_markdown_pane :: proc(sh: ^Shell, now_s: f64) {
 	sv.text = "已保存"
 	sv.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 	sv.style.font = {size_dp = 10.0}
-	sv.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.72)
+	sv.style.text_color = sh.theme.text_muted_color
 
 	sp := ui_make_box_s(&sh.ui, "##md_sp", {.No_Touchy})
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
@@ -226,7 +226,7 @@ build_markdown_pane :: proc(sh: ^Shell, now_s: f64) {
 		at.text = cm.at
 		at.style.size = {ui_grow(1.0, 0.0), ui_px(16.0)}
 		at.style.font = {size_dp = 9.5}
-		at.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.72)
+		at.style.text_color = sh.theme.text_muted_color
 		ui_pop_parent(&sh.ui)
 
 		qt := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##md_cqt_%d", ci)
@@ -262,7 +262,7 @@ canvas_board_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List)
 	if d == nil || d.theme == nil do return
 	r := box.draw_rect
 	clip := rect_intersect(box.scissor_rect, r)
-	if rect_is_empty(clip) do clip = r
+	if rect_is_empty(clip) do return
 
 	// 1. Subtle 24dp dotted grid
 	dot_col := color_with_alpha(d.theme.overlay_tint_color, 0.16)
@@ -286,7 +286,7 @@ canvas_board_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List)
 	}
 
 	// Connecting arrows
-	ac := color_with_alpha(d.theme.text_muted_color, 0.72)
+	ac := d.theme.text_muted_color
 	dl_push_stroke_segment(dl, {ox + 160, oy + 51}, {ox + 210, oy + 51}, 1.5, ac, clip)
 	dl_push_stroke_segment(dl, {ox + 297, oy + 82}, {ox + 297, oy + 140}, 1.5, ac, clip)
 	dl_push_stroke_segment(dl, {ox + 385, oy + 162}, {ox + 430, oy + 126}, 1.5, ac, clip)
@@ -548,7 +548,7 @@ build_session_info_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		})
 
 	case 1: // Trace (Latency Gantt Bars + Inspector Card!)
-		// Time axis header
+		// Time axis header (proportionally aligned 4-tick row matching Gantt track, `M-23`)
 		ax := ui_make_box_s(&sh.ui, "##tr_ax", {})
 		ax.style.size = {ui_pct(1.0, 0.0), ui_px(18.0)}
 		ax.style.direction = .X
@@ -557,14 +557,28 @@ build_session_info_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		ui_push_parent(&sh.ui, ax)
 		a0 := ui_make_box_s(&sh.ui, "##tr_a0", {.Draw_Text, .No_Touchy})
 		a0.text = "14:31:48 起"
-		a0.style.size = {ui_px(150.0), ui_px(16.0)}
+		a0.style.size = {ui_px(150.0, 1.0), ui_px(16.0)}
 		a0.style.font = {size_dp = 9.5}
-		a0.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.72)
-		a1 := ui_make_box_s(&sh.ui, "##tr_a1", {.Draw_Text, .No_Touchy})
-		a1.text = "0 s                     4 s                     8 s                    12 s"
-		a1.style.size = {ui_grow(1.0, 0.0), ui_px(16.0)}
-		a1.style.font = {size_dp = 9.5, is_mono = true}
-		a1.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.65)
+		a0.style.text_color = sh.theme.text_muted_color
+
+		ticks := ui_make_box_s(&sh.ui, "##tr_ticks", {.No_Touchy})
+		ticks.style.size = {ui_grow(1.0, 0.0), ui_px(16.0)}
+		ticks.style.direction = .X
+		ticks.style.align = {.Space_Between, .Center}
+		ui_push_parent(&sh.ui, ticks)
+		for tl_str, ti in ([4]string{"0 s", "4 s", "8 s", "12 s"}) {
+			tk := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##tr_tk_lbl_%d", ti)
+			tk.text = tl_str
+			tk.style.size = {ui_text_sz(0, 1.0), ui_px(16.0)}
+			tk.style.font = {size_dp = 9.5, is_mono = true}
+			tk.style.text_color = sh.theme.text_muted_color
+			tk.style.text_align = ti == 3 ? .Center_Right : .Center_Left
+		}
+		ui_pop_parent(&sh.ui)
+
+		// Align right margin with duration column (`48dp`)
+		asp := ui_make_box_s(&sh.ui, "##tr_asp", {.No_Touchy})
+		asp.style.size = {ui_px(48.0, 1.0), ui_px(16.0)}
 		ui_pop_parent(&sh.ui)
 
 		Span :: struct { name: string, ic: Icon_Kind, start, dur: f32, col: Color, detail: string }

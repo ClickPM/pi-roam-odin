@@ -643,7 +643,7 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 	defer pi_odin_view_destroy(view)
 	pi_odin_view_set_active(view, true)
 
-	good_hello := `{"kind":"hello","v":1,"p4":"1.12.0"}`
+	good_hello := `{"kind":"hello","v":1,"p4":"1.10.0"}`
 	pi_odin_view_transport_open(view)
 	pi_odin_view_transport_recv(view, raw_data(good_hello), c.size_t(len(good_hello)), true)
 
@@ -727,4 +727,150 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 	tree: a11y.Tree
 	defer a11y.tree_destroy(&tree)
 	ui.shell_layout_and_build(&sh, &local_store, &tree, 3.2)
+}
+
+// ============================================================================
+// 10. Stage 2 Cross-Platform Visual & Interaction Regression Suite
+// ============================================================================
+
+@(test)
+test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^testing.T) {
+	sh: ui.Shell
+	ui.shell_init(&sh, 1440, 900, 1.0)
+	defer ui.shell_destroy(&sh)
+
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	tree: a11y.Tree
+	defer a11y.tree_destroy(&tree)
+
+	// 1. M-12 / W-06: All 43 palettes' `text_muted_color` must pass WCAG AA (>= 4.5:1) against both bg & surface!
+	testing.expect(t, len(sh.catalog.palettes) == 43, "43 built-in palettes must load")
+	for p in sh.catalog.palettes {
+		r_bg := ui.wcag_contrast_ratio(p.text_muted_color, p.background)
+		r_sf := ui.wcag_contrast_ratio(p.text_muted_color, p.surface_color)
+		testing.expect(t, r_bg >= 4.50, "text_muted_color must meet >= 4.5:1 against background")
+		testing.expect(t, r_sf >= 4.50, "text_muted_color must meet >= 4.5:1 against surface")
+	}
+
+	// 2. M-07: Empty clip rect must discard draw commands rather than expanding to full viewport!
+	dl: ui.Draw_List
+	defer ui.draw_list_destroy(&dl)
+	ui.draw_list_reset(&dl, 800, 600, 1.0, {})
+	empty_clip := ui.rect_intersect(ui.Rect{0, 0, 100, 100}, ui.Rect{200, 200, 300, 300})
+	testing.expect(t, ui.rect_is_empty(empty_clip), "disjoint intersection must be empty")
+	ui.dl_push_rect(&dl, ui.Rect{10, 10, 50, 50}, ui.Color{1, 0, 0, 1}, 0, empty_clip)
+	ui.dl_push_text(&dl, 10, 10, "invisible", 12, ui.Color{1, 1, 1, 1}, false, empty_clip)
+	testing.expect_value(t, len(dl.cmds), 0)
+
+	// 3. M-09 / W-05: Word-aware line wrapper must keep ASCII identifiers & flags intact!
+	ui.ui_begin_frame(&sh.ui, 1440, 900, 1.0, 1.0)
+	lines := ui.ui_wrap_text_lines(&sh.ui, "调整亮色 backdrop_lift 到 0.40 并运行 --apply", 150.0, ui.UI_Font_Spec{size_dp = 11.5})
+	for ln in lines {
+		testing.expect(t, !strings.has_suffix(ln, "ba") && !strings.has_suffix(ln, "--"), "must not split backdrop_lift or --apply mid-token")
+	}
+	ui.ui_end_frame(&sh.ui)
+
+	// 4. W-01: Switching Dark -> Light inside Odin must emit `{"type":"theme","dark":false}`!
+	ui.shell_effects_clear(&sh.effects)
+	_ = ui.shell_set_theme_by_id(&sh, "default_light")
+	emitted_light := false
+	for msg in sh.effects.page_messages {
+		if msg == `{"type":"theme","dark":false}` do emitted_light = true
+	}
+	testing.expect(t, emitted_light, "switching to light theme must emit host theme sync message")
+
+	// 5. M-34: Deterministic modal button hit-testing — child buttons inside Settings `.Mouse_Sink` dialog MUST always win clicks!
+	store.host_ctx = proto.Host_Context{platform = .MacOS, dark = true, backdrop = .Vibrancy, received = true}
+	store.route_kind = .Settings_Center
+	sh.settings_section = .Appearance
+	ui.shell_layout_and_build(&sh, &store, &tree, 2.0)
+
+	// Locate Acrylic (`##app_bd_1`) and Opaque (`##app_bd_3`) buttons and click them across repeated rounds
+	btn_rects: [2]ui.Rect
+	found_btns := 0
+	for _, b in sh.ui.box_cache {
+		if b.aria.label == "Acrylic" {
+			btn_rects[0] = b.rect
+			found_btns += 1
+		} else if b.aria.label == "Opaque" {
+			btn_rects[1] = b.rect
+			found_btns += 1
+		}
+	}
+	testing.expect_value(t, found_btns, 2)
+	for round in 0 ..< 6 {
+		t_base := 2.1 + f64(round) * 0.2
+		ac_pt := ui.Vec2{(btn_rects[0].x0 + btn_rects[0].x1) * 0.5, (btn_rects[0].y0 + btn_rects[0].y1) * 0.5}
+		_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 0, x = ac_pt.x, y = ac_pt.y, timestamp_s = t_base})
+		_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 1, button = 1, x = ac_pt.x, y = ac_pt.y, timestamp_s = t_base + 0.02})
+		_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 2, button = 1, x = ac_pt.x, y = ac_pt.y, timestamp_s = t_base + 0.04})
+		testing.expect_value(t, sh.backdrop, proto.Backdrop_Kind.Acrylic)
+
+		op_pt := ui.Vec2{(btn_rects[1].x0 + btn_rects[1].x1) * 0.5, (btn_rects[1].y0 + btn_rects[1].y1) * 0.5}
+		_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 0, x = op_pt.x, y = op_pt.y, timestamp_s = t_base + 0.06})
+		_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 1, button = 1, x = op_pt.x, y = op_pt.y, timestamp_s = t_base + 0.08})
+		_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 2, button = 1, x = op_pt.x, y = op_pt.y, timestamp_s = t_base + 0.10})
+		testing.expect_value(t, sh.backdrop, proto.Backdrop_Kind.None)
+	}
+
+	// 6. M-29 / M-11 / M-30: macOS 329dp unified native toolbar must clear pane 0 tabs & move sidebar header to row 2!
+	store.route_kind = .Coding_Session
+	store.areas = proto.Safe_Areas{inset_top = 52, inset_left = 78, titlebar_x = 329, titlebar_y = 0, titlebar_w = 771, titlebar_h = 52, dpr = 2, received = true}
+	sh.win_w = 1100
+	sh.win_h = 720
+	sh.rail_collapsed = false
+	ui.shell_layout_and_build(&sh, &store, &tree, 4.0)
+	chat_tab_x0: f32 = 0
+	search_btn_y0: f32 = 0
+	for _, b in sh.ui.box_cache {
+		if b.last_frame_touched != sh.ui.frame_index do continue
+		if b.role == .Tab && b.aria.label == "Chat" {
+			chat_tab_x0 = b.rect.x0
+		}
+		if b.a11y_id == a11y.NODE_BTN_SIDEBAR_SEARCH {
+			search_btn_y0 = b.rect.y0
+		}
+	}
+	testing.expect(t, chat_tab_x0 >= 328.5, "macOS pane 0 Chat tab must start at or past 329dp native toolbar boundary")
+	testing.expect(t, search_btn_y0 >= 51.5, "macOS sidebar header must drop below 52dp native toolbar when left_safe > rail_w - 110")
+
+	// Collapsed rail (48dp): expand button must ALSO start >= 329dp!
+	sh.rail_collapsed = true
+	ui.shell_layout_and_build(&sh, &store, &tree, 4.1)
+	expand_x0: f32 = 0
+	for _, b in sh.ui.box_cache {
+		if b.last_frame_touched != sh.ui.frame_index do continue
+		if b.a11y_id == a11y.NODE_BTN_TOGGLE_RAIL {
+			expand_x0 = b.rect.x0
+		}
+	}
+	testing.expect(t, expand_x0 >= 328.5, "collapsed sidebar expand button must clear macOS 329dp native toolbar")
+
+	// 7. W-02: 4 tabs in right split pane must keep `+` button at full 22dp width and have zero overlapping titlebar controls!
+	sh.win_w = 1440
+	sh.win_h = 900
+	sh.rail_collapsed = false
+	sh.panes.divider.ratio = 0.50
+	store.host_ctx = proto.Host_Context{platform = .Windows, dark = true, backdrop = .Mica, received = true}
+	store.areas = proto.Safe_Areas{titlebar_x = 0, titlebar_y = 0, titlebar_w = 1302, titlebar_h = 38, dpr = 1, received = true}
+	ui.panes_open_tab(&sh.panes, .Session_Info, 1)
+	ui.shell_layout_and_build(&sh, &store, &tree, 4.2)
+	add_btn_w: f32 = 0
+	for _, b in sh.ui.box_cache {
+		if b.last_frame_touched != sh.ui.frame_index do continue
+		if b.aria.label == "Add view" && b.rect.x0 > 800.0 {
+			vis := ui.rect_intersect(b.rect, b.scissor_rect)
+			add_btn_w = ui.rect_w(vis)
+		}
+	}
+	testing.expect(t, add_btn_w >= 21.5, "right pane + button must stay at full 22dp width when 4 tabs are open")
+	for i in 0 ..< len(sh.titlebar_rects) {
+		for j in i + 1 ..< len(sh.titlebar_rects) {
+			ov := ui.rect_intersect(sh.titlebar_rects[i], sh.titlebar_rects[j])
+			testing.expect(t, ui.rect_w(ov) < 1.0 || ui.rect_h(ov) < 1.0, "titlebar controls must never overlap")
+		}
+	}
 }

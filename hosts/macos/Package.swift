@@ -40,6 +40,8 @@ let package = Package(
 			linkerSettings: odinLinker + [
 				.linkedFramework("Metal"),
 				.linkedFramework("QuartzCore"),
+				.linkedFramework("CoreText"),
+				.linkedFramework("CoreGraphics"),
 				.linkedFramework("Foundation"),
 				.linkedFramework("CoreFoundation"),
 			]

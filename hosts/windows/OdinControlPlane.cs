@@ -161,7 +161,8 @@ static class OdinControlPlane
 	public static string NormalizeBackdropMaterial(string? material) =>
 		material?.Trim().ToLowerInvariant() switch
 		{
-			"mica" or "mica-alt" or "base-alt" => "mica",
+			"mica" => "mica",
+			"mica-alt" or "base-alt" => "mica-alt",
 			"mica-base" or "base" => "mica-base",
 			"acrylic" or "vibrancy" => "acrylic",
 			"none" or "solid" => "none",

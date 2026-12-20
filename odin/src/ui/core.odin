@@ -297,6 +297,7 @@ UI_Box :: struct {
 	view_bounds:      [2]f32,   // Total content extent inside scroll container
 	scroll:           [2]f32,   // Retained scroll offset in CSS dp
 	effective_layer:  i32,
+	build_order:      u32,      // Monotonic pre-order index within the frame (deterministic hit-test)
 	draw_opacity:     f32,
 	draw_scale:       f32,
 	wrapped_lines:    []string, // Temp-allocated per-frame wrapped lines when `.Text_Wrap` is set
@@ -326,6 +327,7 @@ UI_Context :: struct {
 
 	// Frame timing & animation
 	frame_index:        u64,
+	next_build_order:   u32,
 	now_s:              f64,
 	dt_s:               f32,
 	win_w:              f32,
@@ -416,8 +418,9 @@ ui_begin_frame :: proc(ctx: ^UI_Context, win_w, win_h, dpi_scale: f32, now_s: f6
 	clear(&ctx.layer_stack)
 	append(&ctx.layer_stack, LAYER_MAIN)
 
-	// Determine topmost hovered key from previous frame's finalized box rects (reverse Z-order)
+	// Determine topmost hovered key from previous frame's finalized box rects (deterministic Z + tree order)
 	ctx.hover_key = ui_find_hover_key_prev_frame(ctx, ctx.mouse)
+	ctx.next_build_order = 0
 
 	// Create root viewport box
 	root := ui_make_box(ctx, ui_key_from_string(ui_key_null(), "##pi_odin_root"), {.Clip})
@@ -513,6 +516,8 @@ ui_make_box :: proc(ctx: ^UI_Context, key: UI_Key, flags: UI_Box_Flags = {}) -> 
 	box.parent = nil
 	box.child_count = 0
 	box.last_frame_touched = ctx.frame_index
+	ctx.next_build_order += 1
+	box.build_order = ctx.next_build_order
 	box.flags = flags
 	box.style = ui_style_default()
 	box.style.layer_index = ui_top_layer(ctx)
@@ -730,17 +735,23 @@ ui_feed_pointer :: proc(ctx: ^UI_Context, ev: Pointer_Input) {
 ui_find_hover_key_prev_frame :: proc(ctx: ^UI_Context, pos: Vec2) -> UI_Key {
 	best_key := ui_key_null()
 	best_layer := min(i32)
+	best_order: u32 = 0
+	found := false
+	prev_frame := ctx.frame_index > 0 ? ctx.frame_index - 1 : 0
 	for _, b in ctx.box_cache {
+		if b.last_frame_touched != prev_frame do continue
 		if (.Hidden in b.flags) || (.No_Touchy in b.flags) || (.Disabled in b.flags) do continue
 		if !((.Clickable in b.flags) || (.Hoverable in b.flags) || (.Draggable in b.flags) || (.Mouse_Sink in b.flags)) {
 			continue
 		}
 		if rect_is_empty(b.rect) do continue
-		if !rect_is_empty(b.scissor_rect) && !rect_contains(b.scissor_rect, pos) do continue
+		if rect_is_empty(b.scissor_rect) || !rect_contains(b.scissor_rect, pos) do continue
 		if !rect_contains(b.rect, pos) do continue
-		if b.effective_layer >= best_layer {
+		if !found || b.effective_layer > best_layer || (b.effective_layer == best_layer && b.build_order > best_order) {
 			best_layer = b.effective_layer
+			best_order = b.build_order
 			best_key = b.key
+			found = true
 		}
 	}
 	return best_key
@@ -748,10 +759,57 @@ ui_find_hover_key_prev_frame :: proc(ctx: ^UI_Context, pos: Vec2) -> UI_Key {
 
 ui_measure_text :: proc(ctx: ^UI_Context, text: string, font: UI_Font_Spec) -> f32 {
 	if len(text) == 0 do return 0
+	is_bold := font.weight >= 600
 	if ctx.measure_fn != nil {
-		return ctx.measure_fn(ctx.measure_ud, text, font.size_dp, font.is_mono)
+		return ctx.measure_fn(ctx.measure_ud, text, font.size_dp, font.is_mono, is_bold)
 	}
-	return fallback_measure_text(text, font.size_dp, font.is_mono)
+	return fallback_measure_text(text, font.size_dp, font.is_mono, is_bold)
+}
+
+@(private)
+is_cjk_or_wide_rune :: #force_inline proc(r: rune) -> bool {
+	return (r >= 0x2E80 && r <= 0x9FFF) || (r >= 0xF900 && r <= 0xFAFF) || (r >= 0xFF00 && r <= 0xFFEF) || (r >= 0x3000 && r <= 0x303F)
+}
+
+@(private)
+is_wrap_no_start_rune :: #force_inline proc(r: rune) -> bool {
+	switch r {
+	case '，', '。', '、', '；', '：', '！', '？', '）', '》', '】', '」', '』', '”', '’',
+	     '.', ',', ';', ':', '!', '?', ')', ']', '}':
+		return true
+	}
+	return false
+}
+
+@(private)
+is_wrap_no_end_rune :: #force_inline proc(r: rune) -> bool {
+	switch r {
+	case '（', '《', '【', '「', '『', '“', '‘', '(', '[', '{':
+		return true
+	}
+	return false
+}
+
+@(private)
+can_break_between :: proc(prev_prev_r, prev_r, cur_r: rune) -> bool {
+	if is_wrap_no_start_rune(cur_r) || is_wrap_no_end_rune(prev_r) {
+		return false
+	}
+	if prev_r == ' ' || prev_r == '\t' {
+		return true
+	}
+	if prev_r == '/' || prev_r == '·' || prev_r == '，' || prev_r == '。' || prev_r == '、' ||
+	   prev_r == '；' || prev_r == '：' || prev_r == '！' || prev_r == '？' ||
+	   prev_r == '）' || prev_r == '》' || prev_r == '】' || prev_r == '」' || prev_r == '』' {
+		return true
+	}
+	if prev_r == '-' && cur_r != '-' && prev_prev_r != '-' && prev_prev_r != ' ' && prev_prev_r != 0 {
+		return true
+	}
+	if is_cjk_or_wide_rune(prev_r) || is_cjk_or_wide_rune(cur_r) {
+		return true
+	}
+	return false
 }
 
 ui_wrap_text_lines :: proc(ctx: ^UI_Context, text: string, max_w: f32, font: UI_Font_Spec) -> []string {
@@ -773,20 +831,64 @@ ui_wrap_text_lines :: proc(ctx: ^UI_Context, text: string, max_w: f32, font: UI_
 			continue
 		}
 		start := 0
-		last_ok := 0
-		for _, bi in para {
-			if bi <= start do continue
-			if ui_measure_text(ctx, para[start:bi], font) <= limit {
-				last_ok = bi
-			} else {
-				cut := last_ok > start ? last_ok : bi
-				append(&lines, para[start:cut])
-				start = cut
-				last_ok = cut
+		for start < len(para) {
+			if ui_measure_text(ctx, para[start:], font) <= limit {
+				append(&lines, para[start:])
+				break
 			}
-		}
-		if start < len(para) {
-			append(&lines, para[start:])
+			last_ok := start
+			last_break := start
+			prev_r: rune = 0
+			prev_prev_r: rune = 0
+			cut := len(para)
+			for r, rel_bi in para[start:] {
+				bi := start + rel_bi
+				if bi > start {
+					w := ui_measure_text(ctx, para[start:bi], font)
+					if w <= limit {
+						last_ok = bi
+						if can_break_between(prev_prev_r, prev_r, r) {
+							last_break = bi
+						}
+					} else {
+						if last_break > start {
+							cut = last_break
+						} else if last_ok > start {
+							cut = last_ok
+						} else {
+							cut = bi
+						}
+						break
+					}
+				}
+				prev_prev_r = prev_r
+				prev_r = r
+			}
+			// Handle the final rune crossing `limit` when all prefixes up to the last rune fit
+			if cut == len(para) {
+				if last_break > start {
+					cut = last_break
+				} else if last_ok > start {
+					cut = last_ok
+				}
+			}
+			if cut <= start {
+				// Guaranteed forward progress by at least one rune
+				for _, rel_bi in para[start:] {
+					if rel_bi > 0 {
+						cut = start + rel_bi
+						break
+					}
+				}
+				if cut <= start do cut = len(para)
+			}
+			line_seg := strings.trim_right(para[start:cut], " \t")
+			append(&lines, line_seg)
+			next_start := cut
+			for next_start < len(para) && (para[next_start] == ' ' || para[next_start] == '\t') {
+				next_start += 1
+			}
+			start = next_start
 		}
 	}
 	if len(lines) == 0 {

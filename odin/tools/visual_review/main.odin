@@ -250,8 +250,8 @@ capture_and_save_png :: proc(
 feed_realistic_pi_data :: proc(v: ^pi.View) {
 	pi.pi_odin_view_transport_open(v)
 
-	// 1. Handshake v1 + p4 1.12.0
-	send_stream_frame(v, `{"kind":"hello","v":1,"p4":"1.12.0","piName":"Pi Roam · ClickPM","rootWorkspace":"ws_clickpm"}`)
+	// 1. Handshake v1 + p4 1.10.0 (strictly matching `REQUIRED_P4_PREFIX :: "1.10."`, `M-33`)
+	send_stream_frame(v, `{"kind":"hello","v":1,"p4":"1.10.0","piName":"Pi Roam · ClickPM","rootWorkspace":"ws_clickpm"}`)
 
 	// 2. Sessions list with Chinese & English projects and rows (Pinned + Project folders + Archive)
 	send_stream_frame(v, `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"p_glass","name":"pi-roam-odin"},{"id":"p_render","name":"glass-renderer"}],"rows":[{"id":"ses_deploy","title":"Deploy fix & multi-pane audit","projectId":"p_glass","pinned":true,"run":"busy","updatedAt":"now","mainConversation":"conv_deploy"},{"id":"ses_blur","title":"WebGPU 毛玻璃双通道模糊调优","projectId":"p_render","pinned":true,"run":"idle","unread":true,"updatedAt":"2m","mainConversation":"conv_blur"},{"id":"ses_cjk","title":"中英文混排字形图集与 IME 对齐","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":"14m","mainConversation":"conv_cjk"},{"id":"ses_winui","title":"WinUI 3 SwapChainPanel Mica 透传","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":"1h","mainConversation":"conv_winui"},{"id":"ses_macos","title":"AppKit CAMetalLayer 实时缩放同步","projectId":"p_render","pinned":false,"run":"idle","updatedAt":"3h","mainConversation":"conv_macos"},{"id":"ses_old","title":"Legacy WebView2 bridge cleanup","projectId":"p_glass","archived":true,"run":"idle","updatedAt":"2d","mainConversation":"conv_old"}]}}`)
@@ -449,7 +449,7 @@ main :: proc() {
 	// =========================================================================
 	{
 		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.50
+		view.shell.panes.divider.ratio = 0.462
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
@@ -742,12 +742,12 @@ main :: proc() {
 	}
 
 	// =========================================================================
-	// 12. 12-macos-hidpi-multipane-dark.png (2880x1800 @ 2x, Merino Dark, macOS 78dp left inset, Chat + Terminal)
+	// 12. 12-macos-hidpi-multipane-dark.png (2880x1800 @ 2x, Merino Dark, authentic macOS 52dp unified titlebar + 78dp left inset)
 	// =========================================================================
 	{
 		pi.pi_odin_view_resize(view, 1440, 900, 2.0)
 		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
-		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":2.0}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":52},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":2.0}`)
 		send_page_msg(view, `{"type":"route","entry":"/w/ws_clickpm/s/ses_deploy"}`)
 		_ = ui.shell_set_theme_by_id(&view.shell, "merino_dark")
 		clear(&view.shell.panes.groups[0].tabs)
@@ -755,7 +755,7 @@ main :: proc() {
 		clear(&view.shell.panes.groups[1].tabs)
 		append(&view.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes, ui.Pane_Kind.Files, ui.Pane_Kind.Terminals)
 		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.50
+		view.shell.panes.divider.ratio = 0.462
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Terminals
 		view.shell.panes.active_group = 0
@@ -766,8 +766,12 @@ main :: proc() {
 		record_common(&sr, view, &hc, 12.10)
 		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "12-macos-hidpi-multipane-dark.png", MERINO_BACKDROP, &rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		fallback_emitted := false
+		for m in hc.page_sends {
+			if strings.contains(m, `"type":"fallback"`) do fallback_emitted = true
+		}
 		sr.assertions_passed = ok && w == 2880 && h == 1800 && view.shell.theme.id == "merino_dark" &&
-			!sr.idle_frame_returned && sr.hit_drag_ok && sr.hit_control_ok && sr.a11y_node_count >= 5
+			!fallback_emitted && !sr.idle_frame_returned && sr.hit_drag_ok && sr.hit_control_ok && sr.a11y_node_count >= 5
 		if !sr.assertions_passed do all_passed = false
 		append(&reports, sr)
 		fmt.printf("[12/12] %s (%dx%d, %.1fms, theme=%s, scale=%.1f, ok=%v)\n", sr.name, w, h, ms, view.shell.theme.id, sr.scale, sr.assertions_passed)

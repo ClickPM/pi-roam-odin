@@ -133,6 +133,12 @@ public final class WindowLink {
 		case .backdrop(let material):
 			backdrop = material
 			surface?.updateBackdrop(material)
+		case .theme(let dark):
+			let resolved = dark ? "dark" : "light"
+			resolvedTheme = resolved
+			surface?.updateThemeAppearance(resolved)
+		case .modal(let open):
+			setNativeToolbarDimmed(open)
 		case .wakeup(let delayMs):
 			scheduleWakeup(delayMs)
 		case .unknown(let type):
@@ -219,6 +225,7 @@ public final class WindowLink {
 				webView?.isHidden = false
 			case .hideOdin:
 				odinShown = false
+				setNativeToolbarDimmed(false)
 				surface?.superview?.isHidden = true
 			case .focusOdin:
 				if let surface { window?.makeFirstResponder(surface) }
@@ -241,6 +248,14 @@ public final class WindowLink {
 			}
 		}
 		CATransaction.commit()
+	}
+
+	private func setNativeToolbarDimmed(_ dimmed: Bool) {
+		guard let items = window?.toolbar?.items else { return }
+		for item in items {
+			item.isEnabled = !dimmed
+			item.view?.alphaValue = dimmed ? 0.42 : 1.0
+		}
 	}
 
 	private func installMonitor() {

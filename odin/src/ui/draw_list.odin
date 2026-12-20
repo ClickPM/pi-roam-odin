@@ -41,7 +41,20 @@ rect_is_empty :: #force_inline proc(r: Rect) -> bool {
 	return r.x1 <= r.x0 || r.y1 <= r.y0
 }
 
-Text_Measure_Proc :: #type proc(user_data: rawptr, text: string, font_size_dp: f32, is_mono: bool) -> f32
+// Explicit sentinel for "no clip passed" so an empty intersection rect NEVER falls back to full viewport!
+NO_CLIP :: Rect{-1e9, -1e9, 1e9, 1e9}
+
+resolve_draw_clip :: #force_inline proc(dl: ^Draw_List, clip: Rect) -> (resolved: Rect, visible: bool) {
+	if clip == NO_CLIP {
+		return dl_full_clip(dl), true
+	}
+	if rect_is_empty(clip) {
+		return {}, false
+	}
+	return clip, true
+}
+
+Text_Measure_Proc :: #type proc(user_data: rawptr, text: string, font_size_dp: f32, is_mono: bool, is_bold: bool) -> f32
 
 // 3-step shadow-free backdrop blur split contract (`docs/design-system.md` §3.2)
 R_Backdrop_Part :: enum u8 {
@@ -135,14 +148,14 @@ dl_full_clip :: #force_inline proc(dl: ^Draw_List) -> Rect {
 	return Rect{0, 0, dl.width_dp, dl.height_dp}
 }
 
-dl_push_rect :: proc(dl: ^Draw_List, rect: Rect, color: Color, radius: f32 = 0, clip := Rect{}) {
+dl_push_rect :: proc(dl: ^Draw_List, rect: Rect, color: Color, radius: f32 = 0, clip := NO_CLIP) {
 	dl_push_rect_radii(dl, rect, color, {radius, radius, radius, radius}, clip)
 }
 
-dl_push_rect_radii :: proc(dl: ^Draw_List, rect: Rect, color: Color, radii: [4]f32, clip := Rect{}) {
+dl_push_rect_radii :: proc(dl: ^Draw_List, rect: Rect, color: Color, radii: [4]f32, clip := NO_CLIP) {
 	if color.a <= 0.0001 || rect_w(rect) <= 0 || rect_h(rect) <= 0 do return
-	c := clip
-	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
 	append(&dl.cmds, Draw_Cmd{
 		kind = .Quad,
 		quad = Quad_Cmd{
@@ -155,14 +168,14 @@ dl_push_rect_radii :: proc(dl: ^Draw_List, rect: Rect, color: Color, radii: [4]f
 }
 
 // Pushes a crisp physical `1px` (or `thickness_px`) inset SDF rounded-rect border (`ui_uber.wgsl`).
-dl_push_border :: proc(dl: ^Draw_List, rect: Rect, color: Color, radius: f32 = 0, thickness_px: f32 = 1.0, clip := Rect{}) {
+dl_push_border :: proc(dl: ^Draw_List, rect: Rect, color: Color, radius: f32 = 0, thickness_px: f32 = 1.0, clip := NO_CLIP) {
 	dl_push_border_radii(dl, rect, color, {radius, radius, radius, radius}, thickness_px, false, clip)
 }
 
-dl_push_border_radii :: proc(dl: ^Draw_List, rect: Rect, color: Color, radii: [4]f32, thickness: f32 = 1.0, in_dp: bool = false, clip := Rect{}) {
+dl_push_border_radii :: proc(dl: ^Draw_List, rect: Rect, color: Color, radii: [4]f32, thickness: f32 = 1.0, in_dp: bool = false, clip := NO_CLIP) {
 	if color.a <= 0.0001 || rect_w(rect) <= 0 || rect_h(rect) <= 0 do return
-	c := clip
-	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
 	append(&dl.cmds, Draw_Cmd{
 		kind = .Quad,
 		quad = Quad_Cmd{
@@ -176,11 +189,29 @@ dl_push_border_radii :: proc(dl: ^Draw_List, rect: Rect, color: Color, radii: [4
 	})
 }
 
+// Pushes a 4-corner gradient inset SDF rounded-rect border (TL, BL, TR, BR).
+dl_push_border_gradient_radii :: proc(dl: ^Draw_List, rect: Rect, colors: [4]Color, radii: [4]f32, thickness: f32 = 1.25, in_dp: bool = false, clip := NO_CLIP) {
+	if rect_w(rect) <= 0 || rect_h(rect) <= 0 do return
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
+	append(&dl.cmds, Draw_Cmd{
+		kind = .Quad,
+		quad = Quad_Cmd{
+			rect             = rect,
+			colors           = colors,
+			radii            = radii,
+			border_thickness = max(thickness, 0.5),
+			border_in_dp     = in_dp,
+			clip_rect        = c,
+		},
+	})
+}
+
 // Pushes an analytic 4-strip `erf()` Gaussian drop shadow (`ui_uber.wgsl`).
-dl_push_shadow :: proc(dl: ^Draw_List, rect: Rect, offset_x_dp, offset_y_dp, blur_dp: f32, color: Color, radii: [4]f32, clip := Rect{}) {
+dl_push_shadow :: proc(dl: ^Draw_List, rect: Rect, offset_x_dp, offset_y_dp, blur_dp: f32, color: Color, radii: [4]f32, clip := NO_CLIP) {
 	if color.a <= 0.0001 || blur_dp <= 0.01 || rect_w(rect) <= 0 || rect_h(rect) <= 0 do return
-	c := clip
-	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
 	shifted := Rect{rect.x0 + offset_x_dp, rect.y0 + offset_y_dp, rect.x1 + offset_x_dp, rect.y1 + offset_y_dp}
 	append(&dl.cmds, Draw_Cmd{
 		kind = .Quad,
@@ -195,10 +226,10 @@ dl_push_shadow :: proc(dl: ^Draw_List, rect: Rect, offset_x_dp, offset_y_dp, blu
 }
 
 // Pushes a rounded-cap `1.5px` vector stroke segment from `p0` to `p1` using rotated SDF capsule.
-dl_push_stroke_segment :: proc(dl: ^Draw_List, p0, p1: Vec2, thickness_dp: f32, color: Color, clip := Rect{}) {
+dl_push_stroke_segment :: proc(dl: ^Draw_List, p0, p1: Vec2, thickness_dp: f32, color: Color, clip := NO_CLIP) {
 	if color.a <= 0.0001 || thickness_dp <= 0.01 do return
-	c := clip
-	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
 	dx := p1.x - p0.x
 	dy := p1.y - p0.y
 	seg_len := math.sqrt_f32(dx * dx + dy * dy)
@@ -221,7 +252,7 @@ dl_push_stroke_segment :: proc(dl: ^Draw_List, p0, p1: Vec2, thickness_dp: f32, 
 }
 
 // Pushes a crisp vector circle ring (e.g., Search magnifying lens, Sun core, Settings ring).
-dl_push_circle_stroke :: proc(dl: ^Draw_List, center: Vec2, radius_dp, thickness_dp: f32, color: Color, clip := Rect{}) {
+dl_push_circle_stroke :: proc(dl: ^Draw_List, center: Vec2, radius_dp, thickness_dp: f32, color: Color, clip := NO_CLIP) {
 	if color.a <= 0.0001 || radius_dp <= 0.1 do return
 	outer_r := radius_dp + thickness_dp * 0.5
 	r := Rect{center.x - outer_r, center.y - outer_r, center.x + outer_r, center.y + outer_r}
@@ -238,11 +269,11 @@ dl_push_arc_ring :: proc(
 	start_rad: f32,
 	sweep_rad: f32,
 	color: Color,
-	clip := Rect{},
+	clip := NO_CLIP,
 ) {
 	if color.a <= 0.0001 || radius_dp <= 0.5 || thickness_dp <= 0.1 || sweep_rad <= 0.001 do return
-	c := clip
-	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
 	outer_r := radius_dp + thickness_dp * 0.5 + 1.0
 	r := Rect{center.x - outer_r, center.y - outer_r, center.x + outer_r, center.y + outer_r}
 	append(&dl.cmds, Draw_Cmd{
@@ -260,15 +291,31 @@ dl_push_arc_ring :: proc(
 }
 
 // Pushes a 2-color vertical gradient rectangle (useful for specular highlights, banners, glass polish).
-dl_push_rect_gradient_v :: proc(dl: ^Draw_List, rect: Rect, top_color, bot_color: Color, radii: [4]f32, clip := Rect{}) {
+dl_push_rect_gradient_v :: proc(dl: ^Draw_List, rect: Rect, top_color, bot_color: Color, radii: [4]f32, clip := NO_CLIP) {
 	if (top_color.a <= 0.0001 && bot_color.a <= 0.0001) || rect_w(rect) <= 0 || rect_h(rect) <= 0 do return
-	c := clip
-	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
 	append(&dl.cmds, Draw_Cmd{
 		kind = .Quad,
 		quad = Quad_Cmd{
 			rect      = rect,
 			colors    = {top_color, bot_color, top_color, bot_color},
+			radii     = radii,
+			clip_rect = c,
+		},
+	})
+}
+
+// Pushes a 2-color horizontal gradient rectangle (used for soft-fading L3 glass top edge sheen).
+dl_push_rect_gradient_h :: proc(dl: ^Draw_List, rect: Rect, left_color, right_color: Color, radii: [4]f32 = {}, clip := NO_CLIP) {
+	if (left_color.a <= 0.0001 && right_color.a <= 0.0001) || rect_w(rect) <= 0 || rect_h(rect) <= 0 do return
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
+	append(&dl.cmds, Draw_Cmd{
+		kind = .Quad,
+		quad = Quad_Cmd{
+			rect      = rect,
+			colors    = {left_color, left_color, right_color, right_color},
 			radii     = radii,
 			clip_rect = c,
 		},
@@ -298,10 +345,10 @@ dl_push_backdrop_draw :: proc(dl: ^Draw_List, rect: Rect, radii: [4]f32, sigma_d
 	})
 }
 
-dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32, color: Color, is_mono: bool = false, clip := Rect{}, is_bold: bool = false) {
+dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32, color: Color, is_mono: bool = false, clip := NO_CLIP, is_bold: bool = false) {
 	if len(text) == 0 || color.a <= 0.0001 do return
-	c := clip
-	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
 	off := u32(len(dl.text_arena))
 	append(&dl.text_arena, ..(transmute([]u8)text))
 	append(&dl.cmds, Draw_Cmd{
@@ -321,8 +368,9 @@ dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32,
 }
 
 // Deterministic fallback UTF-8 text width estimation used in headless tests without system fonts.
-fallback_measure_text :: proc(text: string, font_size_dp: f32, is_mono: bool) -> f32 {
+fallback_measure_text :: proc(text: string, font_size_dp: f32, is_mono: bool, is_bold: bool = false) -> f32 {
 	w: f32 = 0
+	bold_scale: f32 = is_bold && !is_mono ? 1.04 : 1.0
 	for r in text {
 		if r == '\t' {
 			w += font_size_dp * 2.4
@@ -331,11 +379,11 @@ fallback_measure_text :: proc(text: string, font_size_dp: f32, is_mono: bool) ->
 		} else if is_mono {
 			w += font_size_dp * 0.60
 		} else if r == ' ' || r == 'i' || r == 'l' || r == 'I' || r == '.' || r == ',' || r == ':' {
-			w += font_size_dp * 0.34
+			w += font_size_dp * 0.34 * bold_scale
 		} else if r >= 'A' && r <= 'Z' {
-			w += font_size_dp * 0.66
+			w += font_size_dp * 0.66 * bold_scale
 		} else {
-			w += font_size_dp * 0.54
+			w += font_size_dp * 0.54 * bold_scale
 		}
 	}
 	return w
@@ -348,23 +396,24 @@ ellipsize_text :: proc(
 	is_mono: bool,
 	measure_fn: Text_Measure_Proc,
 	measure_ud: rawptr,
+	is_bold: bool = false,
 	allocator := context.temp_allocator,
 ) -> string {
-	measure := proc(s: string, sz: f32, mono: bool, fn: Text_Measure_Proc, ud: rawptr) -> f32 {
-		if fn != nil do return fn(ud, s, sz, mono)
-		return fallback_measure_text(s, sz, mono)
+	measure := proc(s: string, sz: f32, mono: bool, bold: bool, fn: Text_Measure_Proc, ud: rawptr) -> f32 {
+		if fn != nil do return fn(ud, s, sz, mono, bold)
+		return fallback_measure_text(s, sz, mono, bold)
 	}
-	if max_width_dp <= 0 || measure(text, font_size_dp, is_mono, measure_fn, measure_ud) <= max_width_dp {
+	if max_width_dp <= 0 || measure(text, font_size_dp, is_mono, is_bold, measure_fn, measure_ud) <= max_width_dp {
 		return text
 	}
 	ellipsis := "…"
-	ew := measure(ellipsis, font_size_dp, is_mono, measure_fn, measure_ud)
+	ew := measure(ellipsis, font_size_dp, is_mono, is_bold, measure_fn, measure_ud)
 	avail := max(0.0, max_width_dp - ew)
 
 	last_ok := 0
 	for _, byte_idx in text {
 		if byte_idx == 0 do continue
-		if measure(text[:byte_idx], font_size_dp, is_mono, measure_fn, measure_ud) <= avail {
+		if measure(text[:byte_idx], font_size_dp, is_mono, is_bold, measure_fn, measure_ud) <= avail {
 			last_ok = byte_idx
 		} else {
 			break

@@ -277,8 +277,10 @@ draw_vector_icon :: proc(
 		line(dl, 11.0, 14.8, 16.0, 9.6, center, s, rotation_rad, sw, color, clip)
 
 	case .Radio_Dot:
-		r := max(2.5, 3.6 * s)
-		dl_push_rect(dl, Rect{center.x - r, center.y - r, center.x + r, center.y + r}, color, r, clip)
+		r := max(3.5, 4.0 * s)
+		cx := math.round(center.x)
+		cy := math.round(center.y)
+		dl_push_rect(dl, Rect{cx - r, cy - r, cx + r, cy + r}, color, r, clip)
 
 	case .X:
 		line(dl, 6.0, 6.0, 18.0, 18.0, center, s, rotation_rad, sw, color, clip)

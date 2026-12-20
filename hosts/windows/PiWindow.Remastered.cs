@@ -116,8 +116,8 @@ public sealed partial class PiWindow
 		{
 			SystemBackdrop = normalized switch
 			{
-				"mica" => new MicaBackdrop { Kind = MicaKind.BaseAlt },
-				"mica-base" => new MicaBackdrop { Kind = MicaKind.Base },
+				"mica" or "mica-base" => new MicaBackdrop { Kind = MicaKind.Base },
+				"mica-alt" => new MicaBackdrop { Kind = MicaKind.BaseAlt },
 				"acrylic" => new DesktopAcrylicBackdrop(),
 				_ => null,
 			};

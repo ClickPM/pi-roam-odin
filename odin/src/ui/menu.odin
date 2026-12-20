@@ -60,7 +60,7 @@ update_menu_safe_triangle :: proc(
 		return hovered_idx >= 0 ? hovered_idx : tr.active_parent_idx, 0
 	}
 
-	forgiveness := SAFE_TRIANGLE_FORGIVENESS_DP * max(dpi_scale, 1.0)
+	forgiveness := SAFE_TRIANGLE_FORGIVENESS_DP
 	apex, c_top, c_bot: Vec2
 	progressing: bool
 	if !tr.submenu_on_left {
@@ -180,6 +180,8 @@ Menu_State :: struct {
 	show_safe_triangle_visual: bool,
 	search_query:              string,
 	context_session_id:        string,
+	root_sub_id:               Menu_Submenu_Id,
+	platform:                  proto.Platform_Kind,
 	levels:                    [MENU_MAX_LEVELS]Menu_Level,
 	last_cursor:               Vec2,
 	scheduled_wakeup_at_s:     f64,
@@ -266,7 +268,8 @@ menu_open_quick :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	sub := with_search ? Menu_Submenu_Id.Root_Board2 : Menu_Submenu_Id.Root_Quick
-	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog)
+	m.root_sub_id = sub
+	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, m.platform)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = with_search)
 }
 
@@ -295,7 +298,8 @@ menu_open_add_view :: proc(
 	lvl.pending_hover_idx = -1
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
-	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog)
+	m.root_sub_id = .Root_Add_View
+	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, m.platform)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = true)
 }
 
@@ -328,8 +332,73 @@ menu_open_session_context :: proc(
 	lvl.pending_hover_idx = -1
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
-	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog)
+	m.root_sub_id = .Root_Session
+	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, m.platform)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = false)
+}
+
+// Live instant search filtering across menu levels (`W-19`).
+menu_update_search_query :: proc(
+	m: ^Menu_State,
+	new_query: string,
+	win_w, win_h: f32,
+	theme_id: string,
+	backdrop: proto.Backdrop_Kind,
+	rail_collapsed: bool,
+	catalog: ^Theme_Catalog,
+) {
+	if !m.open || !m.show_search do return
+	if len(m.search_query) > 0 do delete(m.search_query)
+	m.search_query = strings.clone(new_query)
+
+	for k := 1; k < MENU_MAX_LEVELS; k += 1 {
+		m.levels[k].open = false
+		m.levels[k].items_id = 0
+		clear_menu_level_items(&m.levels[k])
+	}
+	lvl := &m.levels[0]
+	lvl.safe_tri.has_open_submenu = false
+	anchor := Vec2{lvl.rect.x0, lvl.rect.y0}
+
+	q := strings.trim_space(m.search_query)
+	if len(q) == 0 {
+		sub := m.root_sub_id != .None ? m.root_sub_id : Menu_Submenu_Id.Root_Board2
+		populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, false, catalog, m.platform)
+	} else {
+		lq := strings.to_lower(q, context.temp_allocator)
+		clear_menu_level_items(lvl)
+		sub_pool := [?]Menu_Submenu_Id{
+			m.root_sub_id != .None ? m.root_sub_id : Menu_Submenu_Id.Root_Board2,
+			.Sub_Split, .Sub_Add_View, .Sub_Things, .Sub_Backdrop, .Sub_Workspace, .Sub_Theme_Dark, .Sub_Theme_Light,
+		}
+		tmp: Menu_Level
+		defer {
+			clear_menu_level_items(&tmp)
+			delete(tmp.items)
+		}
+		for sid in sub_pool {
+			populate_submenu_items(&tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, false, catalog, m.platform)
+			for it in tmp.items {
+				if it.separator || it.submenu_id != .None do continue
+				ll := strings.to_lower(it.label, context.temp_allocator)
+				if !strings.contains(ll, lq) do continue
+				dup := false
+				for existing in lvl.items {
+					if existing.label == it.label { dup = true; break }
+				}
+				if dup do continue
+				cloned := it
+				if len(cloned.label) > 0 do cloned.label = strings.clone(cloned.label)
+				if len(cloned.shortcut) > 0 do cloned.shortcut = strings.clone(cloned.shortcut)
+				if len(cloned.action.arg_str) > 0 do cloned.action.arg_str = strings.clone(cloned.action.arg_str)
+				append(&lvl.items, cloned)
+				if len(lvl.items) >= 16 do break
+			}
+			if len(lvl.items) >= 16 do break
+		}
+	}
+	lvl.hovered_idx = len(lvl.items) > 0 ? 0 : -1
+	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = true)
 }
 
 // Programmatically opens a specific submenu path for Board 2 showcase & verification.
@@ -505,6 +574,9 @@ Safe_Tri_Draw_Data :: struct {
 	aim:     Vec2,
 	c_top:   Vec2,
 	c_bot:   Vec2,
+	par_x0:  f32,
+	par_x1:  f32,
+	par_y1:  f32,
 	accent:  Color,
 	tip_bg:  Color,
 	tip_bd:  Color,
@@ -518,20 +590,17 @@ safe_tri_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	d := (^Safe_Tri_Draw_Data)(box.custom_user)
 	if d == nil do return
 	clip := Rect{0, 0, dl.width_dp, dl.height_dp}
-	edge_col := color_with_alpha(d.accent, 0.85)
-	// Safe triangle perimeter lines
-	dl_push_stroke_segment(dl, d.apex, d.c_top, 1.5, edge_col, clip)
-	dl_push_stroke_segment(dl, d.apex, d.c_bot, 1.5, edge_col, clip)
-	dl_push_stroke_segment(dl, d.c_top, d.c_bot, 1.5, color_with_alpha(d.accent, 0.55), clip)
+	// Drawn underneath menu panels (`LAYER_CONTEXT_MENU - 1`) so geometry never obscures menu text!
+	edge_col := color_with_alpha(d.accent, 0.52)
+	dl_push_stroke_segment(dl, d.apex, d.c_top, 1.25, edge_col, clip)
+	dl_push_stroke_segment(dl, d.apex, d.c_bot, 1.25, edge_col, clip)
+	dl_push_stroke_segment(dl, d.c_top, d.c_bot, 1.25, color_with_alpha(d.accent, 0.35), clip)
 	// 8dp forgiveness segment (`apex <-> aim`)
-	dl_push_stroke_segment(dl, d.apex, d.aim, 2.2, d.accent, clip)
-	// Apex & aim dots
-	dl_push_rect(dl, Rect{d.apex.x - 3.5, d.apex.y - 3.5, d.apex.x + 3.5, d.apex.y + 3.5}, d.accent, 3.5, clip)
-	dl_push_rect(dl, Rect{d.aim.x - 2.8, d.aim.y - 2.8, d.aim.x + 2.8, d.aim.y + 2.8}, Color{1, 1, 1, 0.95}, 2.8, clip)
-	// Label chip `aim -8 dp` anchored cleanly at the triangle's lower corner outside menu text
+	dl_push_stroke_segment(dl, d.apex, d.aim, 1.75, color_with_alpha(d.accent, 0.72), clip)
+	// Anchor `aim -8 dp` badge cleanly below Level 0's bottom edge over open canvas (never crossing sidebar divider!)
 	lbl := d.on_left ? "aim +8 dp" : "aim -8 dp"
-	lx := d.on_left ? d.c_bot.x + 6.0 : d.c_bot.x - 70.0
-	ly := d.c_bot.y + 6.0
+	lx := clamp(d.par_x0 + 4.0, 6.0, max(6.0, dl.width_dp - 70.0))
+	ly := clamp(d.par_y1 + 6.0, 6.0, max(6.0, dl.height_dp - 24.0))
 	pill_r := Rect{lx, ly, lx + 64.0, ly + 18.0}
 	dl_push_rect(dl, pill_r, d.tip_bg, 4.0, clip)
 	dl_push_border(dl, pill_r, d.tip_bd, 4.0, 1.0, clip)
@@ -541,6 +610,37 @@ safe_tri_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 // Builds L3 Frosted Glass Cascading Menu levels as genuine `UI_Box` trees at `layer = 1008`!
 menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw: ^Safe_Tri_Draw_Data) {
 	if !m.open do return
+
+	// Optional Board 2 Safe-Triangle geometric overlay drawn BELOW menu panels (`LAYER_CONTEXT_MENU - 1`)
+	if m.show_safe_triangle_visual && tri_draw != nil && m.levels[0].open && m.levels[1].open {
+		ui_push_layer(ctx, LAYER_CONTEXT_MENU - 1)
+		par := &m.levels[0]
+		sub := &m.levels[1]
+		forg := SAFE_TRIANGLE_FORGIVENESS_DP
+		aim := par.safe_tri.aim_point
+		apex := sub.on_left ? Vec2{aim.x + forg, aim.y} : Vec2{aim.x - forg, aim.y}
+		nx := sub.on_left ? sub.rect.x1 : sub.rect.x0
+		tri_draw^ = Safe_Tri_Draw_Data{
+			apex    = apex,
+			aim     = aim,
+			c_top   = {nx, sub.rect.y0},
+			c_bot   = {nx, sub.rect.y1},
+			par_x0  = par.rect.x0,
+			par_x1  = par.rect.x1,
+			par_y1  = par.rect.y1,
+			accent  = theme.accent_color,
+			tip_bg  = theme.tooltip_background_color,
+			tip_bd  = theme.tooltip_border_color,
+			tip_txt = theme.tooltip_text_color,
+			on_left = sub.on_left,
+		}
+		ov := ui_make_box_s(ctx, "###UI__SafeTriOverlay", {.Float_X, .Float_Y, .No_Touchy, .No_Clip})
+		ov.float_pos = {0, 0}
+		ov.style.size = {ui_px(ctx.win_w), ui_px(ctx.win_h)}
+		ov.custom_draw = safe_tri_custom_draw
+		ov.custom_user = tri_draw
+		ui_pop_layer(ctx)
+	}
 
 	ui_push_layer(ctx, LAYER_CONTEXT_MENU)
 	defer ui_pop_layer(ctx)
@@ -599,17 +699,17 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 			stxt.text = len(m.search_query) > 0 ? ui_frame_string(ctx, m.search_query) : "Search actions…"
 			stxt.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
 			stxt.style.font = {size_dp = 10.5}
-			stxt.style.text_color = len(m.search_query) > 0 ? theme.text_color : color_with_alpha(theme.text_muted_color, 0.65)
+			stxt.style.text_color = len(m.search_query) > 0 ? theme.text_color : theme.text_muted_color
 			ui_pop_parent(ctx)
 
 			sp := ui_make_box_s(ctx, "##menu_search_gap", {.No_Touchy})
 			sp.style.size = {ui_pct(1.0, 0.0), ui_px(4.0, 1.0)}
 		}
 
-		// Wrap long submenus (e.g., 28 dark palettes) in a scrollable viewport so height stays elegant
+		// Wrap long submenus (e.g., 28 dark palettes) in a scrollable viewport with right gutter so scrollbar never covers row hover!
 		need_scroll := len(lvl.items) > 16
 		if need_scroll {
-			_ = ui_scroll_begin(ctx, fmt.tprintf("##menu_sc_%d", li), {0, 0, 0, 0}, 0.0)
+			_ = ui_scroll_begin(ctx, fmt.tprintf("##menu_sc_%d", li), {0, 0, 10.0, 0}, 0.0)
 		}
 
 		for item, idx in lvl.items {
@@ -661,20 +761,26 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 				slot.icon_color = item.danger ? theme.status_red : theme.text_muted_color
 			}
 
-			// Optional 3-stripe theme palette swatch
+			// Optional 3-stripe theme palette swatch with rounded outer caps & crisp top-layer `1px` border
 			if item.has_swatch {
-				sw := ui_make_box_f(ctx, {.Draw_Border, .Clip, .No_Touchy}, "##msw_%d_%d", li, idx)
+				sw := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##msw_%d_%d", li, idx)
 				sw.style.size = {ui_px(24.0, 1.0), ui_px(13.0, 1.0)}
 				sw.style.direction = .X
 				sw.style.border_radius = {3.0, 3.0, 3.0, 3.0}
-				sw.style.border_color = theme.divider_color
-				sw.style.border_width = 1.0
 				ui_push_parent(ctx, sw)
 				for ci in 0 ..< 3 {
 					st := ui_make_box_f(ctx, {.Draw_Background, .No_Touchy}, "##mswc_%d_%d_%d", li, idx, ci)
 					st.style.size = {ui_px(8.0), ui_px(13.0)}
 					st.style.background_color = item.swatch[ci]
+					if ci == 0 do st.style.border_radius = {3.0, 0, 0, 3.0}
+					else if ci == 2 do st.style.border_radius = {0, 3.0, 3.0, 0}
 				}
+				sw_bd := ui_make_box_f(ctx, {.Float_X, .Float_Y, .Draw_Border, .No_Touchy}, "##mswb_%d_%d", li, idx)
+				sw_bd.float_pos = {0, 0}
+				sw_bd.style.size = {ui_px(24.0), ui_px(13.0)}
+				sw_bd.style.border_radius = {3.0, 3.0, 3.0, 3.0}
+				sw_bd.style.border_color = theme.divider_color
+				sw_bd.style.border_width = 1.0
 				ui_pop_parent(ctx)
 			}
 
@@ -693,10 +799,10 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 				chev.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
 			} else if len(item.shortcut) > 0 {
 				sc := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##msc_%d_%d", li, idx)
-				sc.text = ui_frame_string(ctx, item.shortcut)
+				sc.text = ui_frame_string(ctx, format_shortcut(m.platform, item.shortcut))
 				sc.style.size = {ui_text_sz(2.0, 1.0), ui_px(MENU_ITEM_HEIGHT_DP, 1.0)}
 				sc.style.font = {size_dp = 9.5}
-				sc.style.text_color = color_with_alpha(theme.text_muted_color, 0.85)
+				sc.style.text_color = theme.text_muted_color
 				sc.style.text_align = .Center_Right
 			}
 
@@ -706,32 +812,6 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 			ui_scroll_end(ctx)
 		}
 		ui_pop_parent(ctx) // panel
-	}
-
-	// Optional Board 2 Safe-Triangle geometric overlay (`8dp` forgiveness + aiming cone)
-	if m.show_safe_triangle_visual && tri_draw != nil && m.levels[0].open && m.levels[1].open {
-		par := &m.levels[0]
-		sub := &m.levels[1]
-		forg := SAFE_TRIANGLE_FORGIVENESS_DP
-		aim := par.safe_tri.aim_point
-		apex := sub.on_left ? Vec2{aim.x + forg, aim.y} : Vec2{aim.x - forg, aim.y}
-		nx := sub.on_left ? sub.rect.x1 : sub.rect.x0
-		tri_draw^ = Safe_Tri_Draw_Data{
-			apex    = apex,
-			aim     = aim,
-			c_top   = {nx, sub.rect.y0},
-			c_bot   = {nx, sub.rect.y1},
-			accent  = theme.accent_color,
-			tip_bg  = theme.tooltip_background_color,
-			tip_bd  = theme.tooltip_border_color,
-			tip_txt = theme.tooltip_text_color,
-			on_left = sub.on_left,
-		}
-		ov := ui_make_box_s(ctx, "###UI__SafeTriOverlay", {.Float_X, .Float_Y, .No_Touchy, .No_Clip})
-		ov.float_pos = {0, 0}
-		ov.style.size = {ui_px(ctx.win_w), ui_px(ctx.win_h)}
-		ov.custom_draw = safe_tri_custom_draw
-		ov.custom_user = tri_draw
 	}
 }
 
@@ -793,7 +873,7 @@ sync_child_submenu :: proc(
 			clear_menu_level_items(&m.levels[k])
 		}
 		clear_menu_level_items(child)
-		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, false, catalog)
+		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, false, catalog, m.platform)
 		child.open = true
 		child.items_id = key
 		child.open_time_s = now_s
@@ -831,6 +911,7 @@ populate_submenu_items :: proc(
 	session_id: string,
 	is_pinned: bool,
 	catalog: ^Theme_Catalog,
+	platform: proto.Platform_Kind = .Unknown,
 ) {
 	clear_menu_level_items(lvl)
 	push :: proc(lvl: ^Menu_Level, item: Menu_Item) {
@@ -943,9 +1024,13 @@ populate_submenu_items :: proc(
 		}
 
 	case .Sub_Backdrop:
-		push(lvl, Menu_Item{label = "Mica (Windows 11)", checked = backdrop == .Mica, radio = true, action = {kind = .Set_Backdrop, backdrop = .Mica}})
+		if platform != .MacOS {
+			push(lvl, Menu_Item{label = "Mica (Windows 11)", checked = backdrop == .Mica, radio = true, action = {kind = .Set_Backdrop, backdrop = .Mica}})
+		}
 		push(lvl, Menu_Item{label = "Acrylic (Translucent)", checked = backdrop == .Acrylic, radio = true, action = {kind = .Set_Backdrop, backdrop = .Acrylic}})
-		push(lvl, Menu_Item{label = "Vibrancy (macOS)", checked = backdrop == .Vibrancy, radio = true, action = {kind = .Set_Backdrop, backdrop = .Vibrancy}})
+		if platform != .Windows {
+			push(lvl, Menu_Item{label = "Vibrancy (macOS)", checked = backdrop == .Vibrancy, radio = true, action = {kind = .Set_Backdrop, backdrop = .Vibrancy}})
+		}
 		push(lvl, Menu_Item{label = "Opaque / None", checked = backdrop == .None, radio = true, action = {kind = .Set_Backdrop, backdrop = .None}})
 
 	case .Sub_Workspace:
@@ -1194,7 +1279,7 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 			n.text = ui_frame_string(ctx, opt.note)
 			n.style.size = {ui_text_sz(2.0, 1.0), ui_px(24.0)}
 			n.style.font = {size_dp = 9.5}
-			n.style.text_color = color_with_alpha(theme.text_muted_color, 0.78)
+			n.style.text_color = theme.text_muted_color
 		}
 		if len(opt.shortcut) > 0 {
 			s := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##dd_s_%d", i)
@@ -1274,11 +1359,12 @@ palette_highlight_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_
 	if d == nil || len(d.text) == 0 do return
 	r := box.draw_rect
 	clip := rect_intersect(box.scissor_rect, r)
-	if rect_is_empty(clip) do clip = r
-	ty := r.y0 + max(0.0, (rect_h(r) - d.font_size) * 0.5 - 1.0)
+	if rect_is_empty(clip) do return
+	fs := d.font_size * box.draw_scale
+	ty := r.y0 + max(0.0, (rect_h(r) - fs) * 0.5 - 0.25)
 	col := color_with_alpha(d.color, d.color.a * box.draw_opacity)
 	hi := color_with_alpha(d.highlight, d.highlight.a * box.draw_opacity)
-	dl_push_highlighted_text(ctx, dl, r.x0, ty, d.text, d.query, d.font_size, col, hi, clip, d.is_bold)
+	dl_push_highlighted_text(ctx, dl, r.x0, ty, d.text, d.query, fs, col, hi, clip, d.is_bold)
 }
 
 Command_Palette :: struct {
@@ -1700,9 +1786,9 @@ palette_build_ui :: proc(
 
 	_ = ui_divider(ctx, theme, "##pal_div_top", true, false)
 
-	// Scrollable grouped results list
+	// Scrollable grouped results list (right gutter prevents scrollbar overlapping hover pills)
 	q_str := ime.text_buffer_string(&p.query)
-	_ = ui_scroll_begin(ctx, "##pal_list", {5.0, 5.0, 5.0, 5.0}, 1.0)
+	_ = ui_scroll_begin(ctx, "##pal_list", {5.0, 5.0, 12.0, 5.0}, 1.0)
 	if len(p.entries) == 0 {
 		empty := ui_make_box_s(ctx, "##pal_empty", {.Draw_Text, .No_Touchy})
 		empty.text = "没有匹配的命令、会话或消息 / No matches"
@@ -1720,7 +1806,7 @@ palette_build_ui :: proc(
 				gh.style.size = {ui_pct(1.0, 0.0), ui_px(21.0, 1.0)}
 				gh.style.padding = {9.0, 4.0, 8.0, 2.0}
 				gh.style.font = {size_dp = 9.5, weight = 600}
-				gh.style.text_color = color_with_alpha(theme.text_muted_color, 0.72)
+				gh.style.text_color = theme.text_muted_color
 			}
 
 			is_sel := i == p.selected_idx
@@ -1787,7 +1873,7 @@ palette_build_ui :: proc(
 				tm.text = ui_frame_string(ctx, ent.hit_time)
 				tm.style.size = {ui_text_sz(0, 1.0), ui_px(16.0)}
 				tm.style.font = {size_dp = 9.5}
-				tm.style.text_color = color_with_alpha(theme.text_muted_color, 0.75)
+				tm.style.text_color = theme.text_muted_color
 				ui_pop_parent(ctx) // mrow
 
 				snip := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##pal_hsn_%d", i)
@@ -1804,18 +1890,24 @@ palette_build_ui :: proc(
 				ui_pop_parent(ctx) // hcol
 			} else {
 				if ent.has_swatch {
-					sw := ui_make_box_f(ctx, {.Draw_Border, .Clip, .No_Touchy}, "##pal_sw_%d", i)
+					sw := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##pal_sw_%d", i)
 					sw.style.size = {ui_px(30.0, 1.0), ui_px(16.0, 1.0)}
 					sw.style.direction = .X
 					sw.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-					sw.style.border_color = theme.divider_color
-					sw.style.border_width = 1.0
 					ui_push_parent(ctx, sw)
 					for ci in 0 ..< 3 {
 						st := ui_make_box_f(ctx, {.Draw_Background, .No_Touchy}, "##pal_swc_%d_%d", i, ci)
 						st.style.size = {ui_px(10.0), ui_px(16.0)}
 						st.style.background_color = ent.swatch[ci]
+						if ci == 0 do st.style.border_radius = {4.0, 0, 0, 4.0}
+						else if ci == 2 do st.style.border_radius = {0, 4.0, 4.0, 0}
 					}
+					sw_bd := ui_make_box_f(ctx, {.Float_X, .Float_Y, .Draw_Border, .No_Touchy}, "##pal_swb_%d", i)
+					sw_bd.float_pos = {0, 0}
+					sw_bd.style.size = {ui_px(30.0), ui_px(16.0)}
+					sw_bd.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+					sw_bd.style.border_color = theme.divider_color
+					sw_bd.style.border_width = 1.0
 					ui_pop_parent(ctx)
 				} else {
 					ric := ui_make_box_f(ctx, {.No_Touchy}, "##pal_ric_%d", i)
@@ -1851,7 +1943,7 @@ palette_build_ui :: proc(
 					sub.text = ui_frame_string(ctx, ent.subtitle)
 					sub.style.size = {ui_text_sz(4.0, 1.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
 					sub.style.font = {size_dp = 10.0}
-					sub.style.text_color = color_with_alpha(theme.text_muted_color, 0.78)
+					sub.style.text_color = theme.text_muted_color
 					sub.style.text_align = .Center_Right
 				}
 				if ent.is_checked {
@@ -1862,7 +1954,7 @@ palette_build_ui :: proc(
 					ck.style.size = {ui_px(16.0), ui_px(16.0)}
 				}
 				if len(ent.shortcut) > 0 {
-					_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_kbd_%d", i), ent.shortcut)
+					_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_kbd_%d", i), format_shortcut(store.host_ctx.platform, ent.shortcut))
 				}
 				if is_sel && ent.group == "Commands" {
 					mr := ui_make_box_f(ctx, {.No_Touchy}, "##pal_mr_%d", i)
@@ -1888,7 +1980,7 @@ palette_build_ui :: proc(
 	foot.style.gap = 8.0
 	ui_push_parent(ctx, foot)
 
-	hints := [?][2]string{{"↑↓", "选择"}, {"Enter", "打开"}, {"Tab", "子页"}, {"⌫", "返回"}}
+	hints := [?][2]string{{"↑↓", "选择"}, {"Enter", "打开"}, {"Tab", "子页"}, {format_shortcut(store.host_ctx.platform, "⌫"), "返回"}}
 	for h, hi in hints {
 		_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_fk_%d", hi), h[0])
 		fl := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##pal_fl_%d", hi)

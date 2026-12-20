@@ -199,11 +199,11 @@ ui_checkbox_row :: proc(
 		bx.style.background_color = theme.accent_color
 		bx.style.border_color = Color{}
 		bx.icon = is_radio ? .Radio_Dot : .Check
-		bx.icon_size = is_radio ? 8.0 : 11.5
+		bx.icon_size = is_radio ? 9.5 : 11.5
 		bx.icon_color = theme.on_accent_color
 	} else {
 		bx.style.background_color = Color{}
-		bx.style.border_color = sig.hovered ? theme.text_color : color_with_alpha(theme.text_muted_color, 0.65)
+		bx.style.border_color = sig.hovered ? theme.text_color : theme.text_muted_color
 		bx.style.border_width = 1.5
 	}
 
@@ -217,14 +217,14 @@ ui_checkbox_row :: proc(
 	ttl.text = ui_frame_string(ctx, title)
 	ttl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 	ttl.style.font = {size_dp = 11.5, weight = 600}
-	ttl.style.text_color = disabled ? color_with_alpha(theme.text_muted_color, 0.55) : theme.text_color
+	ttl.style.text_color = disabled ? color_with_alpha(theme.text_muted_color, 0.60) : theme.text_color
 
 	if len(subtitle) > 0 {
 		sub := ui_make_box_f(ctx, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s##s", id)
 		sub.text = ui_frame_string(ctx, subtitle)
 		sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		sub.style.font = {size_dp = 10.0}
-		sub.style.text_color = color_with_alpha(theme.text_muted_color, disabled ? 0.45 : 0.85)
+		sub.style.text_color = disabled ? color_with_alpha(theme.text_muted_color, 0.55) : theme.text_muted_color
 	}
 	ui_pop_parent(ctx) // col
 	ui_pop_parent(ctx) // row
@@ -357,7 +357,7 @@ ui_ring_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	center := Vec2{(r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5}
 	rad := max(min(rect_w(r), rect_h(r)) * 0.5 - d.thickness * 0.5 - 0.5, 2.0)
 	clip := rect_intersect(box.scissor_rect, r)
-	if rect_is_empty(clip) do clip = r
+	if rect_is_empty(clip) do return
 
 	dl_push_circle_stroke(dl, center, rad, d.thickness, color_with_alpha(d.track_col, d.track_col.a * box.draw_opacity), clip)
 	sweep := clamp(d.fraction, 0.0, 1.0) * f32(2.0 * math.PI)
@@ -395,6 +395,41 @@ ui_pill_badge :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string, tone: P
 	return box
 }
 
+// Formats macOS-style shortcut strings (`⌘N`, `⇧⌘F`, `⌥⌘Q`, `⌫`) for Windows (`Ctrl+N`, `Shift+Ctrl+F`, `Alt+Ctrl+Q`, `Bksp`).
+format_shortcut :: proc(platform: proto.Platform_Kind, mac_str: string, allocator := context.temp_allocator) -> string {
+	if len(mac_str) == 0 || platform == .MacOS {
+		return mac_str
+	}
+	if mac_str == "⌫" {
+		return "Bksp"
+	}
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	for r in mac_str {
+		switch r {
+		case '⌥': strings.write_string(&b, "Alt+")
+		case '⇧': strings.write_string(&b, "Shift+")
+		case '⌘': strings.write_string(&b, "Ctrl+")
+		case '⌫': strings.write_string(&b, "Bksp")
+		case:     strings.write_rune(&b, r)
+		}
+	}
+	return strings.to_string(b)
+}
+
+@(private)
+kbd_chip_depth_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	_ = ctx
+	r := box.draw_rect
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do return
+	// Subtle 1px bottom tactile shadow edge inside keycap matching prototype `.kbd`
+	bar := Rect{r.x0 + 2.0, r.y1 - 1.5, r.x1 - 2.0, r.y1 - 0.5}
+	if rect_w(bar) > 2.0 {
+		dl_push_rect(dl, bar, color_with_alpha(box.style.border_color, box.style.border_color.a * 0.75 * box.draw_opacity), 0.5, clip)
+	}
+}
+
 ui_kbd_chip :: proc(ctx: ^UI_Context, theme: ^Theme, id, keys: string) -> ^UI_Box {
 	box := ui_make_box_s(ctx, id, {.Draw_Background, .Draw_Border, .Draw_Text, .No_Touchy})
 	box.text = ui_frame_string(ctx, keys)
@@ -407,6 +442,7 @@ ui_kbd_chip :: proc(ctx: ^UI_Context, theme: ^Theme, id, keys: string) -> ^UI_Bo
 	box.style.font = {size_dp = 10.0}
 	box.style.text_color = theme.text_muted_color
 	box.style.text_align = .Center
+	box.custom_draw = kbd_chip_depth_draw
 	return box
 }
 
@@ -421,13 +457,13 @@ ui_divider :: proc(ctx: ^UI_Context, theme: ^Theme, id: string, horizontal: bool
 	return box
 }
 
-ui_section_heading :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string) -> ^UI_Box {
+ui_section_heading :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string, left_pad: f32 = 0.0) -> ^UI_Box {
 	box := ui_make_box_s(ctx, id, {.Draw_Text, .No_Touchy})
 	box.text = ui_frame_string(ctx, text)
 	box.style.size = {ui_pct(1.0, 0.0), ui_px(22.0, 1.0)}
-	box.style.padding = {10.0, 6.0, 8.0, 2.0}
+	box.style.padding = {left_pad, 6.0, 8.0, 2.0}
 	box.style.font = {size_dp = 9.5, weight = 600}
-	box.style.text_color = color_with_alpha(theme.text_muted_color, 0.72)
+	box.style.text_color = theme.text_muted_color
 	box.style.text_align = .Center_Left
 	return box
 }
@@ -510,14 +546,14 @@ ui_session_row :: proc(
 			ts.text = ui_frame_string(ctx, row.updated_at)
 			ts.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
 			ts.style.font = {size_dp = 9.5}
-			ts.style.text_color = color_with_alpha(theme.text_muted_color, 0.68)
+			ts.style.text_color = theme.text_muted_color
 			ts.style.text_align = .Center_Right
 		}
 		if row.pinned && !indented {
 			pin := ui_make_box_f(ctx, {.No_Touchy}, "%s##pin", id)
 			pin.icon = .Pin
 			pin.icon_size = 10.5
-			pin.icon_color = color_with_alpha(theme.text_muted_color, 0.62)
+			pin.icon_color = theme.text_muted_color
 			pin.style.size = {ui_px(12.0), ui_px(12.0)}
 		}
 	}
@@ -547,16 +583,21 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 	tx := r.x0 + pad_l
 	ty := r.y0 + pad_t
 	clip := rect_intersect(box.scissor_rect, r)
-	if rect_is_empty(clip) do clip = r
+	if rect_is_empty(clip) do return
 
 	empty_comp: ime.Composition
 	comp_ptr := d.comp != nil ? d.comp : &empty_comp
 	disp := ime.build_display_text(d.buf, comp_ptr, context.temp_allocator)
 	font := UI_Font_Spec{size_dp = d.font_size}
 
+	preedit_x0 := tx
+	preedit_w: f32 = 2.0
+
 	if len(disp.full_text) == 0 {
 		if len(d.placeholder) > 0 {
-			dl_push_text(dl, tx, ty, d.placeholder, d.font_size, color_with_alpha(d.theme.text_muted_color, 0.65 * box.draw_opacity), false, clip)
+			// Offset placeholder cleanly right of focused caret so the cursor never crowds the first letter!
+			ph_x := d.focused ? (tx + 5.5) : tx
+			dl_push_text(dl, ph_x, ty, d.placeholder, d.font_size, color_with_alpha(d.theme.text_muted_color, box.draw_opacity), false, clip)
 		}
 	} else {
 		if ime.text_buffer_has_selection(d.buf) && !comp_ptr.active {
@@ -572,6 +613,8 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 		if disp.preedit_end > disp.preedit_start {
 			px0 := tx + ui_measure_text(ctx, disp.full_text[:disp.preedit_start], font)
 			px1 := tx + ui_measure_text(ctx, disp.full_text[:disp.preedit_end], font)
+			preedit_x0 = px0
+			preedit_w = max(4.0, px1 - px0)
 			dl_push_rect(dl, Rect{px0, ty + d.font_size + 3.0, max(px0 + 4.0, px1), ty + d.font_size + 5.0}, d.theme.accent_color, 1.0, clip)
 		}
 	}
@@ -579,19 +622,22 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 	if d.focused {
 		prefix := disp.full_text[:clamp(disp.caret_byte, 0, len(disp.full_text))]
 		cx := tx + ui_measure_text(ctx, prefix, font)
-		dl_push_rect(dl, Rect{cx, ty - 1.0, cx + 1.8, ty + d.font_size + 3.5}, color_with_alpha(d.theme.accent_color, box.draw_opacity), 1.0, clip)
+		dl_push_rect(dl, Rect{cx, ty - 0.5, cx + 1.8, ty + d.font_size + 2.5}, color_with_alpha(d.theme.accent_color, box.draw_opacity), 1.0, clip)
 		if d.caret_out != nil {
+			// Anchor IME candidate popup at the START of active preedit span so it stays rock-steady while typing!
+			ime_x := (comp_ptr.active && disp.preedit_end > disp.preedit_start) ? preedit_x0 : cx
+			ime_w := (comp_ptr.active && disp.preedit_end > disp.preedit_start) ? preedit_w : 2.0
 			d.caret_out^ = ime.Caret_Rect{
-				x = cx,
-				y = ty - 1.0,
-				w = 2.0,
-				h = d.font_size + 5.0,
+				x = ime_x,
+				y = ty - 0.5,
+				w = ime_w,
+				h = d.font_size + 4.0,
 			}
 		}
 	}
 }
 
-// Draws text with `highlight_color` (`rgba(255, 214, 10, 0.45)`) behind the first case-insensitive match of `query`.
+// Draws text with `highlight_color` (`rgba(255, 214, 10, 0.45)`) behind ALL case-insensitive matches of `query`.
 dl_push_highlighted_text :: proc(
 	ctx: ^UI_Context,
 	dl: ^Draw_List,
@@ -606,11 +652,18 @@ dl_push_highlighted_text :: proc(
 	if len(query) > 0 {
 		lt := strings.to_lower(text, context.temp_allocator)
 		lq := strings.to_lower(query, context.temp_allocator)
-		if idx := strings.index(lt, lq); idx >= 0 && idx + len(lq) <= len(text) {
-			font := UI_Font_Spec{size_dp = font_size_dp}
-			hx0 := x + ui_measure_text(ctx, text[:idx], font)
-			hx1 := hx0 + ui_measure_text(ctx, text[idx : idx + len(lq)], font)
-			dl_push_rect(dl, Rect{hx0 - 1.5, y - 1.0, hx1 + 1.5, y + font_size_dp + 3.0}, highlight_color, 2.5, clip)
+		font := UI_Font_Spec{size_dp = font_size_dp, weight = is_bold ? 600 : 400}
+		if len(lq) > 0 && len(lt) == len(text) {
+			pos := 0
+			for pos <= len(lt) - len(lq) {
+				rel := strings.index(lt[pos:], lq)
+				if rel < 0 do break
+				idx := pos + rel
+				hx0 := x + ui_measure_text(ctx, text[:idx], font)
+				hx1 := hx0 + ui_measure_text(ctx, text[idx : idx + len(lq)], font)
+				dl_push_rect(dl, Rect{hx0 - 1.5, y + 0.5, hx1 + 1.5, y + font_size_dp + 1.5}, highlight_color, 2.5, clip)
+				pos = idx + len(lq)
+			}
 		}
 	}
 	dl_push_text(dl, x, y, text, font_size_dp, text_color, false, clip, is_bold)

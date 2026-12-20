@@ -41,7 +41,7 @@ Pane_Tree :: struct {
 
 panes_init :: proc(pt: ^Pane_Tree) {
 	pt.split_count = 2
-	pt.divider.ratio = 0.50
+	pt.divider.ratio = 0.462
 	pt.active_group = 0
 	pt.zoomed = false
 
