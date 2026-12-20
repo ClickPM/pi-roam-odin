@@ -19,6 +19,8 @@
 	},
 	"scripts": {
 		"format": "biome check --write .",
-		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check ."
+		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
+		"test": "node --import @earendil-works/p4/v1/testing/register --disable-warning=ExperimentalWarning --test \"test/*.test.ts\" && npm run test:page",
+		"test:page": "node --import @earendil-works/p4/v1/testing/page --disable-warning=ExperimentalWarning --test \"test/*.test.tsx\""
 	}
 }
