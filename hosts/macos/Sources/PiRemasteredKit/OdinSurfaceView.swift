@@ -22,19 +22,50 @@ struct OdinSurface: NSViewRepresentable {
 	func updateNSView(_ nsView: OdinContainerView, context: Context) {}
 }
 
+enum OdinBackdropStyle: Equatable {
+	case vibrancy
+	case acrylic
+	case none
+
+	init(materialName: String) {
+		switch materialName.lowercased() {
+		case "none":
+			self = .none
+		case "acrylic":
+			self = .acrylic
+		case "vibrancy", "mica":
+			self = .vibrancy
+		default:
+			self = .vibrancy
+		}
+	}
+
+	var visualEffectMaterial: NSVisualEffectView.Material {
+		switch self {
+		case .vibrancy, .none: .underWindowBackground
+		case .acrylic: .hudWindow
+		}
+	}
+
+	var isOpaqueMetal: Bool { self == .none }
+	var hidesBackdropView: Bool { self == .none }
+}
+
 @MainActor
 final class OdinContainerView: NSView {
-	private let backdrop = NSVisualEffectView()
+	let backdropView = NSVisualEffectView()
 	private(set) var surface: OdinSurfaceNSView?
+	private(set) var currentBackdropMaterial = "vibrancy"
+	private(set) var currentBackdropStyle: OdinBackdropStyle = .vibrancy
 
 	override init(frame frameRect: NSRect) {
 		super.init(frame: frameRect)
-		backdrop.material = .underWindowBackground
-		backdrop.blendingMode = .behindWindow
-		backdrop.state = .followsWindowActiveState
-		backdrop.autoresizingMask = [.width, .height]
-		backdrop.frame = bounds
-		addSubview(backdrop)
+		backdropView.material = OdinBackdropStyle.vibrancy.visualEffectMaterial
+		backdropView.blendingMode = .behindWindow
+		backdropView.state = .followsWindowActiveState
+		backdropView.autoresizingMask = [.width, .height]
+		backdropView.frame = bounds
+		addSubview(backdropView)
 		isHidden = true
 	}
 
@@ -46,6 +77,7 @@ final class OdinContainerView: NSView {
 		surface.autoresizingMask = [.width, .height]
 		surface.frame = bounds
 		addSubview(surface)
+		setBackdrop(material: currentBackdropMaterial, metalLayer: surface.metalLayer)
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
@@ -53,12 +85,40 @@ final class OdinContainerView: NSView {
 	}
 
 	func setBackdrop(material: String, metalLayer: CAMetalLayer) {
-		if material == "none" {
-			backdrop.isHidden = true
+		let style = OdinBackdropStyle(materialName: material)
+		currentBackdropMaterial = material
+		currentBackdropStyle = style
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
+		backdropView.blendingMode = .behindWindow
+		backdropView.state = .followsWindowActiveState
+		if style.hidesBackdropView {
+			backdropView.isHidden = true
 			metalLayer.isOpaque = true
 		} else {
-			backdrop.isHidden = false
+			if backdropView.material != style.visualEffectMaterial {
+				backdropView.material = style.visualEffectMaterial
+			}
+			backdropView.isHidden = false
 			metalLayer.isOpaque = false
+		}
+	}
+
+	func applyThemeAppearance(_ resolved: String?, to window: NSWindow?) {
+		let target: NSAppearance? = switch resolved?.lowercased() {
+		case "dark": NSAppearance(named: .darkAqua)
+		case "light": NSAppearance(named: .aqua)
+		default: nil
+		}
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
+		if backdropView.appearance?.name != target?.name {
+			backdropView.appearance = target
+		}
+		if let window, window.appearance?.name != target?.name {
+			window.appearance = target
 		}
 	}
 }
@@ -73,12 +133,14 @@ final class OdinSurfaceNSView: NSView {
 	private var observers: [NSObjectProtocol] = []
 	private var registeredRealView: OdinView?
 	private var accessibilityCache: [Any]?
+	private var accessibilityFocusedElement: OdinA11yElement?
 	var imeCaretCSS: CGRect?
 	var markedText: String?
 	var markedSelection: NSRange = NSRange(location: 0, length: 0)
 	private var currentCursor: OdinCursor = .default
 	private var engineActive = false
 	private var lastResize: (width: Float, height: Float, scale: Float)?
+	private var lastRejectedKeyEquivalent: (timestamp: TimeInterval, keyCode: UInt16)?
 
 	init(
 		link: WindowLink?,
@@ -106,6 +168,9 @@ final class OdinSurfaceNSView: NSView {
 	override var wantsUpdateLayer: Bool { true }
 	override func updateLayer() {}
 	override var acceptsFirstResponder: Bool { true }
+	override var canBecomeKeyView: Bool { engineActive && !isHiddenOrHasHiddenAncestor }
+	override var nextValidKeyView: NSView? { engineActive ? nil : super.nextValidKeyView }
+	override var previousValidKeyView: NSView? { engineActive ? nil : super.previousValidKeyView }
 	override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 	override var mouseDownCanMoveWindow: Bool { false }
 	override var isFlipped: Bool { false }
@@ -147,6 +212,7 @@ final class OdinSurfaceNSView: NSView {
 		}
 		odinView = nil
 		accessibilityCache = nil
+		accessibilityFocusedElement = nil
 		lastResize = nil
 	}
 
@@ -193,6 +259,11 @@ final class OdinSurfaceNSView: NSView {
 	func updateBackdrop(_ material: String) {
 		(superview as? OdinContainerView)?.setBackdrop(material: material, metalLayer: metalLayer)
 		link?.pushHostFrame(to: odinView)
+		frameLoop?.requestFrame()
+	}
+
+	func updateThemeAppearance(_ resolved: String?) {
+		(superview as? OdinContainerView)?.applyThemeAppearance(resolved, to: window)
 	}
 
 	override func setFrameSize(_ newSize: NSSize) {
@@ -284,10 +355,42 @@ final class OdinSurfaceNSView: NSView {
 		return super.resignFirstResponder()
 	}
 
+	override func performKeyEquivalent(with event: NSEvent) -> Bool {
+		guard event.type == .keyDown,
+			engineActive,
+			!isHiddenOrHasHiddenAncestor,
+			markedText == nil,
+			let window,
+			window.firstResponder === self || window.firstResponder === window,
+			OdinShortcutPolicy.shouldOfferKeyEquivalent(keyCode: event.keyCode, modifiers: event.modifierFlags)
+		else {
+			return super.performKeyEquivalent(with: event)
+		}
+		let consumed = odinView?.key(OdinInputMapping.key(from: event, phase: 1)) ?? false
+		if consumed {
+			lastRejectedKeyEquivalent = nil
+			return true
+		}
+		lastRejectedKeyEquivalent = (event.timestamp, event.keyCode)
+		return false
+	}
+
 	override func keyDown(with event: NSEvent) {
+		if let rejected = lastRejectedKeyEquivalent,
+			rejected.timestamp == event.timestamp,
+			rejected.keyCode == event.keyCode
+		{
+			lastRejectedKeyEquivalent = nil
+			return
+		}
+		lastRejectedKeyEquivalent = nil
 		if markedText == nil {
 			let consumed = odinView?.key(OdinInputMapping.key(from: event, phase: 1)) ?? false
 			if consumed { return }
+			if !event.modifierFlags.intersection([.command, .control]).isEmpty { return }
+			if event.keyCode == OdinShortcutPolicy.keyCodeTab || event.keyCode == OdinShortcutPolicy.keyCodeEscape {
+				return
+			}
 		}
 		inputContext?.handleEvent(event)
 	}
@@ -296,6 +399,9 @@ final class OdinSurfaceNSView: NSView {
 		odinView?.key(OdinInputMapping.key(from: event, phase: 2))
 	}
 
+	override func insertTab(_ sender: Any?) {}
+	override func insertBacktab(_ sender: Any?) {}
+	override func cancelOperation(_ sender: Any?) {}
 	override func doCommand(by selector: Selector) {}
 
 	private func cursorValue(_ cursor: OdinCursor) -> NSCursor {
@@ -338,15 +444,27 @@ final class OdinSurfaceNSView: NSView {
 		return accessibilityCache
 	}
 
+	override var accessibilityFocusedUIElement: Any? {
+		let focused: OdinA11yElement? = MainActor.assumeIsolated {
+			if accessibilityCache == nil { rebuildAccessibility() }
+			return accessibilityFocusedElement
+		}
+		return focused ?? super.accessibilityFocusedUIElement
+	}
+
 	private func rebuildAccessibility() {
 		guard let data = odinView?.a11ySnapshot(), !data.isEmpty else {
 			accessibilityCache = []
+			accessibilityFocusedElement = nil
 			return
 		}
 		let nodes = OdinAccessibilityParser.parse(data)
 		var elements: [UInt64: OdinA11yElement] = [:]
+		var focusedElement: OdinA11yElement?
 		for node in nodes {
-			elements[node.id] = OdinA11yElement(node: node, surface: self, parent: self)
+			let element = OdinA11yElement(node: node, surface: self, parent: self)
+			elements[node.id] = element
+			if node.focused { focusedElement = element }
 		}
 		var roots: [Any] = []
 		for node in nodes {
@@ -360,6 +478,7 @@ final class OdinSurfaceNSView: NSView {
 			}
 		}
 		accessibilityCache = roots
+		accessibilityFocusedElement = focusedElement
 	}
 }
 
@@ -391,6 +510,7 @@ extension OdinSurfaceNSView: OdinViewDelegate {
 
 	func a11yChanged(for view: any OdinViewAPI) {
 		accessibilityCache = nil
+		accessibilityFocusedElement = nil
 		NSAccessibility.post(element: self, notification: .layoutChanged)
 	}
 }
