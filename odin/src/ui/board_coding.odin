@@ -164,7 +164,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	wrap.style.gap = 5.0
 	ui_push_parent(&sh.ui, wrap)
 
-	has_modal := sh.palette.open || store.route_kind == .Settings_Center || store.route_kind == .Account_Modal
+	has_modal := sh.palette.open || (sh.menu.open && sh.menu.show_search) || store.route_kind == .Settings_Center || store.route_kind == .Account_Modal
 	comp_active := sh.composer_focused && !has_modal
 
 	comp_card := ui_make_box_s(&sh.ui, "##composer_card", {.Clickable, .Draw_Background, .Draw_Border})
@@ -294,7 +294,11 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		dropdown_open(&sh.dropdown, .Thinking, tsel.box.rect, sh.win_w, sh.win_h, now_s, sh.selected_thinking)
 		sh.effects.dirty = true
 	}
-	if !is_start {
+	// Responsive footer degradation so narrow / 1100dp split panes never hard-clip right edge (`M-38`)
+	avail_main_w := sh.win_w - shell_effective_rail_width(sh)
+	split_active := !is_start && sh.panes.split_count > 1 && !sh.panes.zoomed && sh.win_w >= 860.0
+	est_pane_w := split_active ? avail_main_w * clamp(sh.panes.divider.ratio, 0.28, 0.72) : avail_main_w
+	if !is_start && est_pane_w >= 460.0 {
 		loc := ui_make_box_s(&sh.ui, "##comp_loc", {.Draw_Text, .No_Touchy})
 		loc.icon = .Laptop
 		loc.icon_size = 12.0
@@ -348,12 +352,14 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		rlbl.style.text_color = sh.theme.text_muted_color
 		ui_pop_parent(&sh.ui) // ctx_btn
 
-		meta := ui_make_box_s(&sh.ui, "##ctx_meta", {.Draw_Text, .No_Touchy})
-		cost := store.session_info.overview.cost_usd > 0 ? store.session_info.overview.cost_usd : 0.42
-		meta.text = ui_frame_string(&sh.ui, fmt.tprintf("CH 91%% · $%.2f", cost))
-		meta.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
-		meta.style.font = {size_dp = 9.5}
-		meta.style.text_color = sh.theme.text_muted_color
+		if est_pane_w >= 540.0 {
+			meta := ui_make_box_s(&sh.ui, "##ctx_meta", {.Draw_Text, .No_Touchy})
+			cost := store.session_info.overview.cost_usd > 0 ? store.session_info.overview.cost_usd : 0.42
+			meta.text = ui_frame_string(&sh.ui, fmt.tprintf("CH 91%% · $%.2f", cost))
+			meta.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
+			meta.style.font = {size_dp = 9.5}
+			meta.style.text_color = sh.theme.text_muted_color
+		}
 	}
 	ui_pop_parent(&sh.ui) // under
 	ui_pop_parent(&sh.ui) // wrap

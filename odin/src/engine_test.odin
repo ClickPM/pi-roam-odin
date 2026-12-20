@@ -9,6 +9,7 @@ import "core:testing"
 import "core:thread"
 import a11y "a11y"
 import gpu "gpu"
+import ime "ime"
 import proto "proto"
 import ui "ui"
 
@@ -872,5 +873,76 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 			ov := ui.rect_intersect(sh.titlebar_rects[i], sh.titlebar_rects[j])
 			testing.expect(t, ui.rect_w(ov) < 1.0 || ui.rect_h(ov) < 1.0, "titlebar controls must never overlap")
 		}
+	}
+
+	// 8. Stage 4 regressions:
+	//    - W-NEW-01: Modal scrim blocks background titlebar controls & outside dismiss never clicks background!
+	//    - M-35: Narrow 480dp macOS window moves Chat tab cleanly to Row 2 & keeps Classic button unclipped!
+	//    - M-36 / W-NEW-02: `ellipsize_text` +0.5dp tolerance prevents false-positive `Termin…` truncation!
+	//    - W-NEW-03: Context menu search receives Chinese IME commit without leaking into Composer!
+	//    - W-NEW-05: `cycle_backdrop` skips non-native backdrop kinds on Windows & macOS!
+	//    - M-43: Settings nav rows & palette cards expose semantic A11y nodes!
+	store.route_kind = .Settings_Center
+	sh.settings_section = .Appearance
+	ui.shell_layout_and_build(&sh, &store, &tree, 5.0)
+	testing.expect_value(t, len(sh.titlebar_rects), 0)
+	found_nav_a11y := false
+	found_pal_a11y := false
+	for n in tree.nodes {
+		if n.name == "Model Providers" && n.role == .List_Item do found_nav_a11y = true
+		if n.name == "Merino Dark" && n.role == .Button do found_pal_a11y = true
+	}
+	testing.expect(t, found_nav_a11y, "Settings nav rows must expose A11y nodes (M-43)")
+	testing.expect(t, found_pal_a11y, "Settings palette cards must expose A11y button nodes (M-43)")
+
+	// Outside click dismisses Settings without leaking click to underlying sidebar!
+	_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 1, button = 1, x = 20, y = 20, timestamp_s = 5.05})
+	_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 2, button = 1, x = 20, y = 20, timestamp_s = 5.08})
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Coding_Session)
+
+	// Narrow 480dp macOS window with 329dp native toolbar -> Chat tab on Row 2 (`y >= 52`), Classic unclipped (`x1 <= 480`)!
+	store.host_ctx = proto.Host_Context{platform = .MacOS, dark = true, backdrop = .Vibrancy, received = true}
+	store.areas = proto.Safe_Areas{inset_top = 52, inset_left = 78, titlebar_x = 329, titlebar_y = 0, titlebar_w = 151, titlebar_h = 52, dpr = 2, received = true}
+	sh.win_w = 480
+	sh.win_h = 720
+	sh.rail_collapsed = false
+	ui.shell_layout_and_build(&sh, &store, &tree, 5.2)
+	narrow_chat_y0: f32 = 0
+	narrow_classic_w: f32 = 0
+	narrow_classic_x1: f32 = 0
+	for _, b in sh.ui.box_cache {
+		if b.last_frame_touched != sh.ui.frame_index do continue
+		if b.role == .Tab && b.aria.label == "Chat" {
+			narrow_chat_y0 = b.rect.y0
+		}
+		if b.a11y_id == a11y.NODE_BTN_CLASSIC {
+			vis := ui.rect_intersect(b.rect, b.scissor_rect)
+			narrow_classic_w = ui.rect_w(vis)
+			narrow_classic_x1 = b.rect.x1
+		}
+	}
+	testing.expect(t, narrow_chat_y0 >= 51.5, "480dp narrow macOS window must move Chat tab cleanly onto Row 2 (M-35)")
+	testing.expect(t, narrow_classic_w >= 34.0 && narrow_classic_x1 <= 480.5, "480dp narrow macOS window must keep Classic pill unclipped (M-35)")
+
+	// Menu search IME commit routes into `sh.menu.search_query` and never leaks into `sh.composer` (W-NEW-03)
+	ui.menu_open_quick(&sh.menu, ui.Vec2{120, 120}, 1440, 900, 5.3, sh.theme.id, sh.backdrop, false, &sh.catalog, true)
+	ime.text_buffer_clear(&sh.composer)
+	ui.shell_ime_commit(&sh, &store, "主题")
+	testing.expect_value(t, sh.menu.search_query, "主题")
+	testing.expect_value(t, ime.text_buffer_string(&sh.composer), "")
+	_ = ui.menu_close(&sh.menu)
+
+	// Platform-filtered `cycle_backdrop`: Windows must never land on `.Vibrancy`, macOS never on `.Mica` (W-NEW-05)
+	store.host_ctx.platform = .Windows
+	sh.backdrop = .Mica
+	for _ in 0 ..< 4 {
+		ui.shell_handle_a11y_action(&sh, &store, a11y.NODE_BTN_BACKDROP, .Press)
+		testing.expect(t, sh.backdrop != .Vibrancy, "Windows backdrop cycle must never select Vibrancy")
+	}
+	store.host_ctx.platform = .MacOS
+	sh.backdrop = .Vibrancy
+	for _ in 0 ..< 4 {
+		ui.shell_handle_a11y_action(&sh, &store, a11y.NODE_BTN_BACKDROP, .Press)
+		testing.expect(t, sh.backdrop != .Mica, "macOS backdrop cycle must never select Mica")
 	}
 }

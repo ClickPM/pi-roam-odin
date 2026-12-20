@@ -1,16 +1,16 @@
 # `pi-roam-odin`（Pi Roam Remastered）待办与 1.0 收尾路线图
 
-> **当前基线**：Phase 0–3 四路开发、跨机合流与自动化终验已完成（`main@b3b943e`，上游只读子模块 `vendor/pi` 严格锁定在 `b525f59` 且零修改）。
+> **当前基线**：Phase 0–3 四路开发、双端跨机视觉交叉验证与全量精修收尾已完成（上游只读子模块 `vendor/pi` 严格锁定在 `b525f59` 且零修改）。
 > 本文档记录距离 1.0 可发布生产成品的剩余收尾与精修待办，由主控统筹推进。
 
 ---
 
 ## P0 — 跨机视觉交叉验证与实窗端到端硬件联调
 
-- [ ] **双端真实 GPU 渲染帧交叉视觉审查（Windows DX12 vs macOS Metal）**
-  - [ ] macOS 端（Claude Code `opus-5-5` `high`）：基于 `make -C odin visual-review` 产出的 12 张 Metal 帧与 `docs/design/prototype/index.html`、`docs/design/screenshots/` 逐帧交叉复核，重点检查 `PingFang SC` / `SFNS` 字形基线、2x HiDPI 锐度、亮色 `backdrop_lift = 0.40` 毛玻璃通透度、`78dp` 红绿灯安全区及 AppKit 合成器隐患。
-  - [ ] Windows 端（Antigravity `carbon` `medium`）：基于 `.\odin\build.ps1 -VisualReview` 产出的 12 张 DX12 帧逐帧交叉复核，重点检查 `Segoe UI` / `Microsoft YaHei UI` / `Cascadia Mono` 在 1x/2x DPI 下的 2×2 过采样锐度、Windows `138dp` 右侧窗控安全区、文字截断/换行、WCAG 对比度、间距对齐节奏及 WinUI 3 `SwapChainPanel` 逆缩放/Mica 合成细节。
-  - [ ] 主控汇总双端交叉审查报告，按 `P0 阻断 / P1 视觉瑕疵 / P2 微调抛光` 统一执行多轮精修直至全部 12 帧达到设计稿极致水准。
+- [x] **双端真实 GPU 渲染帧交叉视觉审查（Windows DX12 vs macOS Metal）**
+  - [x] macOS 端（Claude Code `opus-5-5` `high`）：已完成 Stage 1 初审 + Stage 1b 实窗实测 + Stage 3 复审（12 帧 Metal 均分 `7.3 → 8.8 (+1.6)`，真实 `libpi_odin.a` 静态链接 `swift build/test` 全绿，实窗验证原生 `CoreText` 简体 PingFang/SF Pro/Menlo 字体、L1 `CAMetalLayer.isOpaque=false` 透光、329dp 原生工具栏避让与第二行侧栏、6 轮 72/72 弹窗点击无丢单、模态工具栏拦截压暗及窄窗降级）。
+  - [x] Windows 端（Antigravity `carbon` `medium`）：已完成 Stage 1 初审 + Stage 3 复审（12 帧 DX12 均分 `8.3 → 9.6 (+1.3)`，10/10 Odin 单测、9/9 `PiRemastered.Tests` 与 Debug/Release x64 0 警告全绿，覆盖偶数 2×2 过采样与 4 相位子像素字体、WCAG AA 全 43 套调色板保底、`InputNonClientPointerSource` TextScale/DPI 换算与 IMM32 预编辑时序闭环）。
+  - [x] 主控汇总双端交叉审查报告，按 `P0 阻断 / P1 视觉瑕疵 / P2 微调抛光` 完成 Stage 2 集中精修与 Stage 4 终轮收尾（清零全部 P0/P1 与高质感 P2 残留项）。
 - [ ] **Windows 11 实窗端到端联调（连接真实本地 `pi-roam` + `clickpm.odin`）**
   - [ ] 实窗验证 `PiRemastered.exe` 首次加载 `ms-appx:///PiWindow.xaml` 与 `SwapChainPanel` + `MicaBackdrop`/`DesktopAcrylicBackdrop` 合成效果。
   - [ ] 实窗验证 `InputNonClientPointerSource` `Passthrough`（标题栏按钮点击）与 `Caption`（空白区拖窗、双击最大化、Snap Layouts）在 `100% / 125% / 150% / 200%` DPI 下的表现。
@@ -30,7 +30,7 @@
   - [ ] 插件侧补充受鉴权 PTY 字节流升级端点（如 `/x/clickpm.odin/pty` 或二进制数据面帧），打通双向键盘输入、窗口 `resize` (`cols×rows`) 与实时流式输出。
   - [ ] Odin 侧升级 `TerminalsPane` 接入完整 VT100/ANSI 解析与滚屏选区复制（或嵌入轻量终端状态机），满足高频终端交互无需切回经典模式。
 - [ ] **中英文混排断词与精细排印增强**
-  - [ ] 优化 `odin/src/ui/layout.odin` 文本换行算法，避免英文标识符在行尾被硬拆分（如 `backdrop_lift` / `1px` 保持词完整性，汉字自由换行）。
+  - [x] 优化 `odin/src/ui/core.odin` 文本换行算法，英文标识符按词/连字符断行（保持 `backdrop_lift` / `1px` / `--apply` 完整），中文标点避头尾、汉字自由换行（Stage 2 已合入并双端核销）。
   - [ ] 补充可选程序化微触感音效（`docs/design-system.md` §4.2 `Tap` / `Success` / `Attention`）及减少动态效果 (`prefers-reduced-motion`) 系统开关同步。
 - [ ] **第三方插件与重交互协作视图体验完善**
   - [ ] 完善 Board 7 Markdown 文档真实编辑态落盘、Canvas 基础矢量标注同步，以及无法原生承载的第三方插件视图（如沙箱 `html-widgets`、复杂 CRDT 协同）一键切入经典模式并自动回到对应路由的无缝体验。

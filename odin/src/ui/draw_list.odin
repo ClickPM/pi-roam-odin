@@ -403,7 +403,7 @@ ellipsize_text :: proc(
 		if fn != nil do return fn(ud, s, sz, mono, bold)
 		return fallback_measure_text(s, sz, mono, bold)
 	}
-	if max_width_dp <= 0 || measure(text, font_size_dp, is_mono, is_bold, measure_fn, measure_ud) <= max_width_dp {
+	if max_width_dp <= 0 || measure(text, font_size_dp, is_mono, is_bold, measure_fn, measure_ud) <= max_width_dp + 0.5 {
 		return text
 	}
 	ellipsis := "…"

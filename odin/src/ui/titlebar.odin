@@ -69,6 +69,7 @@ titlebar_build_right_controls :: proc(
 	menu_open: bool,
 	pending_plugins: int,
 	compact: bool = false,
+	ultra_compact: bool = false,
 ) -> (action: Titlebar_Action) {
 	cluster := ui_make_box_s(ctx, "##tb_right_cluster", {})
 	cluster.style.size = {ui_children_sum(1.0), ui_pct(1.0, 0.0)}
@@ -77,34 +78,36 @@ titlebar_build_right_controls :: proc(
 	cluster.style.gap = compact ? 3.0 : 5.0
 	ui_push_parent(ctx, cluster)
 
-	// `+` Quick Menu trigger
+	// `+` Quick Menu, Plugins & Theme icons hide gracefully in ultra-narrow windows (`<560dp` macOS) so `[重制|Classic]` never clips (`M-35`)
 	btn_sz: f32 = compact ? 23.0 : 26.0
-	sig_plus := ui_icon_button(ctx, theme, "##tb_quick_menu", .Plus, "Quick Menu", btn_sz, menu_open, false, {.Titlebar_Control}, a11y.NODE_BTN_QUICK_MENU)
-	tb.quick_btn_rect = sig_plus.box.rect
-	if sig_plus.pressed do action = .Toggle_Quick_Menu
+	if !ultra_compact {
+		sig_plus := ui_icon_button(ctx, theme, "##tb_quick_menu", .Plus, "Quick Menu", btn_sz, menu_open, false, {.Titlebar_Control}, a11y.NODE_BTN_QUICK_MENU)
+		tb.quick_btn_rect = sig_plus.box.rect
+		if sig_plus.pressed do action = .Toggle_Quick_Menu
 
-	// Plugins status pill / icon
-	if compact {
-		sig_plg := ui_icon_button(ctx, theme, "##tb_plugins_pill", .Puzzle, "Plugins", btn_sz, false, pending_plugins > 0, {.Titlebar_Control})
-		if sig_plg.clicked do action = .Open_Plugins
-	} else {
-		plg_lbl := pending_plugins > 0 ? fmt.tprintf("Plugins (%d)", pending_plugins) : "Plugins"
-		sig_plg := ui_button(ctx, theme, "##tb_plugins_pill", plg_lbl, .Puzzle, .Ghost, .Small, false, {.Titlebar_Control})
-		if sig_plg.clicked do action = .Open_Plugins
-	}
-
-	// Theme toggle pill / icon
-	theme_icon := theme.is_dark ? Icon_Kind.Moon : Icon_Kind.Sun
-	if compact {
-		sig_theme := ui_icon_button(ctx, theme, "##tb_theme_toggle", theme_icon, "Switch Theme", btn_sz, false, false, {.Titlebar_Control}, a11y.NODE_BTN_THEME)
-		if sig_theme.clicked do action = .Cycle_Theme
-	} else {
-		theme_lbl := theme.is_dark ? "Dark" : "Light"
-		if theme.id == "merino_dark" || theme.id == "merino_light" {
-			theme_lbl = "Merino"
+		// Plugins status pill / icon
+		if compact {
+			sig_plg := ui_icon_button(ctx, theme, "##tb_plugins_pill", .Puzzle, "Plugins", btn_sz, false, pending_plugins > 0, {.Titlebar_Control})
+			if sig_plg.clicked do action = .Open_Plugins
+		} else {
+			plg_lbl := pending_plugins > 0 ? fmt.tprintf("Plugins (%d)", pending_plugins) : "Plugins"
+			sig_plg := ui_button(ctx, theme, "##tb_plugins_pill", plg_lbl, .Puzzle, .Ghost, .Small, false, {.Titlebar_Control})
+			if sig_plg.clicked do action = .Open_Plugins
 		}
-		sig_theme := ui_button(ctx, theme, "##tb_theme_toggle", theme_lbl, theme_icon, .Secondary, .Small, false, {.Titlebar_Control}, a11y.NODE_BTN_THEME)
-		if sig_theme.clicked do action = .Cycle_Theme
+
+		// Theme toggle pill / icon
+		theme_icon := theme.is_dark ? Icon_Kind.Moon : Icon_Kind.Sun
+		if compact {
+			sig_theme := ui_icon_button(ctx, theme, "##tb_theme_toggle", theme_icon, "Switch Theme", btn_sz, false, false, {.Titlebar_Control}, a11y.NODE_BTN_THEME)
+			if sig_theme.clicked do action = .Cycle_Theme
+		} else {
+			theme_lbl := theme.is_dark ? "Dark" : "Light"
+			if theme.id == "merino_dark" || theme.id == "merino_light" {
+				theme_lbl = "Merino"
+			}
+			sig_theme := ui_button(ctx, theme, "##tb_theme_toggle", theme_lbl, theme_icon, .Secondary, .Small, false, {.Titlebar_Control}, a11y.NODE_BTN_THEME)
+			if sig_theme.clicked do action = .Cycle_Theme
+		}
 	}
 
 	// Account Avatar Button (`Click`)
@@ -207,7 +210,11 @@ titlebar_build :: proc(
 	} else if no_rail {
 		left_pad = max(10.0, areas.inset_left)
 	}
-	top_band_pad := max(0.0, tb.height_dp - 36.0)
+	// Center controls vertically at `tb_h / 2` to match macOS traffic lights & native capsules (`M-42`),
+	// while bottom-anchored tabs (`align_self = .End`) remain cleanly bridged to the L2 reading pod!
+	ultra_compact := (host_ctx.platform == .MacOS && ctx.win_w < 560.0) || (host_ctx.platform != .MacOS && ctx.win_w < 500.0)
+	right_ctrl_est: f32 = ultra_compact ? 106.0 : 180.0
+	avail_title_w := (ctx.win_w - (no_rail ? 0.0 : rail_w_dp)) - left_pad - right_safe - right_ctrl_est
 
 	row := ui_make_box_s(ctx, "##titlebar_row", {.Titlebar_Drag})
 	row.role = .Toolbar
@@ -216,7 +223,7 @@ titlebar_build :: proc(
 	row.style.size = {ui_pct(1.0, 0.0), ui_px(tb.height_dp, 1.0)}
 	row.style.direction = .X
 	row.style.align = {.Start, .Center}
-	row.style.padding = {left_pad, top_band_pad, right_safe, 0}
+	row.style.padding = {left_pad, 0, right_safe, 0}
 	row.style.gap = 6.0
 
 	ui_push_parent(ctx, row)
@@ -224,15 +231,15 @@ titlebar_build :: proc(
 	if show_back_home {
 		hb := ui_button(ctx, theme, "##tb_back_home", "Home", .Chevron_Left, .Ghost, .Small, false, {.Titlebar_Control})
 		if hb.clicked do action = .Go_Home
-	} else if rail_collapsed && !no_rail {
+	} else if rail_collapsed && !no_rail && avail_title_w >= 34.0 {
 		sig := ui_icon_button(ctx, theme, "##tb_rail_toggle", .Panel_Left, "Expand Sidebar", 24.0, false, false, {.Titlebar_Control}, a11y.NODE_BTN_TOGGLE_RAIL)
 		if sig.clicked do action = .Toggle_Rail
 	}
 
-	if len(active_title) > 0 {
+	if len(active_title) > 0 && avail_title_w >= 96.0 {
 		tab := ui_make_box_s(ctx, "##tb_active_tab", {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Truncate, .Titlebar_Drag})
 		tab.style.size = {ui_text_sz(8.0, 0.3), ui_px(32.0, 1.0)}
-		tab.style.min_size = {110.0, 28.0}
+		tab.style.min_size = {96.0, 28.0}
 		tab.style.max_size = {260.0, 34.0}
 		tab.style.align_self = {.None, .End}
 		tab.style.padding = {12.0, 0, 12.0, 0}
@@ -252,8 +259,8 @@ titlebar_build :: proc(
 	spacer := ui_make_box_s(ctx, "##tb_drag_spacer", {.Titlebar_Drag})
 	spacer.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 
-	// Keep unified compact right controls consistent across every board (`W-16`).
-	ract := titlebar_build_right_controls(tb, ctx, theme, menu_open, pending_plugins, compact = true)
+	// Keep unified compact right controls consistent across every board (`W-16`, `M-35`).
+	ract := titlebar_build_right_controls(tb, ctx, theme, menu_open, pending_plugins, compact = true, ultra_compact = ultra_compact)
 	if ract != .None do action = ract
 
 	ui_pop_parent(ctx) // row

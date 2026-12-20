@@ -443,8 +443,8 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	// 6. Emit Z-ordered layer buckets with `.Capture -> Scrim/Shadow -> .Draw` + 1px glass top sheen
 	ui_emit_draw_list(&sh.ui, &sh.draw_list, &sh.theme)
 
-	// 7. Extract `.Titlebar_Control` rects & notify host
-	ui_collect_titlebar_rects(&sh.ui, &sh.titlebar_rects)
+	// 7. Extract `.Titlebar_Control` rects & notify host (suppress `LAYER_MAIN` during modal scrim, `W-NEW-01`)
+	ui_collect_titlebar_rects(&sh.ui, &sh.titlebar_rects, modal_open)
 	if titlebar_sync_reported_rects(&sh.titlebar, sh.titlebar_rects[:]) {
 		sh.effects.titlebar_changed = true
 	}
@@ -565,10 +565,16 @@ build_pane_group_column :: proc(
 	rail_w := shell_effective_rail_width(sh)
 	mac_left_safe := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
 	left_pad: f32 = (g_idx == 0 && store.host_ctx.platform == .MacOS) ? max(0.0, mac_left_safe - rail_w) : 0.0
-	// Align tabs & right controls on a shared vertical centerline at both 38dp and 52dp titlebar heights (`M-20`, `M-31`).
-	top_band_pad := max(0.0, tb_h - 36.0)
+	right_pad: f32 = has_right_controls ? max(0.0, right_safe - PANE_MARGIN_DP) : 0.0
+	ultra_compact := (store.host_ctx.platform == .MacOS && sh.win_w < 560.0) || (store.host_ctx.platform != .MacOS && sh.win_w < 500.0)
+	right_ctrl_est: f32 = has_right_controls ? (ultra_compact ? 106.0 : 180.0) : 0.0
+	est_pane_w := max(120.0, (sh.win_w - rail_w - PANE_MARGIN_DP) * weight)
+	est_strip_w := est_pane_w - left_pad - right_pad - right_ctrl_est
+	// In ultra-narrow macOS windows (`480–530dp` with `329dp` native toolbar), move tabs cleanly to Row 2 (`M-35`)!
+	tabs_on_row2 := g_idx == 0 && has_right_controls && est_strip_w < 96.0
 
-	// Fused L1 Titlebar + Tab Strip for this pane group
+	// Fused L1 Titlebar (`tb_h`) — controls center at `tb_h / 2` to match macOS traffic lights & capsules (`M-42`),
+	// while bottom-anchored tabs (`align_self = .End`) remain cleanly bridged to the L2 reading pod!
 	tbar := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_tbar_%d", g_idx)
 	if g_idx == 0 {
 		tbar.role = .Toolbar
@@ -578,133 +584,167 @@ build_pane_group_column :: proc(
 	tbar.style.size = {ui_pct(1.0, 0.0), ui_px(tb_h, 1.0)}
 	tbar.style.direction = .X
 	tbar.style.align = {.Start, .Center}
-	tbar.style.padding = {left_pad, top_band_pad, has_right_controls ? max(0.0, right_safe - PANE_MARGIN_DP) : 0.0, 0}
+	tbar.style.padding = {left_pad, 0, right_pad, 0}
 	tbar.style.gap = 4.0
 	ui_push_parent(&sh.ui, tbar)
 
-	// Left clipped tab strip so right controls NEVER overflow window bounds
+	active_tab_box: ^UI_Box = nil
+	close_tab_kind := Pane_Kind.Chat
+	want_close_tab := false
+	multi_tabs := len(grp.tabs) > 1
+	crowded := len(grp.tabs) >= 4
+	icon_only_inactive := crowded && !tabs_on_row2 && est_strip_w < 340.0
+
+	emit_pane_tab_strip_contents :: proc(
+		sh: ^Shell,
+		store: ^proto.Stream_Store,
+		grp: ^Pane_Group,
+		g_idx: int,
+		in_titlebar: bool,
+		multi_tabs, crowded, icon_only_inactive: bool,
+		now_s: f64,
+		active_tab_box: ^^UI_Box,
+		want_close_tab: ^bool,
+		close_tab_kind: ^Pane_Kind,
+	) {
+		ctrl_flag := in_titlebar ? UI_Box_Flags{.Titlebar_Control} : UI_Box_Flags{}
+		if g_idx == 0 && sh.rail_collapsed {
+			sig := ui_icon_button(&sh.ui, &sh.theme, "##tb_rail_toggle", .Panel_Left, "Expand Sidebar", 24.0, false, false, ctrl_flag, a11y.NODE_BTN_TOGGLE_RAIL)
+			if sig.clicked {
+				sh.rail_collapsed = false
+				sh.effects.dirty = true
+			}
+		}
+
+		// Render each fused tab in `grp.tabs`:
+		// - Icon-only inactive tabs when 4+ tabs share a narrow split (`M-37`) so active tab stays readable
+		// - `×` close button only on active non-Chat tab so hovering inactive tabs NEVER shifts sibling tabs (`M-37`)
+		for tk, ti in grp.tabs {
+			on := tk == grp.active_tab
+			compact_icon := icon_only_inactive && !on && tk != .Chat
+			tab := ui_make_box_f(&sh.ui, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Border} + ctrl_flag, "##ptab_%d_%d", g_idx, ti)
+			tab.role = .Tab
+			tab.aria.label = pane_kind_label(tk)
+			tab.aria.selected = on
+			tab_strict: f32 = compact_icon ? 1.0 : (multi_tabs ? (on ? (crowded ? 0.55 : 0.65) : (crowded ? 0.05 : 0.15)) : 1.0)
+			tab.style.size = {UI_Size{kind = .Children_Sum, strictness = tab_strict}, ui_px(32.0, 1.0)}
+			tab.style.min_size = {compact_icon ? 28.0 : (on ? (crowded ? 84.0 : 58.0) : (crowded ? 40.0 : 46.0)), 28.0}
+			tab.style.max_size = {crowded ? 168.0 : 180.0, 34.0}
+			tab.style.align_self = {.None, .End}
+			tab.style.direction = .X
+			tab.style.align = {.Center, .Center}
+			hpad: f32 = compact_icon ? 7.0 : (crowded ? 6.0 : 8.0)
+			tab.style.padding = {hpad, 0, (tk != .Chat && on) ? 4.0 : hpad, 0}
+			tab.style.gap = crowded ? 3.0 : 4.0
+			tab.style.border_radius = {6.0, 6.0, 0.0, 0.0}
+			tab.style.cursor = .Pointer
+
+			sig := ui_signal_from_box(&sh.ui, tab)
+			if on {
+				active_tab_box^ = tab
+				tab.style.background_color = sh.theme.background
+				tab.style.border_color = sh.theme.hairline_color
+				tab.style.border_width = 1.0
+			} else {
+				tab.style.background_color = sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+				tab.style.border_color = Color{}
+			}
+			if sig.clicked {
+				grp.active_tab = tk
+				sh.panes.active_group = g_idx
+				sh.effects.dirty = true
+			}
+
+			ui_push_parent(&sh.ui, tab)
+			if tk != .Chat {
+				ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ptabic_%d_%d", g_idx, ti)
+				ic.icon = pane_kind_icon(tk)
+				ic.icon_size = 12.0
+				ic.icon_color = on ? sh.theme.accent_color : sh.theme.text_muted_color
+				ic.style.size = {ui_px(13.0, 1.0), ui_px(13.0, 1.0)}
+			}
+			if !compact_icon {
+				lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ptabl_%d_%d", g_idx, ti)
+				lbl.text = pane_kind_label(tk)
+				lbl.style.size = {UI_Size{kind = .Text_Content, value = 0, strictness = 0.0}, ui_px(22.0, 1.0)}
+				lbl.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
+				lbl.style.text_color = (on || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
+				lbl.style.text_align = tk == .Chat ? .Center : .Center_Left
+			}
+
+			if tk == .Changes {
+				em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", g_idx, ti)
+				em.text = len(store.git_changed_files) > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", len(store.git_changed_files))) : "3"
+				em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
+				em.style.font = {size_dp = 9.5}
+				em.style.text_color = sh.theme.accent_color
+			}
+			if tk != .Chat && on {
+				xbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ptabx_%d_%d", g_idx, ti)
+				xbtn.role = .Button
+				xbtn.aria.label = "Close tab"
+				xbtn.style.size = {ui_px(15.0, 1.0), ui_px(15.0, 1.0)}
+				xbtn.style.border_radius = {3.0, 3.0, 3.0, 3.0}
+				xbtn.style.cursor = .Pointer
+				xbtn.icon = .X
+				xbtn.icon_size = 9.5
+				xsig := ui_signal_from_box(&sh.ui, xbtn)
+				xbtn.style.background_color = xsig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.14) : Color{}
+				xbtn.icon_color = xsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+				if xsig.clicked {
+					want_close_tab^ = true
+					close_tab_kind^ = tk
+				}
+			}
+			ui_pop_parent(&sh.ui)
+		}
+
+		// `+` Add View trigger right next to tabs (rigid width = 22dp so it NEVER shrinks or clips!)
+		add_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##pane_add_%d", g_idx), .Plus, "Add view", 22.0, false, false, ctrl_flag)
+		grp.add_rect = add_sig.box.rect
+		if add_sig.clicked {
+			menu_open_add_view(&sh.menu, Vec2{add_sig.box.rect.x0, add_sig.box.rect.y1 + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+			sh.effects.dirty = true
+		}
+	}
+
+	// Left clipped tab strip (stays empty drag spacer when tabs drop cleanly to Row 2 on ultra-narrow macOS windows!)
 	tstrip := ui_make_box_f(&sh.ui, {.Clip, .Titlebar_Drag}, "##pane_tstrip_%d", g_idx)
 	tstrip.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	tstrip.style.direction = .X
 	tstrip.style.align = {.Start, .Center}
 	tstrip.style.gap = 3.0
 	ui_push_parent(&sh.ui, tstrip)
-
-	if g_idx == 0 && sh.rail_collapsed {
-		sig := ui_icon_button(&sh.ui, &sh.theme, "##tb_rail_toggle", .Panel_Left, "Expand Sidebar", 24.0, false, false, {.Titlebar_Control}, a11y.NODE_BTN_TOGGLE_RAIL)
-		if sig.clicked {
-			sh.rail_collapsed = false
-			sh.effects.dirty = true
-		}
+	if !tabs_on_row2 {
+		emit_pane_tab_strip_contents(sh, store, grp, g_idx, true, multi_tabs, crowded, icon_only_inactive, now_s, &active_tab_box, &want_close_tab, &close_tab_kind)
 	}
-
-	active_tab_box: ^UI_Box = nil
-	close_tab_kind := Pane_Kind.Chat
-	want_close_tab := false
-	multi_tabs := len(grp.tabs) > 1
-
-	// Render each fused tab in `grp.tabs` (shrinkable when 3+ tabs so `+` NEVER clips out! `W-02`, `M-10`)
-	crowded := len(grp.tabs) >= 4
-	for tk, ti in grp.tabs {
-		on := tk == grp.active_tab
-		tab := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Border, .Titlebar_Control}, "##ptab_%d_%d", g_idx, ti)
-		tab.role = .Tab
-		tab.aria.label = pane_kind_label(tk)
-		tab.aria.selected = on
-		tab_strict: f32 = multi_tabs ? (on ? (crowded ? 0.35 : 0.55) : (crowded ? 0.05 : 0.15)) : 1.0
-		tab.style.size = {UI_Size{kind = .Children_Sum, strictness = tab_strict}, ui_px(32.0, 1.0)}
-		tab.style.min_size = {on ? (crowded ? 66.0 : 58.0) : (crowded ? 40.0 : 46.0), 28.0}
-		tab.style.max_size = {crowded ? 148.0 : 168.0, 34.0}
-		tab.style.align_self = {.None, .End}
-		tab.style.direction = .X
-		tab.style.align = {.Center, .Center}
-		hpad: f32 = crowded ? 6.0 : 8.0
-		tab.style.padding = {hpad, 0, (tk != .Chat && on) ? 4.0 : hpad, 0}
-		tab.style.gap = crowded ? 3.0 : 4.0
-		tab.style.border_radius = {6.0, 6.0, 0.0, 0.0}
-		tab.style.cursor = .Pointer
-
-		sig := ui_signal_from_box(&sh.ui, tab)
-		if on {
-			active_tab_box = tab
-			tab.style.background_color = sh.theme.background
-			tab.style.border_color = sh.theme.hairline_color
-			tab.style.border_width = 1.0
-		} else {
-			tab.style.background_color = sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
-			tab.style.border_color = Color{}
-		}
-		if sig.clicked {
-			grp.active_tab = tk
-			sh.panes.active_group = g_idx
-			sh.effects.dirty = true
-		}
-
-		ui_push_parent(&sh.ui, tab)
-		if tk != .Chat {
-			ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ptabic_%d_%d", g_idx, ti)
-			ic.icon = pane_kind_icon(tk)
-			ic.icon_size = 12.0
-			ic.icon_color = on ? sh.theme.accent_color : sh.theme.text_muted_color
-			ic.style.size = {ui_px(13.0, 1.0), ui_px(13.0, 1.0)}
-		}
-		lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ptabl_%d_%d", g_idx, ti)
-		lbl.text = pane_kind_label(tk)
-		lbl.style.size = {UI_Size{kind = .Text_Content, value = 0, strictness = 0.0}, ui_px(22.0, 1.0)}
-		lbl.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
-		lbl.style.text_color = (on || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
-		lbl.style.text_align = tk == .Chat ? .Center : .Center_Left
-
-		if tk == .Changes {
-			em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", g_idx, ti)
-			em.text = len(store.git_changed_files) > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", len(store.git_changed_files))) : "3"
-			em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
-			em.style.font = {size_dp = 9.5}
-			em.style.text_color = sh.theme.accent_color
-		}
-		if tk != .Chat && (on || sig.hovered) {
-			xbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ptabx_%d_%d", g_idx, ti)
-			xbtn.role = .Button
-			xbtn.aria.label = "Close tab"
-			xbtn.style.size = {ui_px(15.0, 1.0), ui_px(15.0, 1.0)}
-			xbtn.style.border_radius = {3.0, 3.0, 3.0, 3.0}
-			xbtn.style.cursor = .Pointer
-			xbtn.icon = .X
-			xbtn.icon_size = 9.5
-			xsig := ui_signal_from_box(&sh.ui, xbtn)
-			xbtn.style.background_color = xsig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.14) : Color{}
-			xbtn.icon_color = xsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
-			if xsig.clicked {
-				want_close_tab = true
-				close_tab_kind = tk
-			}
-		}
-		ui_pop_parent(&sh.ui)
-	}
-	if want_close_tab {
-		panes_close_tab(&sh.panes, g_idx, close_tab_kind)
-		sh.effects.dirty = true
-	}
-
-	// `+` Add View trigger right next to tabs (rigid width = 22dp so it NEVER shrinks or clips!)
-	add_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##pane_add_%d", g_idx), .Plus, "Add view", 22.0, false, false, {.Titlebar_Control})
-	grp.add_rect = add_sig.box.rect
-	if add_sig.clicked {
-		menu_open_add_view(&sh.menu, Vec2{add_sig.box.rect.x0, add_sig.box.rect.y1 + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
-		sh.effects.dirty = true
-	}
-
-	// Drag spacer (`Hit_Kind.Drag`)
 	sp := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_sp_%d", g_idx)
 	sp.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	ui_pop_parent(&sh.ui) // tstrip
 
-	// Rightmost group gets Titlebar right controls (unified compact style across boards!)
+	// Rightmost group gets Titlebar right controls (unified compact style, ultra_compact below 560dp macOS!)
 	if has_right_controls {
-		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, sh.menu.open, sh.plugins_pending_count, compact = true)
+		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, sh.menu.open, sh.plugins_pending_count, compact = true, ultra_compact = ultra_compact)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 	}
 	ui_pop_parent(&sh.ui) // tbar
+
+	// Row-2 tab bar below the native toolbar band for ultra-narrow windows (`480–530dp`, `M-35`)
+	if tabs_on_row2 {
+		r2 := ui_make_box_f(&sh.ui, {.Clip}, "##pane_tstrip_row2_%d", g_idx)
+		r2.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
+		r2.style.direction = .X
+		r2.style.align = {.Start, .Center}
+		r2.style.gap = 3.0
+		ui_push_parent(&sh.ui, r2)
+		emit_pane_tab_strip_contents(sh, store, grp, g_idx, false, multi_tabs, crowded, false, now_s, &active_tab_box, &want_close_tab, &close_tab_kind)
+		ui_pop_parent(&sh.ui)
+	}
+
+	if want_close_tab {
+		panes_close_tab(&sh.panes, g_idx, close_tab_kind)
+		sh.effects.dirty = true
+	}
 
 	// L2 Solid `6dp` Rounded Reading Pod (active pane gets subtle accent border + seamless active-tab bridge!)
 	is_active_pane := sh.panes.active_group == g_idx
@@ -799,13 +839,12 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	// When macOS native toolbar extends across the sidebar (`left_safe > rail_w - 110dp`, e.g., 329dp > 130dp),
 	// keep `rtop` clear underneath the native toolbar and render Brand + Search + Inbox cleanly on row 2 (`M-30`)!
 	use_second_row := !mini && store.host_ctx.platform == .MacOS && left_safe > (rail_w - 110.0)
-	top_band_pad := max(0.0, tb_h - 36.0)
 
 	rtop := ui_make_box_s(&sh.ui, "##rail_top", {.Titlebar_Drag})
 	rtop.style.size = {ui_pct(1.0, 0.0), ui_px(tb_h, 1.0)}
 	rtop.style.direction = .X
 	rtop.style.align = {.Start, .Center}
-	rtop.style.padding = {mini ? 8.0 : left_safe, top_band_pad, 8.0, 0}
+	rtop.style.padding = {mini ? 8.0 : left_safe, 0, 8.0, 0}
 	rtop.style.gap = 4.0
 	ui_push_parent(&sh.ui, rtop)
 
@@ -1591,7 +1630,13 @@ shell_ime_compose :: proc(sh: ^Shell, marked_utf8: string, sel_start, sel_len: i
 }
 
 shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8: string) {
-	if sh.palette.open {
+	if sh.menu.open && sh.menu.show_search {
+		ime.composition_destroy(&sh.ime_comp)
+		if len(committed_utf8) > 0 {
+			next_q := strings.concatenate({sh.menu.search_query, committed_utf8}, context.temp_allocator)
+			menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+		}
+	} else if sh.palette.open {
 		ime.composition_commit(&sh.ime_comp, &sh.palette.query, committed_utf8)
 		palette_rebuild_entries(&sh.palette, store, &sh.catalog)
 	} else {
@@ -1624,7 +1669,7 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 	case a11y.NODE_BTN_TOGGLE_RAIL:
 		sh.rail_collapsed = !sh.rail_collapsed
 	case a11y.NODE_BTN_BACKDROP:
-		cycle_backdrop(sh, now_s)
+		cycle_backdrop(sh, store.host_ctx.platform, now_s)
 	case a11y.NODE_COMPOSER_INPUT:
 		sh.composer_focused = true
 	case a11y.NODE_BTN_SEND:
@@ -1830,12 +1875,27 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 }
 
 @(private)
-cycle_backdrop :: proc(sh: ^Shell, now_s: f64) {
-	switch sh.backdrop {
-	case .Mica:     sh.backdrop = .Acrylic
-	case .Acrylic:  sh.backdrop = .Vibrancy
-	case .Vibrancy: sh.backdrop = .None
-	case .None:     sh.backdrop = .Mica
+cycle_backdrop :: proc(sh: ^Shell, platform: proto.Platform_Kind, now_s: f64) {
+	// Skip non-native backdrop kinds on each platform (`W-NEW-05`)
+	if platform == .MacOS {
+		switch sh.backdrop {
+		case .Vibrancy: sh.backdrop = .Acrylic
+		case .Acrylic:  sh.backdrop = .None
+		case .None, .Mica: sh.backdrop = .Vibrancy
+		}
+	} else if platform == .Windows {
+		switch sh.backdrop {
+		case .Mica:     sh.backdrop = .Acrylic
+		case .Acrylic:  sh.backdrop = .None
+		case .None, .Vibrancy: sh.backdrop = .Mica
+		}
+	} else {
+		switch sh.backdrop {
+		case .Mica:     sh.backdrop = .Acrylic
+		case .Acrylic:  sh.backdrop = .Vibrancy
+		case .Vibrancy: sh.backdrop = .None
+		case .None:     sh.backdrop = .Mica
+		}
 	}
 	emit_page_msg(sh, proto.build_page_backdrop(sh.backdrop))
 	shell_show_toast(sh, fmt.tprintf("背板材质: %s", proto.backdrop_to_string(sh.backdrop)), now_s)

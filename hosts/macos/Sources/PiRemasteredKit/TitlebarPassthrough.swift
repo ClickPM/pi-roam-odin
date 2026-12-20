@@ -71,6 +71,7 @@ final class TitlebarPassthrough {
 	private weak var surface: OdinSurfaceNSView?
 	private var monitor: PassthroughEventMonitor?
 	private var captured = false
+	private var modalActive = false
 	private var titlebarBand: CGRect?
 
 	init(window: NSWindow, surface: OdinSurfaceNSView) {
@@ -89,6 +90,10 @@ final class TitlebarPassthrough {
 
 	func updateBand(_ rect: CGRect?) {
 		titlebarBand = rect
+	}
+
+	func setModalActive(_ active: Bool) {
+		modalActive = active
 	}
 
 	func stop() {
@@ -143,6 +148,30 @@ final class TitlebarPassthrough {
 		guard inBand || captured else {
 			if event.type == .mouseMoved { window.isMovable = true }
 			return event
+		}
+		// When an Odin modal scrim (`⌘K`, Settings, Account) is open, intercept native toolbar controls
+		// (including SwiftUI glass capsules like Pi switcher) BEFORE AppKit sees them and forward clicks
+		// to Odin so clicking the dimmed toolbar dismisses the modal cleanly (`M-32`).
+		if modalActive, !window.odinWindowButton(at: point), !window.odinResizeRegion(at: point) {
+			switch event.type {
+			case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+				surface.forwardTitlebarEvent(event)
+				captured = true
+				return nil
+			case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+				if captured { surface.forwardTitlebarEvent(event) }
+				return nil
+			case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+				surface.forwardTitlebarEvent(event)
+				captured = false
+				return nil
+			case .mouseMoved, .scrollWheel:
+				window.isMovable = false
+				surface.forwardTitlebarEvent(event)
+				return nil
+			default:
+				return nil
+			}
 		}
 		if !captured, nativeControlHit(at: point, in: window) { return event }
 		let hit = surface.odinView?.hitTest(x: Float(point.x), y: Float(point.y)) ?? .none

@@ -1219,7 +1219,14 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 	ui_push_layer(ctx, LAYER_DROPDOWN)
 	defer ui_pop_layer(ctx)
 
+	// Full-viewport transparent `.Mouse_Sink` catches hovers/clicks outside dropdown (`W-NEW-01`)
+	scrim := ui_make_box_s(ctx, "###UI__DropdownScrim", {.Float_X, .Float_Y, .Mouse_Sink, .Clickable})
+	scrim.float_pos = {0, 0}
+	scrim.style.size = {ui_px(ctx.win_w, 1.0), ui_px(ctx.win_h, 1.0)}
+	_ = ui_signal_from_box(ctx, scrim)
+
 	if ctx.mouse_pressed[1] && !rect_contains(dd.rect, ctx.mouse) && !rect_contains(dd.anchor_rect, ctx.mouse) {
+		ctx.active_key = {}
 		dismissed = true
 		return
 	}
@@ -1364,7 +1371,9 @@ palette_highlight_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_
 	ty := r.y0 + max(0.0, (rect_h(r) - fs) * 0.5 - 0.25)
 	col := color_with_alpha(d.color, d.color.a * box.draw_opacity)
 	hi := color_with_alpha(d.highlight, d.highlight.a * box.draw_opacity)
-	dl_push_highlighted_text(ctx, dl, r.x0, ty, d.text, d.query, fs, col, hi, clip, d.is_bold)
+	// Ellipsize long summaries cleanly before highlighted draw so text never hard-clips mid-glyph (`M-40`, `W-NEW-04`)
+	disp := ellipsize_text(d.text, max(0.0, rect_w(r)), fs, false, ctx.measure_fn, ctx.measure_ud, d.is_bold)
+	dl_push_highlighted_text(ctx, dl, r.x0, ty, disp, d.query, fs, col, hi, clip, d.is_bold)
 }
 
 Command_Palette :: struct {
@@ -1675,7 +1684,14 @@ palette_build_ui :: proc(
 	p.panel_rect = Rect{px, py, px + pw, py + ph}
 	p.input_rect = Rect{px, py, px + pw, py + PALETTE_INPUT_H_DP}
 
+	// Full-viewport transparent `.Mouse_Sink` blocks background hover & click-through while preserving clean `.Capture` (`W-NEW-01`)
+	scrim := ui_make_box_s(ctx, "###UI__PaletteScrim", {.Float_X, .Float_Y, .Mouse_Sink, .Clickable})
+	scrim.float_pos = {0, 0}
+	scrim.style.size = {ui_px(ctx.win_w, 1.0), ui_px(ctx.win_h, 1.0)}
+	_ = ui_signal_from_box(ctx, scrim)
+
 	if ctx.mouse_pressed[1] && !rect_contains(p.panel_rect, ctx.mouse) {
+		ctx.active_key = {}
 		dismissed = true
 		return
 	}

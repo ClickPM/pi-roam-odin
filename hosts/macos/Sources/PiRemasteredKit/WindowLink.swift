@@ -32,6 +32,8 @@ public final class WindowLink {
 	private var lastTitlebarHeight = 52.0
 	private var backdrop = "vibrancy"
 	private var resolvedTheme: String?
+	private var modalOverlayOpen = false
+	private weak var toolbarScrimView: NSView?
 	private let logger = Logger(subsystem: "com.clickpm.pi-roam-odin", category: "window")
 
 	public init() {
@@ -56,6 +58,9 @@ public final class WindowLink {
 		loadingObservation = nil
 		bridge.uninstall()
 		transport.stop(closeCode: 1001)
+		setNativeToolbarDimmed(false)
+		toolbarScrimView?.removeFromSuperview()
+		toolbarScrimView = nil
 		removeMonitor()
 		window = nil
 		webView = nil
@@ -138,7 +143,10 @@ public final class WindowLink {
 			resolvedTheme = resolved
 			surface?.updateThemeAppearance(resolved)
 		case .modal(let open):
-			setNativeToolbarDimmed(open)
+			modalOverlayOpen = open
+			if odinShown {
+				setNativeToolbarDimmed(open)
+			}
 		case .wakeup(let delayMs):
 			scheduleWakeup(delayMs)
 		case .unknown(let type):
@@ -176,6 +184,9 @@ public final class WindowLink {
 			titlebarBand = titlebar
 			lastTitlebarHeight = titlebar.height > 0 ? titlebar.height : 52
 			monitor?.updateBand(titlebar)
+			if odinShown && modalOverlayOpen {
+				updateToolbarScrimFrame()
+			}
 		case .theme(let resolved):
 			resolvedTheme = resolved
 			surface?.updateThemeAppearance(resolved)
@@ -221,6 +232,7 @@ public final class WindowLink {
 				odinShown = true
 				webView?.isHidden = true
 				surface?.superview?.isHidden = false
+				setNativeToolbarDimmed(modalOverlayOpen)
 			case .unhideWeb:
 				webView?.isHidden = false
 			case .hideOdin:
@@ -251,17 +263,50 @@ public final class WindowLink {
 	}
 
 	private func setNativeToolbarDimmed(_ dimmed: Bool) {
-		guard let items = window?.toolbar?.items else { return }
-		for item in items {
-			item.isEnabled = !dimmed
-			item.view?.alphaValue = dimmed ? 0.42 : 1.0
+		monitor?.setModalActive(dimmed)
+		if let items = window?.toolbar?.items {
+			for item in items {
+				item.isEnabled = !dimmed
+			}
 		}
+		guard let frameView = window?.contentView?.superview else { return }
+		if dimmed {
+			let scrim: NSView
+			if let existing = toolbarScrimView, existing.superview === frameView {
+				scrim = existing
+			} else {
+				let created = ModalToolbarScrimView(frame: .zero)
+				created.wantsLayer = true
+				created.layer?.backgroundColor = NSColor(white: 0, alpha: 0.40).cgColor
+				created.autoresizingMask = [.width, .minYMargin]
+				// Insert above the native titlebar container so Liquid Glass capsules dim evenly with Odin's modal scrim (`M-32`).
+				if let titlebarContainer = frameView.subviews.first(where: { NSStringFromClass(type(of: $0)).contains("TitlebarContainer") }) {
+					frameView.addSubview(created, positioned: .above, relativeTo: titlebarContainer)
+				} else {
+					frameView.addSubview(created)
+				}
+				toolbarScrimView = created
+				scrim = created
+			}
+			scrim.isHidden = false
+			updateToolbarScrimFrame()
+		} else {
+			toolbarScrimView?.isHidden = true
+		}
+	}
+
+	private func updateToolbarScrimFrame() {
+		guard let frameView = window?.contentView?.superview, let scrim = toolbarScrimView else { return }
+		let h = max(CGFloat(lastTitlebarHeight), titlebarBand.height)
+		let y = max(0, frameView.bounds.height - h)
+		scrim.frame = CGRect(x: 0, y: y, width: frameView.bounds.width, height: h)
 	}
 
 	private func installMonitor() {
 		guard monitor == nil, let window, let surface else { return }
 		monitor = TitlebarPassthrough(window: window, surface: surface)
 		monitor?.updateBand(titlebarBand)
+		monitor?.setModalActive(odinShown && modalOverlayOpen)
 	}
 
 	private func removeMonitor() {
@@ -319,6 +364,12 @@ public final class WindowLink {
 			}
 		}
 	}
+}
+
+/// Non-hit-testing titlebar scrim placed above AppKit's `NSTitlebarContainerView` while Odin's
+/// modal overlay is open, dimming native Liquid Glass capsules evenly while traffic lights stay crisp.
+private final class ModalToolbarScrimView: NSView {
+	override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Zero-size AppKit anchor discovering the hosting NSWindow as soon as the SwiftUI scene mounts.

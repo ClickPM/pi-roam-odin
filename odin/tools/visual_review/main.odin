@@ -742,12 +742,12 @@ main :: proc() {
 	}
 
 	// =========================================================================
-	// 12. 12-macos-hidpi-multipane-dark.png (2880x1800 @ 2x, Merino Dark, authentic macOS 52dp unified titlebar + 78dp left inset)
+	// 12. 12-macos-hidpi-multipane-dark.png (2880x1800 @ 2x, Merino Dark, authentic macOS 52dp unified 329dp toolbar)
 	// =========================================================================
 	{
 		pi.pi_odin_view_resize(view, 1440, 900, 2.0)
 		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
-		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":52},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":2.0}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":329,"y":0,"w":1111,"h":52},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":2.0}`)
 		send_page_msg(view, `{"type":"route","entry":"/w/ws_clickpm/s/ses_deploy"}`)
 		_ = ui.shell_set_theme_by_id(&view.shell, "merino_dark")
 		clear(&view.shell.panes.groups[0].tabs)

@@ -754,22 +754,26 @@ ui_hit_test :: proc(ctx: ^UI_Context, x, y: f32) -> Ui_Hit_Kind {
 }
 
 // Automatically extracts all visible `.Titlebar_Control` boxes in CSS px for `host.titlebar_controls`.
-ui_collect_titlebar_rects :: proc(ctx: ^UI_Context, out: ^[dynamic]Rect) {
+// When `suppress_main_layer` is true (a modal overlay covers the window), background `LAYER_MAIN`
+// controls are excluded so OS titlebar passthrough cannot punch through the modal scrim (`W-NEW-01`).
+ui_collect_titlebar_rects :: proc(ctx: ^UI_Context, out: ^[dynamic]Rect, suppress_main_layer: bool = false) {
 	clear(out)
 	if ctx.root == nil do return
-	walk :: proc(box: ^UI_Box, out: ^[dynamic]Rect) {
+	walk :: proc(box: ^UI_Box, out: ^[dynamic]Rect, suppress_main: bool) {
 		if .Hidden in box.flags do return
 		if (.Titlebar_Control in box.flags) && !rect_is_empty(box.rect) {
-			vis := rect_intersect(box.rect, box.scissor_rect)
-			if rect_w(vis) >= 2.0 && rect_h(vis) >= 2.0 {
-				append(out, vis)
+			if !(suppress_main && box.effective_layer == LAYER_MAIN) {
+				vis := rect_intersect(box.rect, box.scissor_rect)
+				if rect_w(vis) >= 2.0 && rect_h(vis) >= 2.0 {
+					append(out, vis)
+				}
 			}
 		}
 		for c := box.first_child; c != nil; c = c.next {
-			walk(c, out)
+			walk(c, out, suppress_main)
 		}
 	}
-	walk(ctx.root, out)
+	walk(ctx.root, out, suppress_main_layer)
 }
 
 // Automatically builds the semantic `a11y.Tree` directly from the live `UI_Box` hierarchy!

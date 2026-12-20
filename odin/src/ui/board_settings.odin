@@ -39,7 +39,14 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	my := (sh.win_h - mh) * 0.5
 	mrect := Rect{mx, my, mx + mw, my + mh}
 
+	// Full-viewport transparent `.Mouse_Sink` blocks background hover & click-through (`W-NEW-01`)
+	scrim := ui_make_box_s(&sh.ui, "###UI__SettingsScrim", {.Float_X, .Float_Y, .Mouse_Sink, .Clickable})
+	scrim.float_pos = {0, 0}
+	scrim.style.size = {ui_px(sh.win_w, 1.0), ui_px(sh.win_h, 1.0)}
+	_ = ui_signal_from_box(&sh.ui, scrim)
+
 	if sh.ui.mouse_pressed[1] && !rect_contains(mrect, sh.ui.mouse) {
+		sh.ui.active_key = {}
 		store.route_kind = .Coding_Session
 		sh.effects.dirty = true
 		return
@@ -97,10 +104,14 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	}
 	for it, i in items {
 		if len(it.grp) > 0 {
-			_ = ui_section_heading(&sh.ui, &sh.theme, fmt.tprintf("##sng_%d", i), it.grp)
+			// Match Settings nav item `8dp` left padding so section headers align optically (`M-39`)
+			_ = ui_section_heading(&sh.ui, &sh.theme, fmt.tprintf("##sng_%d", i), it.grp, 8.0)
 		}
 		on := sh.settings_section == it.sec
 		r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Text}, "##sn_%d", i)
+		r.role = .Option
+		r.aria.label = it.lbl
+		r.aria.selected = on
 		r.icon = it.ic
 		r.icon_size = 14.0
 		r.icon_color = on ? sh.theme.accent_color : sh.theme.text_muted_color
@@ -178,14 +189,18 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 		build_settings_appearance_form(sh, store, now_s)
 	case .Providers:
 		build_settings_providers_form(sh, now_s)
+	case .Defaults:
+		build_settings_defaults_form(sh)
 	case .Coding_Tools:
 		build_settings_tools_form(sh)
 	case .Mcp_Servers:
 		build_settings_mcp_form(sh)
 	case .Agents_Skills:
 		build_settings_agents_form(sh)
-	case .Defaults, .Device, .Vault:
-		build_settings_providers_form(sh, now_s)
+	case .Device:
+		build_settings_device_form(sh, store)
+	case .Vault:
+		build_settings_vault_form(sh, now_s)
 	}
 	ui_scroll_end(&sh.ui)
 
@@ -254,6 +269,9 @@ build_settings_appearance_form :: proc(sh: ^Shell, store: ^proto.Stream_Store, n
 			pal := sh.catalog.palettes[idx]
 			on := pal.id == sh.theme.id
 			card := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Border}, "##pal_sw_%d", idx)
+			card.role = .Button
+			card.aria.label = ui_frame_string(&sh.ui, pal.name)
+			card.aria.selected = on
 			card.style.size = {ui_grow(1.0, 0.0), ui_px(54.0, 1.0)}
 			card.style.direction = .Y
 			card.style.padding = {8.0, 7.0, 8.0, 6.0}
@@ -407,6 +425,36 @@ build_settings_agents_form :: proc(sh: ^Shell) {
 	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sa_4", "Skill: odin-test", "运行并解读 Odin 单元测试与内存泄漏追踪", true)
 }
 
+@(private)
+build_settings_defaults_form :: proc(sh: ^Shell) {
+	_ = ui_section_heading(&sh.ui, &sh.theme, "##sd_h1", "DEFAULT MODEL & THINKING")
+	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sd_1", fmt.tprintf("默认模型 · %s", sh.selected_model), "新建会话时自动继承的模型配置", true)
+	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sd_2", fmt.tprintf("默认思考深度 · %s", sh.selected_thinking), "复杂推理任务默认开启深度思考预算", true)
+	_ = ui_section_heading(&sh.ui, &sh.theme, "##sd_h2", "COMPOSER & WORKSPACE DEFAULTS")
+	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sd_3", "Enter 发送 · Shift+Enter 换行", "关闭后改为 Ctrl/Cmd+Enter 发送", true)
+	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sd_4", "新建会话自动恢复上次分屏布局", "保留双窗格黄金分割比例与右侧变更视图", true)
+}
+
+@(private)
+build_settings_device_form :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	_ = ui_section_heading(&sh.ui, &sh.theme, "##sdev_h1", "THIS DEVICE")
+	plat_lbl := store.host_ctx.platform == .MacOS ? "macOS · Apple Silicon Metal" : "Windows · WinUI 3 DX12"
+	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sdev_1", plat_lbl, "原生 Odin 硬件合成引擎已连接，支持按需脏帧 0% 空载 GPU", true)
+	_ = ui_section_heading(&sh.ui, &sh.theme, "##sdev_h2", "REMOTE SSH HOSTS")
+	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sdev_2", "本地设备工作区", "直接访问当前主机文件系统与终端，无额外 SSH 隧道配置", true)
+}
+
+@(private)
+build_settings_vault_form :: proc(sh: ^Shell, now_s: f64) {
+	_ = ui_section_heading(&sh.ui, &sh.theme, "##sv_h1", "SECRETS VAULT & BACKUP")
+	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sv_1", "本地密钥库已加密锁定", "使用系统 Keychain / DPAPI 保护模型供应商 API Key", true)
+	_ = ui_checkbox_row(&sh.ui, &sh.theme, "##sv_2", "配置快照自动备份", "每日仅备份偏好与主题选择，不包含任何明文凭证", false)
+	exp_btn := ui_button(&sh.ui, &sh.theme, "##sv_exp", "导出配置快照", .Shield, .Secondary, .Default)
+	if exp_btn.clicked {
+		shell_show_toast(sh, "已导出只读配置快照", now_s)
+	}
+}
+
 // ============================================================================
 // Board 6B: Account Modal (`Profile`, `Preferences`, `Keyboard shortcuts`, `Sign-ins`)
 // ============================================================================
@@ -421,7 +469,14 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 	my := (sh.win_h - mh) * 0.5
 	mrect := Rect{mx, my, mx + mw, my + mh}
 
+	// Full-viewport transparent `.Mouse_Sink` blocks background hover & click-through (`W-NEW-01`)
+	scrim := ui_make_box_s(&sh.ui, "###UI__AccountScrim", {.Float_X, .Float_Y, .Mouse_Sink, .Clickable})
+	scrim.float_pos = {0, 0}
+	scrim.style.size = {ui_px(sh.win_w, 1.0), ui_px(sh.win_h, 1.0)}
+	_ = ui_signal_from_box(&sh.ui, scrim)
+
 	if sh.ui.mouse_pressed[1] && !rect_contains(mrect, sh.ui.mouse) {
+		sh.ui.active_key = {}
 		store.route_kind = .Coding_Session
 		sh.effects.dirty = true
 		return
@@ -478,6 +533,9 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 	for it, i in acc_items {
 		on := sh.account_section == it.s
 		r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Text}, "##an_%d", i)
+		r.role = .Option
+		r.aria.label = it.l
+		r.aria.selected = on
 		r.icon = it.ic; r.icon_size = 14.0; r.icon_color = on ? sh.theme.accent_color : sh.theme.text_muted_color
 		r.text = it.l
 		r.style.size = {ui_pct(1.0, 0.0), ui_px(28.0)}

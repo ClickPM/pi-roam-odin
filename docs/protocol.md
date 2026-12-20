@@ -52,6 +52,8 @@
   - `{ "type": "toggle" }`：宿主本地拦截，触发两阶段无闪烁切回经典模式（不转发给探针）；
   - `{ "type": "fallback", "reason": string }`：宿主本地拦截，记录诊断日志并锁定退回经典模式；
   - `{ "type": "backdrop", "material": "mica" | "acrylic" | "vibrancy" | "none" }`：宿主本地拦截并切换 L1 系统透光背板材质；
+  - `{ "type": "theme", "dark": boolean }`：宿主本地拦截并同步原生窗口暗/亮外观（联动 WinUI `RequestedTheme`/标题栏三键前景色与 macOS `NSAppearance`/Vibrancy 材质）；
+  - `{ "type": "modal", "open": boolean }`：宿主本地拦截，在 `⌘K` / 设置中心 / 账户弹窗打开期间压暗并拦截原生工具栏点击，关闭或切回经典模式时恢复；
   - `{ "type": "wakeup", "delayMs": number }`：宿主本地拦截并在 UI 线程注册单次定时器，到期调用 `pi_odin_view_frame`（用于二级/三级菜单 `200 ms` 安全三角定时唤醒，避免持续空转 VSync）。
 
 ### 1.5 语义无障碍快照与晚注入约定 (`pi_odin_view_a11y_snapshot` / `pi-odin-ready`)
