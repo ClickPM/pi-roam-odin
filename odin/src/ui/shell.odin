@@ -6,11 +6,12 @@ import a11y "../a11y"
 import ime "../ime"
 import proto "../proto"
 
-// Phase 1 Glass-Odin Native Shell UI (`docs/design/prototype/index.html` Board 1 fidelity).
-// Built 100% on the retained-key immediate-mode `UI_Box` + 5-pass Flex Layout + Z-Layer Bucket engine:
-// - L1 `50%` translucent shell (Titlebar + resizable/collapsible `240dp` Rail + `6dp` breathing gaps)
-// - L2 solid `6dp` rounded Content Reading Pod (live streaming `transcript.entries`, Composer + IME, Inbox, Fallback)
-// - L3 Frosted Glass Overlays (`⌘K` Command Palette `layer 1002`, Multi-level `+` Menu `layer 1008`, Toast `layer 1009`)
+// Glass-Odin v1.0 7-Board Native Shell Orchestrator (`docs/design/prototype/index.html`).
+// Coordinates:
+// - L1 `50%` translucent shell (Titlebar w/ fused pane tabs + collapsible Project Tree Rail + Rail Footer)
+// - L2 solid `6dp` rounded multi-pane reading pods separated by `6dp` draggable L1 breathing gaps
+// - L3 Frosted Glass Overlays (`⌘K` Command Palette `1002`, Account `1002`, Settings `80%` `1003`,
+//   Dropdown `1005`, 3-Level Cascading Menus `1008`, 5-Second Undo Toast `1009`).
 
 RAIL_DEFAULT_W_DP   :: f32(240.0)
 RAIL_MIN_W_DP       :: f32(180.0)
@@ -70,44 +71,91 @@ Shell_Effects :: struct {
 }
 
 Shell :: struct {
-	// Retained-key immediate-mode UI engine
-	ui:                UI_Context,
-	catalog:           Theme_Catalog,
-	theme:             Theme,
-	backdrop:          proto.Backdrop_Kind,
+	ui:                  UI_Context,
+	catalog:             Theme_Catalog,
+	theme:               Theme,
+	backdrop:            proto.Backdrop_Kind,
 
-	win_w:             f32,
-	win_h:             f32,
-	dpi_scale:         f32,
-	last_now_s:        f64,
+	win_w:               f32,
+	win_h:               f32,
+	dpi_scale:           f32,
+	last_now_s:          f64,
 
-	rail_width:        f32,
-	rail_collapsed:    bool,
+	// Sidebar Rail state
+	rail_width:          f32,
+	rail_collapsed:      bool,
+	show_things:         bool,
+	archive_expanded:    bool,
+	collapsed_projects:  map[string]bool,
 
-	titlebar:          Titlebar_State,
-	titlebar_rects:    [dynamic]Rect,
-	menu:              Menu_State,
-	palette:           Command_Palette,
+	// Multi-pane Split Engine (Board 1 & Board 7)
+	panes:               Pane_Tree,
+	diff_split_mode:     bool,
+	thinking_expanded:   bool,
+	selected_file_name:  string,
+	active_terminal_idx: int,
+	md_edit_mode:        bool,
+	widget_version:      int,
+	session_info_tab:    int,
 
-	composer:          ime.Text_Buffer,
-	ime_comp:          ime.Composition,
-	composer_focused:  bool,
-	composer_draw:     Text_Input_Draw_Data,
-	live_caret:        ime.Caret_Rect,
-	last_caret:        ime.Caret_Rect,
-	last_cursor:       Ui_Cursor_Kind,
-	composer_text_rect: Rect,
+	// Composer & Dropdown state
+	selected_model:      string,
+	selected_thinking:   string,
+	send_mode:           string,
+	start_project_name:  string,
+	dropdown:            Dropdown_State,
+	context_ring_draw:   Ring_Draw_Data,
+	undo_ring_draw:      Ring_Draw_Data,
 
-	// Toast feedback (`layer 1009`, `150ms` reveal, auto-dismiss after 2.6s)
-	toast_msg:         string,
-	toast_start_s:     f64,
-	toast_active:      bool,
+	// Board 4 Inbox state
+	inbox_history_tab:     bool,
+	inbox_selected_idx:    int,
+	inbox_radio_pick:      int,
+	inbox_remember_choice: bool,
 
-	draw_list:         Draw_List,
-	effects:           Shell_Effects,
+	// Board 6 Settings / Account / Plugins state
+	settings_section:      Settings_Section,
+	account_section:       Account_Section,
+	modal_open_time_s:     f64,
+	settings_checks:       [4]bool,
+	plugin_toggles:        [6]bool,
+	plugins_pending_count: int,
 
-	measure_fn:        Text_Measure_Proc,
-	measure_ud:        rawptr,
+	// Custom draw structs (frame-stable addresses)
+	logo_draw_main:      Pi_Logo_Draw,
+	logo_draw_mini:      Pi_Logo_Draw,
+	logo_draw_radius:    Pi_Logo_Draw,
+	glyph_coding:        Pixel_Glyph_Draw,
+	glyph_around:        Pixel_Glyph_Draw,
+	canvas_draw:         Canvas_Draw_Data,
+	safe_tri_draw:       Safe_Tri_Draw_Data,
+
+	titlebar:            Titlebar_State,
+	titlebar_rects:      [dynamic]Rect,
+	menu:                Menu_State,
+	palette:             Command_Palette,
+
+	composer:            ime.Text_Buffer,
+	ime_comp:            ime.Composition,
+	composer_focused:    bool,
+	composer_draw:       Text_Input_Draw_Data,
+	live_caret:          ime.Caret_Rect,
+	last_caret:          ime.Caret_Rect,
+	last_cursor:         Ui_Cursor_Kind,
+	composer_text_rect:  Rect,
+
+	// Toast feedback (`layer 1009`, `150ms` reveal, 2.6s normal or 5.0s Undo Toast)
+	toast_msg:           string,
+	toast_undo_id:       string,
+	toast_start_s:       f64,
+	toast_duration_s:    f64,
+	toast_active:        bool,
+
+	draw_list:           Draw_List,
+	effects:             Shell_Effects,
+
+	measure_fn:          Text_Measure_Proc,
+	measure_ud:          rawptr,
 }
 
 shell_init :: proc(sh: ^Shell, w, h, scale: f32) {
@@ -123,6 +171,21 @@ shell_init :: proc(sh: ^Shell, w, h, scale: f32) {
 	sh.dpi_scale = scale > 0 ? scale : 1.0
 	sh.rail_width = RAIL_DEFAULT_W_DP
 	sh.composer_focused = true
+
+	panes_init(&sh.panes)
+	sh.thinking_expanded = true
+	sh.selected_file_name = "menu.odin"
+	sh.selected_model = "Claude Opus 5.5"
+	sh.selected_thinking = "High"
+	sh.send_mode = "Steer"
+	sh.start_project_name = "pi-roam-odin"
+	sh.widget_version = 3
+	sh.session_info_tab = 1 // Trace tab default for rich Gantt visualization
+	sh.settings_section = .Appearance
+	sh.account_section = .Shortcuts
+	sh.settings_checks = {true, true, true, false}
+	sh.plugin_toggles = {true, true, true, true, true, false}
+	sh.plugins_pending_count = 1
 }
 
 shell_destroy :: proc(sh: ^Shell) {
@@ -131,10 +194,17 @@ shell_destroy :: proc(sh: ^Shell) {
 	titlebar_destroy(&sh.titlebar)
 	delete(sh.titlebar_rects)
 	menu_destroy(&sh.menu)
+	dropdown_destroy(&sh.dropdown)
 	palette_destroy(&sh.palette)
+	panes_destroy(&sh.panes)
+	for k in sh.collapsed_projects {
+		delete(k)
+	}
+	delete(sh.collapsed_projects)
 	ime.text_buffer_destroy(&sh.composer)
 	ime.composition_destroy(&sh.ime_comp)
 	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
+	if len(sh.toast_undo_id) > 0 do delete(sh.toast_undo_id)
 	draw_list_destroy(&sh.draw_list)
 	shell_effects_clear(&sh.effects)
 	delete(sh.effects.page_messages)
@@ -175,8 +245,24 @@ shell_sync_appearance :: proc(sh: ^Shell, dark: bool) {
 
 shell_show_toast :: proc(sh: ^Shell, msg: string, now_s: f64) {
 	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
+	if len(sh.toast_undo_id) > 0 {
+		delete(sh.toast_undo_id)
+		sh.toast_undo_id = ""
+	}
 	sh.toast_msg = strings.clone(msg)
 	sh.toast_start_s = now_s
+	sh.toast_duration_s = 2.6
+	sh.toast_active = true
+	sh.effects.dirty = true
+}
+
+shell_show_undo_toast :: proc(sh: ^Shell, msg, undo_item_id: string, now_s: f64) {
+	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
+	if len(sh.toast_undo_id) > 0 do delete(sh.toast_undo_id)
+	sh.toast_msg = strings.clone(msg)
+	sh.toast_undo_id = strings.clone(undo_item_id)
+	sh.toast_start_s = now_s
+	sh.toast_duration_s = 5.0
 	sh.toast_active = true
 	sh.effects.dirty = true
 }
@@ -186,12 +272,13 @@ shell_needs_next_frame :: proc(sh: ^Shell, now_s: f64) -> bool {
 	if sh.ui.animating do return true
 	if menu_is_animating(&sh.menu, now_s) do return true
 	if palette_is_animating(&sh.palette, now_s) do return true
+	if sh.dropdown.open && (now_s - sh.dropdown.open_time_s) < POPUP_REVEAL_DURATION_S do return true
 	if sh.toast_active {
 		elapsed := now_s - sh.toast_start_s
 		if elapsed < TOAST_REVEAL_DURATION_S {
 			return true
 		}
-		if elapsed >= 2.6 {
+		if elapsed >= sh.toast_duration_s {
 			sh.toast_active = false
 		}
 	}
@@ -207,81 +294,80 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	sh.ui.measure_fn = sh.measure_fn
 	sh.ui.measure_ud = sh.measure_ud
 
-	// Re-evaluate safe-triangle timer if hardware wakeup just fired
 	if menu_tick(&sh.menu, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog) {
 		sh.effects.dirty = true
 	}
 	flush_menu_wakeup(sh)
 
-	// Begin retained-key immediate-mode UI frame
-	ui_begin_frame(&sh.ui, sh.win_w, sh.win_h, sh.dpi_scale, now_s)
-	sh.ui.root.aria.label = len(store.pi_name) > 0 ? sh.ui.root.aria.label : "Pi Roam Remastered"
-	if len(store.pi_name) > 0 {
-		sh.ui.root.aria.label = ui_frame_string(&sh.ui, store.pi_name)
+	// Apply live hover theme preview when browsing themes inside Level 2/3 menus
+	if sh.menu.open && len(sh.menu.preview_theme_id) > 0 && sh.menu.preview_theme_id != sh.theme.id {
+		_ = shell_set_theme_by_id(sh, sh.menu.preview_theme_id)
 	}
+
+	ui_begin_frame(&sh.ui, sh.win_w, sh.win_h, sh.dpi_scale, now_s)
+	sh.ui.root.aria.label = len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : "Pi Roam Remastered"
 	sh.live_caret = sh.last_caret
 
-	// 1. Left L1 Translucent Sidebar Rail (resizable & collapsible)
-	build_sidebar_rail(sh, store, now_s)
+	no_rail := store.route_kind == .Home_Launcher || store.route_kind == .Plugins_Page
 
-	// 2. Right Main Column (`Grow`, `.Y`): L1 Titlebar + L2 Solid `6dp` Reading Pod
+	// 1. Left L1 Translucent Sidebar Rail (hidden on Home Launcher & Plugins Page)
+	if !no_rail {
+		build_sidebar_rail(sh, store, now_s)
+	}
+
+	// 2. Right Main Column (`Grow`, `.Y`)
 	main_col := ui_make_box_s(&sh.ui, "##main_col", {})
 	main_col.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	main_col.style.direction = .Y
 	ui_push_parent(&sh.ui, main_col)
 
-	active_title := get_active_session_title(store)
-	tab_title := active_title
-	tab_icon := Icon_Kind.Message_Square
 	switch store.route_kind {
+	case .Coding_Session, .Settings_Center, .Account_Modal:
+		build_multipane_workspace(sh, store, now_s)
+
 	case .Inbox:
-		tab_title = "收件箱 · Inbox"
-		tab_icon = .Inbox
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, "Inbox · 审批中心", .Inbox, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, sh.plugins_pending_count)
+		handle_titlebar_action(sh, store, tb_act, now_s)
+		build_inbox_split_board(sh, store, now_s)
+
+	case .Start_Project:
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, "New Session", .Plus, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, sh.plugins_pending_count)
+		handle_titlebar_action(sh, store, tb_act, now_s)
+		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+			build_start_project_board(sh, store, now_s)
+		}, store, now_s)
+
+	case .Home_Launcher:
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, "", .None, store.pi_name, false, sh.menu.open, true, false, sh.plugins_pending_count)
+		handle_titlebar_action(sh, store, tb_act, now_s)
+		build_home_launcher_board(sh, store, now_s)
+
+	case .Plugins_Page:
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, "", .None, store.pi_name, false, sh.menu.open, true, true, sh.plugins_pending_count)
+		handle_titlebar_action(sh, store, tb_act, now_s)
+		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+			build_plugins_page_board(sh, store, now_s)
+		}, store, now_s, full_pad_left = true)
+
 	case .Fallback_Classic:
-		tab_title = "经典模式视图"
-		tab_icon = .Layers
-	case .Coding_Session:
-	}
-	tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, tab_title, tab_icon, store.pi_name, sh.rail_collapsed, sh.menu.open)
-	handle_titlebar_action(sh, store, tb_act, now_s)
-
-	// L2 Content Area with exact `6dp` L1 breathing gap on right & bottom (`docs/design-system.md` §1)
-	content_wrap := ui_make_box_s(&sh.ui, "##content_wrap", {})
-	content_wrap.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
-	content_wrap.style.padding = {0.0, 0.0, PANE_MARGIN_DP, PANE_MARGIN_DP}
-	content_wrap.style.direction = .X
-	ui_push_parent(&sh.ui, content_wrap)
-
-	// L2 Solid `6dp` Rounded Content Reading Pod (`100%` opaque `theme.background` + `1px` inset hairline border)
-	// Top-left radius is `0dp` so the active titlebar tab fuses seamlessly into the solid L2 reading pod.
-	pod := ui_make_box_s(&sh.ui, "##content_pod", {.Clip, .Draw_Background, .Draw_Border})
-	pod.role = .Group
-	pod.aria.label = "Workspace Content"
-	pod.a11y_id = a11y.NODE_CONTENT_POD
-	pod.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
-	pod.style.direction = .Y
-	pod.style.background_color = sh.theme.background
-	pod.style.border_color = sh.theme.hairline_color
-	pod.style.border_width = 1.0
-	pod.style.border_radius = {0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
-	ui_push_parent(&sh.ui, pod)
-
-	switch store.route_kind {
-	case .Fallback_Classic:
-		build_fallback_view(sh, store)
-	case .Inbox:
-		build_inbox_view(sh, store, now_s)
-	case .Coding_Session:
-		build_coding_view(sh, store, active_title, now_s)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, "经典模式视图", .Layers, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, sh.plugins_pending_count)
+		handle_titlebar_action(sh, store, tb_act, now_s)
+		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, _now_s: f64) {
+			build_fallback_view(sh, store)
+		}, store, now_s)
 	}
 
-	ui_pop_parent(&sh.ui) // pod
-	ui_pop_parent(&sh.ui) // content_wrap
 	ui_pop_parent(&sh.ui) // main_col
 
-	// 3. L3 Frosted Glass Overlays (rendered in strict `layer_index` Z-buckets)
+	// 3. L3 Frosted Glass Overlays (strict Z-layer buckets: 1002 -> 1003 -> 1005 -> 1008 -> 1009)
+	if store.route_kind == .Settings_Center {
+		build_settings_modal_overlay(sh, store, now_s)
+	} else if store.route_kind == .Account_Modal {
+		build_account_modal_overlay(sh, store, now_s)
+	}
+
 	if sh.palette.open {
-		activated, pact, hov_changed, dismissed := palette_build_ui(&sh.palette, &sh.ui, &sh.theme, &sh.ime_comp, &sh.live_caret)
+		activated, pact, hov_changed, dismissed := palette_build_ui(&sh.palette, &sh.ui, &sh.theme, store, &sh.catalog, &sh.ime_comp, &sh.live_caret)
 		if dismissed {
 			ime.composition_destroy(&sh.ime_comp)
 			restore_id := palette_close(&sh.palette)
@@ -297,31 +383,42 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		}
 	}
 
-	if sh.menu.open {
-		menu_build_ui(&sh.menu, &sh.ui, &sh.theme)
+	if sh.dropdown.open {
+		chosen, dact, dismissed := dropdown_build_ui(&sh.dropdown, &sh.ui, &sh.theme)
+		if dismissed {
+			dropdown_close(&sh.dropdown)
+			sh.effects.dirty = true
+		} else if chosen {
+			dropdown_close(&sh.dropdown)
+			execute_menu_action(sh, store, dact, now_s)
+			sh.effects.dirty = true
+		}
 	}
 
-	// Toast Notification (`layer = 1009`, bottom-center `24dp`, `150ms` reveal)
+	if sh.menu.open {
+		menu_build_ui(&sh.menu, &sh.ui, &sh.theme, &sh.safe_tri_draw)
+	}
+
 	if sh.toast_active && len(sh.toast_msg) > 0 {
 		elapsed := now_s - sh.toast_start_s
-		if elapsed < 2.6 {
-			build_toast_overlay(sh)
+		if elapsed < sh.toast_duration_s {
+			build_toast_overlay(sh, store, now_s)
 		} else {
 			sh.toast_active = false
 		}
 	}
 
-	// 4. Run 5-Pass Flex Layout Solver on the live `UI_Box` tree
+	// 4. 5-Pass Flex Layout Solver
 	ui_layout(&sh.ui)
 
-	// 5. Reset Draw_List with L1 premultiplied translucent clear (`theme.background * 0.50`, or `1.0` when backdrop == .None)
+	// 5. Reset Draw_List with L1 premultiplied translucent clear (`theme.background * 0.50`)
 	l1_alpha: f32 = sh.backdrop == .None ? 1.0 : sh.theme.background_opacity
 	draw_list_reset(&sh.draw_list, sh.win_w, sh.win_h, sh.dpi_scale, color_with_alpha(sh.theme.background, l1_alpha))
 
-	// 6. Emit Z-ordered layer buckets (`0 -> 1002 -> 1005 -> 1007 -> 1008 -> 1009`) with `.Capture -> Scrim/Shadow -> .Draw`!
+	// 6. Emit Z-ordered layer buckets with `.Capture -> Scrim/Shadow -> .Draw` + 1px glass top sheen
 	ui_emit_draw_list(&sh.ui, &sh.draw_list, &sh.theme)
 
-	// 7. Extract `.Titlebar_Control` rects automatically & notify host if changed
+	// 7. Extract `.Titlebar_Control` rects & notify host
 	ui_collect_titlebar_rects(&sh.ui, &sh.titlebar_rects)
 	if titlebar_sync_reported_rects(&sh.titlebar, sh.titlebar_rects[:]) {
 		sh.effects.titlebar_changed = true
@@ -334,22 +431,719 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		sh.effects.caret_rect = sh.live_caret
 	}
 
-	// 9. Report platform cursor changes
+	// 9. Report cursor changes
 	if sh.ui.desired_cursor != sh.last_cursor {
 		sh.last_cursor = sh.ui.desired_cursor
 		sh.effects.cursor_changed = true
 		sh.effects.cursor = sh.ui.desired_cursor
 	}
 
-	// 10. Export Accessibility Tree automatically from the live `UI_Box` tree!
+	// 10. Export Accessibility Tree
 	if a11y_tree != nil {
 		if ui_export_a11y_tree(&sh.ui, a11y_tree) {
 			sh.effects.a11y_changed = true
 		}
 	}
 
-	// 11. Finalize retained frame (prunes unmounted boxes, clears edge triggers)
+	// 11. Finalize retained frame
 	ui_end_frame(&sh.ui)
+}
+
+// ============================================================================
+// Real Multi-Pane Workspace Builder (Board 1 & Board 7)
+// ============================================================================
+
+@(private)
+build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	tb_h := titlebar_compute_height(store.areas)
+	sh.titlebar.height_dp = tb_h
+	right_safe := titlebar_compute_windows_right_inset(sh.win_w, store.host_ctx, store.areas)
+
+	show_two := sh.panes.split_count > 1 && !sh.panes.zoomed && sh.win_w >= 860.0
+	panes_row := ui_make_box_s(&sh.ui, "##panes_row", {})
+	panes_row.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+	panes_row.style.direction = .X
+	panes_row.style.padding = {0, 0, PANE_MARGIN_DP, PANE_MARGIN_DP}
+	ui_push_parent(&sh.ui, panes_row)
+
+	// ---- Pane Group 0 (Left) ----
+	left_weight := show_two ? clamp(sh.panes.divider.ratio, 0.28, 0.72) : 1.0
+	build_pane_group_column(sh, store, 0, left_weight, tb_h, !show_two, right_safe, now_s)
+
+	if show_two {
+		// Draggable `6dp` L1 Translucent Split Divider (`Pane_Divider`)
+		div := ui_make_box_s(&sh.ui, "##pane_split_divider", {.Draggable, .Hoverable, .Draw_Background})
+		div.style.size = {ui_px(PANE_MARGIN_DP, 1.0), ui_pct(1.0, 0.0)}
+		div.style.cursor = .Resize_EW
+		dsig := ui_signal_from_box(&sh.ui, div)
+		sh.panes.divider.dragging = dsig.dragging
+		sh.panes.divider.rect = div.rect
+		div.style.background_color = (dsig.hovered || dsig.dragging) ? color_with_alpha(sh.theme.scrollbar_active_color, 0.40) : Color{}
+		if dsig.dragging {
+			avail_w := max(400.0, sh.win_w - (sh.rail_collapsed ? RAIL_COLLAPSED_W_DP : sh.rail_width))
+			sh.panes.divider.ratio = clamp(sh.panes.divider.ratio + dsig.drag_delta.x / avail_w, 0.28, 0.72)
+			sh.effects.dirty = true
+		}
+
+		// ---- Pane Group 1 (Right) ----
+		build_pane_group_column(sh, store, 1, 1.0 - left_weight, tb_h, true, right_safe, now_s)
+	}
+
+	ui_pop_parent(&sh.ui) // panes_row
+}
+
+@(private)
+build_pane_group_column :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	g_idx: int,
+	weight: f32,
+	tb_h: f32,
+	has_right_controls: bool,
+	right_safe: f32,
+	now_s: f64,
+) {
+	grp := &sh.panes.groups[g_idx]
+	col := ui_make_box_f(&sh.ui, {}, "##pane_col_%d", g_idx)
+	col.style.size = {ui_grow(weight, 0.0), ui_pct(1.0, 0.0)}
+	col.style.direction = .Y
+	ui_push_parent(&sh.ui, col)
+
+	// Fused L1 Titlebar + Tab Strip for this pane group
+	tbar := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_tbar_%d", g_idx)
+	if g_idx == 0 {
+		tbar.role = .Toolbar
+		tbar.aria.label = "Titlebar"
+		tbar.a11y_id = a11y.NODE_TITLEBAR
+	}
+	tbar.style.size = {ui_pct(1.0, 0.0), ui_px(tb_h, 1.0)}
+	tbar.style.direction = .X
+	tbar.style.align = {.Start, .Center}
+	tbar.style.padding = {0, 0, has_right_controls ? max(0.0, right_safe - PANE_MARGIN_DP) : 0.0, 0}
+	tbar.style.gap = 4.0
+	ui_push_parent(&sh.ui, tbar)
+
+	// Left clipped tab strip so right controls NEVER overflow window bounds
+	tstrip := ui_make_box_f(&sh.ui, {.Clip, .Titlebar_Drag}, "##pane_tstrip_%d", g_idx)
+	tstrip.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
+	tstrip.style.direction = .X
+	tstrip.style.align = {.Start, .Center}
+	tstrip.style.gap = 3.0
+	ui_push_parent(&sh.ui, tstrip)
+
+	if g_idx == 0 && sh.rail_collapsed {
+		sig := ui_icon_button(&sh.ui, &sh.theme, "##tb_rail_toggle", .Panel_Left, "Expand Sidebar", 26.0, false, false, {.Titlebar_Control}, a11y.NODE_BTN_TOGGLE_RAIL)
+		if sig.clicked {
+			sh.rail_collapsed = false
+			sh.effects.dirty = true
+		}
+	}
+
+	// Render each fused tab in `grp.tabs`
+	for tk, ti in grp.tabs {
+		on := tk == grp.active_tab
+		tab := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Border, .Titlebar_Control}, "##ptab_%d_%d", g_idx, ti)
+		tab.role = .Tab
+		tab.aria.label = pane_kind_label(tk)
+		tab.aria.selected = on
+		tab.style.size = {ui_children_sum(1.0), ui_px(min(32.0, tb_h - 4.0), 1.0)}
+		tab.style.min_size = {52.0, 28.0}
+		tab.style.align_self = {.None, .End}
+		tab.style.direction = .X
+		tab.style.align = {.Start, .Center}
+		tab.style.padding = {8.0, 0, 8.0, 0}
+		tab.style.gap = 5.0
+		tab.style.border_radius = {6.0, 6.0, 0.0, 0.0}
+		tab.style.cursor = .Pointer
+
+		sig := ui_signal_from_box(&sh.ui, tab)
+		if on {
+			tab.style.background_color = sh.theme.background
+			tab.style.border_color = sh.theme.hairline_color
+			tab.style.border_width = 1.0
+		} else {
+			tab.style.background_color = sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+			tab.style.border_color = Color{}
+		}
+		if sig.clicked {
+			grp.active_tab = tk
+			sh.panes.active_group = g_idx
+			sh.effects.dirty = true
+		}
+
+		ui_push_parent(&sh.ui, tab)
+		if tk != .Chat {
+			ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ptabic_%d_%d", g_idx, ti)
+			ic.icon = pane_kind_icon(tk)
+			ic.icon_size = 12.5
+			ic.icon_color = on ? sh.theme.accent_color : sh.theme.text_muted_color
+			ic.style.size = {ui_px(13.0), ui_px(13.0)}
+		}
+		lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptabl_%d_%d", g_idx, ti)
+		lbl.text = pane_kind_label(tk)
+		lbl.style.size = {ui_text_sz(0, 1.0), ui_px(22.0)}
+		lbl.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
+		lbl.style.text_color = (on || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
+
+		if tk == .Changes {
+			em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", g_idx, ti)
+			em.text = "3"
+			em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+			em.style.font = {size_dp = 9.5}
+			em.style.text_color = sh.theme.accent_color
+		}
+		ui_pop_parent(&sh.ui)
+	}
+
+	// `+` Add View trigger right next to tabs
+	add_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##pane_add_%d", g_idx), .Plus, "Add view", 22.0, false, false, {.Titlebar_Control})
+	grp.add_rect = add_sig.box.rect
+	if add_sig.clicked {
+		menu_open_add_view(&sh.menu, Vec2{add_sig.box.rect.x0, add_sig.box.rect.y1 + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+		sh.effects.dirty = true
+	}
+
+	// Drag spacer (`Hit_Kind.Drag`)
+	sp := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_sp_%d", g_idx)
+	sp.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
+	ui_pop_parent(&sh.ui) // tstrip
+
+	// Rightmost group gets Titlebar right controls (compact automatically in split mode so nothing ever clips!)
+	if has_right_controls {
+		compact_tb := sh.panes.split_count > 1 && !sh.panes.zoomed
+		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, sh.menu.open, sh.plugins_pending_count, compact_tb)
+		handle_titlebar_action(sh, store, tb_act, now_s)
+	}
+	ui_pop_parent(&sh.ui) // tbar
+
+	// L2 Solid `6dp` Rounded Reading Pod (active pane gets subtle accent border!)
+	is_active_pane := sh.panes.active_group == g_idx
+	pod := ui_make_box_f(&sh.ui, {.Clip, .Draw_Background, .Draw_Border, .Clickable}, "##pane_pod_%d", g_idx)
+	if g_idx == 0 {
+		pod.role = .Group
+		pod.aria.label = "Workspace Content"
+		pod.a11y_id = a11y.NODE_CONTENT_POD
+	}
+	pod.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+	pod.style.direction = .Y
+	pod.style.background_color = sh.theme.background
+	pod.style.border_color = is_active_pane ? color_with_alpha(sh.theme.accent_color, sh.theme.is_dark ? 0.30 : 0.25) : sh.theme.hairline_color
+	pod.style.border_width = 1.0
+	pod.style.border_radius = {0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
+	psig := ui_signal_from_box(&sh.ui, pod)
+	if psig.pressed {
+		sh.panes.active_group = g_idx
+	}
+	grp.rect = pod.rect
+
+	ui_push_parent(&sh.ui, pod)
+	switch grp.active_tab {
+	case .Chat:             build_chat_pane(sh, store, now_s)
+	case .Changes:          build_changes_pane(sh, store, now_s)
+	case .Files:            build_files_pane(sh, store)
+	case .Terminals:        build_terminals_pane(sh, store, now_s)
+	case .Markdown:         build_markdown_pane(sh, now_s)
+	case .Canvas:           build_canvas_pane(sh, now_s)
+	case .Html_Widget:      build_widget_pane(sh, now_s)
+	case .Session_Info:     build_session_info_pane(sh, store, now_s)
+	case .Session_Settings: build_session_settings_pane(sh)
+	case .Summary:          build_summary_pane(sh)
+	}
+	ui_pop_parent(&sh.ui) // pod
+	ui_pop_parent(&sh.ui) // col
+}
+
+@(private)
+build_single_pod_wrapper :: proc(
+	sh: ^Shell,
+	body_fn: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64),
+	store: ^proto.Stream_Store,
+	now_s: f64,
+	full_pad_left: bool = false,
+) {
+	wrap := ui_make_box_s(&sh.ui, "##single_wrap", {})
+	wrap.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+	wrap.style.padding = {full_pad_left ? PANE_MARGIN_DP : 0.0, 0.0, PANE_MARGIN_DP, PANE_MARGIN_DP}
+	wrap.style.direction = .X
+	ui_push_parent(&sh.ui, wrap)
+
+	pod := ui_make_box_s(&sh.ui, "##content_pod", {.Clip, .Draw_Background, .Draw_Border})
+	pod.role = .Group
+	pod.aria.label = "Workspace Content"
+	pod.a11y_id = a11y.NODE_CONTENT_POD
+	pod.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
+	pod.style.direction = .Y
+	pod.style.background_color = sh.theme.background
+	pod.style.border_color = sh.theme.hairline_color
+	pod.style.border_width = 1.0
+	pod.style.border_radius = {full_pad_left ? PANE_RADIUS_DP : 0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
+	ui_push_parent(&sh.ui, pod)
+	body_fn(sh, store, now_s)
+	ui_pop_parent(&sh.ui)
+	ui_pop_parent(&sh.ui)
+}
+
+// ============================================================================
+// Sidebar Rail (Collapsible Project Folder Tree + Authentic Rail Footer)
+// ============================================================================
+
+@(private)
+build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	mini := sh.rail_collapsed || sh.win_w < 540.0
+	rail_w := mini ? RAIL_COLLAPSED_W_DP : clamp(sh.rail_width, RAIL_MIN_W_DP, min(RAIL_MAX_W_DP, sh.win_w * 0.42))
+	tb_h := titlebar_compute_height(store.areas)
+	left_safe := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
+
+	rail := ui_make_box_s(&sh.ui, "##sidebar_rail", {.Clip})
+	rail.role = .Group
+	rail.aria.label = "Sidebar"
+	rail.a11y_id = a11y.NODE_SIDEBAR
+	rail.style.size = {ui_px(rail_w, 1.0), ui_pct(1.0, 0.0)}
+	rail.style.direction = .Y
+	ui_push_parent(&sh.ui, rail)
+
+	// Rail Top (`38dp`, respects macOS `78dp` left traffic-light inset)
+	rtop := ui_make_box_s(&sh.ui, "##rail_top", {.Titlebar_Drag})
+	rtop.style.size = {ui_pct(1.0, 0.0), ui_px(tb_h, 1.0)}
+	rtop.style.direction = .X
+	rtop.style.align = {.Start, .Center}
+	rtop.style.padding = {mini ? 8.0 : left_safe, 0, 8.0, 0}
+	rtop.style.gap = 4.0
+	ui_push_parent(&sh.ui, rtop)
+
+	if !mini {
+		brand := ui_make_box_s(&sh.ui, "##rail_brand", {.Draw_Text, .Text_Truncate, .Titlebar_Drag})
+		brand.text = store.host_ctx.platform == .MacOS ? "Pi Roam" : (len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : "Pi Roam")
+		brand.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
+		brand.style.font = {size_dp = 12.0, weight = 600}
+		brand.style.text_color = store.host_ctx.platform == .MacOS ? sh.theme.text_muted_color : sh.theme.text_color
+		brand.style.text_align = .Center_Left
+
+		// Top Search (`⌘K`) + Inbox unread dot right in the rail header (matching upstream screenshots!)
+		s_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_top_search", .Search, "Search Commands (Cmd+K)", 26.0, false, false, {.Titlebar_Control}, a11y.NODE_BTN_SIDEBAR_SEARCH)
+		if s_sig.clicked {
+			ime.composition_destroy(&sh.ime_comp)
+			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
+			sh.effects.dirty = true
+		}
+		i_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_top_inbox", .Inbox, fmt.tprintf("Inbox (%d unread)", store.inbox_unread_count), 26.0, store.route_kind == .Inbox, store.inbox_unread_count > 0, {.Titlebar_Control}, a11y.NODE_BTN_SIDEBAR_INBOX)
+		if i_sig.clicked {
+			navigate_to_route(sh, store, "/~inbox")
+			sh.effects.dirty = true
+		}
+	}
+	ui_pop_parent(&sh.ui) // rtop
+
+	if !mini {
+		// `+ New` Quick Row
+		new_wrap := ui_make_box_s(&sh.ui, "##rail_new_wrap", {})
+		new_wrap.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
+		new_wrap.style.padding = {8.0, 2.0, 8.0, 2.0}
+		ui_push_parent(&sh.ui, new_wrap)
+
+		nrow := ui_make_box_s(&sh.ui, "##rail_new_btn", {.Clickable, .Hoverable, .Draw_Background})
+		nrow.role = .Button
+		nrow.aria.label = "New Session"
+		nrow.a11y_id = a11y.NODE_BTN_NEW_SESSION
+		nrow.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
+		nrow.style.direction = .X
+		nrow.style.align = {.Start, .Center}
+		nrow.style.padding = {8.0, 0, 8.0, 0}
+		nrow.style.gap = 8.0
+		nrow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		nrow.style.cursor = .Pointer
+		nsig := ui_signal_from_box(&sh.ui, nrow)
+		nrow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, store.route_kind == .Start_Project ? 0.12 : (nsig.hovered ? 0.08 : 0.0))
+		if nsig.clicked {
+			store.route_kind = .Start_Project
+			sh.effects.dirty = true
+		}
+		ui_push_parent(&sh.ui, nrow)
+		nic := ui_make_box_s(&sh.ui, "##rail_nic", {.No_Touchy})
+		nic.icon = .Plus; nic.icon_size = 14.0
+		nic.icon_color = nsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+		nic.style.size = {ui_px(15.0), ui_px(15.0)}
+		nlbl := ui_make_box_s(&sh.ui, "##rail_nlbl", {.Draw_Text, .No_Touchy})
+		nlbl.text = "New"
+		nlbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
+		nlbl.style.font = {size_dp = 11.5}
+		nlbl.style.text_color = nsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+		_ = ui_kbd_chip(&sh.ui, &sh.theme, "##rail_nkbd", "⌘N")
+		ui_pop_parent(&sh.ui)
+		ui_pop_parent(&sh.ui)
+
+		// Scrollable Tree: Pinned + Collapsible Project Folder Tree + Ungrouped Sessions + Archive
+		slist := ui_scroll_begin(&sh.ui, "##rail_sessions_scroll", {8.0, 2.0, 8.0, 6.0}, 2.0)
+		slist.role = .Listbox
+		slist.aria.label = "Sessions"
+		slist.a11y_id = a11y.NODE_SESSION_LIST
+
+		// Pinned Group
+		has_pinned := false
+		for row in store.sessions {
+			if row.pinned && !row.archived { has_pinned = true; break }
+		}
+		if has_pinned {
+			_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_pinned", "Pinned")
+			for row, idx in store.sessions {
+				if !row.pinned || row.archived do continue
+				is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
+				rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, a11y.NODE_SESSION_BASE + u64(idx), false)
+				if rsig.clicked {
+					select_session_by_id(sh, store, row.id)
+					sh.effects.dirty = true
+				}
+			}
+		}
+
+		// Collapsible Project Folder Tree (`pi-roam-odin`, `glass-renderer`, etc.)
+		if len(store.projects) > 0 {
+			_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_projects", "Projects")
+			for proj, pi in store.projects {
+				if proj.archived do continue
+				shut := sh.collapsed_projects[proj.id]
+				prow := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##proj_row_%d", pi)
+				prow.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
+				prow.style.direction = .X
+				prow.style.align = {.Start, .Center}
+				prow.style.padding = {6.0, 0, 8.0, 0}
+				prow.style.gap = 6.0
+				prow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+				prow.style.cursor = .Pointer
+				psig := ui_signal_from_box(&sh.ui, prow)
+				prow.style.background_color = psig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+				if psig.clicked {
+					if shut {
+						sh.collapsed_projects[proj.id] = false
+					} else {
+						if _, exists := sh.collapsed_projects[proj.id]; !exists {
+							sh.collapsed_projects[strings.clone(proj.id)] = true
+						} else {
+							sh.collapsed_projects[proj.id] = true
+						}
+					}
+					sh.effects.dirty = true
+				}
+				ui_push_parent(&sh.ui, prow)
+				ch := ui_make_box_f(&sh.ui, {.No_Touchy}, "##proj_ch_%d", pi)
+				ch.icon = shut ? .Chevron_Right : .Chevron_Down
+				ch.icon_size = 11.0; ch.icon_color = sh.theme.text_muted_color
+				ch.style.size = {ui_px(11.0), ui_px(11.0)}
+				fic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##proj_ic_%d", pi)
+				fic.icon = shut ? .Folder : .Folder_Open
+				fic.icon_size = 14.0; fic.icon_color = sh.theme.text_muted_color
+				fic.style.size = {ui_px(15.0), ui_px(15.0)}
+				pn := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##proj_nm_%d", pi)
+				pn.text = ui_frame_string(&sh.ui, proj.name)
+				pn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+				pn.style.font = {size_dp = 11.5, weight = 600}
+				pn.style.text_color = psig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+				ui_pop_parent(&sh.ui)
+
+				if !shut {
+					for row, idx in store.sessions {
+						if row.archived || row.pinned || row.project_id != proj.id do continue
+						is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
+						rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, a11y.NODE_SESSION_BASE + u64(idx), true)
+						if rsig.clicked {
+							select_session_by_id(sh, store, row.id)
+							sh.effects.dirty = true
+						}
+					}
+					// When `Things` toggle is on for primary project, list collaborative Things directly!
+					if sh.show_things && pi == 0 {
+						things := [?]struct{ ic: Icon_Kind, t: string, p: Pane_Kind }{
+							{.File_Text, "Glass spec.md", .Markdown},
+							{.Pencil, "Menu flow", .Canvas},
+							{.App_Window, "Frame budget", .Html_Widget},
+						}
+						for th, ti in things {
+							tr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Text}, "##rthing_%d", ti)
+							tr.icon = th.ic; tr.icon_size = 13.0; tr.icon_color = sh.theme.text_muted_color
+							tr.text = th.t
+							tr.style.size = {ui_pct(1.0, 0.0), ui_px(26.0)}
+							tr.style.padding = {28.0, 0, 8.0, 0}
+							tr.style.border_radius = {5.0, 5.0, 5.0, 5.0}
+							tr.style.font = {size_dp = 11.0}
+							tr.style.cursor = .Pointer
+							ts := ui_signal_from_box(&sh.ui, tr)
+							tr.style.background_color = ts.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+							tr.style.text_color = ts.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+							if ts.clicked {
+								store.route_kind = .Coding_Session
+								panes_open_tab(&sh.panes, th.p)
+								sh.effects.dirty = true
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Ungrouped Sessions
+		has_ungrouped := false
+		for row in store.sessions {
+			if !row.pinned && !row.archived && len(row.project_id) == 0 {
+				has_ungrouped = true
+				break
+			}
+		}
+		if has_ungrouped || len(store.sessions) == 0 {
+			_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_sessions", "Sessions")
+			if len(store.sessions) == 0 {
+				empty := ui_make_box_s(&sh.ui, "##rail_empty_msg", {.Draw_Text, .No_Touchy})
+				empty.text = store.connected ? "暂无会话 · 点击 + 新建" : "等待数据流连接…"
+				empty.style.size = {ui_pct(1.0, 0.0), ui_px(28.0)}
+				empty.style.padding = {10.0, 4.0, 8.0, 4.0}
+				empty.style.font = {size_dp = 11.0}
+				empty.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.68)
+			} else {
+				for row, idx in store.sessions {
+					if row.pinned || row.archived || len(row.project_id) > 0 do continue
+					is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
+					rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, a11y.NODE_SESSION_BASE + u64(idx), false)
+					if rsig.clicked {
+						select_session_by_id(sh, store, row.id)
+						sh.effects.dirty = true
+					}
+				}
+			}
+		}
+
+		// Archive Section Row
+		arch := ui_make_box_s(&sh.ui, "##rail_archive", {.Clickable, .Hoverable, .Draw_Background})
+		arch.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
+		arch.style.direction = .X
+		arch.style.align = {.Start, .Center}
+		arch.style.padding = {8.0, 0, 8.0, 0}
+		arch.style.gap = 8.0
+		arch.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		arch.style.cursor = .Pointer
+		asig := ui_signal_from_box(&sh.ui, arch)
+		arch.style.background_color = asig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+		if asig.clicked {
+			sh.archive_expanded = !sh.archive_expanded
+			sh.effects.dirty = true
+		}
+		ui_push_parent(&sh.ui, arch)
+		aic := ui_make_box_s(&sh.ui, "##rail_arch_ic", {.No_Touchy})
+		aic.icon = .Archive; aic.icon_size = 14.0; aic.icon_color = sh.theme.text_muted_color
+		aic.style.size = {ui_px(15.0), ui_px(15.0)}
+		albl := ui_make_box_s(&sh.ui, "##rail_arch_l", {.Draw_Text, .No_Touchy})
+		albl.text = "Archive"
+		albl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+		albl.style.font = {size_dp = 11.0}
+		albl.style.text_color = sh.theme.text_muted_color
+		ach := ui_make_box_s(&sh.ui, "##rail_arch_ch", {.No_Touchy})
+		ach.icon = sh.archive_expanded ? .Chevron_Down : .Chevron_Right
+		ach.icon_size = 12.0; ach.icon_color = sh.theme.text_muted_color
+		ach.style.size = {ui_px(13.0), ui_px(13.0)}
+		ui_pop_parent(&sh.ui)
+
+		ui_scroll_end(&sh.ui)
+	} else {
+		mini_col := ui_make_box_s(&sh.ui, "##rail_mini_col", {})
+		mini_col.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+		mini_col.style.direction = .Y
+		mini_col.style.align = {.Center, .Start}
+		mini_col.style.padding = {0, 6.0, 0, 6.0}
+		mini_col.style.gap = 6.0
+		ui_push_parent(&sh.ui, mini_col)
+
+		s1 := ui_icon_button(&sh.ui, &sh.theme, "##mini_search", .Search, "Search Commands (Cmd+K)", 28.0, false, false, {}, a11y.NODE_BTN_SIDEBAR_SEARCH)
+		if s1.clicked do palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
+		s2 := ui_icon_button(&sh.ui, &sh.theme, "##mini_inbox", .Inbox, "Inbox", 28.0, store.route_kind == .Inbox, store.inbox_unread_count > 0, {}, a11y.NODE_BTN_SIDEBAR_INBOX)
+		if s2.clicked do navigate_to_route(sh, store, "/~inbox")
+		s3 := ui_icon_button(&sh.ui, &sh.theme, "##mini_new", .Plus, "New Session", 28.0, false, false, {}, a11y.NODE_BTN_NEW_SESSION)
+		if s3.clicked { store.route_kind = .Start_Project; sh.effects.dirty = true }
+		ui_pop_parent(&sh.ui)
+	}
+
+	// Authentic Rail Footer Bar (`42dp`): Pi Geometric Logo (-> Home) | Collapse Rail | spacer | Things | Settings Gear
+	rfoot := ui_make_box_s(&sh.ui, "##rail_foot", {})
+	rfoot.style.size = {ui_pct(1.0, 0.0), ui_px(42.0, 1.0)}
+	rfoot.style.direction = .X
+	rfoot.style.align = {mini ? .Center : .Start, .Center}
+	rfoot.style.padding = {8.0, 4.0, 8.0, 6.0}
+	rfoot.style.gap = 4.0
+	ui_push_parent(&sh.ui, rfoot)
+
+	if !mini {
+		home_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_home_btn", .Pi_Logo, "Home Launcher", 28.0, store.route_kind == .Home_Launcher)
+		if home_sig.clicked {
+			store.route_kind = .Home_Launcher
+			sh.effects.dirty = true
+		}
+	}
+
+	rt_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_collapse_btn", .Panel_Left, mini ? "Expand Sidebar" : "Collapse Sidebar", 28.0, false, false, {}, a11y.NODE_BTN_TOGGLE_RAIL)
+	if rt_sig.clicked {
+		sh.rail_collapsed = !sh.rail_collapsed
+		sh.effects.dirty = true
+	}
+
+	if !mini {
+		fsp := ui_make_box_s(&sh.ui, "##rail_fsp", {.No_Touchy})
+		fsp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
+
+		th_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_things_btn", .Layers, "Toggle Things", 28.0, sh.show_things)
+		if th_sig.clicked {
+			sh.show_things = !sh.show_things
+			sh.effects.dirty = true
+		}
+
+		set_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_settings_btn", .Settings, "Global Settings (Cmd+,)", 28.0, store.route_kind == .Settings_Center)
+		if set_sig.clicked {
+			store.route_kind = .Settings_Center
+			sh.modal_open_time_s = now_s
+			sh.effects.dirty = true
+		}
+	}
+	ui_pop_parent(&sh.ui) // rfoot
+
+	// Right-edge interactive rail resize grip (`6dp`, `Resize_EW`)
+	if !mini {
+		grip := ui_make_box_s(&sh.ui, "##rail_resize_grip", {.Float_X, .Float_Y, .Draggable, .Hoverable, .Draw_Background})
+		grip.float_pos = {rail_w - 4.0, tb_h}
+		grip.style.size = {ui_px(6.0), ui_px(max(40.0, sh.win_h - tb_h - 6.0))}
+		grip.style.cursor = .Resize_EW
+		gsig := ui_signal_from_box(&sh.ui, grip)
+		grip.style.background_color = (gsig.hovered || gsig.dragging) ? color_with_alpha(sh.theme.scrollbar_active_color, 0.45) : Color{}
+		if gsig.dragging {
+			sh.rail_width = clamp(sh.rail_width + gsig.drag_delta.x, RAIL_MIN_W_DP, RAIL_MAX_W_DP)
+			sh.effects.dirty = true
+		}
+	}
+
+	ui_pop_parent(&sh.ui) // rail
+}
+
+// ============================================================================
+// Progressive Fallback Card & 5-Second Undo Toast Overlay (`layer = 1009`)
+// ============================================================================
+
+@(private)
+build_fallback_view :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	center := ui_make_box_s(&sh.ui, "##fb_center", {})
+	center.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+	center.style.direction = .Y
+	center.style.align = {.Center, .Center}
+	center.style.padding = {24.0, 24.0, 24.0, 24.0}
+	ui_push_parent(&sh.ui, center)
+
+	card := ui_make_box_s(&sh.ui, "##fb_card", {.Draw_Background, .Draw_Border, .Draw_Drop_Shadow})
+	card.style.size = {ui_px(min(460.0, max(300.0, sh.win_w - 300.0)), 0.0), ui_children_sum(1.0)}
+	card.style.direction = .Y
+	card.style.align = {.Center, .Start}
+	card.style.padding = {24.0, 26.0, 24.0, 24.0}
+	card.style.gap = 12.0
+	card.style.border_radius = {10.0, 10.0, 10.0, 10.0}
+	card.style.background_color = sh.theme.surface_color
+	card.style.border_color = sh.theme.divider_color
+	card.style.border_width = 1.0
+	card.style.shadow = UI_Shadow{offset = {0, 8.0}, blur_radius = 24.0, color = Color{0, 0, 0, sh.theme.is_dark ? 0.35 : 0.14}}
+	ui_push_parent(&sh.ui, card)
+
+	ic := ui_make_box_s(&sh.ui, "##fb_ic", {.Draw_Background, .No_Touchy})
+	ic.icon = .Layers; ic.icon_size = 20.0; ic.icon_color = sh.theme.accent_color
+	ic.style.size = {ui_px(40.0), ui_px(40.0)}
+	ic.style.border_radius = {8.0, 8.0, 8.0, 8.0}
+	ic.style.background_color = color_with_alpha(sh.theme.accent_color, 0.14)
+
+	h := ui_make_box_s(&sh.ui, "##fb_heading", {.Draw_Text, .No_Touchy})
+	h.text = "此视图暂由经典模式提供完整支持"
+	h.style.size = {ui_pct(1.0, 0.0), ui_px(24.0)}
+	h.style.font = {size_dp = 14.0, weight = 600}
+	h.style.text_color = sh.theme.text_color
+	h.style.text_align = .Center
+
+	sub := ui_make_box_s(&sh.ui, "##fb_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+	sub.text = "您可以在经典模式中完成此页面配置，切回重制模式后会话状态将无缝保留。"
+	sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	sub.style.font = {size_dp = 11.5}
+	sub.style.text_color = sh.theme.text_muted_color
+	sub.style.text_align = .Center
+
+	route_str := len(store.route) > 0 ? store.route : "(custom route)"
+	rp := ui_make_box_s(&sh.ui, "##fb_route", {.Draw_Background, .Draw_Text, .Text_Truncate, .No_Touchy})
+	rp.text = ui_frame_string(&sh.ui, route_str)
+	rp.style.size = {ui_text_sz(8.0, 0.0), ui_px(24.0)}
+	rp.style.max_size = {400.0, 24.0}
+	rp.style.padding = {10.0, 0, 10.0, 0}
+	rp.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+	rp.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06)
+	rp.style.font = {size_dp = 11.0, is_mono = true}
+	rp.style.text_color = sh.theme.text_muted_color
+	rp.style.text_align = .Center
+
+	bsig := ui_button(&sh.ui, &sh.theme, "##fb_classic_btn", "在经典模式中打开", .Sparkles, .Primary, .Large, false, {}, a11y.NODE_BTN_FALLBACK_CLASSIC)
+	if bsig.clicked {
+		emit_page_msg(sh, proto.build_page_toggle())
+		sh.effects.dirty = true
+	}
+
+	ui_pop_parent(&sh.ui)
+	ui_pop_parent(&sh.ui)
+}
+
+@(private)
+build_toast_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	ui_push_layer(&sh.ui, LAYER_TOAST)
+	defer ui_pop_layer(&sh.ui)
+
+	has_undo := len(sh.toast_undo_id) > 0
+	tw := ui_measure_text(&sh.ui, sh.toast_msg, UI_Font_Spec{size_dp = 11.5}) + (has_undo ? 168.0 : 52.0)
+	tbox := ui_make_box_s(&sh.ui, "###UI__Toast", {.Float_X, .Float_Y, .Mouse_Sink, .Draw_Background, .Draw_Border, .Draw_Drop_Shadow})
+	tbox.role = .Status
+	tbox.aria.live = true
+	tbox.float_pos = {(sh.win_w - tw) * 0.5, sh.win_h - 60.0}
+	tbox.style.size = {ui_px(tw, 1.0), ui_px(36.0, 1.0)}
+	tbox.style.direction = .X
+	tbox.style.align = {.Start, .Center}
+	tbox.style.padding = {12.0, 0, 8.0, 0}
+	tbox.style.gap = 10.0
+	tbox.style.border_radius = {8.0, 8.0, 8.0, 8.0}
+	tbox.style.background_color = sh.theme.tooltip_background_color
+	tbox.style.border_color = sh.theme.tooltip_border_color
+	tbox.style.border_width = 1.0
+	tbox.style.shadow = UI_Shadow{offset = {0, 4.0}, blur_radius = 12.0, color = Color{0, 0, 0, 0.25}}
+	tbox.first_time_touched = sh.toast_start_s
+	_ = ui_popup_reveal(&sh.ui, tbox, Vec2{0.5, 1.0}, is_modal = false, duration_s = TOAST_REVEAL_DURATION_S)
+
+	ui_push_parent(&sh.ui, tbox)
+	if has_undo {
+		rem := clamp(f32(1.0 - (now_s - sh.toast_start_s) / max(sh.toast_duration_s, 1.0)), 0.05, 1.0)
+		sh.undo_ring_draw = Ring_Draw_Data{
+			fraction  = rem,
+			track_col = sh.theme.tooltip_border_color,
+			arc_col   = sh.theme.accent_color,
+			thickness = 2.0,
+		}
+		rb := ui_make_box_s(&sh.ui, "##toast_ring", {.No_Touchy})
+		rb.style.size = {ui_px(18.0), ui_px(18.0)}
+		rb.custom_draw = ui_ring_custom_draw
+		rb.custom_user = &sh.undo_ring_draw
+	} else {
+		ic := ui_make_box_s(&sh.ui, "##toast_ic", {.No_Touchy})
+		ic.icon = .Check; ic.icon_size = 14.0; ic.icon_color = sh.theme.status_green
+		ic.style.size = {ui_px(15.0), ui_px(15.0)}
+	}
+
+	lbl := ui_make_box_s(&sh.ui, "##toast_lbl", {.Draw_Text, .No_Touchy})
+	lbl.text = ui_frame_string(&sh.ui, sh.toast_msg)
+	lbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
+	lbl.style.font = {size_dp = 11.5}
+	lbl.style.text_color = sh.theme.tooltip_text_color
+
+	if has_undo {
+		usig := ui_button(&sh.ui, &sh.theme, "##toast_undo_btn", "撤销 / Undo", .Undo, .Ghost, .Small)
+		if usig.clicked {
+			emit_transport_msg(sh, proto.build_call_inbox_undo(store, sh.toast_undo_id))
+			sh.toast_active = false
+			sh.effects.dirty = true
+		}
+	}
+	ui_pop_parent(&sh.ui)
 }
 
 // ============================================================================
@@ -365,10 +1159,8 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 	now_s := ev.timestamp_s > 0 ? ev.timestamp_s : sh.last_now_s
 	if now_s > sh.last_now_s do sh.last_now_s = now_s
 
-	// Feed pointer event to retained UI_Context
 	ui_feed_pointer(&sh.ui, ev)
 
-	// Handle L3 cascading menu pointer tracking (safe triangle & click) before normal widgets
 	if sh.menu.open {
 		if ev.phase == 0 {
 			if menu_pointer_move(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog) {
@@ -379,10 +1171,10 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 			return true
 		}
 		if ev.phase == 1 && ev.button == 1 {
-			consumed, action := menu_pointer_click(&sh.menu, p)
+			consumed, action, restore_theme := menu_pointer_click(&sh.menu, p)
 			if consumed {
+				if len(restore_theme) > 0 do shell_set_theme_by_id(sh, restore_theme)
 				execute_menu_action(sh, store, action, now_s)
-				// Clear press so underlying button doesn't also fire
 				sh.ui.mouse_pressed[1] = false
 				sh.ui.mouse_down[1] = false
 				sh.effects.dirty = true
@@ -391,15 +1183,10 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 		}
 	}
 
-	// Right-click on empty area opens Quick Menu immediately (session rows override via right_clicked)
 	if ev.phase == 1 && ev.button == 2 && !sh.palette.open {
-		// Check if hovering a session row first (handled via `sig.right_clicked` or open directly)
 		hovered_session := false
 		for row, idx in store.sessions {
 			if row.archived do continue
-			k := ui_key_from_string(sh.ui.root != nil ? sh.ui.root.key : ui_key_null(), fmt.tprintf("##sess_row_%s_%d", row.id, idx))
-			_ = k
-			// Geometric check across cached boxes
 			for _, b in sh.ui.box_cache {
 				if b.a11y_id == a11y.NODE_SESSION_BASE + u64(idx) && rect_contains(b.rect, p) {
 					menu_open_session_context(&sh.menu, p, sh.win_w, sh.win_h, now_s, row.id, row.pinned, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
@@ -410,14 +1197,13 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 			if hovered_session do break
 		}
 		if !hovered_session {
-			menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+			menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, with_search = false)
 		}
 		sh.effects.dirty = true
 		shell_layout_and_build(sh, store, a11y_tree, now_s)
 		return true
 	}
 
-	// Run immediate UI frame so button clicks, rail drags, and scroll deltas execute synchronously!
 	prev_hover := sh.ui.hover_key
 	shell_layout_and_build(sh, store, a11y_tree, now_s)
 	if !ui_key_eq(prev_hover, sh.ui.hover_key) || ev.phase != 0 {
@@ -438,10 +1224,14 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 
 	is_k := (ev.key_code == 0x4B) || (is_mac && ev.key_code == 40)
 	is_n := (ev.key_code == 0x4E) || (is_mac && ev.key_code == 45)
+	is_b := (ev.key_code == 0x42) || (is_mac && ev.key_code == 11)
+	is_j := (ev.key_code == 0x4A) || (is_mac && ev.key_code == 38)
 	is_a := (ev.key_code == 0x41) || (is_mac && ev.key_code == 0)
 	is_c := (ev.key_code == 0x43) || (is_mac && ev.key_code == 8)
 	is_v := (ev.key_code == 0x56) || (is_mac && ev.key_code == 9)
+	is_comma := (ev.key_code == 0xBC) || (is_mac && ev.key_code == 43)
 	is_enter := (ev.key_code == 0x0D) || (is_mac && (ev.key_code == 36 || ev.key_code == 76))
+	is_tab := (ev.key_code == 0x09) || (is_mac && ev.key_code == 48)
 	is_esc := (ev.key_code == 0x1B) || (is_mac && ev.key_code == 53)
 	is_bs := (ev.key_code == 0x08) || (is_mac && ev.key_code == 51)
 	is_del := (ev.key_code == 0x2E) || (is_mac && ev.key_code == 117)
@@ -459,7 +1249,9 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	}
 
 	if primary_mod && is_k {
-		menu_close(&sh.menu)
+		restore := menu_close(&sh.menu)
+		if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
+		dropdown_close(&sh.dropdown)
 		ime.composition_destroy(&sh.ime_comp)
 		if sh.palette.open {
 			restore_id := palette_close(&sh.palette)
@@ -467,6 +1259,19 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		} else {
 			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
 		}
+		sh.effects.dirty = true
+		return true
+	}
+
+	if primary_mod && is_comma {
+		store.route_kind = .Settings_Center
+		sh.modal_open_time_s = now_s
+		sh.effects.dirty = true
+		return true
+	}
+
+	if primary_mod && is_b && !sh.palette.open {
+		sh.rail_collapsed = !sh.rail_collapsed
 		sh.effects.dirty = true
 		return true
 	}
@@ -479,7 +1284,13 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 
 	if is_esc {
 		if sh.menu.open {
-			menu_close(&sh.menu)
+			restore := menu_close(&sh.menu)
+			if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
+			sh.effects.dirty = true
+			return true
+		}
+		if sh.dropdown.open {
+			dropdown_close(&sh.dropdown)
 			sh.effects.dirty = true
 			return true
 		}
@@ -487,6 +1298,11 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			ime.composition_destroy(&sh.ime_comp)
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
+			sh.effects.dirty = true
+			return true
+		}
+		if store.route_kind == .Settings_Center || store.route_kind == .Account_Modal {
+			store.route_kind = .Coding_Session
 			sh.effects.dirty = true
 			return true
 		}
@@ -511,13 +1327,19 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			sh.effects.dirty = true
 			return true
 		}
-		if is_enter {
-			act := palette_activate_selected(&sh.palette)
-			execute_menu_action(sh, store, act, now_s)
+		if is_enter || is_tab {
+			closed, act := palette_activate_selected(&sh.palette, store, &sh.catalog)
+			if closed do execute_menu_action(sh, store, act, now_s)
 			sh.effects.dirty = true
 			return true
 		}
 		if is_bs {
+			if len(ime.text_buffer_string(&sh.palette.query)) == 0 && len(sh.palette.page_stack) > 0 {
+				if palette_pop_page(&sh.palette, store, &sh.catalog) {
+					sh.effects.dirty = true
+				}
+				return true
+			}
 			if ime.text_buffer_backspace(&sh.palette.query) {
 				palette_rebuild_entries(&sh.palette, store, &sh.catalog)
 				sh.effects.dirty = true
@@ -527,7 +1349,21 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		return false
 	}
 
-	if sh.composer_focused && store.route_kind == .Coding_Session {
+	// Inbox J / K navigation when not typing
+	if store.route_kind == .Inbox && !primary_mod {
+		if is_j && sh.inbox_selected_idx + 1 < len(store.inbox_waiting) {
+			sh.inbox_selected_idx += 1
+			sh.effects.dirty = true
+			return true
+		}
+		if is_k && sh.inbox_selected_idx > 0 {
+			sh.inbox_selected_idx -= 1
+			sh.effects.dirty = true
+			return true
+		}
+	}
+
+	if sh.composer_focused && (store.route_kind == .Coding_Session || store.route_kind == .Start_Project) {
 		if primary_mod && is_a {
 			ime.text_buffer_select_all(&sh.composer)
 			sh.effects.dirty = true
@@ -598,7 +1434,7 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 		sh.effects.dirty = true
 		return
 	}
-	if store.route_kind == .Coding_Session {
+	if store.route_kind == .Coding_Session || store.route_kind == .Start_Project {
 		sh.composer_focused = true
 		ime.text_buffer_insert(&sh.composer, utf8_text)
 		sh.effects.dirty = true
@@ -631,9 +1467,9 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 		sh.theme = theme_catalog_next_core(&sh.catalog, sh.theme.id)
 	case a11y.NODE_BTN_QUICK_MENU:
 		if sh.menu.open {
-			menu_close(&sh.menu)
+			_ = menu_close(&sh.menu)
 		} else {
-			menu_open_quick(&sh.menu, Vec2{sh.win_w - 240.0, sh.titlebar.height_dp + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+			menu_open_quick(&sh.menu, Vec2{sh.win_w - 260.0, sh.titlebar.height_dp + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
 		}
 	case a11y.NODE_BTN_SEARCH_TOP, a11y.NODE_BTN_SIDEBAR_SEARCH:
 		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
@@ -675,752 +1511,6 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 }
 
 // ============================================================================
-// UI_Box Builders for Sidebar Rail, Coding Pod, Inbox, Fallback & Toast
-// ============================================================================
-
-@(private)
-build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	mini := sh.rail_collapsed || sh.win_w < 540.0
-	rail_w := mini ? RAIL_COLLAPSED_W_DP : clamp(sh.rail_width, RAIL_MIN_W_DP, min(RAIL_MAX_W_DP, sh.win_w * 0.42))
-	tb_h := titlebar_compute_height(store.areas)
-	left_safe := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
-
-	rail := ui_make_box_s(&sh.ui, "##sidebar_rail", {.Clip})
-	rail.role = .Group
-	rail.aria.label = "Sidebar"
-	rail.a11y_id = a11y.NODE_SIDEBAR
-	rail.style.size = {ui_px(rail_w, 1.0), ui_pct(1.0, 0.0)}
-	rail.style.direction = .Y
-	ui_push_parent(&sh.ui, rail)
-
-	// Rail Top (`38dp` titlebar row inside Rail, respects macOS left traffic-light inset)
-	rtop := ui_make_box_s(&sh.ui, "##rail_top", {.Titlebar_Drag})
-	rtop.style.size = {ui_pct(1.0, 0.0), ui_px(tb_h, 1.0)}
-	rtop.style.direction = .X
-	rtop.style.align = {.Start, .Center}
-	rtop.style.padding = {mini ? 8.0 : left_safe, 0, 8.0, 0}
-	rtop.style.gap = 6.0
-	ui_push_parent(&sh.ui, rtop)
-
-	if !mini {
-		brand := ui_make_box_s(&sh.ui, "##rail_brand", {.Draw_Text, .Text_Truncate, .Titlebar_Drag})
-		brand.text = len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : "Pi Roam"
-		brand.style.size = {ui_grow(1.0, 0.0), ui_px(24.0, 1.0)}
-		brand.style.font = {size_dp = 12.0, weight = 600}
-		brand.style.text_color = sh.theme.text_color
-		brand.style.text_align = .Center_Left
-		if store.host_ctx.platform == .MacOS {
-			// `rtop` already indents by `left_safe` (`78dp`), keeping brand cleanly right of traffic lights.
-			brand.text = "Pi Roam"
-			brand.style.text_color = sh.theme.text_muted_color
-		}
-	}
-	ui_pop_parent(&sh.ui) // rtop
-
-	// Rail Quick Tool Row: Search (`⌘K`) + Inbox (with `6dp` accent unread badge)
-	if !mini {
-		qrow := ui_make_box_s(&sh.ui, "##rail_quick_row", {})
-		qrow.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
-		qrow.style.direction = .X
-		qrow.style.align = {.Start, .Center}
-		qrow.style.padding = {8.0, 2.0, 8.0, 4.0}
-		qrow.style.gap = 6.0
-		ui_push_parent(&sh.ui, qrow)
-
-		// Search (`⌘K`) flexible pill button
-		sbtn := ui_make_box_s(&sh.ui, "##rail_search_btn", {.Clickable, .Hoverable, .Draw_Background})
-		sbtn.role = .Button
-		sbtn.aria.label = "Search Commands (Cmd+K)"
-		sbtn.a11y_id = a11y.NODE_BTN_SIDEBAR_SEARCH
-		sbtn.style.size = {ui_grow(1.0, 0.0), ui_px(28.0, 1.0)}
-		sbtn.style.direction = .X
-		sbtn.style.align = {.Start, .Center}
-		sbtn.style.padding = {8.0, 0, 6.0, 0}
-		sbtn.style.gap = 6.0
-		sbtn.style.border_radius = {6.0, 6.0, 6.0, 6.0}
-		sbtn.style.cursor = .Pointer
-		ssig := ui_signal_from_box(&sh.ui, sbtn)
-		sbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, ssig.pressed ? 0.16 : (ssig.hovered ? 0.12 : 0.06))
-		if ssig.clicked {
-			ime.composition_destroy(&sh.ime_comp)
-			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
-			sh.effects.dirty = true
-		}
-		ui_push_parent(&sh.ui, sbtn)
-		sic := ui_make_box_s(&sh.ui, "##rail_sic", {.No_Touchy})
-		sic.icon = .Search
-		sic.icon_size = 13.0
-		sic.icon_color = ssig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
-		sic.style.size = {ui_px(14.0), ui_px(14.0)}
-		slbl := ui_make_box_s(&sh.ui, "##rail_slbl", {.Draw_Text, .No_Touchy})
-		slbl.text = "搜索"
-		slbl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-		slbl.style.font = {size_dp = 11.0}
-		slbl.style.text_color = ssig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
-		_ = ui_kbd_chip(&sh.ui, &sh.theme, "##rail_skbd", "⌘K")
-		ui_pop_parent(&sh.ui) // sbtn
-
-		// Inbox icon button with `6dp` accent unread badge
-		isig := ui_icon_button(
-			&sh.ui,
-			&sh.theme,
-			"##rail_inbox_btn",
-			.Inbox,
-			fmt.tprintf("Inbox (%d unread)", store.inbox_unread_count),
-			28.0,
-			store.route_kind == .Inbox,
-			store.inbox_unread_count > 0,
-			{},
-			a11y.NODE_BTN_SIDEBAR_INBOX,
-		)
-		if isig.clicked {
-			navigate_to_route(sh, store, "/~inbox")
-			sh.effects.dirty = true
-		}
-
-		ui_pop_parent(&sh.ui) // qrow
-
-		// `+ New` action row
-		new_wrap := ui_make_box_s(&sh.ui, "##rail_new_wrap", {})
-		new_wrap.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
-		new_wrap.style.padding = {8.0, 2.0, 8.0, 2.0}
-		ui_push_parent(&sh.ui, new_wrap)
-
-		nrow := ui_make_box_s(&sh.ui, "##rail_new_btn", {.Clickable, .Hoverable, .Draw_Background})
-		nrow.role = .Button
-		nrow.aria.label = "New Session"
-		nrow.a11y_id = a11y.NODE_BTN_NEW_SESSION
-		nrow.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
-		nrow.style.direction = .X
-		nrow.style.align = {.Start, .Center}
-		nrow.style.padding = {8.0, 0, 8.0, 0}
-		nrow.style.gap = 8.0
-		nrow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
-		nrow.style.cursor = .Pointer
-		nsig := ui_signal_from_box(&sh.ui, nrow)
-		nrow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, nsig.pressed ? 0.16 : (nsig.hovered ? 0.09 : 0.0))
-		if nsig.clicked {
-			create_new_session(sh, store, "")
-			sh.effects.dirty = true
-		}
-		ui_push_parent(&sh.ui, nrow)
-		nic := ui_make_box_s(&sh.ui, "##rail_nic", {.No_Touchy})
-		nic.icon = .Plus
-		nic.icon_size = 14.0
-		nic.icon_color = nsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
-		nic.style.size = {ui_px(15.0), ui_px(15.0)}
-		nlbl := ui_make_box_s(&sh.ui, "##rail_nlbl", {.Draw_Text, .No_Touchy})
-		nlbl.text = "新建会话 / New"
-		nlbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
-		nlbl.style.font = {size_dp = 11.5}
-		nlbl.style.text_color = nsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
-		ui_pop_parent(&sh.ui) // nrow
-		ui_pop_parent(&sh.ui) // new_wrap
-
-		// Scrollable Session List (Pinned + Active Projects/Sessions)
-		slist := ui_scroll_begin(&sh.ui, "##rail_sessions_scroll", {8.0, 4.0, 8.0, 6.0}, 2.0)
-		slist.role = .Listbox
-		slist.aria.label = "Sessions"
-		slist.a11y_id = a11y.NODE_SESSION_LIST
-
-		has_pinned := false
-		for row in store.sessions {
-			if row.pinned && !row.archived {
-				has_pinned = true
-				break
-			}
-		}
-		if has_pinned {
-			_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_pinned", "PINNED · 置顶")
-			for row, idx in store.sessions {
-				if !row.pinned || row.archived do continue
-				is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
-				rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, a11y.NODE_SESSION_BASE + u64(idx))
-				if rsig.clicked {
-					select_session_by_id(sh, store, row.id)
-					sh.effects.dirty = true
-				}
-			}
-		}
-
-		_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_sessions", "SESSIONS · 会话")
-		if len(store.sessions) == 0 {
-			empty := ui_make_box_s(&sh.ui, "##rail_empty_msg", {.Draw_Text, .No_Touchy})
-			empty.text = store.connected ? "暂无会话 · 点击 + 新建" : "等待数据流连接…"
-			empty.style.size = {ui_pct(1.0, 0.0), ui_px(28.0)}
-			empty.style.padding = {10.0, 4.0, 8.0, 4.0}
-			empty.style.font = {size_dp = 11.0}
-			empty.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.68)
-		} else {
-			for row, idx in store.sessions {
-				if row.pinned || row.archived do continue
-				is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
-				rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, a11y.NODE_SESSION_BASE + u64(idx))
-				if rsig.clicked {
-					select_session_by_id(sh, store, row.id)
-					sh.effects.dirty = true
-				}
-			}
-		}
-		ui_scroll_end(&sh.ui)
-	} else {
-		// Mini collapsed rail icon stack
-		mini_col := ui_make_box_s(&sh.ui, "##rail_mini_col", {})
-		mini_col.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
-		mini_col.style.direction = .Y
-		mini_col.style.align = {.Center, .Start}
-		mini_col.style.padding = {0, 6.0, 0, 6.0}
-		mini_col.style.gap = 6.0
-		ui_push_parent(&sh.ui, mini_col)
-
-		s1 := ui_icon_button(&sh.ui, &sh.theme, "##mini_search", .Search, "Search Commands (Cmd+K)", 28.0, false, false, {}, a11y.NODE_BTN_SIDEBAR_SEARCH)
-		if s1.clicked do palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
-		s2 := ui_icon_button(&sh.ui, &sh.theme, "##mini_inbox", .Inbox, "Inbox", 28.0, store.route_kind == .Inbox, store.inbox_unread_count > 0, {}, a11y.NODE_BTN_SIDEBAR_INBOX)
-		if s2.clicked do navigate_to_route(sh, store, "/~inbox")
-		s3 := ui_icon_button(&sh.ui, &sh.theme, "##mini_new", .Plus, "New Session", 28.0, false, false, {}, a11y.NODE_BTN_NEW_SESSION)
-		if s3.clicked do create_new_session(sh, store, "")
-		ui_pop_parent(&sh.ui)
-	}
-
-	// Rail Footer Bar (`42dp`): Collapse toggle + Live stream status + Backdrop material button
-	rfoot := ui_make_box_s(&sh.ui, "##rail_foot", {})
-	rfoot.style.size = {ui_pct(1.0, 0.0), ui_px(42.0, 1.0)}
-	rfoot.style.direction = .X
-	rfoot.style.align = {mini ? .Center : .Start, .Center}
-	rfoot.style.padding = {8.0, 4.0, 8.0, 6.0}
-	rfoot.style.gap = 6.0
-	ui_push_parent(&sh.ui, rfoot)
-
-	rt_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_collapse_btn", .Panel_Left, mini ? "Expand Sidebar" : "Collapse Sidebar", 28.0, false, false, {}, a11y.NODE_BTN_TOGGLE_RAIL)
-	if rt_sig.clicked {
-		sh.rail_collapsed = !sh.rail_collapsed
-		sh.effects.dirty = true
-	}
-
-	if !mini {
-		// Stream connection dot & status label
-		sdot := ui_make_box_s(&sh.ui, "##rail_sdot", {.Draw_Background, .No_Touchy})
-		sdot.style.size = {ui_px(6.0), ui_px(6.0)}
-		sdot.style.border_radius = {3.0, 3.0, 3.0, 3.0}
-		sdot.style.background_color = store.hello_valid ? sh.theme.status_green : (store.connected ? sh.theme.status_yellow : color_with_alpha(sh.theme.text_muted_color, 0.45))
-
-		stxt := ui_make_box_s(&sh.ui, "##rail_stxt", {.Draw_Text, .No_Touchy})
-		stxt.text = store.hello_valid ? "已连接" : (store.connected ? "握手中" : "离线")
-		stxt.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-		stxt.style.font = {size_dp = 10.0}
-		stxt.style.text_color = sh.theme.text_muted_color
-
-		bd_lbl := strings.to_upper(proto.backdrop_to_string(sh.backdrop), context.temp_allocator)
-		bsig := ui_button(&sh.ui, &sh.theme, "##rail_backdrop_btn", bd_lbl, .None, .Secondary, .Small, false, {}, a11y.NODE_BTN_BACKDROP)
-		if bsig.clicked {
-			cycle_backdrop(sh, now_s)
-			sh.effects.dirty = true
-		}
-	}
-	ui_pop_parent(&sh.ui) // rfoot
-
-	// Right-edge interactive resize grip (`8dp` hit zone, `Resize_EW` cursor) when expanded
-	if !mini {
-		grip := ui_make_box_s(&sh.ui, "##rail_resize_grip", {.Float_X, .Float_Y, .Draggable, .Hoverable, .Draw_Background})
-		grip.float_pos = {rail_w - 4.0, tb_h}
-		grip.style.size = {ui_px(6.0), ui_px(max(40.0, sh.win_h - tb_h - 6.0))}
-		grip.style.cursor = .Resize_EW
-		gsig := ui_signal_from_box(&sh.ui, grip)
-		grip.style.background_color = (gsig.hovered || gsig.dragging) ? color_with_alpha(sh.theme.scrollbar_active_color, 0.45) : Color{}
-		if gsig.dragging {
-			sh.rail_width = clamp(sh.rail_width + gsig.drag_delta.x, RAIL_MIN_W_DP, RAIL_MAX_W_DP)
-			sh.effects.dirty = true
-		}
-	}
-
-	ui_pop_parent(&sh.ui) // rail
-}
-
-@(private)
-build_coding_view :: proc(sh: ^Shell, store: ^proto.Stream_Store, active_title: string, now_s: f64) {
-	// 1. Pod Header (`36dp`, `1px` bottom hairline)
-	ph := ui_make_box_s(&sh.ui, "##pod_header", {})
-	ph.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
-	ph.style.direction = .X
-	ph.style.align = {.Start, .Center}
-	ph.style.padding = {14.0, 0, 12.0, 0}
-	ph.style.gap = 8.0
-	ui_push_parent(&sh.ui, ph)
-
-	pt := ui_make_box_s(&sh.ui, "##pod_title", {.Draw_Text, .Text_Truncate, .No_Touchy})
-	pt.text = ui_frame_string(&sh.ui, len(active_title) > 0 ? active_title : "新对话 / Coding Session")
-	pt.style.size = {ui_grow(1.0, 0.0), ui_px(24.0)}
-	pt.style.font = {size_dp = 12.0, weight = 600}
-	pt.style.text_color = sh.theme.text_color
-
-	tone := Pill_Tone.Neutral
-	switch store.transcript_run {
-	case .Busy:    tone = .Accent
-	case .Failed:  tone = .Red
-	case .Stopped: tone = .Yellow
-	case .Idle:    tone = store.hello_valid ? .Green : .Neutral
-	}
-	_ = ui_pill_badge(&sh.ui, &sh.theme, "##pod_run_badge", proto.run_state_to_string(store.transcript_run), tone)
-	ui_pop_parent(&sh.ui) // ph
-
-	_ = ui_divider(&sh.ui, &sh.theme, "##pod_hdr_div", true, true)
-
-	// 2. Scrollable Transcript Stream (`Grow`, `Scroll_Y`, centered `max 760dp` column)
-	_ = ui_scroll_begin(&sh.ui, "##transcript_scroll", {22.0, 16.0, 22.0, 12.0}, 12.0)
-
-	col := ui_make_box_s(&sh.ui, "##transcript_col", {})
-	col.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-	col.style.max_size = {760.0, 0}
-	col.style.align_self = {.Center, .None}
-	col.style.direction = .Y
-	col.style.gap = 12.0
-	ui_push_parent(&sh.ui, col)
-
-	if len(store.transcript_entries) == 0 {
-		// Clean Board 1 / Start hero state
-		hero_box := ui_make_box_s(&sh.ui, "##start_hero", {})
-		hero_box.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-		hero_box.style.direction = .Y
-		hero_box.style.align = {.Center, .Start}
-		hero_box.style.padding = {16.0, 52.0, 16.0, 24.0}
-		hero_box.style.gap = 10.0
-		ui_push_parent(&sh.ui, hero_box)
-
-		hic := ui_make_box_s(&sh.ui, "##hero_ic", {.Draw_Background, .Draw_Border, .No_Touchy})
-		hic.icon = .Sparkles
-		hic.icon_size = 20.0
-		hic.icon_color = sh.theme.accent_color
-		hic.style.size = {ui_px(42.0), ui_px(42.0)}
-		hic.style.border_radius = {10.0, 10.0, 10.0, 10.0}
-		hic.style.background_color = color_with_alpha(sh.theme.accent_color, 0.14)
-		hic.style.border_color = color_with_alpha(sh.theme.accent_color, 0.35)
-
-		ht := ui_make_box_s(&sh.ui, "##hero_title", {.Draw_Text, .No_Touchy})
-		ht.text = ui_frame_string(&sh.ui, len(store.pi_name) > 0 ? fmt.tprintf("%s · Pi Roam Remastered", store.pi_name) : "Pi Roam Remastered · Glass-Odin v1.0")
-		ht.style.size = {ui_pct(1.0, 0.0), ui_px(26.0)}
-		ht.style.font = {size_dp = 17.0, weight = 600}
-		ht.style.text_color = sh.theme.text_color
-		ht.style.text_align = .Center
-
-		hs := ui_make_box_s(&sh.ui, "##hero_sub", {.Draw_Text, .No_Touchy})
-		hs.text = len(store.sessions) > 0 ? "在左侧选择一个会话，或在下方输入框直接开始对话" : "原生 Odin + wgpu 硬件渲染引擎已就绪 · 按 ⌘K 打开毛玻璃命令面板"
-		hs.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
-		hs.style.font = {size_dp = 12.0}
-		hs.style.text_color = sh.theme.text_muted_color
-		hs.style.text_align = .Center
-
-		if len(store.fallback_reason) > 0 {
-			hw := ui_make_box_s(&sh.ui, "##hero_warn", {.Draw_Text, .No_Touchy})
-			hw.text = ui_frame_string(&sh.ui, fmt.tprintf("协议告警: %s", store.fallback_reason))
-			hw.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
-			hw.style.font = {size_dp = 11.0}
-			hw.style.text_color = sh.theme.status_red
-			hw.style.text_align = .Center
-		}
-		ui_pop_parent(&sh.ui) // hero_box
-	} else {
-		for entry, idx in store.transcript_entries {
-			build_transcript_entry_box(sh, entry, idx)
-		}
-	}
-
-	ui_pop_parent(&sh.ui) // col
-	ui_scroll_end(&sh.ui)
-
-	// 3. Bottom Composer Dock (`8dp` rounded card, `1px divider_color` -> `1px outline_color` on focus)
-	dock := ui_make_box_s(&sh.ui, "##composer_dock", {})
-	dock.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-	dock.style.padding = {16.0, 4.0, 16.0, 12.0}
-	dock.style.direction = .Y
-	dock.style.align = {.Center, .Start}
-	ui_push_parent(&sh.ui, dock)
-
-	comp_card := ui_make_box_s(&sh.ui, "##composer_card", {.Clickable, .Draw_Background, .Draw_Border})
-	comp_card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-	comp_card.style.max_size = {760.0, 0}
-	comp_card.style.direction = .Y
-	comp_card.style.padding = {12.0, 10.0, 10.0, 8.0}
-	comp_card.style.gap = 8.0
-	comp_card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
-	comp_card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.05)
-	comp_card.style.border_color = sh.composer_focused ? sh.theme.outline_color : sh.theme.divider_color
-	comp_card.style.border_width = 1.0
-	csig := ui_signal_from_box(&sh.ui, comp_card)
-	if csig.pressed {
-		sh.composer_focused = true
-		sh.effects.dirty = true
-	}
-	ui_push_parent(&sh.ui, comp_card)
-
-	// Editable Composer text area with IME pre-edit & live caret reporting
-	ed := ui_make_box_s(&sh.ui, "##composer_input", {.Text_Input, .Clickable, .Focusable, .Clip})
-	ed.role = .Textbox
-	ed.aria.label = "Message Composer"
-	ed.aria.value_text = ui_frame_string(&sh.ui, ime.text_buffer_string(&sh.composer))
-	ed.a11y_id = a11y.NODE_COMPOSER_INPUT
-	ed.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
-	ed.style.padding = {2.0, 4.0, 2.0, 4.0}
-	ed.style.cursor = .IBeam
-	esig := ui_signal_from_box(&sh.ui, ed)
-	if esig.pressed {
-		sh.composer_focused = true
-	}
-	if sh.composer_focused && !sh.palette.open {
-		sh.ui.focus_key = ed.key
-	}
-	sh.composer_draw = Text_Input_Draw_Data{
-		buf         = &sh.composer,
-		comp        = sh.palette.open ? nil : &sh.ime_comp,
-		theme       = &sh.theme,
-		placeholder = "输入消息发送给智能体… (Enter 发送 · Shift+Enter 换行 · ⌘K 命令面板)",
-		font_size   = 12.5,
-		focused     = sh.composer_focused && !sh.palette.open,
-		caret_out   = sh.palette.open ? nil : &sh.live_caret,
-	}
-	ed.custom_draw = ui_text_input_custom_draw
-	ed.custom_user = &sh.composer_draw
-	sh.composer_text_rect = ed.rect
-
-	// Composer Bottom Action Bar
-	cbar := ui_make_box_s(&sh.ui, "##composer_bar", {})
-	cbar.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
-	cbar.style.direction = .X
-	cbar.style.align = {.Start, .Center}
-	cbar.style.gap = 8.0
-	ui_push_parent(&sh.ui, cbar)
-
-	hint := ui_make_box_s(&sh.ui, "##composer_hint", {.Draw_Text, .No_Touchy})
-	hint.text = "Enter 发送 · Shift+Enter 换行"
-	hint.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-	hint.style.font = {size_dp = 10.0}
-	hint.style.text_color = color_with_alpha(sh.theme.text_muted_color, 0.72)
-
-	is_busy := store.transcript_run == .Busy
-	if is_busy {
-		stop_sig := ui_button(&sh.ui, &sh.theme, "##composer_stop", "停止", .Square_Stop, .Secondary, .Default, false, {}, a11y.NODE_BTN_STOP)
-		if stop_sig.clicked && len(store.active_session_id) > 0 {
-			emit_transport_msg(sh, proto.build_call_transcript_stop(store, store.active_session_id))
-			sh.effects.dirty = true
-		}
-	} else {
-		send_sig := ui_button(&sh.ui, &sh.theme, "##composer_send", "发送", .Arrow_Up, .Primary, .Default, false, {}, a11y.NODE_BTN_SEND)
-		if send_sig.clicked {
-			submit_composer(sh, store, now_s)
-			sh.effects.dirty = true
-		}
-	}
-
-	ui_pop_parent(&sh.ui) // cbar
-	ui_pop_parent(&sh.ui) // comp_card
-	ui_pop_parent(&sh.ui) // dock
-}
-
-@(private)
-build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, idx: int) {
-	switch entry.role {
-	case "user":
-		row := ui_make_box_f(&sh.ui, {}, "##msg_u_row_%d", idx)
-		row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-		row.style.direction = .X
-		row.style.align = {.End, .Start}
-		ui_push_parent(&sh.ui, row)
-
-		bub := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Wrap}, "##msg_u_%d", idx)
-		bub.text = ui_frame_string(&sh.ui, entry.text)
-		bub.role = .Paragraph
-		bub.style.size = {ui_pct(0.76, 0.0), ui_text_sz(0, 1.0)}
-		bub.style.padding = {14.0, 10.0, 14.0, 10.0}
-		bub.style.border_radius = {10.0, 10.0, 10.0, 10.0}
-		bub.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, sh.theme.is_dark ? 0.08 : 0.06)
-		bub.style.border_color = sh.theme.hairline_color
-		bub.style.border_width = 1.0
-		bub.style.font = {size_dp = 12.5}
-		bub.style.text_color = sh.theme.text_color
-		ui_pop_parent(&sh.ui)
-
-	case "tool":
-		card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##msg_t_%d", idx)
-		card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-		card.style.direction = .Y
-		card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
-		card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.035)
-		card.style.border_color = sh.theme.hairline_color
-		card.style.border_width = 1.0
-		ui_push_parent(&sh.ui, card)
-
-		thdr := ui_make_box_f(&sh.ui, {}, "##msg_th_%d", idx)
-		thdr.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
-		thdr.style.direction = .X
-		thdr.style.align = {.Start, .Center}
-		thdr.style.padding = {10.0, 0, 10.0, 0}
-		thdr.style.gap = 8.0
-		ui_push_parent(&sh.ui, thdr)
-
-		tic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tic_%d", idx)
-		tic.icon = .Terminal
-		tic.icon_size = 13.0
-		tic.icon_color = sh.theme.text_muted_color
-		tic.style.size = {ui_px(14.0), ui_px(14.0)}
-
-		tn := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##msg_tn_%d", idx)
-		tn.text = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : "tool")
-		tn.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
-		tn.style.font = {size_dp = 11.5, is_mono = true}
-		tn.style.text_color = sh.theme.text_color
-
-		if len(entry.tool_status) > 0 {
-			st_tone := Pill_Tone.Neutral
-			if entry.tool_status == "error" || entry.tool_status == "failed" {
-				st_tone = .Red
-			} else if entry.tool_status == "ok" || entry.tool_status == "done" {
-				st_tone = .Green
-			}
-			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d", idx), entry.tool_status, st_tone)
-		}
-		ui_pop_parent(&sh.ui) // thdr
-
-		if len(entry.text) > 0 {
-			_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##msg_td_%d", idx), true, true)
-			tb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##msg_tb_%d", idx)
-			tb.text = ui_frame_string(&sh.ui, entry.text)
-			tb.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-			tb.style.padding = {12.0, 8.0, 12.0, 8.0}
-			tb.style.font = {size_dp = 11.5, is_mono = true}
-			tb.style.text_color = sh.theme.text_muted_color
-		}
-		ui_pop_parent(&sh.ui) // card
-
-	case:
-		// Assistant / System message
-		grp := ui_make_box_f(&sh.ui, {}, "##msg_a_%d", idx)
-		grp.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-		grp.style.direction = .Y
-		grp.style.gap = 8.0
-		ui_push_parent(&sh.ui, grp)
-
-		if len(entry.thinking) > 0 {
-			th_row := ui_make_box_f(&sh.ui, {}, "##msg_thk_row_%d", idx)
-			th_row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-			th_row.style.direction = .X
-			th_row.style.gap = 10.0
-			ui_push_parent(&sh.ui, th_row)
-
-			bar := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##msg_thk_bar_%d", idx)
-			bar.style.size = {ui_px(2.0), ui_pct(1.0, 0.0)}
-			bar.style.border_radius = {1.0, 1.0, 1.0, 1.0}
-			bar.style.background_color = color_with_alpha(sh.theme.accent_color, 0.45)
-
-			th_txt := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##msg_thk_txt_%d", idx)
-			th_txt.text = ui_frame_string(&sh.ui, entry.thinking)
-			th_txt.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
-			th_txt.style.padding = {0, 2.0, 0, 2.0}
-			th_txt.style.font = {size_dp = 11.0}
-			th_txt.style.text_color = sh.theme.text_muted_color
-			ui_pop_parent(&sh.ui)
-		}
-
-		if len(entry.text) > 0 {
-			body := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##msg_a_txt_%d", idx)
-			body.text = ui_frame_string(&sh.ui, entry.text)
-			body.role = .Paragraph
-			body.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-			body.style.font = {size_dp = 12.5}
-			body.style.text_color = sh.theme.foreground
-		}
-		ui_pop_parent(&sh.ui)
-	}
-}
-
-@(private)
-build_inbox_view :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	ph := ui_make_box_s(&sh.ui, "##inbox_hdr", {})
-	ph.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
-	ph.style.direction = .X
-	ph.style.align = {.Start, .Center}
-	ph.style.padding = {16.0, 0, 14.0, 0}
-	ph.style.gap = 8.0
-	ui_push_parent(&sh.ui, ph)
-
-	t := ui_make_box_s(&sh.ui, "##inbox_ttl", {.Draw_Text, .No_Touchy})
-	t.text = "收件箱 · Inbox"
-	t.style.size = {ui_text_sz(4.0, 1.0), ui_px(24.0)}
-	t.style.font = {size_dp = 12.5, weight = 600}
-	t.style.text_color = sh.theme.text_color
-	_ = ui_pill_badge(&sh.ui, &sh.theme, "##inbox_cnt", fmt.tprintf("%d waiting", len(store.inbox_waiting)), len(store.inbox_waiting) > 0 ? .Accent : .Neutral)
-	ui_pop_parent(&sh.ui)
-
-	_ = ui_divider(&sh.ui, &sh.theme, "##inbox_div", true, true)
-
-	_ = ui_scroll_begin(&sh.ui, "##inbox_scroll", {22.0, 18.0, 22.0, 18.0}, 12.0)
-	icol := ui_make_box_s(&sh.ui, "##inbox_col", {})
-	icol.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-	icol.style.max_size = {760.0, 0}
-	icol.style.align_self = {.Center, .None}
-	icol.style.direction = .Y
-	icol.style.gap = 12.0
-	ui_push_parent(&sh.ui, icol)
-	if len(store.inbox_waiting) == 0 {
-		em := ui_make_box_s(&sh.ui, "##inbox_empty", {.Draw_Text, .No_Touchy})
-		em.text = "当前没有待审批项 / All caught up"
-		em.style.size = {ui_pct(1.0, 0.0), ui_px(40.0)}
-		em.style.font = {size_dp = 12.5}
-		em.style.text_color = sh.theme.text_muted_color
-	} else {
-		for item, idx in store.inbox_waiting {
-			card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##inbox_card_%d", idx)
-			card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-			card.style.direction = .X
-			card.style.align = {.Start, .Center}
-			card.style.padding = {16.0, 14.0, 16.0, 14.0}
-			card.style.gap = 14.0
-			card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
-			card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.045)
-			card.style.border_color = sh.theme.hairline_color
-			card.style.border_width = 1.0
-			ui_push_parent(&sh.ui, card)
-
-			info := ui_make_box_f(&sh.ui, {}, "##inbox_info_%d", idx)
-			info.style.size = {ui_grow(1.0, 0.0), ui_children_sum(1.0)}
-			info.style.direction = .Y
-			info.style.gap = 5.0
-			ui_push_parent(&sh.ui, info)
-
-			it_t := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##inbox_it_%d", idx)
-			it_t.text = ui_frame_string(&sh.ui, item.title)
-			it_t.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-			it_t.style.font = {size_dp = 13.0, weight = 600}
-			it_t.style.text_color = sh.theme.text_color
-
-			it_m := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate}, "##inbox_im_%d", idx)
-			it_m.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · %s · %s", item.session_title, item.kind, len(item.created_at) > 0 ? item.created_at : "now"))
-			it_m.style.size = {ui_pct(1.0, 0.0), ui_px(18.0)}
-			it_m.style.font = {size_dp = 10.5}
-			it_m.style.text_color = sh.theme.text_muted_color
-
-			if len(item.summary) > 0 {
-				it_s := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##inbox_is_%d", idx)
-				it_s.text = ui_frame_string(&sh.ui, item.summary)
-				it_s.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-				it_s.style.font = {size_dp = 11.5}
-				it_s.style.text_color = sh.theme.foreground
-			}
-			ui_pop_parent(&sh.ui) // info
-
-			asig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##inbox_app_%d", idx), "批准", .Check, .Primary, .Default, false, {}, a11y.NODE_INBOX_APPROVE_BASE + u64(idx))
-			if asig.clicked {
-				emit_transport_msg(sh, proto.build_call_inbox_respond(store, item.id, "approve"))
-				shell_show_toast(sh, "已批准请求 / Approved", now_s)
-				sh.effects.dirty = true
-			}
-			rsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##inbox_rej_%d", idx), "拒绝", .X, .Danger, .Default, false, {}, a11y.NODE_INBOX_REJECT_BASE + u64(idx))
-			if rsig.clicked {
-				emit_transport_msg(sh, proto.build_call_inbox_respond(store, item.id, "reject"))
-				shell_show_toast(sh, "已拒绝请求 / Rejected", now_s)
-				sh.effects.dirty = true
-			}
-			ui_pop_parent(&sh.ui) // card
-		}
-	}
-	ui_pop_parent(&sh.ui) // icol
-	ui_scroll_end(&sh.ui)
-}
-
-@(private)
-build_fallback_view :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
-	center := ui_make_box_s(&sh.ui, "##fb_center", {})
-	center.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
-	center.style.direction = .Y
-	center.style.align = {.Center, .Center}
-	center.style.padding = {24.0, 24.0, 24.0, 24.0}
-	ui_push_parent(&sh.ui, center)
-
-	card := ui_make_box_s(&sh.ui, "##fb_card", {.Draw_Background, .Draw_Border, .Draw_Drop_Shadow})
-	card.style.size = {ui_px(min(460.0, max(300.0, sh.win_w - 300.0)), 0.0), ui_children_sum(1.0)}
-	card.style.direction = .Y
-	card.style.align = {.Center, .Start}
-	card.style.padding = {24.0, 26.0, 24.0, 24.0}
-	card.style.gap = 12.0
-	card.style.border_radius = {10.0, 10.0, 10.0, 10.0}
-	card.style.background_color = sh.theme.surface_color
-	card.style.border_color = sh.theme.divider_color
-	card.style.border_width = 1.0
-	card.style.shadow = UI_Shadow{
-		offset      = {0, 8.0},
-		blur_radius = 24.0,
-		color       = Color{0, 0, 0, sh.theme.is_dark ? 0.35 : 0.14},
-	}
-	ui_push_parent(&sh.ui, card)
-
-	ic := ui_make_box_s(&sh.ui, "##fb_ic", {.Draw_Background, .No_Touchy})
-	ic.icon = .Layers
-	ic.icon_size = 20.0
-	ic.icon_color = sh.theme.accent_color
-	ic.style.size = {ui_px(40.0), ui_px(40.0)}
-	ic.style.border_radius = {8.0, 8.0, 8.0, 8.0}
-	ic.style.background_color = color_with_alpha(sh.theme.accent_color, 0.14)
-
-	h := ui_make_box_s(&sh.ui, "##fb_heading", {.Draw_Text, .No_Touchy})
-	h.text = "此视图暂由经典模式提供完整支持"
-	h.style.size = {ui_pct(1.0, 0.0), ui_px(24.0)}
-	h.style.font = {size_dp = 14.0, weight = 600}
-	h.style.text_color = sh.theme.text_color
-	h.style.text_align = .Center
-
-	sub := ui_make_box_s(&sh.ui, "##fb_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
-	sub.text = "您可以在经典模式中完成此页面配置，切回重制模式后会话状态将无缝保留。"
-	sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-	sub.style.font = {size_dp = 11.5}
-	sub.style.text_color = sh.theme.text_muted_color
-	sub.style.text_align = .Center
-
-	route_str := len(store.route) > 0 ? store.route : "(custom route)"
-	rp := ui_make_box_s(&sh.ui, "##fb_route", {.Draw_Background, .Draw_Text, .Text_Truncate, .No_Touchy})
-	rp.text = ui_frame_string(&sh.ui, route_str)
-	rp.style.size = {ui_text_sz(8.0, 0.0), ui_px(24.0)}
-	rp.style.max_size = {400.0, 24.0}
-	rp.style.padding = {10.0, 0, 10.0, 0}
-	rp.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-	rp.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06)
-	rp.style.font = {size_dp = 11.0, is_mono = true}
-	rp.style.text_color = sh.theme.text_muted_color
-	rp.style.text_align = .Center
-
-	bsig := ui_button(&sh.ui, &sh.theme, "##fb_classic_btn", "在经典模式中打开", .Sparkles, .Primary, .Large, false, {}, a11y.NODE_BTN_FALLBACK_CLASSIC)
-	if bsig.clicked {
-		emit_page_msg(sh, proto.build_page_toggle())
-		sh.effects.dirty = true
-	}
-
-	ui_pop_parent(&sh.ui) // card
-	ui_pop_parent(&sh.ui) // center
-}
-
-@(private)
-build_toast_overlay :: proc(sh: ^Shell) {
-	ui_push_layer(&sh.ui, LAYER_TOAST)
-	defer ui_pop_layer(&sh.ui)
-
-	tw := ui_measure_text(&sh.ui, sh.toast_msg, UI_Font_Spec{size_dp = 11.5}) + 28.0
-	tbox := ui_make_box_s(&sh.ui, "###UI__Toast", {.Float_X, .Float_Y, .Draw_Background, .Draw_Border, .Draw_Drop_Shadow, .Draw_Text, .No_Touchy})
-	tbox.text = ui_frame_string(&sh.ui, sh.toast_msg)
-	tbox.role = .Status
-	tbox.aria.live = true
-	tbox.float_pos = {(sh.win_w - tw) * 0.5, sh.win_h - 60.0}
-	tbox.style.size = {ui_px(tw, 1.0), ui_px(36.0, 1.0)}
-	tbox.style.padding = {14.0, 0, 14.0, 0}
-	tbox.style.border_radius = {8.0, 8.0, 8.0, 8.0}
-	tbox.style.background_color = sh.theme.tooltip_background_color
-	tbox.style.border_color = sh.theme.tooltip_border_color
-	tbox.style.border_width = 1.0
-	tbox.style.font = {size_dp = 11.5}
-	tbox.style.text_color = sh.theme.tooltip_text_color
-	tbox.style.text_align = .Center
-	tbox.style.shadow = UI_Shadow{offset = {0, 4.0}, blur_radius = 12.0, color = Color{0, 0, 0, 0.22}}
-	tbox.first_time_touched = sh.toast_start_s
-	_ = ui_popup_reveal(&sh.ui, tbox, Vec2{0.5, 1.0}, is_modal = false, duration_s = TOAST_REVEAL_DURATION_S)
-}
-
-// ============================================================================
 // Actions & Helpers
 // ============================================================================
 
@@ -1435,7 +1525,7 @@ handle_titlebar_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Titl
 		shell_show_toast(sh, fmt.tprintf("主题: %s", sh.theme.name), now_s)
 	case .Toggle_Quick_Menu:
 		if sh.menu.open {
-			menu_close(&sh.menu)
+			_ = menu_close(&sh.menu)
 		} else {
 			anchor := Vec2{sh.win_w - 280.0, sh.titlebar.height_dp + 4.0}
 			if !rect_is_empty(sh.titlebar.quick_btn_rect) {
@@ -1450,6 +1540,16 @@ handle_titlebar_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Titl
 		sh.effects.dirty = true
 	case .Toggle_Rail:
 		sh.rail_collapsed = !sh.rail_collapsed
+		sh.effects.dirty = true
+	case .Open_Account:
+		store.route_kind = .Account_Modal
+		sh.modal_open_time_s = now_s
+		sh.effects.dirty = true
+	case .Open_Plugins:
+		store.route_kind = .Plugins_Page
+		sh.effects.dirty = true
+	case .Go_Home:
+		store.route_kind = .Home_Launcher
 		sh.effects.dirty = true
 	}
 }
@@ -1467,8 +1567,22 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
 	case .Open_Inbox:
 		navigate_to_route(sh, store, "/~inbox")
+	case .Open_Home:
+		store.route_kind = .Home_Launcher
+	case .Open_Start:
+		store.route_kind = .Start_Project
+	case .Open_Settings:
+		store.route_kind = .Settings_Center
+		sh.modal_open_time_s = now_s
+	case .Open_Account:
+		store.route_kind = .Account_Modal
+		sh.modal_open_time_s = now_s
+	case .Open_Plugins:
+		store.route_kind = .Plugins_Page
 	case .Toggle_Rail:
 		sh.rail_collapsed = !sh.rail_collapsed
+	case .Toggle_Things:
+		sh.show_things = !sh.show_things
 	case .Set_Theme:
 		if shell_set_theme_by_id(sh, act.arg_str) {
 			shell_show_toast(sh, fmt.tprintf("已切换主题: %s", sh.theme.name), now_s)
@@ -1477,6 +1591,28 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		sh.backdrop = act.backdrop
 		emit_page_msg(sh, proto.build_page_backdrop(act.backdrop))
 		shell_show_toast(sh, fmt.tprintf("背板材质: %s", proto.backdrop_to_string(act.backdrop)), now_s)
+	case .Set_Model:
+		if len(act.arg_str) > 0 {
+			sh.selected_model = act.arg_str
+			shell_show_toast(sh, fmt.tprintf("模型: %s", act.arg_str), now_s)
+		}
+	case .Set_Thinking:
+		if len(act.arg_str) > 0 {
+			sh.selected_thinking = act.arg_str
+			shell_show_toast(sh, fmt.tprintf("Thinking: %s", act.arg_str), now_s)
+		}
+	case .Set_Send_Mode:
+		if len(act.arg_str) > 0 {
+			sh.send_mode = act.arg_str
+		}
+	case .Open_Pane_View:
+		store.route_kind = .Coding_Session
+		panes_open_tab(&sh.panes, act.pane)
+	case .Split_Pane_Right:
+		store.route_kind = .Coding_Session
+		panes_split_right(&sh.panes, .Session_Info)
+	case .Toggle_Zoom_Pane:
+		panes_toggle_zoom(&sh.panes)
 	case .Pin_Session:
 		emit_transport_msg(sh, proto.build_call_sessions_pin(store, act.arg_str, act.arg_bool))
 	case .Archive_Session:
@@ -1534,7 +1670,6 @@ create_new_session :: proc(sh: ^Shell, store: ^proto.Stream_Store, initial_text:
 	emit_transport_msg(sh, proto.build_call_sessions_create(store, "", "", initial_text))
 }
 
-@(private)
 submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	txt := strings.trim_space(ime.text_buffer_string(&sh.composer))
 	if len(txt) == 0 do return
@@ -1542,7 +1677,7 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	ime.text_buffer_clear(&sh.composer)
 	ime.composition_destroy(&sh.ime_comp)
 
-	if len(store.active_session_id) > 0 {
+	if len(store.active_session_id) > 0 && store.route_kind == .Coding_Session {
 		emit_transport_msg(sh, proto.build_call_transcript_send(store, store.active_session_id, owned))
 	} else {
 		create_new_session(sh, store, owned)
@@ -1571,12 +1706,10 @@ flush_menu_wakeup :: proc(sh: ^Shell) {
 	}
 }
 
-@(private)
 emit_page_msg :: proc(sh: ^Shell, json_msg: string) {
 	append(&sh.effects.page_messages, json_msg)
 }
 
-@(private)
 emit_transport_msg :: proc(sh: ^Shell, json_msg: string) {
 	append(&sh.effects.transport_messages, json_msg)
 }

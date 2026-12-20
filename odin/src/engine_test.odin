@@ -344,8 +344,20 @@ test_protocol_v1_stream_and_control_plane :: proc(t: ^testing.T) {
 	testing.expect(t, !view.shell.theme.is_dark, "theme message resolved=light must switch to Light theme")
 	testing.expect(t, abs(view.shell.theme.backdrop_lift - 0.4) < 0.01, "Light theme must set backdrop_lift=0.4")
 
-	route_msg := `{"type":"route","entry":"/w/ws_main/~settings"}`
-	pi_odin_view_page_message(view, string_to_str(route_msg))
+	route_settings := `{"type":"route","entry":"/w/ws_main/~settings"}`
+	pi_odin_view_page_message(view, string_to_str(route_settings))
+	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Settings_Center)
+
+	route_plugins := `{"type":"route","entry":"/w/ws_main/~plugins"}`
+	pi_odin_view_page_message(view, string_to_str(route_plugins))
+	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Plugins_Page)
+
+	route_acct := `{"type":"route","entry":"/w/ws_main/ses_1?modal=pi.chrome.me/shortcuts"}`
+	pi_odin_view_page_message(view, string_to_str(route_acct))
+	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Account_Modal)
+
+	route_fallback := `{"type":"route","entry":"/w/ws_main/~fallback/custom"}`
+	pi_odin_view_page_message(view, string_to_str(route_fallback))
 	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Fallback_Classic)
 }
 
@@ -612,4 +624,107 @@ test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 
 	testing.expect(t, job.ok, "DX12/Metal wgpu shaders (ui_uber.wgsl, glass_blur.wgsl, blit.wgsl), Lucide icons, CJK font atlas, and 3-step glass blur must execute cleanly")
 	testing.expect(t, job.readback_ok && job.non_zero_px > 10000, "gpu_render_offscreen_rgba must read back valid composited RGBA8 pixels")
+}
+
+// ============================================================================
+// 9. Phase 3 Protocol §2.4 Extensions, 3-Level Menu, Palette Chips & Multi-Pane
+// ============================================================================
+
+@(test)
+test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := pi_odin_engine_create(&cb)
+	defer pi_odin_engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := pi_odin_view_create(eng, &desc)
+	defer pi_odin_view_destroy(view)
+	pi_odin_view_set_active(view, true)
+
+	good_hello := `{"kind":"hello","v":1,"p4":"1.12.0"}`
+	pi_odin_view_transport_open(view)
+	pi_odin_view_transport_recv(view, raw_data(good_hello), c.size_t(len(good_hello)), true)
+
+	// §2.4 topics: inbox.list (waiting + history), files.tree, git.status, git.diff, terminals.list, session.info, home.overview, settings.overview
+	snap_inbox := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"waiting":[{"id":"in1","kind":"approval","title":"Run cargo test","summary":"cargo test --workspace","sessionTitle":"Glass Renderer","workspacePath":"~/pi-roam-odin","author":"agent","createdAt":"2m ago"}],"history":[{"id":"in0","kind":"question","title":"Pick blur radius","decision":"8dp chosen","resolvedAt":"1h ago"}],"unreadCount":1}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_inbox), c.size_t(len(snap_inbox)), true)
+	testing.expect_value(t, len(view.store.inbox_waiting), 1)
+	testing.expect_value(t, len(view.store.inbox_history), 1)
+
+	snap_files := `{"kind":"snap","subId":"s4","topic":"files.tree","data":{"session":"ses_1","path":"odin/src","entries":[{"path":"odin/src/ui/shell.odin","name":"shell.odin","kind":"file","size":42000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_files), c.size_t(len(snap_files)), true)
+	testing.expect_value(t, len(view.store.files_entries), 1)
+
+	snap_git_st := `{"kind":"snap","subId":"s5a","topic":"git.status","data":{"branch":"feat/p3-odin-7boards","baseBranch":"main","changedFiles":[{"path":"odin/src/gpu/font.odin","status":"M","additions":64,"deletions":12}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_git_st), c.size_t(len(snap_git_st)), true)
+	testing.expect_value(t, view.store.git_branch, "feat/p3-odin-7boards")
+	testing.expect_value(t, len(view.store.git_changed_files), 1)
+
+	snap_git_df := `{"kind":"snap","subId":"s5b","topic":"git.diff","data":{"branch":"feat/p3-odin-7boards","baseBranch":"main","path":"odin/src/gpu/font.odin","hunks":[{"header":"@@ -1,4 +1,5 @@","lines":[{"kind":"add","oldLine":0,"newLine":42,"text":"oversample = 2"}]}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_git_df), c.size_t(len(snap_git_df)), true)
+	testing.expect_value(t, len(view.store.git_hunks), 1)
+
+	snap_terms := `{"kind":"snap","subId":"s6","topic":"terminals.list","data":{"rows":[{"id":"t1","title":"pwsh — odin test","running":true}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_terms), c.size_t(len(snap_terms)), true)
+	testing.expect_value(t, len(view.store.terminals), 1)
+
+	snap_info := `{"kind":"snap","subId":"s7","topic":"session.info","data":{"session":"ses_1","overview":{"model":"Claude Opus 5.5","thinking":"High","tokensUsed":62400,"tokensLimit":200000,"costUsd":0.42},"trace":[{"id":"st1","step":"gpu.build","ms":340,"status":"ok"}],"tasks":[{"id":"tk1","title":"Verify 12 GPU frames","status":"done"}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_info), c.size_t(len(snap_info)), true)
+	testing.expect_value(t, view.store.session_info.overview.tokens_used, 62400)
+	testing.expect_value(t, len(view.store.session_info.trace), 1)
+
+	snap_settings := `{"kind":"snap","subId":"s8","topic":"settings.overview","data":{"pluginsCount":1,"pendingApply":1,"providers":[{"id":"p1","name":"Anthropic","connected":true,"modelsCount":6}],"plugins":[{"id":"pl1","title":"pi-roam-odin","source":"yours","enabled":true,"pending":true}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_settings), c.size_t(len(snap_settings)), true)
+	testing.expect_value(t, len(view.store.settings_plugins), 1)
+	testing.expect_value(t, view.store.settings_pending_apply, 1)
+
+	// §2.4 RPC builders (on a tracking-allocator store so leak checker verifies 100% cleanup)
+	local_store: proto.Stream_Store
+	proto.store_init(&local_store)
+	defer proto.store_destroy(&local_store)
+
+	rpc_undo := proto.build_call_inbox_undo(&local_store, "in1")
+	defer delete(rpc_undo)
+	testing.expect(t, strings.contains(rpc_undo, `"method":"inbox.undo"`), "inbox.undo RPC must serialize")
+
+	rpc_plg := proto.build_call_settings_toggle_plugin(&local_store, "pl1", false)
+	defer delete(rpc_plg)
+	testing.expect(t, strings.contains(rpc_plg, `"method":"settings.toggle_plugin"`), "settings.toggle_plugin RPC must serialize")
+
+	// Local Shell (same tracking allocator) to verify Board 2/3/7 interactions with 0 leaks
+	sh: ui.Shell
+	ui.shell_init(&sh, 1440, 900, 1.0)
+	defer ui.shell_destroy(&sh)
+
+	// Board 2: 3-level cascading menu (Root_Board2 -> Switch Theme [idx 5] -> Dark 28 palettes [idx 5])
+	ui.menu_open_quick(&sh.menu, {240, 80}, 1440, 900, 2.0, sh.theme.id, sh.backdrop, false, &sh.catalog, true)
+	testing.expect(t, sh.menu.open && sh.menu.show_search, "Board 2 menu must open with embedded search")
+	ui.menu_expand_item(&sh.menu, 0, 5, 1440, 900, 2.05, sh.theme.id, sh.backdrop, false, &sh.catalog)
+	ui.menu_expand_item(&sh.menu, 1, 5, 1440, 900, 2.10, sh.theme.id, sh.backdrop, false, &sh.catalog)
+	testing.expect(t, sh.menu.levels[0].open && sh.menu.levels[1].open && sh.menu.levels[2].open, "3-level cascading glass menu must open all 3 levels")
+	testing.expect_value(t, len(sh.menu.levels[2].items), 28)
+	_ = ui.menu_close(&sh.menu)
+
+	// Board 3: Unified Command Palette multi-level breadcrumb Chip stack + Backspace pop
+	ui.palette_open(&sh.palette, 3.0, sh.theme.id, &local_store, &sh.catalog)
+	ui.palette_push_page(&sh.palette, .Search_Messages, &local_store, &sh.catalog)
+	testing.expect_value(t, len(sh.palette.page_stack), 1)
+	testing.expect(t, ui.palette_pop_page(&sh.palette, &local_store, &sh.catalog), "popping chip must succeed")
+	testing.expect_value(t, len(sh.palette.page_stack), 0)
+	_ = ui.palette_close(&sh.palette)
+
+	// Board 7: Multi-pane split + tab switching + zoom toggle
+	ui.panes_open_tab(&sh.panes, .Markdown, 0)
+	ui.panes_split_right(&sh.panes, .Session_Info)
+	testing.expect_value(t, sh.panes.split_count, 2)
+	testing.expect_value(t, sh.panes.groups[0].active_tab, ui.Pane_Kind.Markdown)
+	testing.expect_value(t, sh.panes.groups[1].active_tab, ui.Pane_Kind.Session_Info)
+	ui.panes_toggle_zoom(&sh.panes)
+	testing.expect(t, sh.panes.zoomed, "zoom toggle must activate")
+
+	tree: a11y.Tree
+	defer a11y.tree_destroy(&tree)
+	ui.shell_layout_and_build(&sh, &local_store, &tree, 3.2)
 }

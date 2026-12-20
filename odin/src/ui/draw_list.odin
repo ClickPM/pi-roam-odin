@@ -64,6 +64,10 @@ Quad_Cmd :: struct {
 	border_in_dp:     bool,     // true = scale border_thickness by dpi_scale (vector strokes); false = exact physical px (1px borders)
 	softness_dp:      f32,      // 0 = crisp SDF AA; >0 = Gaussian shadow blur diameter in CSS dp
 	rotation_rad:     f32,      // Rotation around rect center (used for Lucide vector strokes & 120ms rotating chevron)
+	is_arc:           bool,     // true = analytical circular arc/ring SDF (`tex_mode = 2.0`)
+	arc_start_rad:    f32,      // Start angle in radians (0 = top 12-o'clock, clockwise)
+	arc_sweep_rad:    f32,      // Sweep angle in radians [0..2*PI]
+	arc_thickness_dp: f32,      // Ring stroke thickness in CSS dp
 	clip_rect:        Rect,     // CSS dp scissor clip
 }
 
@@ -75,6 +79,7 @@ Text_Cmd :: struct {
 	font_size_dp: f32,
 	color:        Color,
 	is_mono:      bool,
+	is_bold:      bool,
 	clip_rect:    Rect,
 }
 
@@ -223,6 +228,53 @@ dl_push_circle_stroke :: proc(dl: ^Draw_List, center: Vec2, radius_dp, thickness
 	dl_push_border_radii(dl, r, color, {outer_r, outer_r, outer_r, outer_r}, thickness_dp, true, clip)
 }
 
+// Pushes a razor-sharp GPU-evaluated circular arc / progress ring (`tex_mode = 2.0`).
+// `start_rad = 0` starts at 12-o'clock and sweeps clockwise by `sweep_rad` in `[0, 2*PI]`.
+dl_push_arc_ring :: proc(
+	dl: ^Draw_List,
+	center: Vec2,
+	radius_dp: f32,
+	thickness_dp: f32,
+	start_rad: f32,
+	sweep_rad: f32,
+	color: Color,
+	clip := Rect{},
+) {
+	if color.a <= 0.0001 || radius_dp <= 0.5 || thickness_dp <= 0.1 || sweep_rad <= 0.001 do return
+	c := clip
+	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	outer_r := radius_dp + thickness_dp * 0.5 + 1.0
+	r := Rect{center.x - outer_r, center.y - outer_r, center.x + outer_r, center.y + outer_r}
+	append(&dl.cmds, Draw_Cmd{
+		kind = .Quad,
+		quad = Quad_Cmd{
+			rect             = r,
+			colors           = {color, color, color, color},
+			is_arc           = true,
+			arc_start_rad    = start_rad,
+			arc_sweep_rad    = clamp(sweep_rad, 0.0, f32(2.0 * math.PI)),
+			arc_thickness_dp = thickness_dp,
+			clip_rect        = c,
+		},
+	})
+}
+
+// Pushes a 2-color vertical gradient rectangle (useful for specular highlights, banners, glass polish).
+dl_push_rect_gradient_v :: proc(dl: ^Draw_List, rect: Rect, top_color, bot_color: Color, radii: [4]f32, clip := Rect{}) {
+	if (top_color.a <= 0.0001 && bot_color.a <= 0.0001) || rect_w(rect) <= 0 || rect_h(rect) <= 0 do return
+	c := clip
+	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
+	append(&dl.cmds, Draw_Cmd{
+		kind = .Quad,
+		quad = Quad_Cmd{
+			rect      = rect,
+			colors    = {top_color, bot_color, top_color, bot_color},
+			radii     = radii,
+			clip_rect = c,
+		},
+	})
+}
+
 dl_push_backdrop_capture :: proc(dl: ^Draw_List, rect: Rect, sigma_dp: f32 = 8.0) {
 	if rect_w(rect) <= 0 || rect_h(rect) <= 0 || sigma_dp <= 0 do return
 	append(&dl.cmds, Draw_Cmd{
@@ -246,7 +298,7 @@ dl_push_backdrop_draw :: proc(dl: ^Draw_List, rect: Rect, radii: [4]f32, sigma_d
 	})
 }
 
-dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32, color: Color, is_mono: bool = false, clip := Rect{}) {
+dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32, color: Color, is_mono: bool = false, clip := Rect{}, is_bold: bool = false) {
 	if len(text) == 0 || color.a <= 0.0001 do return
 	c := clip
 	if rect_w(c) <= 0 && rect_h(c) <= 0 do c = dl_full_clip(dl)
@@ -262,6 +314,7 @@ dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32,
 			font_size_dp = font_size_dp,
 			color        = color,
 			is_mono      = is_mono,
+			is_bold      = is_bold,
 			clip_rect    = c,
 		},
 	})

@@ -5,9 +5,9 @@ import "core:fmt"
 import "core:strings"
 
 // Stream Data Plane v1 (`/x/clickpm.odin/stream`) & In-Window Control Plane (`pi-odin`)
-// Wire structures correspond 1:1 with `docs/protocol.md` (Frozen Contract Baseline 529b6c6).
+// Wire structures correspond 1:1 with `docs/protocol.md` (v1 + Phase 3 §2.4 backward-compatible extensions).
 
-PROTOCOL_VERSION :: 1
+PROTOCOL_VERSION   :: 1
 REQUIRED_P4_PREFIX :: "1.10."
 
 Platform_Kind :: enum {
@@ -33,6 +33,11 @@ Run_State :: enum {
 Route_Kind :: enum {
 	Coding_Session,
 	Inbox,
+	Start_Project,
+	Home_Launcher,
+	Settings_Center,
+	Account_Modal,
+	Plugins_Page,
 	Fallback_Classic,
 }
 
@@ -95,6 +100,123 @@ Inbox_Item :: struct {
 	created_at:    string,
 }
 
+Inbox_History_Item :: struct {
+	id:            string,
+	session_id:    string,
+	session_title: string,
+	kind:          string,
+	title:         string,
+	decision:      string, // "approved" | "rejected"
+	resolved_at:   string,
+}
+
+File_Entry :: struct {
+	name: string,
+	path: string,
+	kind: string, // "file" | "dir"
+	size: int,
+}
+
+Git_Changed_File :: struct {
+	path:      string,
+	status:    string,
+	additions: int,
+	deletions: int,
+}
+
+Git_Commit :: struct {
+	hash:   string,
+	title:  string,
+	author: string,
+	at:     string,
+}
+
+Git_Diff_Line :: struct {
+	kind:     string, // "ctx" | "add" | "del"
+	old_line: int,
+	new_line: int,
+	text:     string,
+}
+
+Git_Diff_Hunk :: struct {
+	header: string,
+	lines:  [dynamic]Git_Diff_Line,
+}
+
+Terminal_Row :: struct {
+	id:      string,
+	title:   string,
+	running: bool,
+}
+
+Session_Info_Overview :: struct {
+	model:        string,
+	thinking:     string,
+	tokens_used:  int,
+	tokens_limit: int,
+	cost_usd:     f64,
+	working_dir:  string,
+	branch:       string,
+}
+
+Session_Trace_Step :: struct {
+	id:     string,
+	step:   string,
+	ms:     int,
+	status: string,
+}
+
+Session_Task_Item :: struct {
+	id:     string,
+	title:  string,
+	status: string,
+}
+
+Session_Info_State :: struct {
+	session:  string,
+	overview: Session_Info_Overview,
+	trace:    [dynamic]Session_Trace_Step,
+	prompt:   string,
+	tasks:    [dynamic]Session_Task_Item,
+}
+
+Home_App_Card :: struct {
+	id:          string,
+	title:       string,
+	description: string,
+	route:       string,
+}
+
+Home_Thing_Tile :: struct {
+	id:     string,
+	kind:   string,
+	title:  string,
+	status: string,
+}
+
+Settings_Thing_Item :: struct {
+	id:      string,
+	kind:    string,
+	title:   string,
+	enabled: bool,
+}
+
+Settings_Plugin_Item :: struct {
+	id:      string,
+	title:   string,
+	source:  string, // "yours" | "builtin"
+	enabled: bool,
+	pending: bool,
+	errors:  string,
+}
+
+Settings_Provider_Item :: struct {
+	id:           string,
+	name:         string,
+	connected:    bool,
+	models_count: int,
+}
+
 Pending_Call_Kind :: enum {
 	Generic,
 	Create_Session,
@@ -103,6 +225,12 @@ Pending_Call_Kind :: enum {
 	Pin_Session,
 	Archive_Session,
 	Inbox_Respond,
+	Inbox_Undo,
+	Files_Read,
+	Terminals_Create,
+	Terminals_Close,
+	Settings_Toggle_Plugin,
+	Settings_Apply_Plugins,
 }
 
 Pending_Call :: struct {
@@ -141,19 +269,26 @@ Stream_Event_Kind :: enum {
 	Sessions_Updated,
 	Transcript_Updated,
 	Inbox_Updated,
+	Files_Updated,
+	File_Content_Loaded,
+	Git_Updated,
+	Terminals_Updated,
+	Session_Info_Updated,
+	Home_Updated,
+	Settings_Updated,
 	Call_Result,
 	Call_Error,
 	Session_Created,
 }
 
 Stream_Event :: struct {
-	kind:            Stream_Event_Kind,
-	reason:          string,
-	call_id:         string,
-	created_id:      string,
-	created_route:   string,
-	error_code:      string,
-	error_message:   string,
+	kind:          Stream_Event_Kind,
+	reason:        string,
+	call_id:       string,
+	created_id:    string,
+	created_route: string,
+	error_code:    string,
+	error_message: string,
 }
 
 Stream_Store :: struct {
@@ -178,15 +313,22 @@ Stream_Store :: struct {
 	last_error:      string,
 
 	// Subscription & call bookkeeping
-	next_sub_num:      int,
-	next_call_num:     int,
-	sub_sessions_id:   string,
-	sub_inbox_id:      string,
-	sub_transcript_id: string,
-	active_session_id: string,
-	pending_calls:     [dynamic]Pending_Call,
+	next_sub_num:       int,
+	next_call_num:      int,
+	sub_sessions_id:    string,
+	sub_inbox_id:       string,
+	sub_transcript_id:  string,
+	sub_files_id:       string,
+	sub_git_status_id:  string,
+	sub_git_diff_id:    string,
+	sub_terminals_id:   string,
+	sub_session_info_id: string,
+	sub_home_id:        string,
+	sub_settings_id:    string,
+	active_session_id:  string,
+	pending_calls:      [dynamic]Pending_Call,
 
-	// Live data plane collections
+	// Phase 1-2 live data plane collections
 	projects:             [dynamic]Project_Info,
 	sessions:             [dynamic]Session_Row,
 	transcript_session:   string,
@@ -194,7 +336,36 @@ Stream_Store :: struct {
 	transcript_run:       Run_State,
 	transcript_entries:   [dynamic]Transcript_Entry,
 	inbox_waiting:        [dynamic]Inbox_Item,
+	inbox_history:        [dynamic]Inbox_History_Item,
 	inbox_unread_count:   int,
+
+	// Phase 3 §2.4 collections: Files, Git, Terminals, Session Info, Home, Settings
+	files_session:        string,
+	files_path:           string,
+	files_entries:        [dynamic]File_Entry,
+	open_file_path:       string,
+	open_file_content:    string,
+	open_file_language:   string,
+
+	git_branch:           string,
+	git_base_branch:      string,
+	git_diff_path:        string,
+	git_changed_files:    [dynamic]Git_Changed_File,
+	git_commits:          [dynamic]Git_Commit,
+	git_hunks:            [dynamic]Git_Diff_Hunk,
+
+	terminals:            [dynamic]Terminal_Row,
+	session_info:         Session_Info_State,
+
+	home_pi_name:         string,
+	home_apps:            [dynamic]Home_App_Card,
+	home_things:          [dynamic]Home_Thing_Tile,
+
+	settings_plugins_count: int,
+	settings_pending_apply: int,
+	settings_things:        [dynamic]Settings_Thing_Item,
+	settings_plugins:       [dynamic]Settings_Plugin_Item,
+	settings_providers:     [dynamic]Settings_Provider_Item,
 }
 
 store_init :: proc(s: ^Stream_Store) {
@@ -225,9 +396,25 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.sub_sessions_id)
 	free_str(&s.sub_inbox_id)
 	free_str(&s.sub_transcript_id)
+	free_str(&s.sub_files_id)
+	free_str(&s.sub_git_status_id)
+	free_str(&s.sub_git_diff_id)
+	free_str(&s.sub_terminals_id)
+	free_str(&s.sub_session_info_id)
+	free_str(&s.sub_home_id)
+	free_str(&s.sub_settings_id)
 	free_str(&s.active_session_id)
 	free_str(&s.transcript_session)
 	free_str(&s.transcript_conv)
+	free_str(&s.files_session)
+	free_str(&s.files_path)
+	free_str(&s.open_file_path)
+	free_str(&s.open_file_content)
+	free_str(&s.open_file_language)
+	free_str(&s.git_branch)
+	free_str(&s.git_base_branch)
+	free_str(&s.git_diff_path)
+	free_str(&s.home_pi_name)
 
 	clear_projects(s)
 	delete(s.projects)
@@ -237,6 +424,28 @@ store_destroy :: proc(s: ^Stream_Store) {
 	delete(s.transcript_entries)
 	clear_inbox(s)
 	delete(s.inbox_waiting)
+	clear_inbox_history(s)
+	delete(s.inbox_history)
+	clear_files(s)
+	delete(s.files_entries)
+	clear_git_changed(s)
+	delete(s.git_changed_files)
+	clear_git_diff(s)
+	delete(s.git_commits)
+	delete(s.git_hunks)
+	clear_terminals(s)
+	delete(s.terminals)
+	clear_session_info(s)
+	delete(s.session_info.trace)
+	delete(s.session_info.tasks)
+	clear_home(s)
+	delete(s.home_apps)
+	delete(s.home_things)
+	clear_settings(s)
+	delete(s.settings_things)
+	delete(s.settings_plugins)
+	delete(s.settings_providers)
+
 	for &pc in s.pending_calls {
 		free_str(&pc.call_id)
 	}
@@ -251,6 +460,13 @@ store_reset_transport :: proc(s: ^Stream_Store, connected: bool) {
 		free_str(&s.sub_sessions_id)
 		free_str(&s.sub_inbox_id)
 		free_str(&s.sub_transcript_id)
+		free_str(&s.sub_files_id)
+		free_str(&s.sub_git_status_id)
+		free_str(&s.sub_git_diff_id)
+		free_str(&s.sub_terminals_id)
+		free_str(&s.sub_session_info_id)
+		free_str(&s.sub_home_id)
+		free_str(&s.sub_settings_id)
 	}
 }
 
@@ -376,19 +592,25 @@ classify_route :: proc(entry: string) -> Route_Kind {
 	if len(entry) == 0 || entry == "/" {
 		return .Coding_Session
 	}
+	if strings.contains(entry, "modal=pi.chrome.me") || strings.contains(entry, "~account") {
+		return .Account_Modal
+	}
+	if strings.contains(entry, "pi.chrome.plugins") || strings.contains(entry, "~plugins") {
+		return .Plugins_Page
+	}
+	if strings.contains(entry, "~settings") {
+		return .Settings_Center
+	}
+	if strings.contains(entry, "pi.home.app") || strings.contains(entry, "~home") || entry == "/home" {
+		return .Home_Launcher
+	}
+	if strings.contains(entry, "~start") || strings.has_suffix(entry, "/start") || strings.has_suffix(entry, "/new") {
+		return .Start_Project
+	}
 	if strings.contains(entry, "~inbox") || strings.has_suffix(entry, "/inbox") || strings.contains(entry, "/inbox?") {
 		return .Inbox
 	}
-	// Uncovered Phase 1 routes -> Progressive fallback native card ("在经典模式中打开")
-	if strings.contains(entry, "~settings") ||
-	   strings.contains(entry, "~thing/") ||
-	   strings.contains(entry, "modal=") ||
-	   strings.contains(entry, "pi.chrome.plugins") ||
-	   strings.contains(entry, "pi.onboarding.app") ||
-	   strings.contains(entry, "pi.home.app") ||
-	   strings.contains(entry, "~side/") ||
-	   strings.contains(entry, "html-widgets") ||
-	   strings.contains(entry, "canvas") {
+	if strings.contains(entry, "pi.onboarding.app") || strings.contains(entry, "~fallback") || strings.contains(entry, "~unknown") {
 		return .Fallback_Classic
 	}
 	return .Coding_Session
@@ -472,6 +694,27 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		case "inbox.list":
 			apply_inbox_snap(s, data_obj)
 			ev.kind = .Inbox_Updated
+		case "files.tree":
+			apply_files_snap(s, data_obj)
+			ev.kind = .Files_Updated
+		case "git.status":
+			apply_git_status_snap(s, data_obj)
+			ev.kind = .Git_Updated
+		case "git.diff":
+			apply_git_diff_snap(s, data_obj)
+			ev.kind = .Git_Updated
+		case "terminals.list":
+			apply_terminals_snap(s, data_obj)
+			ev.kind = .Terminals_Updated
+		case "session.info":
+			apply_session_info_snap(s, data_obj)
+			ev.kind = .Session_Info_Updated
+		case "home.overview":
+			apply_home_snap(s, data_obj)
+			ev.kind = .Home_Updated
+		case "settings.overview":
+			apply_settings_snap(s, data_obj)
+			ev.kind = .Settings_Updated
 		}
 
 	case "ops":
@@ -491,9 +734,10 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		call_kind := pop_pending_call(s, call_id)
 		ev.kind = .Call_Result
 		ev.call_id = call_id
-		if call_kind == .Create_Session {
-			if data_v, has_data := obj["data"]; has_data {
-				if data_obj, is_obj := data_v.(json.Object); is_obj {
+		if data_v, has_data := obj["data"]; has_data {
+			if data_obj, is_obj := data_v.(json.Object); is_obj {
+				#partial switch call_kind {
+				case .Create_Session:
 					cid := get_str(data_obj, "id")
 					croute := get_str(data_obj, "route")
 					if len(cid) > 0 {
@@ -501,6 +745,20 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 						ev.created_id = strings.clone(cid, context.temp_allocator)
 						ev.created_route = strings.clone(croute, context.temp_allocator)
 					}
+				case .Files_Read:
+					replace_str(&s.open_file_path, get_str(data_obj, "path"))
+					replace_str(&s.open_file_content, get_str(data_obj, "content"))
+					replace_str(&s.open_file_language, get_str(data_obj, "language"))
+					ev.kind = .File_Content_Loaded
+				case .Settings_Toggle_Plugin:
+					if _, has_pa := data_obj["pendingApply"]; has_pa {
+						s.settings_pending_apply = get_int(data_obj, "pendingApply")
+					}
+					ev.kind = .Settings_Updated
+				case .Settings_Apply_Plugins:
+					s.settings_pending_apply = 0
+					for &p in s.settings_plugins do p.pending = false
+					ev.kind = .Settings_Updated
 				}
 			}
 		}
@@ -520,6 +778,10 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	return ev
 }
+
+// ============================================================================
+// Snapshot Appliers (Phase 1-3)
+// ============================================================================
 
 @(private)
 apply_sessions_snap :: proc(s: ^Stream_Store, data: json.Object) {
@@ -577,10 +839,258 @@ apply_inbox_snap :: proc(s: ^Stream_Store, data: json.Object) {
 			}
 		}
 	}
+	if hv, has_h := data["history"]; has_h {
+		clear_inbox_history(s)
+		if arr, is_arr := hv.(json.Array); is_arr {
+			for item in arr {
+				if ho, is_o := item.(json.Object); is_o {
+					append(&s.inbox_history, parse_inbox_history_obj(ho))
+				}
+			}
+		}
+	}
 	if _, has_u := data["unreadCount"]; has_u {
 		s.inbox_unread_count = get_int(data, "unreadCount")
 	} else {
 		s.inbox_unread_count = len(s.inbox_waiting)
+	}
+}
+
+@(private)
+apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	clear_files(s)
+	replace_str(&s.files_session, get_str(data, "session"))
+	replace_str(&s.files_path, get_str(data, "path"))
+	if ev, has_e := data["entries"]; has_e {
+		if arr, is_arr := ev.(json.Array); is_arr {
+			for item in arr {
+				if eo, is_o := item.(json.Object); is_o {
+					append(&s.files_entries, File_Entry{
+						name = strings.clone(get_str(eo, "name")),
+						path = strings.clone(get_str(eo, "path")),
+						kind = strings.clone(get_str(eo, "kind")),
+						size = get_int(eo, "size"),
+					})
+				}
+			}
+		}
+	}
+}
+
+@(private)
+apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	clear_git_changed(s)
+	if b := get_str(data, "branch"); len(b) > 0 do replace_str(&s.git_branch, b)
+	if bb := get_str(data, "baseBranch"); len(bb) > 0 do replace_str(&s.git_base_branch, bb)
+	if fv, has_f := data["changedFiles"]; has_f {
+		if arr, is_arr := fv.(json.Array); is_arr {
+			for item in arr {
+				if fo, is_o := item.(json.Object); is_o {
+					append(&s.git_changed_files, Git_Changed_File{
+						path      = strings.clone(get_str(fo, "path")),
+						status    = strings.clone(get_str(fo, "status")),
+						additions = get_int(fo, "additions"),
+						deletions = get_int(fo, "deletions"),
+					})
+				}
+			}
+		}
+	}
+}
+
+@(private)
+apply_git_diff_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	clear_git_diff(s)
+	if b := get_str(data, "branch"); len(b) > 0 do replace_str(&s.git_branch, b)
+	if bb := get_str(data, "baseBranch"); len(bb) > 0 do replace_str(&s.git_base_branch, bb)
+	replace_str(&s.git_diff_path, get_str(data, "path"))
+
+	if cv, has_c := data["commits"]; has_c {
+		if arr, is_arr := cv.(json.Array); is_arr {
+			for item in arr {
+				if co, is_o := item.(json.Object); is_o {
+					append(&s.git_commits, Git_Commit{
+						hash   = strings.clone(get_str(co, "hash")),
+						title  = strings.clone(get_str(co, "title")),
+						author = strings.clone(get_str(co, "author")),
+						at     = strings.clone(get_str(co, "at")),
+					})
+				}
+			}
+		}
+	}
+	if hv, has_h := data["hunks"]; has_h {
+		if arr, is_arr := hv.(json.Array); is_arr {
+			for item in arr {
+				if ho, is_o := item.(json.Object); is_o {
+					hunk := Git_Diff_Hunk{header = strings.clone(get_str(ho, "header"))}
+					if lv, has_l := ho["lines"]; has_l {
+						if larr, is_larr := lv.(json.Array); is_larr {
+							for litem in larr {
+								if lo, is_lo := litem.(json.Object); is_lo {
+									append(&hunk.lines, Git_Diff_Line{
+										kind     = strings.clone(get_str(lo, "kind")),
+										old_line = get_int(lo, "oldLine"),
+										new_line = get_int(lo, "newLine"),
+										text     = strings.clone(get_str(lo, "text")),
+									})
+								}
+							}
+						}
+					}
+					append(&s.git_hunks, hunk)
+				}
+			}
+		}
+	}
+}
+
+@(private)
+apply_terminals_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	clear_terminals(s)
+	if rv, has_r := data["rows"]; has_r {
+		if arr, is_arr := rv.(json.Array); is_arr {
+			for item in arr {
+				if ro, is_o := item.(json.Object); is_o {
+					append(&s.terminals, Terminal_Row{
+						id      = strings.clone(get_str(ro, "id")),
+						title   = strings.clone(get_str(ro, "title")),
+						running = get_bool(ro, "running"),
+					})
+				}
+			}
+		}
+	}
+}
+
+@(private)
+apply_session_info_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	clear_session_info(s)
+	replace_str(&s.session_info.session, get_str(data, "session"))
+	replace_str(&s.session_info.prompt, get_str(data, "prompt"))
+	if ov, has_o := data["overview"]; has_o {
+		if oo, is_o := ov.(json.Object); is_o {
+			replace_str(&s.session_info.overview.model, get_str(oo, "model"))
+			replace_str(&s.session_info.overview.thinking, get_str(oo, "thinking"))
+			s.session_info.overview.tokens_used = get_int(oo, "tokensUsed")
+			s.session_info.overview.tokens_limit = get_int(oo, "tokensLimit")
+			s.session_info.overview.cost_usd = get_f64(oo, "costUsd")
+			replace_str(&s.session_info.overview.working_dir, get_str(oo, "workingDir"))
+			replace_str(&s.session_info.overview.branch, get_str(oo, "branch"))
+		}
+	}
+	if tv, has_t := data["trace"]; has_t {
+		if arr, is_arr := tv.(json.Array); is_arr {
+			for item in arr {
+				if to, is_o := item.(json.Object); is_o {
+					append(&s.session_info.trace, Session_Trace_Step{
+						id     = strings.clone(get_str(to, "id")),
+						step   = strings.clone(get_str(to, "step")),
+						ms     = get_int(to, "ms"),
+						status = strings.clone(get_str(to, "status")),
+					})
+				}
+			}
+		}
+	}
+	if tkv, has_tk := data["tasks"]; has_tk {
+		if arr, is_arr := tkv.(json.Array); is_arr {
+			for item in arr {
+				if tko, is_o := item.(json.Object); is_o {
+					append(&s.session_info.tasks, Session_Task_Item{
+						id     = strings.clone(get_str(tko, "id")),
+						title  = strings.clone(get_str(tko, "title")),
+						status = strings.clone(get_str(tko, "status")),
+					})
+				}
+			}
+		}
+	}
+}
+
+@(private)
+apply_home_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	clear_home(s)
+	replace_str(&s.home_pi_name, get_str(data, "piName"))
+	if av, has_a := data["apps"]; has_a {
+		if arr, is_arr := av.(json.Array); is_arr {
+			for item in arr {
+				if ao, is_o := item.(json.Object); is_o {
+					append(&s.home_apps, Home_App_Card{
+						id          = strings.clone(get_str(ao, "id")),
+						title       = strings.clone(get_str(ao, "title")),
+						description = strings.clone(get_str(ao, "description")),
+						route       = strings.clone(get_str(ao, "route")),
+					})
+				}
+			}
+		}
+	}
+	if gv, has_g := data["globalThings"]; has_g {
+		if arr, is_arr := gv.(json.Array); is_arr {
+			for item in arr {
+				if go_obj, is_o := item.(json.Object); is_o {
+					append(&s.home_things, Home_Thing_Tile{
+						id     = strings.clone(get_str(go_obj, "id")),
+						kind   = strings.clone(get_str(go_obj, "kind")),
+						title  = strings.clone(get_str(go_obj, "title")),
+						status = strings.clone(get_str(go_obj, "status")),
+					})
+				}
+			}
+		}
+	}
+}
+
+@(private)
+apply_settings_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	clear_settings(s)
+	s.settings_plugins_count = get_int(data, "pluginsCount")
+	s.settings_pending_apply = get_int(data, "pendingApply")
+
+	if tv, has_t := data["things"]; has_t {
+		if arr, is_arr := tv.(json.Array); is_arr {
+			for item in arr {
+				if to, is_o := item.(json.Object); is_o {
+					append(&s.settings_things, Settings_Thing_Item{
+						id      = strings.clone(get_str(to, "id")),
+						kind    = strings.clone(get_str(to, "kind")),
+						title   = strings.clone(get_str(to, "title")),
+						enabled = get_bool(to, "enabled"),
+					})
+				}
+			}
+		}
+	}
+	if pv, has_p := data["plugins"]; has_p {
+		if arr, is_arr := pv.(json.Array); is_arr {
+			for item in arr {
+				if po, is_o := item.(json.Object); is_o {
+					append(&s.settings_plugins, Settings_Plugin_Item{
+						id      = strings.clone(get_str(po, "id")),
+						title   = strings.clone(get_str(po, "title")),
+						source  = strings.clone(get_str(po, "source")),
+						enabled = get_bool(po, "enabled"),
+						pending = get_bool(po, "pending"),
+						errors  = strings.clone(get_str(po, "errors")),
+					})
+				}
+			}
+		}
+	}
+	if prv, has_pr := data["providers"]; has_pr {
+		if arr, is_arr := prv.(json.Array); is_arr {
+			for item in arr {
+				if pro, is_o := item.(json.Object); is_o {
+					append(&s.settings_providers, Settings_Provider_Item{
+						id           = strings.clone(get_str(pro, "id")),
+						name         = strings.clone(get_str(pro, "name")),
+						connected    = get_bool(pro, "connected"),
+						models_count = get_int(pro, "modelsCount"),
+					})
+				}
+			}
+		}
 	}
 }
 
@@ -678,13 +1188,75 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			remove_inbox_item(s, id)
 			s.inbox_unread_count = len(s.inbox_waiting)
 			result = .Inbox_Updated
+
+		case "upsert_history":
+			src := op_obj
+			if nested, has_n := op_obj["item"]; has_n {
+				if no, ok := nested.(json.Object); ok do src = no
+			}
+			hi := parse_inbox_history_obj(src)
+			upsert_inbox_history_item(s, hi)
+			result = .Inbox_Updated
+
+		case "replace_tree":
+			apply_files_snap(s, unwrap_data_obj(op_obj))
+			result = .Files_Updated
+
+		case "replace_git":
+			apply_git_status_snap(s, unwrap_data_obj(op_obj))
+			result = .Git_Updated
+
+		case "replace_diff":
+			apply_git_diff_snap(s, unwrap_data_obj(op_obj))
+			result = .Git_Updated
+
+		case "upsert_terminal":
+			src := unwrap_data_obj(op_obj)
+			if nested, has_n := op_obj["row"]; has_n {
+				if no, ok := nested.(json.Object); ok do src = no
+			}
+			tr := Terminal_Row{
+				id      = strings.clone(get_str(src, "id")),
+				title   = strings.clone(get_str(src, "title")),
+				running = get_bool(src, "running"),
+			}
+			upsert_terminal_row(s, tr)
+			result = .Terminals_Updated
+
+		case "remove_terminal":
+			id := get_str(op_obj, "id")
+			if len(id) == 0 do id = get_str(op_obj, "terminal")
+			remove_terminal_row(s, id)
+			result = .Terminals_Updated
+
+		case "replace_session_info":
+			apply_session_info_snap(s, unwrap_data_obj(op_obj))
+			result = .Session_Info_Updated
+
+		case "replace_home":
+			apply_home_snap(s, unwrap_data_obj(op_obj))
+			result = .Home_Updated
+
+		case "replace_settings":
+			apply_settings_snap(s, unwrap_data_obj(op_obj))
+			result = .Settings_Updated
 		}
 	}
 	return result
 }
 
+@(private)
+unwrap_data_obj :: proc(op_obj: json.Object) -> json.Object {
+	if dv, has_d := op_obj["data"]; has_d {
+		if dobj, is_o := dv.(json.Object); is_o {
+			return dobj
+		}
+	}
+	return op_obj
+}
+
 // ============================================================================
-// Outgoing JSON Builders (Data Plane & Control Plane)
+// Outgoing JSON Builders (Data Plane §2.3 & §2.4 + Control Plane)
 // ============================================================================
 
 build_sub_sessions :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
@@ -730,6 +1302,112 @@ build_sub_transcript :: proc(s: ^Stream_Store, session_id: string, conversation:
 		write_json_string(&b, conversation)
 	}
 	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string = "", allocator := context.allocator) -> string {
+	free_str(&s.sub_files_id)
+	s.sub_files_id = next_sub_id(s)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, s.sub_files_id)
+	strings.write_string(&b, `,"topic":"files.tree","params":{"session":`)
+	write_json_string(&b, session_id)
+	if len(path) > 0 {
+		strings.write_string(&b, `,"path":`)
+		write_json_string(&b, path)
+	}
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
+	free_str(&s.sub_git_status_id)
+	s.sub_git_status_id = next_sub_id(s)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, s.sub_git_status_id)
+	strings.write_string(&b, `,"topic":"git.status","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = "", commit: string = "", allocator := context.allocator) -> string {
+	free_str(&s.sub_git_diff_id)
+	s.sub_git_diff_id = next_sub_id(s)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, s.sub_git_diff_id)
+	strings.write_string(&b, `,"topic":"git.diff","params":{"session":`)
+	write_json_string(&b, session_id)
+	if len(path) > 0 {
+		strings.write_string(&b, `,"path":`)
+		write_json_string(&b, path)
+	}
+	if len(commit) > 0 {
+		strings.write_string(&b, `,"commit":`)
+		write_json_string(&b, commit)
+	}
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_sub_terminals_list :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
+	free_str(&s.sub_terminals_id)
+	s.sub_terminals_id = next_sub_id(s)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, s.sub_terminals_id)
+	strings.write_string(&b, `,"topic":"terminals.list","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_sub_session_info :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
+	free_str(&s.sub_session_info_id)
+	s.sub_session_info_id = next_sub_id(s)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, s.sub_session_info_id)
+	strings.write_string(&b, `,"topic":"session.info","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_sub_home_overview :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
+	free_str(&s.sub_home_id)
+	s.sub_home_id = next_sub_id(s)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, s.sub_home_id)
+	strings.write_string(&b, `,"topic":"home.overview","params":{}}`)
+	return strings.to_string(b)
+}
+
+build_sub_settings_overview :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
+	free_str(&s.sub_settings_id)
+	s.sub_settings_id = next_sub_id(s)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, s.sub_settings_id)
+	strings.write_string(&b, `,"topic":"settings.overview","params":{}}`)
 	return strings.to_string(b)
 }
 
@@ -854,6 +1532,96 @@ build_call_inbox_respond :: proc(s: ^Stream_Store, item_id, decision: string, no
 	return strings.to_string(b)
 }
 
+build_call_inbox_undo :: proc(s: ^Stream_Store, item_id: string, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Inbox_Undo)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"inbox.undo","params":{"id":`)
+	write_json_string(&b, item_id)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_files_read :: proc(s: ^Stream_Store, session_id, path: string, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Files_Read)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"files.read","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"path":`)
+	write_json_string(&b, path)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_terminals_create :: proc(s: ^Stream_Store, session_id: string, title: string = "", allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Terminals_Create)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"terminals.create","params":{"session":`)
+	write_json_string(&b, session_id)
+	if len(title) > 0 {
+		strings.write_string(&b, `,"title":`)
+		write_json_string(&b, title)
+	}
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_terminals_close :: proc(s: ^Stream_Store, session_id, terminal_id: string, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Terminals_Close)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"terminals.close","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"terminal":`)
+	write_json_string(&b, terminal_id)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_settings_toggle_plugin :: proc(s: ^Stream_Store, plugin_id: string, enabled: bool, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Settings_Toggle_Plugin)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"settings.toggle_plugin","params":{"id":`)
+	write_json_string(&b, plugin_id)
+	strings.write_string(&b, enabled ? `,"enabled":true}}` : `,"enabled":false}}`)
+	return strings.to_string(b)
+}
+
+build_call_settings_apply_plugins :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Settings_Apply_Plugins)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"settings.apply_plugins","params":{}}`)
+	return strings.to_string(b)
+}
+
 build_page_navigate :: proc(entry: string, replace: bool = false, allocator := context.allocator) -> string {
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
@@ -900,7 +1668,7 @@ build_page_wakeup :: proc(delay_ms: int, allocator := context.allocator) -> stri
 }
 
 // ============================================================================
-// Internal Helpers
+// Internal Helpers & Clean Memory Management
 // ============================================================================
 
 write_json_string :: proc(b: ^strings.Builder, s: string) {
@@ -1017,6 +1785,19 @@ parse_inbox_obj :: proc(o: json.Object) -> Inbox_Item {
 }
 
 @(private)
+parse_inbox_history_obj :: proc(o: json.Object) -> Inbox_History_Item {
+	return Inbox_History_Item{
+		id            = strings.clone(get_str(o, "id")),
+		session_id    = strings.clone(get_str(o, "sessionId")),
+		session_title = strings.clone(get_str(o, "sessionTitle")),
+		kind          = strings.clone(get_str(o, "kind")),
+		title         = strings.clone(get_str(o, "title")),
+		decision      = strings.clone(get_str(o, "decision")),
+		resolved_at   = strings.clone(get_str(o, "resolvedAt")),
+	}
+}
+
+@(private)
 upsert_session_row :: proc(s: ^Stream_Store, row: Session_Row) {
 	for &existing in s.sessions {
 		if existing.id == row.id {
@@ -1129,6 +1910,43 @@ remove_inbox_item :: proc(s: ^Stream_Store, id: string) {
 }
 
 @(private)
+upsert_inbox_history_item :: proc(s: ^Stream_Store, item: Inbox_History_Item) {
+	for &existing in s.inbox_history {
+		if existing.id == item.id {
+			free_inbox_history_item(&existing)
+			existing = item
+			return
+		}
+	}
+	inject_at(&s.inbox_history, 0, item)
+}
+
+@(private)
+upsert_terminal_row :: proc(s: ^Stream_Store, row: Terminal_Row) {
+	for &existing in s.terminals {
+		if existing.id == row.id {
+			free_str(&existing.id)
+			free_str(&existing.title)
+			existing = row
+			return
+		}
+	}
+	append(&s.terminals, row)
+}
+
+@(private)
+remove_terminal_row :: proc(s: ^Stream_Store, id: string) {
+	for i := 0; i < len(s.terminals); i += 1 {
+		if s.terminals[i].id == id {
+			free_str(&s.terminals[i].id)
+			free_str(&s.terminals[i].title)
+			ordered_remove(&s.terminals, i)
+			return
+		}
+	}
+}
+
+@(private)
 pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> Pending_Call_Kind {
 	for i := 0; i < len(s.pending_calls); i += 1 {
 		if s.pending_calls[i].call_id == call_id {
@@ -1163,6 +1981,122 @@ clear_transcript :: proc(s: ^Stream_Store) {
 clear_inbox :: proc(s: ^Stream_Store) {
 	for &it in s.inbox_waiting do free_inbox_item(&it)
 	clear(&s.inbox_waiting)
+}
+
+@(private)
+clear_inbox_history :: proc(s: ^Stream_Store) {
+	for &it in s.inbox_history do free_inbox_history_item(&it)
+	clear(&s.inbox_history)
+}
+
+@(private)
+clear_files :: proc(s: ^Stream_Store) {
+	for &f in s.files_entries {
+		free_str(&f.name)
+		free_str(&f.path)
+		free_str(&f.kind)
+	}
+	clear(&s.files_entries)
+}
+
+@(private)
+clear_git_changed :: proc(s: ^Stream_Store) {
+	for &f in s.git_changed_files {
+		free_str(&f.path)
+		free_str(&f.status)
+	}
+	clear(&s.git_changed_files)
+}
+
+@(private)
+clear_git_diff :: proc(s: ^Stream_Store) {
+	for &c in s.git_commits {
+		free_str(&c.hash)
+		free_str(&c.title)
+		free_str(&c.author)
+		free_str(&c.at)
+	}
+	clear(&s.git_commits)
+	for &h in s.git_hunks {
+		free_str(&h.header)
+		for &l in h.lines {
+			free_str(&l.kind)
+			free_str(&l.text)
+		}
+		delete(h.lines)
+	}
+	clear(&s.git_hunks)
+}
+
+@(private)
+clear_terminals :: proc(s: ^Stream_Store) {
+	for &t in s.terminals {
+		free_str(&t.id)
+		free_str(&t.title)
+	}
+	clear(&s.terminals)
+}
+
+@(private)
+clear_session_info :: proc(s: ^Stream_Store) {
+	free_str(&s.session_info.session)
+	free_str(&s.session_info.prompt)
+	free_str(&s.session_info.overview.model)
+	free_str(&s.session_info.overview.thinking)
+	free_str(&s.session_info.overview.working_dir)
+	free_str(&s.session_info.overview.branch)
+	for &st in s.session_info.trace {
+		free_str(&st.id)
+		free_str(&st.step)
+		free_str(&st.status)
+	}
+	clear(&s.session_info.trace)
+	for &tk in s.session_info.tasks {
+		free_str(&tk.id)
+		free_str(&tk.title)
+		free_str(&tk.status)
+	}
+	clear(&s.session_info.tasks)
+}
+
+@(private)
+clear_home :: proc(s: ^Stream_Store) {
+	for &a in s.home_apps {
+		free_str(&a.id)
+		free_str(&a.title)
+		free_str(&a.description)
+		free_str(&a.route)
+	}
+	clear(&s.home_apps)
+	for &t in s.home_things {
+		free_str(&t.id)
+		free_str(&t.kind)
+		free_str(&t.title)
+		free_str(&t.status)
+	}
+	clear(&s.home_things)
+}
+
+@(private)
+clear_settings :: proc(s: ^Stream_Store) {
+	for &t in s.settings_things {
+		free_str(&t.id)
+		free_str(&t.kind)
+		free_str(&t.title)
+	}
+	clear(&s.settings_things)
+	for &p in s.settings_plugins {
+		free_str(&p.id)
+		free_str(&p.title)
+		free_str(&p.source)
+		free_str(&p.errors)
+	}
+	clear(&s.settings_plugins)
+	for &pr in s.settings_providers {
+		free_str(&pr.id)
+		free_str(&pr.name)
+	}
+	clear(&s.settings_providers)
 }
 
 @(private)
@@ -1201,6 +2135,17 @@ free_inbox_item :: proc(it: ^Inbox_Item) {
 	free_str(&it.title)
 	free_str(&it.summary)
 	free_str(&it.created_at)
+}
+
+@(private)
+free_inbox_history_item :: proc(it: ^Inbox_History_Item) {
+	free_str(&it.id)
+	free_str(&it.session_id)
+	free_str(&it.session_title)
+	free_str(&it.kind)
+	free_str(&it.title)
+	free_str(&it.decision)
+	free_str(&it.resolved_at)
 }
 
 @(private)
@@ -1244,6 +2189,17 @@ get_int :: proc(o: json.Object, key: string) -> int {
 	#partial switch n in v {
 	case json.Integer: return int(n)
 	case json.Float:   return int(n)
+	}
+	return 0
+}
+
+@(private)
+get_f64 :: proc(o: json.Object, key: string) -> f64 {
+	v, ok := o[key]
+	if !ok do return 0
+	#partial switch n in v {
+	case json.Float:   return f64(n)
+	case json.Integer: return f64(n)
 	}
 	return 0
 }

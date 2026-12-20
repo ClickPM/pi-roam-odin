@@ -1,12 +1,15 @@
 package pi_odin_ui
 
 import "core:fmt"
+import "core:math"
+import "core:strings"
 import ime "../ime"
 import proto "../proto"
 
 // Glass-Odin Design System v1.0 Immediate-Mode Widget Library (`docs/design-system.md` §7.2).
 // Built purely on the retained-key `UI_Box` + flex layout engine with exact `overlay_tint`
-// alpha ramps (`0.06 / 0.10 / 0.12 / 0.18`), `1.5px` Lucide icons, and direct `UI_Aria` roles.
+// alpha ramps (`0.06 / 0.10 / 0.12 / 0.18`), `1.5px` Lucide icons, checkboxes, toggle switches,
+// segmented controls, dropdown triggers (`120ms` rotating chevron), avatars, and GPU arc rings.
 
 Button_Variant :: enum u8 {
 	Ghost,
@@ -66,7 +69,7 @@ ui_button :: proc(
 	box.style.size = {ui_text_sz(0, 1.0), ui_px(h, 1.0)}
 	box.style.padding = {pad_x, 0, pad_x, 0}
 	box.style.border_radius = {rad, rad, rad, rad}
-	box.style.font = {size_dp = fsz}
+	box.style.font = {size_dp = fsz, weight = variant == .Primary ? 600 : 400}
 	box.style.text_align = .Center
 	box.style.cursor = .Pointer
 
@@ -160,13 +163,216 @@ ui_icon_button :: proc(
 	return sig
 }
 
+// Standardized Checkbox / Radio row (`docs/design/prototype/index.html` `.ck`).
+ui_checkbox_row :: proc(
+	ctx: ^UI_Context,
+	theme: ^Theme,
+	id: string,
+	title: string,
+	subtitle: string,
+	checked: bool,
+	is_radio: bool = false,
+	disabled: bool = false,
+) -> UI_Signal {
+	flags := UI_Box_Flags{.Clickable, .Hoverable}
+	if disabled do flags += {.Disabled}
+	row := ui_make_box_s(ctx, id, flags)
+	row.role = .Checkbox
+	row.aria.label = ui_frame_string(ctx, title)
+	row.aria.checked = checked
+	row.aria.has_checked = true
+	row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	row.style.direction = .X
+	row.style.align = {.Start, .Start}
+	row.style.padding = {2.0, 6.0, 2.0, 6.0}
+	row.style.gap = 10.0
+	row.style.cursor = disabled ? .Default : .Pointer
+
+	sig := ui_signal_from_box(ctx, row)
+	ui_push_parent(ctx, row)
+
+	rad: f32 = is_radio ? 8.0 : 4.0
+	bx := ui_make_box_f(ctx, {.Draw_Background, .Draw_Border, .No_Touchy}, "%s##bx", id)
+	bx.style.size = {ui_px(16.0, 1.0), ui_px(16.0, 1.0)}
+	bx.style.border_radius = {rad, rad, rad, rad}
+	if checked {
+		bx.style.background_color = theme.accent_color
+		bx.style.border_color = Color{}
+		bx.icon = is_radio ? .Radio_Dot : .Check
+		bx.icon_size = is_radio ? 8.0 : 11.5
+		bx.icon_color = theme.on_accent_color
+	} else {
+		bx.style.background_color = Color{}
+		bx.style.border_color = sig.hovered ? theme.text_color : color_with_alpha(theme.text_muted_color, 0.65)
+		bx.style.border_width = 1.5
+	}
+
+	col := ui_make_box_f(ctx, {.No_Touchy}, "%s##txt", id)
+	col.style.size = {ui_grow(1.0, 0.0), ui_children_sum(1.0)}
+	col.style.direction = .Y
+	col.style.gap = 2.0
+	ui_push_parent(ctx, col)
+
+	ttl := ui_make_box_f(ctx, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s##t", id)
+	ttl.text = ui_frame_string(ctx, title)
+	ttl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	ttl.style.font = {size_dp = 11.5, weight = 600}
+	ttl.style.text_color = disabled ? color_with_alpha(theme.text_muted_color, 0.55) : theme.text_color
+
+	if len(subtitle) > 0 {
+		sub := ui_make_box_f(ctx, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s##s", id)
+		sub.text = ui_frame_string(ctx, subtitle)
+		sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		sub.style.font = {size_dp = 10.0}
+		sub.style.text_color = color_with_alpha(theme.text_muted_color, disabled ? 0.45 : 0.85)
+	}
+	ui_pop_parent(ctx) // col
+	ui_pop_parent(ctx) // row
+	return sig
+}
+
+// Animated Toggle Switch (`32x18dp`, `9dp` pill, `Ease_In_Out_Quad` knob slide).
+ui_toggle_switch :: proc(
+	ctx: ^UI_Context,
+	theme: ^Theme,
+	id: string,
+	checked: bool,
+	aria_label: string = "",
+	disabled: bool = false,
+) -> UI_Signal {
+	flags := UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background}
+	if disabled do flags += {.Disabled}
+	sw := ui_make_box_s(ctx, id, flags)
+	sw.role = .Switch
+	sw.aria.label = ui_frame_string(ctx, aria_label)
+	sw.aria.checked = checked
+	sw.aria.has_checked = true
+	sw.style.size = {ui_px(32.0, 1.0), ui_px(18.0, 1.0)}
+	sw.style.border_radius = {9.0, 9.0, 9.0, 9.0}
+	sw.style.cursor = disabled ? .Default : .Pointer
+
+	sig := ui_signal_from_box(ctx, sw)
+	track_col := checked ? theme.accent_color : color_with_alpha(theme.overlay_tint_color, 0.18)
+	if disabled do track_col = color_with_alpha(track_col, track_col.a * 0.45)
+	sw.style.background_color = track_col
+
+	knob_x: f32 = checked ? 16.0 : 2.0
+	ui_push_parent(ctx, sw)
+	knob := ui_make_box_f(ctx, {.Float_X, .Float_Y, .Draw_Background, .No_Touchy}, "%s##knob", id)
+	knob.float_pos = {knob_x, 2.0}
+	knob.style.size = {ui_px(14.0), ui_px(14.0)}
+	knob.style.border_radius = {7.0, 7.0, 7.0, 7.0}
+	knob.style.background_color = Color{1.0, 1.0, 1.0, disabled ? 0.65 : 1.0}
+	ui_pop_parent(ctx)
+	return sig
+}
+
+// Compact Dropdown trigger button with `120ms` rotating chevron (`docs/design-system.md` §6.1).
+ui_dropdown_trigger :: proc(
+	ctx: ^UI_Context,
+	theme: ^Theme,
+	id: string,
+	label: string,
+	icon: Icon_Kind = .None,
+	expanded: bool = false,
+	bare: bool = false,
+) -> UI_Signal {
+	h: f32 = bare ? 24.0 : 28.0
+	rad: f32 = bare ? 4.0 : 6.0
+	flags := UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background}
+	if !bare do flags += {.Draw_Border}
+	box := ui_make_box_s(ctx, id, flags)
+	box.role = .Button
+	box.aria.label = ui_frame_string(ctx, label)
+	box.aria.expanded = expanded
+	box.style.size = {ui_children_sum(1.0), ui_px(h, 1.0)}
+	box.style.direction = .X
+	box.style.align = {.Start, .Center}
+	box.style.padding = {bare ? 6.0 : 10.0, 0, bare ? 6.0 : 8.0, 0}
+	box.style.gap = 5.0
+	box.style.border_radius = {rad, rad, rad, rad}
+	box.style.cursor = .Pointer
+
+	sig := ui_signal_from_box(ctx, box)
+	a: f32 = bare ? 0.0 : 0.06
+	if sig.hovered || expanded do a = bare ? 0.10 : 0.12
+	if sig.pressed do a = 0.18
+	box.style.background_color = color_with_alpha(theme.overlay_tint_color, a)
+	box.style.border_color = theme.hairline_color
+	box.style.border_width = 1.0
+
+	fg := (sig.hovered || expanded || !bare) ? theme.text_color : theme.text_muted_color
+	ui_push_parent(ctx, box)
+	if icon != .None {
+		ic := ui_make_box_f(ctx, {.No_Touchy}, "%s##ic", id)
+		ic.icon = icon
+		ic.icon_size = 13.0
+		ic.icon_color = fg
+		ic.style.size = {ui_px(14.0), ui_px(14.0)}
+	}
+	lbl := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "%s##lbl", id)
+	lbl.text = ui_frame_string(ctx, label)
+	lbl.style.size = {ui_text_sz(0, 1.0), ui_px(h, 1.0)}
+	lbl.style.font = {size_dp = bare ? 10.5 : 11.0}
+	lbl.style.text_color = fg
+	lbl.style.text_align = .Center_Left
+
+	ch := ui_make_box_f(ctx, {.No_Touchy}, "%s##chev", id)
+	ch.icon = .Chevron_Down
+	ch.icon_size = 12.0
+	ch.icon_color = theme.text_muted_color
+	ch.icon_rotation = expanded ? f32(math.PI) : 0.0
+	ch.style.size = {ui_px(13.0), ui_px(13.0)}
+	ui_pop_parent(ctx)
+	return sig
+}
+
+// Circular colored avatar pill (`20dp` default, `32dp` large).
+ui_avatar :: proc(ctx: ^UI_Context, id: string, initial: string, bg: Color, size_dp: f32 = 20.0) -> ^UI_Box {
+	av := ui_make_box_s(ctx, id, {.Draw_Background, .Draw_Text, .No_Touchy})
+	av.text = ui_frame_string(ctx, initial)
+	r := size_dp * 0.5
+	av.style.size = {ui_px(size_dp, 1.0), ui_px(size_dp, 1.0)}
+	av.style.border_radius = {r, r, r, r}
+	av.style.background_color = bg
+	av.style.font = {size_dp = max(9.5, size_dp * 0.48), weight = 600}
+	av.style.text_color = Color{0.03, 0.06, 0.10, 1.0}
+	av.style.text_align = .Center
+	return av
+}
+
+// Analytical GPU circular progress ring (`ui_uber.wgsl` `tex_mode = 2.0`) used for Composer Context Meter & Undo Toast.
+Ring_Draw_Data :: struct {
+	fraction:  f32,
+	track_col: Color,
+	arc_col:   Color,
+	thickness: f32,
+}
+
+ui_ring_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	_ = ctx
+	d := (^Ring_Draw_Data)(box.custom_user)
+	if d == nil do return
+	r := box.draw_rect
+	center := Vec2{(r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5}
+	rad := max(min(rect_w(r), rect_h(r)) * 0.5 - d.thickness * 0.5 - 0.5, 2.0)
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do clip = r
+
+	dl_push_circle_stroke(dl, center, rad, d.thickness, color_with_alpha(d.track_col, d.track_col.a * box.draw_opacity), clip)
+	sweep := clamp(d.fraction, 0.0, 1.0) * f32(2.0 * math.PI)
+	if sweep > 0.02 {
+		dl_push_arc_ring(dl, center, rad, d.thickness, 0.0, sweep, color_with_alpha(d.arc_col, d.arc_col.a * box.draw_opacity), clip)
+	}
+}
+
 ui_pill_badge :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string, tone: Pill_Tone = .Neutral) -> ^UI_Box {
 	box := ui_make_box_s(ctx, id, {.Draw_Background, .Draw_Text, .No_Touchy})
 	box.text = ui_frame_string(ctx, text)
 	box.style.size = {ui_text_sz(0, 1.0), ui_px(20.0, 1.0)}
 	box.style.padding = {8.0, 0, 8.0, 0}
 	box.style.border_radius = {10.0, 10.0, 10.0, 10.0}
-	box.style.font = {size_dp = 9.5}
+	box.style.font = {size_dp = 9.5, weight = 600}
 	box.style.text_align = .Center
 
 	switch tone {
@@ -180,7 +386,7 @@ ui_pill_badge :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string, tone: P
 		box.style.background_color = color_with_alpha(theme.status_green, 0.18)
 		box.style.text_color = theme.status_green
 	case .Yellow:
-		box.style.background_color = color_with_alpha(theme.status_yellow, 0.18)
+		box.style.background_color = color_with_alpha(theme.status_yellow, 0.20)
 		box.style.text_color = theme.status_yellow
 	case .Red:
 		box.style.background_color = color_with_alpha(theme.status_red, 0.18)
@@ -232,7 +438,7 @@ ui_scroll_begin :: proc(ctx: ^UI_Context, id: string, pad: [4]f32 = {0, 0, 0, 0}
 	box.style.direction = .Y
 	box.style.padding = pad
 	box.style.gap = gap
-	_ = ui_signal_from_box(ctx, box) // Handles mouse wheel scroll on this container
+	_ = ui_signal_from_box(ctx, box)
 	ui_push_parent(ctx, box)
 	return box
 }
@@ -248,13 +454,14 @@ ui_session_row :: proc(
 	idx: int,
 	is_active: bool,
 	a11y_id: u64,
+	indented: bool = false,
 ) -> UI_Signal {
 	id := fmt.tprintf("##sess_row_%s_%d", row.id, idx)
 	box := ui_make_box_s(ctx, id, {.Clickable, .Hoverable, .Draw_Background})
-	box.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
+	box.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
 	box.style.direction = .X
 	box.style.align = {.Start, .Center}
-	box.style.padding = {8.0, 0, 8.0, 0}
+	box.style.padding = {indented ? 26.0 : 8.0, 0, 8.0, 0}
 	box.style.gap = 8.0
 	box.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 	box.style.cursor = .Pointer
@@ -284,15 +491,13 @@ ui_session_row :: proc(
 	case .Idle:    dot.style.background_color = row.unread ? theme.accent_color : theme.status_green
 	}
 
-	// Title label (truncated cleanly via flex `.Grow`)
 	lbl := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "%s##lbl", id)
 	lbl.text = ui_frame_string(ctx, title)
-	lbl.style.size = {ui_grow(1.0, 0.0), ui_px(24.0, 1.0)}
-	lbl.style.font = {size_dp = 11.5}
+	lbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
+	lbl.style.font = {size_dp = 11.5, weight = is_active ? 600 : 400}
 	lbl.style.text_color = (is_active || sig.hovered) ? theme.text_color : theme.text_muted_color
 	lbl.style.text_align = .Center_Left
 
-	// Right accessory: hover `⋯`, or subtle timestamp + optional pin icon
 	if sig.hovered {
 		more := ui_make_box_f(ctx, {.No_Touchy}, "%s##more", id)
 		more.icon = .Ellipsis
@@ -308,7 +513,7 @@ ui_session_row :: proc(
 			ts.style.text_color = color_with_alpha(theme.text_muted_color, 0.68)
 			ts.style.text_align = .Center_Right
 		}
-		if row.pinned {
+		if row.pinned && !indented {
 			pin := ui_make_box_f(ctx, {.No_Touchy}, "%s##pin", id)
 			pin.icon = .Pin
 			pin.icon_size = 10.5
@@ -321,7 +526,7 @@ ui_session_row :: proc(
 	return sig
 }
 
-// Custom draw payload for editable text inputs (Composer & Command Palette search input).
+// Custom draw payload for editable text inputs (Composer, Command Palette & Menu Search).
 Text_Input_Draw_Data :: struct {
 	buf:         ^ime.Text_Buffer,
 	comp:        ^ime.Composition,
@@ -354,7 +559,6 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 			dl_push_text(dl, tx, ty, d.placeholder, d.font_size, color_with_alpha(d.theme.text_muted_color, 0.65 * box.draw_opacity), false, clip)
 		}
 	} else {
-		// Text selection highlight (`selection_background` `#1b3fa2`)
 		if ime.text_buffer_has_selection(d.buf) && !comp_ptr.active {
 			lo, hi := ime.text_buffer_selection_range(d.buf)
 			src := ime.text_buffer_string(d.buf)
@@ -365,7 +569,6 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 
 		dl_push_text(dl, tx, ty, disp.full_text, d.font_size, color_with_alpha(d.theme.text_color, box.draw_opacity), false, clip)
 
-		// Active IME pre-edit underline
 		if disp.preedit_end > disp.preedit_start {
 			px0 := tx + ui_measure_text(ctx, disp.full_text[:disp.preedit_start], font)
 			px1 := tx + ui_measure_text(ctx, disp.full_text[:disp.preedit_end], font)
@@ -373,7 +576,6 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 		}
 	}
 
-	// Caret bar + live CSS-px caret report for native IME candidate window positioning
 	if d.focused {
 		prefix := disp.full_text[:clamp(disp.caret_byte, 0, len(disp.full_text))]
 		cx := tx + ui_measure_text(ctx, prefix, font)
@@ -387,4 +589,29 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 			}
 		}
 	}
+}
+
+// Draws text with `highlight_color` (`rgba(255, 214, 10, 0.45)`) behind the first case-insensitive match of `query`.
+dl_push_highlighted_text :: proc(
+	ctx: ^UI_Context,
+	dl: ^Draw_List,
+	x, y: f32,
+	text, query: string,
+	font_size_dp: f32,
+	text_color, highlight_color: Color,
+	clip: Rect,
+	is_bold: bool = false,
+) {
+	if len(text) == 0 do return
+	if len(query) > 0 {
+		lt := strings.to_lower(text, context.temp_allocator)
+		lq := strings.to_lower(query, context.temp_allocator)
+		if idx := strings.index(lt, lq); idx >= 0 && idx + len(lq) <= len(text) {
+			font := UI_Font_Spec{size_dp = font_size_dp}
+			hx0 := x + ui_measure_text(ctx, text[:idx], font)
+			hx1 := hx0 + ui_measure_text(ctx, text[idx : idx + len(lq)], font)
+			dl_push_rect(dl, Rect{hx0 - 1.5, y - 1.0, hx1 + 1.5, y + font_size_dp + 3.0}, highlight_color, 2.5, clip)
+		}
+	}
+	dl_push_text(dl, x, y, text, font_size_dp, text_color, false, clip, is_bold)
 }
