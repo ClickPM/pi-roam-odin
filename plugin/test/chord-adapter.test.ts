@@ -26,13 +26,23 @@ import {
 import { Project } from "@earendil-works/p4/v1/coding";
 import { ControlPlugins } from "@earendil-works/p4/v1/control";
 import { Machines } from "@earendil-works/p4/v1/environments";
-import { FolderListing } from "@earendil-works/p4/v1/files";
+import { Files, FolderListing } from "@earendil-works/p4/v1/files";
+import { ModelProviderV5, SessionModels } from "@earendil-works/p4/v1/providers";
 import type { Things } from "@earendil-works/p4/v1/server";
+import type { MachineKeep } from "@earendil-works/p4/v1/server/environments";
 import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { Vcs } from "@earendil-works/p4/v1/vcs";
 import { OdinBridge, STREAM_ROUTE } from "../contract.ts";
+import type {
+	GitDiffSnap,
+	HomeOverviewSnap,
+	InboxListSnap,
+	SessionInfoSnap,
+	SettingsOverviewSnap,
+	StreamOp,
+} from "../protocol.ts";
 import serverFacet from "../server.ts";
-import { createChordStreamBackend } from "../stream.ts";
+import { createChordStreamBackend, FILES_READ_MAX_BYTES } from "../stream.ts";
 
 class FakeWatch<T> {
 	value: T;
@@ -498,5 +508,899 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		assert.deepEqual(requestDeclines[0], { why: "Not now" });
 
 		assert.equal(openRefs, 0, "Every RPC call must release all Chord references");
+	});
+
+	it("wires all Phase 3 §2.4 topics & RPC methods with binary/size guards, owner checks, undo window, and zero leaked refs", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		let currentTime = 100_000;
+		let isOwner = true;
+		let reversibleUndo = true;
+		let undoInvocations = 0;
+		let applyCalls = 0;
+		const switchCalls: unknown[] = [];
+
+		let actionableInboxRows = [
+			{
+				request: "req_1",
+				type: Question.name,
+				workspace: "ses_1",
+				place: "Phase 3",
+				why: "Approve rollout?",
+				description: "Rollout bridge",
+				raisedAt: 90_000,
+				outcome: null,
+			},
+		];
+		let closedInboxRows: Array<Record<string, unknown>> = [];
+		const inboxRevision = makeWatchable("rev_1");
+
+		const sessionActivity = makeWatchable({
+			touchedAt: 1000,
+			attention: "none",
+			summary: { run: "idle", main: "1" },
+		});
+		const rootInfo = makeWatchable({ present: true, workspace: "ws_root", name: "Mac mini Pi", parent: null });
+		const globalThingsList = makeWatchable({
+			rows: [
+				{
+					thing: "th_dev",
+					kind: "pi.environments.this-device",
+					implements: "pi.environments.machine",
+					name: "This device",
+					hidden: false,
+					available: true,
+					letIn: true,
+					blocked: null,
+				},
+			],
+		});
+		const managedThings = makeWatchable({
+			rows: [
+				{
+					thing: "prov_anthropic",
+					kind: "pi.providers.anthropic",
+					implements: ModelProviderV5.name,
+					name: "Anthropic",
+					hidden: false,
+					available: true,
+					blocked: null,
+				},
+			],
+		});
+		const pluginRows = makeWatchable({
+			rows: [
+				{
+					plugin: "clickpm.odin",
+					root: "/plugins",
+					origin: "yours",
+					rootRequired: false,
+					manifest: { name: "clickpm.odin", title: "Odin Remastered bridge" },
+					warnings: 0,
+					needs: 0,
+					state: { kind: "changed" },
+					switch: { kind: "free", on: true, from: "app" },
+				},
+				{
+					plugin: "pi.coding",
+					root: "/builtin",
+					origin: "earendil",
+					rootRequired: true,
+					manifest: { name: "pi.coding", title: "Coding" },
+					warnings: 0,
+					needs: 0,
+					state: { kind: "loaded" },
+					switch: { kind: "required", why: { kind: "base" } },
+				},
+			],
+		});
+		const toApplyCount = makeWatchable(1);
+		const failingPlugins = makeWatchable({
+			rows: [{ plugin: "clickpm.odin", hostKey: "server", host: { kind: "server" }, lines: ["warn: stale build"] }],
+		});
+
+		const keptTerminals: Array<{ id: string; tag: unknown; exitCode: number | null }> = [];
+		let detachedCount = 0;
+
+		const fakeFileMap = new Map<
+			string,
+			{ kind: "text"; text: string; size: number } | { kind: "download"; size: number }
+		>([
+			["/repo/src/main.ts", { kind: "text", text: "export const ok = true;\n", size: 24 }],
+			["/repo/assets/logo.png", { kind: "download", size: 4096 }],
+			["/repo/raw.bin", { kind: "text", text: "ABC\0DEF", size: 7 }],
+			[
+				"/repo/huge.txt",
+				{ kind: "text", text: "x".repeat(FILES_READ_MAX_BYTES + 10_000), size: FILES_READ_MAX_BYTES + 10_000 },
+			],
+		]);
+
+		let patchText = [
+			"diff --git a/plugin/stream.ts b/plugin/stream.ts",
+			"--- a/plugin/stream.ts",
+			"+++ b/plugin/stream.ts",
+			"@@ -1,2 +1,3 @@",
+			" line1",
+			"-line2",
+			"+line2-updated",
+			"+line3",
+		].join("\n");
+
+		const convView = makeWatchable({
+			conversation: { id: 1 },
+			entries: [
+				{
+					id: 1,
+					conversationId: 1,
+					kind: "pi.system",
+					model: [{ role: "system", content: "System prompt text", timestamp: 100 }],
+				},
+				{
+					id: 2,
+					conversationId: 1,
+					kind: "pi.assistant",
+					model: [
+						{
+							role: "assistant",
+							model: "claude-opus-4-6",
+							durationMs: 310,
+							stopReason: "stop",
+							content: [{ type: "text", text: "Ready." }],
+							timestamp: 200,
+						},
+					],
+				},
+			],
+			docs: {
+				"pi.usage": {
+					models: {
+						"anthropic/claude-opus-4-6": {
+							input: 1000,
+							output: 250,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 1250,
+							cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+						},
+					},
+					tools: {},
+				},
+				"pi.live": {
+					run: { taskId: 5, inputs: [1], turns: 1 },
+					tools: [],
+				},
+			},
+		});
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params: Record<string, unknown>) => {
+				switch (Type.name) {
+					case Workspace.name: {
+						const wsId = (params.workspace as string) || "ws_root";
+						if (wsId === "ses_1") {
+							return trackRef(
+								{
+									info: makeWatchable({
+										present: true,
+										workspace: "ses_1",
+										name: "Phase 3",
+										parent: "ws_root",
+									}),
+									activity: sessionActivity,
+								},
+								["present"],
+							);
+						}
+						return trackRef({ info: rootInfo }, ["present"]);
+					}
+					case RequestInbox.name:
+						return trackRef({
+							revision: inboxRevision,
+							count: async () => actionableInboxRows.length,
+							actionablePage: async () => ({ rows: actionableInboxRows }),
+							page: async (args: { closed: boolean }) => ({
+								rows: args.closed ? closedInboxRows : actionableInboxRows,
+							}),
+						});
+					case Request.name: {
+						const reqId = params.request as string;
+						const base: Record<string, unknown> = {
+							read: async () => ({
+								request: reqId,
+								type: Question.name,
+								workspace: "ses_1",
+								input: { question: "Approve?", choices: ["Yes", "No"] },
+								outcome:
+									reqId === "req_old" ? { request: reqId, kind: "declined", at: currentTime - 10_000 } : null,
+							}),
+							answer: async () => {
+								actionableInboxRows = [];
+								closedInboxRows = [
+									{
+										request: reqId,
+										type: Question.name,
+										workspace: "ses_1",
+										place: "Phase 3",
+										why: "Approve rollout?",
+										description: "Rollout bridge",
+										raisedAt: 90_000,
+										outcome: { request: reqId, kind: "resolved", at: currentTime },
+									},
+								];
+								return null;
+							},
+							decline: async () => {
+								actionableInboxRows = [];
+								closedInboxRows = [
+									{
+										request: reqId,
+										type: Question.name,
+										workspace: "ses_1",
+										place: "Phase 3",
+										why: "Approve rollout?",
+										description: "Rollout bridge",
+										raisedAt: 90_000,
+										outcome: { request: reqId, kind: "declined", at: currentTime },
+									},
+								];
+								return null;
+							},
+						};
+						if (reversibleUndo) {
+							base.undo = async () => {
+								undoInvocations++;
+								return null;
+							};
+						}
+						return trackRef(base, ["view", "respond"]);
+					}
+					case ThingsList.name: {
+						if (params.kind === AgentKind.name) {
+							return trackRef({
+								list: makeWatchable({
+									rows: [{ thing: "ag_1", kind: AgentKind.name, implements: "", name: "Agent" }],
+								}),
+							});
+						}
+						if (params.kind === "") {
+							return trackRef({ list: globalThingsList });
+						}
+						return trackRef({ list: makeWatchable({ rows: [] }) });
+					}
+					case AgentKind.contract.name:
+						return trackRef({
+							model: makeWatchable({ provider: "prov_anthropic", model: "claude-opus-4-6", thinking: "high" }),
+							location: makeWatchable({ machine: "mach_1", folder: "/repo" }),
+							conversations: makeWatchable({ rows: [] }),
+							subagents: makeWatchable({
+								rows: [
+									{
+										conversation: "2",
+										name: "Track 2 Verifier",
+										model: null,
+										location: null,
+										run: { kind: "busy" },
+										lastActivityAt: 100,
+										forked: false,
+									},
+								],
+							}),
+						});
+					case AgentConversation.name:
+						return trackRef({ view: convView }, ["read", "send", "stop"]);
+					case Vcs.name:
+						return trackRef({
+							stack: async () => ({
+								kind: "repository",
+								stack: {
+									root: "/repo",
+									backend: "git",
+									branch: "feat/p3-plugin-full",
+									base: { name: "main", revision: "90363a5" },
+									revisions: [
+										{
+											revision: "working",
+											kind: "working",
+											short: "",
+											title: "",
+											author: "Alice",
+											at: 50_000,
+										},
+										{
+											revision: "abc123456789",
+											kind: "commit",
+											short: "abc1234",
+											title: "Add §2.4 stream topics",
+											author: "Alice",
+											at: 49_000,
+										},
+									],
+									cut: false,
+								},
+							}),
+							files: async () => ({
+								files: [
+									{ path: "plugin/stream.ts", status: "modified", additions: 2, deletions: 1, binary: false },
+								],
+								folders: [],
+								cut: false,
+							}),
+							patch: async () => ({ text: patchText, cut: false }),
+						});
+					case Files.name:
+						return trackRef({
+							read: async ({ path }: { path: string }) => {
+								const found = fakeFileMap.get(path);
+								if (found === undefined) throw forbidden(`Missing mock file: ${path}`);
+								return found;
+							},
+						});
+					case Machines.name:
+						return trackRef({
+							machines: makeWatchable({
+								rows: [{ machine: "mach_1", usable: true }],
+							}),
+						});
+					case ManagedThingsList.name:
+						return trackRef({ list: managedThings });
+					case SessionModels.name:
+						return trackRef(
+							{
+								listed: makeWatchable({ rows: [{ provider: "prov_anthropic", name: "Anthropic", at: 0 }] }),
+								list: async () => [
+									{
+										provider: "prov_anthropic",
+										name: "Anthropic",
+										providerName: "Anthropic",
+										models: [
+											{
+												model: "claude-opus-4-6",
+												name: "Claude Opus 4.6",
+												reasoning: true,
+												contextWindow: 200_000,
+												cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+											},
+											{
+												model: "claude-sonnet-4-6",
+												name: "Claude Sonnet 4.6",
+												reasoning: true,
+												contextWindow: 200_000,
+												cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+											},
+										],
+									},
+								],
+							},
+							["worker"],
+						);
+					case ControlPlugins.name: {
+						if (!isOwner) throw forbidden("Owner only");
+						return trackRef({
+							plugins: pluginRows,
+							toApply: toApplyCount,
+							failing: failingPlugins,
+							switch: async (req: { plugins: string[]; on: boolean }) => {
+								switchCalls.push(req);
+								if (req.plugins[0] === "pi.coding") {
+									return {
+										kind: "refused",
+										refusals: [{ kind: "required", plugin: "pi.coding", why: { kind: "base" } }],
+									};
+								}
+								await toApplyCount.update(2);
+								return { kind: "delivered", switched: [], sources: [], record: null, states: [] };
+							},
+							apply: async () => {
+								applyCalls++;
+								await toApplyCount.update(0);
+								return { seq: 1 };
+							},
+						});
+					}
+					default:
+						throw forbidden(`Unhandled contract in Phase 3 mock: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<P4Principal>;
+
+		const fakeKeep: MachineKeep = {
+			reach: async () =>
+				({
+					home: "/Users/alice",
+					platform: "posix",
+					terminals: {
+						list: async () => keptTerminals,
+						open: async (opts: { keep?: { tag?: unknown } }) => {
+							const keptId = `kept_${keptTerminals.length + 1}`;
+							keptTerminals.push({ id: keptId, tag: opts.keep?.tag, exitCode: null });
+							return {
+								kept: keptId,
+								detach: () => {
+									detachedCount++;
+								},
+							};
+						},
+						close: async (_scope: string, id: string) => {
+							const idx = keptTerminals.findIndex((t) => t.id === id);
+							if (idx >= 0) keptTerminals.splice(idx, 1);
+						},
+					},
+				}) as never,
+			status: () => "ready",
+		};
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: {
+				pi: async () => "ws_root",
+				answerOf: async () => ({
+					thing: "mach_1",
+					kind: "pi.environments.this-device",
+					implements: "pi.environments.machine",
+					ticks: ["use"],
+				}),
+			} as unknown as Reference<typeof Things>,
+			serverCtx: () => mockCtx,
+			machineKeep: () => fakeKeep,
+			fallbackPiName: () => "Fallback Pi",
+			now: () => currentTime,
+		});
+
+		const abort = new AbortController();
+
+		// 1. Extended `inbox.list` (`history` + `upsert_history`) + `inbox.undo` (5s window & error guards)
+		let inboxSnap: InboxListSnap | undefined;
+		const inboxOps: StreamOp[] = [];
+		const unsubInbox = await backend.subscribe(
+			"s_inbox",
+			"inbox.list",
+			{},
+			{
+				emitSnap: (d) => {
+					inboxSnap = d;
+				},
+				emitOps: (ops) => inboxOps.push(...ops),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(inboxSnap?.waiting.length, 1);
+		assert.deepEqual(inboxSnap?.history, []);
+
+		await backend.call("inbox.respond", { id: "req_1", decision: "reject", note: "Wait" }, abort.signal);
+		await inboxRevision.update("rev_2");
+		assert.ok(inboxOps.some((op) => op.op === "remove_inbox" && op.id === "req_1"));
+		assert.ok(
+			inboxOps.some((op) => op.op === "upsert_history" && op.item.id === "req_1" && op.item.decision === "rejected"),
+		);
+
+		// Undo within 5s succeeds when supported.
+		currentTime += 2_000;
+		const undoRes = await backend.call("inbox.undo", { id: "req_1" }, abort.signal);
+		assert.deepEqual(undoRes, { ok: true });
+		assert.equal(undoInvocations, 1);
+
+		// Undo after 5s fails with structured `invalid` error.
+		await backend.call("inbox.respond", { id: "req_1", decision: "approve" }, abort.signal);
+		currentTime += 6_000;
+		await assert.rejects(
+			backend.call("inbox.undo", { id: "req_1" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "invalid",
+		);
+
+		// Non-reversible upstream Request within 5s fails with structured `unavailable` error.
+		reversibleUndo = false;
+		await backend.call("inbox.respond", { id: "req_1", decision: "reject" }, abort.signal);
+		currentTime += 1_000;
+		await assert.rejects(
+			backend.call("inbox.undo", { id: "req_1" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "unavailable",
+		);
+		unsubInbox();
+
+		// 2. `git.diff` topic + live `replace_diff` update
+		let diffSnap: GitDiffSnap | undefined;
+		const diffOps: StreamOp[] = [];
+		const unsubDiff = await backend.subscribe(
+			"s_diff",
+			"git.diff",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					diffSnap = d;
+				},
+				emitOps: (ops) => diffOps.push(...ops),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(diffSnap?.branch, "feat/p3-plugin-full");
+		assert.equal(diffSnap?.baseBranch, "main");
+		assert.equal(diffSnap?.path, "plugin/stream.ts");
+		assert.equal(diffSnap?.commits.length, 2);
+		assert.equal(diffSnap?.hunks.length, 1);
+		assert.equal(diffSnap?.hunks[0]?.lines.filter((l) => l.kind === "add").length, 2);
+
+		patchText = patchText.replace("+line3", "+line3-v2");
+		await sessionActivity.update({ touchedAt: 2000, attention: "none", summary: { run: "idle", main: "1" } });
+		assert.ok(diffOps.some((op) => op.op === "replace_diff"));
+		unsubDiff();
+
+		// 3. `session.info` topic
+		let infoSnap: SessionInfoSnap | undefined;
+		const unsubInfo = await backend.subscribe(
+			"s_info",
+			"session.info",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					infoSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(infoSnap?.overview.model, "claude-opus-4-6");
+		assert.equal(infoSnap?.overview.thinking, "high");
+		assert.equal(infoSnap?.overview.tokensUsed, 1250);
+		assert.equal(infoSnap?.overview.tokensLimit, 200_000);
+		assert.equal(infoSnap?.overview.costUsd, 0.03);
+		assert.equal(infoSnap?.overview.workingDir, "/repo");
+		assert.equal(infoSnap?.overview.branch, "feat/p3-plugin-full");
+		assert.equal(infoSnap?.prompt, "System prompt text");
+		assert.equal(infoSnap?.trace.length, 1);
+		assert.equal(infoSnap?.tasks.length, 2);
+		unsubInfo();
+
+		// 4. `home.overview` topic
+		let homeSnap: HomeOverviewSnap | undefined;
+		const homeOps: StreamOp[] = [];
+		const unsubHome = await backend.subscribe(
+			"s_home",
+			"home.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					homeSnap = d;
+				},
+				emitOps: (ops) => homeOps.push(...ops),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(homeSnap?.piName, "Mac mini Pi");
+		assert.ok((homeSnap?.apps.length ?? 0) >= 3);
+		assert.equal(homeSnap?.globalThings.length, 1);
+		await rootInfo.update({ present: true, workspace: "ws_root", name: "Renamed Pi", parent: null });
+		assert.ok(homeOps.some((op) => op.op === "replace_home" && op.piName === "Renamed Pi"));
+		unsubHome();
+
+		// 5. Extended `settings.overview` (`plugins`, `providers`) + owner-only RPCs
+		let settingsSnap: SettingsOverviewSnap | undefined;
+		const unsubSettings = await backend.subscribe(
+			"s_settings",
+			"settings.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					settingsSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(settingsSnap?.plugins?.length, 2);
+		assert.equal(settingsSnap?.plugins?.[0]?.source, "yours");
+		assert.equal(settingsSnap?.plugins?.[0]?.pending, true);
+		assert.deepEqual(settingsSnap?.plugins?.[0]?.errors, ["warn: stale build"]);
+		assert.equal(settingsSnap?.plugins?.[1]?.source, "builtin");
+		assert.equal(settingsSnap?.providers?.length, 1);
+		assert.equal(settingsSnap?.providers?.[0]?.connected, true);
+		assert.equal(settingsSnap?.providers?.[0]?.modelsCount, 2);
+		unsubSettings();
+
+		// Owner plugin toggle & apply succeed; required plugin toggle refused with `forbidden`.
+		const toggleOk = await backend.call(
+			"settings.toggle_plugin",
+			{ id: "clickpm.odin", enabled: false },
+			abort.signal,
+		);
+		assert.deepEqual(toggleOk, { ok: true, pendingApply: 2 });
+		assert.deepEqual(switchCalls[0], { plugins: ["clickpm.odin"], on: false });
+
+		await assert.rejects(
+			backend.call("settings.toggle_plugin", { id: "pi.coding", enabled: false }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "forbidden",
+		);
+
+		const applyOk = await backend.call("settings.apply_plugins", {}, abort.signal);
+		assert.deepEqual(applyOk, { ok: true });
+		assert.equal(applyCalls, 1);
+
+		// Non-owner is denied `settings.toggle_plugin` and `settings.apply_plugins` with `forbidden`.
+		isOwner = false;
+		await assert.rejects(
+			backend.call("settings.toggle_plugin", { id: "clickpm.odin", enabled: true }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "forbidden",
+		);
+		await assert.rejects(
+			backend.call("settings.apply_plugins", {}, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "forbidden",
+		);
+		isOwner = true;
+
+		// 6. `files.read`: text + language, binary guards (`download` & NUL bytes), and 512 KiB size bound
+		const textFile = await backend.call("files.read", { session: "ses_1", path: "src/main.ts" }, abort.signal);
+		assert.deepEqual(textFile, {
+			path: "src/main.ts",
+			content: "export const ok = true;\n",
+			language: "typescript",
+			binary: false,
+			size: 24,
+		});
+
+		const pngFile = await backend.call(
+			"files.read",
+			{ session: "ses_1", path: "/repo/assets/logo.png" },
+			abort.signal,
+		);
+		assert.equal(pngFile.binary, true);
+		assert.equal(pngFile.content, "");
+		assert.equal(pngFile.size, 4096);
+
+		const nulFile = await backend.call("files.read", { session: "ses_1", path: "/repo/raw.bin" }, abort.signal);
+		assert.equal(nulFile.binary, true);
+		assert.equal(nulFile.content, "");
+
+		const hugeFile = await backend.call("files.read", { session: "ses_1", path: "/repo/huge.txt" }, abort.signal);
+		assert.equal(hugeFile.binary, false);
+		assert.equal(Buffer.byteLength(hugeFile.content, "utf8"), FILES_READ_MAX_BYTES);
+		assert.equal(hugeFile.size, FILES_READ_MAX_BYTES + 10_000);
+
+		// 7. `terminals.create` & `terminals.close` with immediate `terminals.list` live updates
+		const termOps: StreamOp[] = [];
+		const unsubTerms = await backend.subscribe(
+			"s_terms",
+			"terminals.list",
+			{ session: "ses_1" },
+			{
+				emitSnap: () => {},
+				emitOps: (ops) => termOps.push(...ops),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		const createdTerm = await backend.call("terminals.create", { session: "ses_1", title: "Tests" }, abort.signal);
+		assert.equal(createdTerm.title, "Tests");
+		assert.equal(detachedCount, 1);
+		await new Promise((r) => setTimeout(r, 10));
+		assert.ok(termOps.some((op) => op.op === "upsert_terminal" && op.row.id === createdTerm.id));
+
+		const closedTerm = await backend.call(
+			"terminals.close",
+			{ session: "ses_1", terminal: createdTerm.id },
+			abort.signal,
+		);
+		assert.deepEqual(closedTerm, { ok: true });
+		await new Promise((r) => setTimeout(r, 10));
+		assert.ok(termOps.some((op) => op.op === "remove_terminal" && op.id === createdTerm.id));
+
+		await assert.rejects(
+			backend.call("terminals.close", { session: "ses_1", terminal: "term_missing" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "invalid",
+		);
+		unsubTerms();
+
+		// 8. Non-owner `settings.overview` omits `plugins` cleanly while still streaming `things` and `providers`.
+		isOwner = false;
+		let nonOwnerSettings: SettingsOverviewSnap | undefined;
+		const unsubNonOwnerSettings = await backend.subscribe(
+			"s_settings_nonowner",
+			"settings.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					nonOwnerSettings = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(nonOwnerSettings?.plugins, undefined);
+		assert.equal(nonOwnerSettings?.things.length, 1);
+		assert.equal(nonOwnerSettings?.providers?.length, 1);
+		unsubNonOwnerSettings();
+		isOwner = true;
+
+		// 9. `git.diff` with explicit `commit` + `path` and live `session.info` `replace_session_info` op.
+		let commitDiffSnap: GitDiffSnap | undefined;
+		const unsubCommitDiff = await backend.subscribe(
+			"s_diff_commit",
+			"git.diff",
+			{ session: "ses_1", path: "plugin/stream.ts", commit: "abc1234" },
+			{
+				emitSnap: (d) => {
+					commitDiffSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(commitDiffSnap?.path, "plugin/stream.ts");
+		assert.equal(commitDiffSnap?.hunks.length, 1);
+		unsubCommitDiff();
+
+		const infoOps: StreamOp[] = [];
+		const unsubInfoLive = await backend.subscribe(
+			"s_info_live",
+			"session.info",
+			{ session: "ses_1" },
+			{
+				emitSnap: () => {},
+				emitOps: (ops) => infoOps.push(...ops),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		await convView.update({
+			...convView.value,
+			docs: {
+				...convView.value.docs,
+				"pi.usage": {
+					models: {
+						"anthropic/claude-opus-4-6": {
+							input: 2000,
+							output: 500,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 2500,
+							cost: { input: 0.02, output: 0.04, cacheRead: 0, cacheWrite: 0, total: 0.06 },
+						},
+					},
+					tools: {},
+				},
+			},
+		});
+		assert.ok(infoOps.some((op) => op.op === "replace_session_info" && op.overview.tokensUsed === 2500));
+		unsubInfoLive();
+
+		assert.equal(openRefs, 0, "Every Phase 3 subscription and RPC call must release all Chord references");
+	});
+
+	it("returns safe structured empty fallbacks for git.diff and session.info when non-git or unauthorized", async () => {
+		let openRefs = 0;
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_2", name: "Bob", signIn: "si_2" },
+			incarnation: "inc_2",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract) => {
+				if (Type.name === Vcs.name) {
+					openRefs++;
+					let released = false;
+					return {
+						stack: async () => ({ kind: "none" }),
+						release() {
+							if (!released) {
+								released = true;
+								openRefs--;
+							}
+						},
+					};
+				}
+				if (Type.name === Request.name) {
+					openRefs++;
+					let released = false;
+					return {
+						granted: new Set(["view"]),
+						read: async () => ({ request: "req_2", outcome: { request: "req_2", kind: "declined", at: 1000 } }),
+						release() {
+							if (!released) {
+								released = true;
+								openRefs--;
+							}
+						},
+					};
+				}
+				throw forbidden(`Denied in minimal test: ${Type.name}`);
+			},
+		} as unknown as Ctx<P4Principal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Fallback Pi",
+		});
+
+		const abort = new AbortController();
+		let diffSnap: GitDiffSnap | undefined;
+		const unsubDiff = await backend.subscribe(
+			"s_diff_empty",
+			"git.diff",
+			{ session: "ses_1", path: "README.md" },
+			{
+				emitSnap: (d) => {
+					diffSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.deepEqual(diffSnap, { session: "ses_1", path: "README.md", commits: [], hunks: [] });
+		unsubDiff();
+
+		let infoSnap: SessionInfoSnap | undefined;
+		const unsubInfo = await backend.subscribe(
+			"s_info_empty",
+			"session.info",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					infoSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.deepEqual(infoSnap, { session: "ses_1", overview: {}, trace: [], tasks: [] });
+		unsubInfo();
+
+		// Caller without `"respond"` tick is rejected with `forbidden` on `inbox.undo`.
+		await assert.rejects(
+			backend.call("inbox.undo", { id: "req_2" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "forbidden",
+		);
+		assert.equal(openRefs, 0);
 	});
 });

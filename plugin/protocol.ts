@@ -1,5 +1,5 @@
 // Wire protocol types, validators, and incremental diff builders for the Odin Data Plane v1
-// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.3.
+// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.4.
 
 import { isChordError } from "@earendil-works/p4/v1";
 
@@ -61,9 +61,20 @@ export type InboxItem = {
 	readonly createdAt: number;
 };
 
+export type InboxHistoryItem = {
+	readonly id: string;
+	readonly sessionId: string;
+	readonly sessionTitle: string;
+	readonly kind: string;
+	readonly title: string;
+	readonly decision: "approved" | "rejected";
+	readonly resolvedAt: number;
+};
+
 export type InboxListSnap = {
 	readonly waiting: readonly InboxItem[];
 	readonly unreadCount: number;
+	readonly history?: readonly InboxHistoryItem[];
 };
 
 export type FileTreeEntry = {
@@ -93,6 +104,85 @@ export type GitStatusSnap = {
 	readonly changedFiles: readonly GitChangedFile[];
 };
 
+export type GitCommitSummary = {
+	readonly hash: string;
+	readonly title: string;
+	readonly author?: string;
+	readonly at?: number;
+};
+
+export type GitDiffLine = {
+	readonly kind: "ctx" | "add" | "del";
+	readonly oldLine?: number;
+	readonly newLine?: number;
+	readonly text: string;
+};
+
+export type GitDiffHunk = {
+	readonly header: string;
+	readonly lines: readonly GitDiffLine[];
+};
+
+export type GitDiffSnap = {
+	readonly session: string;
+	readonly path?: string;
+	readonly branch?: string;
+	readonly baseBranch?: string;
+	readonly commits: readonly GitCommitSummary[];
+	readonly hunks: readonly GitDiffHunk[];
+};
+
+export type SessionInfoOverview = {
+	readonly model?: string;
+	readonly thinking?: string;
+	readonly tokensUsed?: number;
+	readonly tokensLimit?: number;
+	readonly costUsd?: number;
+	readonly workingDir?: string;
+	readonly branch?: string;
+};
+
+export type SessionTraceStep = {
+	readonly id: string;
+	readonly step: string;
+	readonly ms: number;
+	readonly status: string;
+};
+
+export type SessionTaskItem = {
+	readonly id: string;
+	readonly title: string;
+	readonly status: string;
+};
+
+export type SessionInfoSnap = {
+	readonly session: string;
+	readonly overview: SessionInfoOverview;
+	readonly trace: readonly SessionTraceStep[];
+	readonly prompt?: string;
+	readonly tasks: readonly SessionTaskItem[];
+};
+
+export type HomeAppEntry = {
+	readonly id: string;
+	readonly title: string;
+	readonly description: string;
+	readonly route: string;
+};
+
+export type HomeGlobalThing = {
+	readonly id: string;
+	readonly kind: string;
+	readonly title: string;
+	readonly status?: string;
+};
+
+export type HomeOverviewSnap = {
+	readonly piName: string;
+	readonly apps: readonly HomeAppEntry[];
+	readonly globalThings: readonly HomeGlobalThing[];
+};
+
 export type TerminalListItem = {
 	readonly id: string;
 	readonly title: string;
@@ -111,10 +201,28 @@ export type SettingsThing = {
 	readonly enabled?: boolean;
 };
 
+export type SettingsPlugin = {
+	readonly id: string;
+	readonly title: string;
+	readonly source: "yours" | "builtin";
+	readonly enabled: boolean;
+	readonly pending?: boolean;
+	readonly errors?: readonly string[];
+};
+
+export type SettingsProvider = {
+	readonly id: string;
+	readonly name: string;
+	readonly connected: boolean;
+	readonly modelsCount?: number;
+};
+
 export type SettingsOverviewSnap = {
 	readonly pluginsCount?: number;
 	readonly pendingApply?: number;
 	readonly things: readonly SettingsThing[];
+	readonly plugins?: readonly SettingsPlugin[];
+	readonly providers?: readonly SettingsProvider[];
 };
 
 export type TopicSnapMap = {
@@ -123,6 +231,9 @@ export type TopicSnapMap = {
 	readonly "inbox.list": InboxListSnap;
 	readonly "files.tree": FilesTreeSnap;
 	readonly "git.status": GitStatusSnap;
+	readonly "git.diff": GitDiffSnap;
+	readonly "session.info": SessionInfoSnap;
+	readonly "home.overview": HomeOverviewSnap;
 	readonly "terminals.list": TerminalsListSnap;
 	readonly "settings.overview": SettingsOverviewSnap;
 };
@@ -134,6 +245,9 @@ export type TranscriptEntriesParams = { readonly session: string; readonly conve
 export type InboxListParams = Record<string, never>;
 export type FilesTreeParams = { readonly session: string; readonly path?: string };
 export type GitStatusParams = { readonly session: string };
+export type GitDiffParams = { readonly session: string; readonly path?: string; readonly commit?: string };
+export type SessionInfoParams = { readonly session: string };
+export type HomeOverviewParams = Record<string, never>;
 export type TerminalsListParams = { readonly session: string };
 export type SettingsOverviewParams = Record<string, never>;
 
@@ -143,6 +257,9 @@ export type TopicParamsMap = {
 	readonly "inbox.list": InboxListParams;
 	readonly "files.tree": FilesTreeParams;
 	readonly "git.status": GitStatusParams;
+	readonly "git.diff": GitDiffParams;
+	readonly "session.info": SessionInfoParams;
+	readonly "home.overview": HomeOverviewParams;
 	readonly "terminals.list": TerminalsListParams;
 	readonly "settings.overview": SettingsOverviewParams;
 };
@@ -161,7 +278,8 @@ export type TranscriptOp =
 
 export type InboxOp =
 	| { readonly op: "upsert_inbox"; readonly item: InboxItem; readonly unreadCount: number }
-	| { readonly op: "remove_inbox"; readonly id: string; readonly unreadCount: number };
+	| { readonly op: "remove_inbox"; readonly id: string; readonly unreadCount: number }
+	| { readonly op: "upsert_history"; readonly item: InboxHistoryItem };
 
 export type FilesTreeOp = {
 	readonly op: "replace_tree";
@@ -176,6 +294,30 @@ export type GitStatusOp = {
 	readonly changedFiles: readonly GitChangedFile[];
 };
 
+export type GitDiffOp = {
+	readonly op: "replace_diff";
+	readonly path?: string;
+	readonly branch?: string;
+	readonly baseBranch?: string;
+	readonly commits: readonly GitCommitSummary[];
+	readonly hunks: readonly GitDiffHunk[];
+};
+
+export type SessionInfoOp = {
+	readonly op: "replace_session_info";
+	readonly overview: SessionInfoOverview;
+	readonly trace: readonly SessionTraceStep[];
+	readonly prompt?: string;
+	readonly tasks: readonly SessionTaskItem[];
+};
+
+export type HomeOverviewOp = {
+	readonly op: "replace_home";
+	readonly piName: string;
+	readonly apps: readonly HomeAppEntry[];
+	readonly globalThings: readonly HomeGlobalThing[];
+};
+
 export type TerminalsOp =
 	| { readonly op: "upsert_terminal"; readonly row: TerminalListItem }
 	| { readonly op: "remove_terminal"; readonly id: string };
@@ -185,6 +327,8 @@ export type SettingsOverviewOp = {
 	readonly pluginsCount?: number;
 	readonly pendingApply?: number;
 	readonly things: readonly SettingsThing[];
+	readonly plugins?: readonly SettingsPlugin[];
+	readonly providers?: readonly SettingsProvider[];
 };
 
 export type StreamOp =
@@ -193,6 +337,9 @@ export type StreamOp =
 	| InboxOp
 	| FilesTreeOp
 	| GitStatusOp
+	| GitDiffOp
+	| SessionInfoOp
+	| HomeOverviewOp
 	| TerminalsOp
 	| SettingsOverviewOp;
 
@@ -225,6 +372,26 @@ export type CallParamsMap = {
 		readonly decision: "approve" | "reject";
 		readonly note?: string;
 	};
+	readonly "inbox.undo": {
+		readonly id: string;
+	};
+	readonly "files.read": {
+		readonly session: string;
+		readonly path: string;
+	};
+	readonly "terminals.create": {
+		readonly session: string;
+		readonly title?: string;
+	};
+	readonly "terminals.close": {
+		readonly session: string;
+		readonly terminal: string;
+	};
+	readonly "settings.toggle_plugin": {
+		readonly id: string;
+		readonly enabled: boolean;
+	};
+	readonly "settings.apply_plugins": Record<string, never>;
 };
 
 export type CallResultMap = {
@@ -234,6 +401,18 @@ export type CallResultMap = {
 	readonly "sessions.pin": { readonly ok: true };
 	readonly "sessions.archive": { readonly ok: true };
 	readonly "inbox.respond": { readonly ok: true };
+	readonly "inbox.undo": { readonly ok: true };
+	readonly "files.read": {
+		readonly path: string;
+		readonly content: string;
+		readonly language?: string;
+		readonly binary?: boolean;
+		readonly size?: number;
+	};
+	readonly "terminals.create": { readonly id: string; readonly title: string };
+	readonly "terminals.close": { readonly ok: true };
+	readonly "settings.toggle_plugin": { readonly ok: true; readonly pendingApply?: number };
+	readonly "settings.apply_plugins": { readonly ok: true };
 };
 
 export type CallMethod = keyof CallParamsMap;
@@ -306,6 +485,9 @@ const TOPICS: ReadonlySet<string> = new Set<TopicName>([
 	"inbox.list",
 	"files.tree",
 	"git.status",
+	"git.diff",
+	"session.info",
+	"home.overview",
 	"terminals.list",
 	"settings.overview",
 ]);
@@ -317,6 +499,12 @@ const METHODS: ReadonlySet<string> = new Set<CallMethod>([
 	"sessions.pin",
 	"sessions.archive",
 	"inbox.respond",
+	"inbox.undo",
+	"files.read",
+	"terminals.create",
+	"terminals.close",
+	"settings.toggle_plugin",
+	"settings.apply_plugins",
 ]);
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -471,6 +659,7 @@ function validateTopicParams(
 			};
 		}
 		case "inbox.list":
+		case "home.overview":
 		case "settings.overview":
 			return { ok: true, params: {} };
 		case "files.tree": {
@@ -483,7 +672,23 @@ function validateTopicParams(
 				params: path.value !== undefined && path.value !== "" ? { session, path: path.value } : { session },
 			};
 		}
+		case "git.diff": {
+			const session = nonEmptyString(params.session, 200);
+			if (session === undefined) return bad("git.diff: session is required.");
+			const path = optionalString(params.path, 4096);
+			const commit = optionalString(params.commit, 200);
+			if (!path.valid || !commit.valid) return bad("git.diff: path and commit must be strings when provided.");
+			return {
+				ok: true,
+				params: {
+					session,
+					...(path.value !== undefined && path.value !== "" ? { path: path.value } : {}),
+					...(commit.value !== undefined && commit.value !== "" ? { commit: commit.value } : {}),
+				},
+			};
+		}
 		case "git.status":
+		case "session.info":
 		case "terminals.list": {
 			const session = nonEmptyString(params.session, 200);
 			if (session === undefined) return bad(`${topic}: session is required.`);
@@ -563,6 +768,49 @@ function validateCallParams(
 				params: note.value !== undefined ? { id, decision, note: note.value } : { id, decision },
 			};
 		}
+		case "inbox.undo": {
+			const id = nonEmptyString(params.id, 200);
+			if (id === undefined) return bad("inbox.undo: id (string) is required.");
+			return { ok: true, params: { id } };
+		}
+		case "files.read": {
+			const session = nonEmptyString(params.session, 200);
+			const path = nonEmptyString(params.path, 4096);
+			if (session === undefined || path === undefined) {
+				return bad("files.read: session (string) and path (string) are required.");
+			}
+			return { ok: true, params: { session, path } };
+		}
+		case "terminals.create": {
+			const session = nonEmptyString(params.session, 200);
+			if (session === undefined) return bad("terminals.create: session is required.");
+			const title = optionalString(params.title, 200);
+			if (!title.valid) return bad("terminals.create: title must be a string when provided.");
+			return {
+				ok: true,
+				params:
+					title.value !== undefined && title.value.trim() !== ""
+						? { session, title: title.value.trim() }
+						: { session },
+			};
+		}
+		case "terminals.close": {
+			const session = nonEmptyString(params.session, 200);
+			const terminal = nonEmptyString(params.terminal, 200);
+			if (session === undefined || terminal === undefined) {
+				return bad("terminals.close: session (string) and terminal (string) are required.");
+			}
+			return { ok: true, params: { session, terminal } };
+		}
+		case "settings.toggle_plugin": {
+			const id = nonEmptyString(params.id, 200);
+			if (id === undefined || typeof params.enabled !== "boolean") {
+				return bad("settings.toggle_plugin: id (string) and enabled (boolean) are required.");
+			}
+			return { ok: true, params: { id, enabled: params.enabled } };
+		}
+		case "settings.apply_plugins":
+			return { ok: true, params: {} };
 	}
 }
 
@@ -688,7 +936,19 @@ function sameInboxItem(a: InboxItem, b: InboxItem): boolean {
 	);
 }
 
-/** Computes incremental `inbox.list` ops (`upsert_inbox`, `remove_inbox`). */
+function sameInboxHistoryItem(a: InboxHistoryItem, b: InboxHistoryItem): boolean {
+	return (
+		a.id === b.id &&
+		a.sessionId === b.sessionId &&
+		a.sessionTitle === b.sessionTitle &&
+		a.kind === b.kind &&
+		a.title === b.title &&
+		a.decision === b.decision &&
+		a.resolvedAt === b.resolvedAt
+	);
+}
+
+/** Computes incremental `inbox.list` ops (`upsert_inbox`, `remove_inbox`, `upsert_history`). */
 export function diffInboxSnapshot(prev: InboxListSnap, next: InboxListSnap): InboxOp[] {
 	const ops: InboxOp[] = [];
 	const prevMap = new Map(prev.waiting.map((item) => [item.id, item]));
@@ -709,7 +969,74 @@ export function diffInboxSnapshot(prev: InboxListSnap, next: InboxListSnap): Inb
 	if (ops.length === 0 && prev.unreadCount !== next.unreadCount && next.waiting.length > 0) {
 		ops.push({ op: "upsert_inbox", item: next.waiting[0]!, unreadCount: next.unreadCount });
 	}
+
+	const prevHistory = new Map((prev.history ?? []).map((item) => [item.id, item]));
+	for (const item of next.history ?? []) {
+		const old = prevHistory.get(item.id);
+		if (old === undefined || !sameInboxHistoryItem(old, item)) {
+			ops.push({ op: "upsert_history", item });
+		}
+	}
 	return ops;
+}
+
+const UNIFIED_HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/;
+
+/**
+ * Parses one file's unified diff (as returned by `@earendil-works/p4/v1/vcs`'s `Vcs.patch`) into
+ * structured `GitDiffHunk[]` rows, capped at `maxLines` so frames stay well below Chord's 1 MiB limit.
+ */
+export function parseUnifiedDiffHunks(patchText: string, maxLines = 4_000): GitDiffHunk[] {
+	if (patchText === "") return [];
+	const rawLines = patchText.split("\n");
+	if (rawLines.at(-1) === "") rawLines.pop();
+
+	const hunks: GitDiffHunk[] = [];
+	let currentHeader: string | undefined;
+	let currentLines: GitDiffLine[] = [];
+	let oldLine = 0;
+	let newLine = 0;
+	let totalLines = 0;
+
+	const flush = (): void => {
+		if (currentHeader !== undefined) {
+			hunks.push({ header: currentHeader, lines: currentLines });
+			currentHeader = undefined;
+			currentLines = [];
+		}
+	};
+
+	for (const raw of rawLines) {
+		if (raw.startsWith("diff --git ") && (currentHeader !== undefined || hunks.length > 0)) {
+			break;
+		}
+		const match = UNIFIED_HUNK_RE.exec(raw);
+		if (match !== null) {
+			flush();
+			oldLine = Number.parseInt(match[1]!, 10);
+			newLine = Number.parseInt(match[2]!, 10);
+			currentHeader = raw;
+			continue;
+		}
+		if (currentHeader === undefined) continue;
+		if (raw.startsWith("\\")) continue;
+		if (totalLines >= maxLines) break;
+
+		const prefix = raw[0];
+		const text = raw.slice(1);
+		if (prefix === "+") {
+			currentLines.push({ kind: "add", newLine: newLine++, text });
+			totalLines++;
+		} else if (prefix === "-") {
+			currentLines.push({ kind: "del", oldLine: oldLine++, text });
+			totalLines++;
+		} else if (prefix === " " || raw === "") {
+			currentLines.push({ kind: "ctx", oldLine: oldLine++, newLine: newLine++, text });
+			totalLines++;
+		}
+	}
+	flush();
+	return hunks;
 }
 
 function sameTerminalRow(a: TerminalListItem, b: TerminalListItem): boolean {

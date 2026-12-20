@@ -74,6 +74,7 @@ export function RemasteredProbe() {
 	const [remastered, setRemastered] = useState(false);
 	const [mirrorRects, setMirrorRects] = useState<readonly ControlRect[]>([]);
 	const [titlebarHeight, setTitlebarHeight] = useState(52);
+	const [readyEpoch, setReadyEpoch] = useState(0);
 
 	const mountedRef = useRef(false);
 	useEffect(() => {
@@ -94,12 +95,25 @@ export function RemasteredProbe() {
 	const [ticketRequestSeq, setTicketRequestSeq] = useState(0);
 	const [ticketRetrySeq, setTicketRetrySeq] = useState(0);
 
-	// Track late `__piOdinHost` updates or `pi-odin-ready` notifications cleanly.
+	// Track late `__piOdinHost` updates and `pi-odin-ready` / `pi-odin-host-ready` wakeups cleanly.
 	useEffect(() => {
 		if (typeof window === "undefined") return;
-		return observeOdinHost(window, (next) => {
+		const stopObserve = observeOdinHost(window, (next) => {
 			setHost((prev) => (prev === next ? prev : next));
 		});
+		const onHostReady = () => {
+			const next = resolveOdinHost(window);
+			if (next === undefined) return;
+			setHost((prev) => (prev === next ? prev : next));
+			setReadyEpoch((n) => n + 1);
+		};
+		window.addEventListener("pi-odin-ready", onHostReady);
+		window.addEventListener("pi-odin-host-ready", onHostReady);
+		return () => {
+			stopObserve();
+			window.removeEventListener("pi-odin-ready", onHostReady);
+			window.removeEventListener("pi-odin-host-ready", onHostReady);
+		};
 	}, []);
 
 	useCommand(ToggleEngine, () => {
@@ -158,12 +172,20 @@ export function RemasteredProbe() {
 		};
 	}, [host]);
 
-	// Ensure unmodified F5 always calls `preventDefault()` so WebView2 never refreshes the page,
-	// even when an overlay sheet temporarily suspends page-level command dispatch.
+	// Ensure unmodified F5 (and macOS ⌥⌘G) always call `preventDefault()` so the WebView never
+	// refreshes or misses engine toggle even when an overlay sheet suspends page-level command dispatch.
 	useEffect(() => {
 		if (host === undefined) return;
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== "F5" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+			const isF5 = event.key === "F5" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+			const isMacAltCmdG =
+				(hostRef.current ?? host).platform === "macos" &&
+				event.altKey &&
+				event.metaKey &&
+				!event.ctrlKey &&
+				!event.shiftKey &&
+				(event.code === "KeyG" || event.key.toLowerCase() === "g");
+			if (!isF5 && !isMacAltCmdG) return;
 			if (!event.defaultPrevented) {
 				event.preventDefault();
 				if (!event.repeat) (hostRef.current ?? host).send({ type: "toggle" });
@@ -173,9 +195,10 @@ export function RemasteredProbe() {
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, [host]);
 
-	// Announce `live` once and lockstep route reporting via authoritative Navigation API (+ popstate/poll fallbacks).
+	// Announce `live` once (and on host ready wakeups) and lockstep route reporting via Navigation API
+	// (+ popstate/hashchange/poll fallbacks).
 	useEffect(() => {
-		if (host === undefined) return;
+		if (host === undefined || readyEpoch < 0) return;
 		let lastEntry: string | undefined;
 		const reportRoute = () => {
 			const entry = currentRouteEntry(window.location);
@@ -199,11 +222,11 @@ export function RemasteredProbe() {
 			window.removeEventListener("hashchange", reportRoute);
 			if (pollTimer !== undefined) window.clearInterval(pollTimer);
 		};
-	}, [host]);
+	}, [host, readyEpoch]);
 
 	// Observe `:root` safe-area & titlebar CSS custom properties and `devicePixelRatio`.
 	useEffect(() => {
-		if (host === undefined) return;
+		if (host === undefined || readyEpoch < 0) return;
 		let lastAreas: SafeAreasPayload | undefined;
 		const reportAreas = () => {
 			const next = readSafeAreas(window, document);
@@ -257,11 +280,11 @@ export function RemasteredProbe() {
 			window.removeEventListener("resize", reportAreas);
 			mediaQuery?.removeEventListener("change", onDprChange);
 		};
-	}, [host]);
+	}, [host, readyEpoch]);
 
 	// Observe resolved light/dark theme on `:root` + `prefers-color-scheme: dark`.
 	useEffect(() => {
-		if (host === undefined) return;
+		if (host === undefined || readyEpoch < 0) return;
 		let lastTheme: ResolvedTheme | undefined;
 		const reportTheme = () => {
 			const next = readResolvedTheme(window, document);
@@ -292,7 +315,7 @@ export function RemasteredProbe() {
 			mutationObserver?.disconnect();
 			schemeMedia?.removeEventListener("change", reportTheme);
 		};
-	}, [host]);
+	}, [host, readyEpoch]);
 
 	// Flush queued single-use stream ticket requests as soon as `OdinBridge` is ready.
 	// Tracks component lifetime via `mountedRef` (not a per-effect cleanup flag that re-renders would

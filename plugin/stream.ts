@@ -5,7 +5,9 @@
 import {
 	ArchivedList,
 	type ArchivedRow,
+	appendedPath,
 	type ChildRow,
+	ChordError,
 	type Context,
 	type Ctx,
 	checkValue,
@@ -41,7 +43,7 @@ import {
 	withTicks,
 } from "@earendil-works/p4/v1";
 import { CodingApp, Project } from "@earendil-works/p4/v1/coding";
-import { ControlPlugins } from "@earendil-works/p4/v1/control";
+import { ControlPlugins, type FailingPlugin, type PluginEntry } from "@earendil-works/p4/v1/control";
 import { type MachineId, Machines } from "@earendil-works/p4/v1/environments";
 import { Files, type FolderEntry, FolderListing } from "@earendil-works/p4/v1/files";
 import {
@@ -52,24 +54,34 @@ import {
 	type ModelChoice,
 	saidParts,
 } from "@earendil-works/p4/v1/harness";
-import { SessionModels } from "@earendil-works/p4/v1/providers";
-import type { AssistantMessage, EntryRecord, LiveState, Things } from "@earendil-works/p4/v1/server";
-import { type MachineKeep, reachMachine } from "@earendil-works/p4/v1/server/environments";
+import { InstructionsKind } from "@earendil-works/p4/v1/prompt";
+import { ModelProviderV5, SessionModels } from "@earendil-works/p4/v1/providers";
+import {
+	type AssistantMessage,
+	callerOfPrincipal,
+	type EntryRecord,
+	type LiveState,
+	type Things,
+	type UsageState,
+} from "@earendil-works/p4/v1/server";
+import { checkMachine, type MachineKeep, machineAnswer, reachMachine } from "@earendil-works/p4/v1/server/environments";
 import { nearestDefaults } from "@earendil-works/p4/v1/server/sessions";
 import {
 	AgentConversation,
 	AgentKind,
 	type ChatData,
 	ChatEntry,
+	type ConversationInfo,
 	ReadAt,
 	ROOT_MAIN,
 	type SendTo,
 	type SessionSummary,
 	SessionWorkspace,
+	type SubagentRow,
 	type WhenBusy,
 } from "@earendil-works/p4/v1/sessions";
 import { TerminalId } from "@earendil-works/p4/v1/terminals";
-import { Vcs } from "@earendil-works/p4/v1/vcs";
+import { Vcs, type VcsRange } from "@earendil-works/p4/v1/vcs";
 import type { ConversationView } from "@earendil-works/p4/v1/web";
 import {
 	type CallMethod,
@@ -83,19 +95,32 @@ import {
 	type FilesTreeSnap,
 	type FileTreeEntry,
 	type GitChangedFile,
+	type GitCommitSummary,
+	type GitDiffSnap,
 	type GitStatusSnap,
+	type HomeAppEntry,
+	type HomeGlobalThing,
+	type HomeOverviewSnap,
+	type InboxHistoryItem,
 	type InboxItem,
 	type InboxListSnap,
 	makeErrorFrame,
 	P4_TARGET_RANGE,
 	PROTOCOL_VERSION,
 	parseClientFrame,
+	parseUnifiedDiffHunks,
 	type RunKind,
 	type ServerFrame,
+	type SessionInfoOverview,
+	type SessionInfoSnap,
 	type SessionProject,
 	type SessionRow,
 	type SessionsListSnap,
+	type SessionTaskItem,
+	type SessionTraceStep,
 	type SettingsOverviewSnap,
+	type SettingsPlugin,
+	type SettingsProvider,
 	type SettingsThing,
 	type StreamOp,
 	type TerminalListItem,
@@ -138,6 +163,14 @@ export interface StreamBackend {
 /** Max buffered bytes before we stop pushing frames to a stalled receiver. */
 const PINNED_MARK_NAME = "pi.coding.pinned";
 const TERMINALS_POLL_MS = 5_000;
+/** Max UTF-8 bytes returned by `files.read` so JSON frames remain safely under Chord's 1 MiB limit. */
+export const FILES_READ_MAX_BYTES = 512 * 1024;
+const FILES_READ_MAX_JSON_BYTES = 768 * 1024;
+/** Undo window for recent `inbox.respond` settlements (`inbox.undo`). */
+export const INBOX_UNDO_WINDOW_MS = 5_000;
+const GIT_DIFF_MAX_PATCH_BYTES = 512 * 1024;
+const SESSION_PROMPT_MAX_CHARS = 65_536;
+const SESSION_TRACE_MAX = 100;
 
 /**
  * Runs one `/x/clickpm.odin/stream` WebSocket session:
@@ -307,14 +340,34 @@ export type ChordServerDeps = {
 	readonly serverCtx: () => Ctx<P4Principal> | undefined;
 	readonly machineKeep: () => MachineKeep | undefined;
 	readonly fallbackPiName: () => string;
+	readonly now?: () => number;
+};
+
+type RecentInboxResponse = {
+	readonly id: string;
+	readonly decision: "approved" | "rejected";
+	readonly resolvedAt: number;
+};
+
+type BackendSharedState = {
+	readonly now: () => number;
+	readonly recentInboxResponses: Map<string, RecentInboxResponse>;
+	readonly inboxRefreshers: Set<() => void>;
+	readonly terminalRefreshers: Map<string, Set<() => void>>;
 };
 
 /**
  * Creates the production `StreamBackend` bound to the WebSocket upgrade's `ctx` (`ctx.principal`).
- * Every workspace, transcript, inbox, file, VCS, terminal, and settings access runs as `ctx.principal`.
+ * Every workspace, transcript, inbox, file, VCS, terminal, home, and settings access runs as `ctx.principal`.
  */
 export function createChordStreamBackend(ctx: Ctx<P4Principal>, deps: ChordServerDeps): StreamBackend {
 	let cachedRootId: WorkspaceId | undefined;
+	const shared: BackendSharedState = {
+		now: deps.now ?? Date.now,
+		recentInboxResponses: new Map(),
+		inboxRefreshers: new Set(),
+		terminalRefreshers: new Map(),
+	};
 
 	const resolveRoot = async (subCtx: Context): Promise<{ piName: string; rootWorkspace: WorkspaceId }> => {
 		try {
@@ -361,7 +414,7 @@ export function createChordStreamBackend(ctx: Ctx<P4Principal>, deps: ChordServe
 						emitter as SubscriptionEmitter<"transcript.entries">,
 					);
 				case "inbox.list":
-					return subscribeInboxList(ctx, subCtx, emitter as SubscriptionEmitter<"inbox.list">);
+					return subscribeInboxList(ctx, subCtx, shared, emitter as SubscriptionEmitter<"inbox.list">);
 				case "files.tree":
 					return subscribeFilesTree(
 						ctx,
@@ -377,6 +430,23 @@ export function createChordStreamBackend(ctx: Ctx<P4Principal>, deps: ChordServe
 						params as TopicParamsMap["git.status"],
 						emitter as SubscriptionEmitter<"git.status">,
 					);
+				case "git.diff":
+					return subscribeGitDiff(
+						ctx,
+						subCtx,
+						params as TopicParamsMap["git.diff"],
+						emitter as SubscriptionEmitter<"git.diff">,
+					);
+				case "session.info":
+					return subscribeSessionInfo(
+						ctx,
+						subCtx,
+						params as TopicParamsMap["session.info"],
+						deps,
+						emitter as SubscriptionEmitter<"session.info">,
+					);
+				case "home.overview":
+					return subscribeHomeOverview(ctx, subCtx, deps, emitter as SubscriptionEmitter<"home.overview">);
 				case "terminals.list":
 					return subscribeTerminalsList(
 						ctx,
@@ -384,10 +454,11 @@ export function createChordStreamBackend(ctx: Ctx<P4Principal>, deps: ChordServe
 						params as TopicParamsMap["terminals.list"],
 						deps,
 						cachedRootId,
+						shared,
 						emitter as SubscriptionEmitter<"terminals.list">,
 					);
 				case "settings.overview":
-					return subscribeSettingsOverview(ctx, subCtx, emitter as SubscriptionEmitter<"settings.overview">);
+					return subscribeSettingsOverview(ctx, subCtx, deps, emitter as SubscriptionEmitter<"settings.overview">);
 			}
 		},
 
@@ -434,7 +505,43 @@ export function createChordStreamBackend(ctx: Ctx<P4Principal>, deps: ChordServe
 						ctx,
 						callCtx,
 						params as CallParamsMap["inbox.respond"],
+						shared,
 					)) as CallResultMap[M];
+				case "inbox.undo":
+					return (await callInboxUndo(
+						ctx,
+						callCtx,
+						params as CallParamsMap["inbox.undo"],
+						shared,
+					)) as CallResultMap[M];
+				case "files.read":
+					return (await callFilesRead(ctx, callCtx, params as CallParamsMap["files.read"])) as CallResultMap[M];
+				case "terminals.create":
+					return (await callTerminalsCreate(
+						ctx,
+						callCtx,
+						params as CallParamsMap["terminals.create"],
+						deps,
+						cachedRootId,
+						shared,
+					)) as CallResultMap[M];
+				case "terminals.close":
+					return (await callTerminalsClose(
+						ctx,
+						callCtx,
+						params as CallParamsMap["terminals.close"],
+						deps,
+						cachedRootId,
+						shared,
+					)) as CallResultMap[M];
+				case "settings.toggle_plugin":
+					return (await callSettingsTogglePlugin(
+						ctx,
+						callCtx,
+						params as CallParamsMap["settings.toggle_plugin"],
+					)) as CallResultMap[M];
+				case "settings.apply_plugins":
+					return (await callSettingsApplyPlugins(ctx, callCtx)) as CallResultMap[M];
 			}
 		},
 	};
@@ -1090,12 +1197,13 @@ async function resolveMainConversation(
 }
 
 // ---------------------------------------------------------------------------
-// 3. `inbox.list`
+// 3. `inbox.list` (extended with `history` and `upsert_history` ops)
 // ---------------------------------------------------------------------------
 
 async function subscribeInboxList(
 	ctx: Ctx<P4Principal>,
 	subCtx: Context,
+	shared: BackendSharedState,
 	emitter: SubscriptionEmitter<"inbox.list">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
@@ -1105,7 +1213,7 @@ async function subscribeInboxList(
 			inboxRef = await ctx.get(RequestInbox, {});
 		} catch (error) {
 			if (isExpectedUnavailable(error)) {
-				emitter.emitSnap({ waiting: [], unreadCount: 0 });
+				emitter.emitSnap({ waiting: [], unreadCount: 0, history: [] });
 				return bag.dispose;
 			}
 			throw error;
@@ -1113,13 +1221,20 @@ async function subscribeInboxList(
 		bag.addRef(inboxRef);
 
 		const readInbox = async (): Promise<InboxListSnap> => {
-			const [unreadCount, page] = await Promise.all([
+			const [unreadCount, actionable, closedPage] = await Promise.all([
 				inboxRef.count({}, subCtx),
 				inboxRef.actionablePage({ limit: 100 }, subCtx),
+				readClosedInboxPage(inboxRef, subCtx),
 			]);
+			const history: InboxHistoryItem[] = [];
+			for (const row of closedPage) {
+				const mapped = mapRequestViewToInboxHistoryItem(row);
+				if (mapped !== undefined) history.push(mapped);
+			}
 			return {
-				waiting: page.rows.map(mapRequestViewToInboxItem),
+				waiting: actionable.rows.map(mapRequestViewToInboxItem),
 				unreadCount,
+				history,
 			};
 		};
 
@@ -1129,8 +1244,8 @@ async function subscribeInboxList(
 		let currentSnap = await readInbox();
 		emitter.emitSnap(currentSnap);
 
-		revWatch.start(async (call) => {
-			if (bag.closed || call.kind !== "value") return;
+		const refresh = async (): Promise<void> => {
+			if (bag.closed) return;
 			try {
 				const nextSnap = await readInbox();
 				if (bag.closed) return;
@@ -1142,11 +1257,36 @@ async function subscribeInboxList(
 					emitter.emitError("internal", error instanceof Error ? error.message : String(error));
 				}
 			}
+		};
+
+		const triggerRefresh = (): void => {
+			void refresh();
+		};
+		shared.inboxRefreshers.add(triggerRefresh);
+		bag.add(() => shared.inboxRefreshers.delete(triggerRefresh));
+
+		revWatch.start(async (call) => {
+			if (bag.closed || call.kind !== "value") return;
+			await refresh();
 		});
 
 		return bag.dispose;
 	} catch (error) {
 		bag.dispose();
+		throw error;
+	}
+}
+
+async function readClosedInboxPage(
+	inboxRef: Reference<typeof RequestInbox>,
+	subCtx: Context,
+): Promise<readonly RequestView[]> {
+	if (typeof inboxRef.page !== "function") return [];
+	try {
+		const page = await inboxRef.page({ closed: true, limit: 50 }, subCtx);
+		return page.rows;
+	} catch (error) {
+		if (isExpectedUnavailable(error)) return [];
 		throw error;
 	}
 }
@@ -1162,6 +1302,21 @@ function mapRequestViewToInboxItem(row: RequestView): InboxItem {
 		title,
 		...(summaryCandidate !== "" && summaryCandidate !== title ? { summary: summaryCandidate } : {}),
 		createdAt: row.raisedAt,
+	};
+}
+
+function mapRequestViewToInboxHistoryItem(row: RequestView): InboxHistoryItem | undefined {
+	if (row.outcome === null || row.outcome === undefined) return undefined;
+	if (row.outcome.kind !== "resolved" && row.outcome.kind !== "declined") return undefined;
+	const title = typeof row.title === "string" && row.title !== "" ? row.title : row.description || row.type;
+	return {
+		id: row.request,
+		sessionId: row.conversation?.session ?? row.workspace,
+		sessionTitle: row.place,
+		kind: row.type,
+		title,
+		decision: row.outcome.kind === "resolved" ? "approved" : "rejected",
+		resolvedAt: row.outcome.at,
 	};
 }
 
@@ -1471,6 +1626,882 @@ function sameGitSnap(a: GitStatusSnap, b: GitStatusSnap): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// 5b. `git.diff`
+// ---------------------------------------------------------------------------
+
+async function subscribeGitDiff(
+	ctx: Ctx<P4Principal>,
+	subCtx: Context,
+	params: TopicParamsMap["git.diff"],
+	emitter: SubscriptionEmitter<"git.diff">,
+): Promise<() => void> {
+	const bag = new DisposerBag();
+	try {
+		const session = asSessionId(params.session);
+		const emptySnap: GitDiffSnap = {
+			session,
+			...(params.path !== undefined ? { path: params.path } : {}),
+			commits: [],
+			hunks: [],
+		};
+
+		let vcsRef: Reference<typeof Vcs>;
+		try {
+			vcsRef = await ctx.get(Vcs, { session });
+		} catch (error) {
+			if (isExpectedUnavailable(error)) {
+				emitter.emitSnap(emptySnap);
+				return bag.dispose;
+			}
+			throw error;
+		}
+		bag.addRef(vcsRef);
+
+		const readGitDiff = async (): Promise<GitDiffSnap> => {
+			const location = await resolveSessionLocation(ctx, subCtx, session);
+			if (location === null) return emptySnap;
+			try {
+				const stackRead = await vcsRef.stack({ at: location }, subCtx);
+				if (stackRead.kind === "none") return emptySnap;
+				const { stack } = stackRead;
+				const branch = stack.branch !== "" ? stack.branch : undefined;
+				const baseBranch = stack.base !== null ? stack.base.name : undefined;
+				const commits: GitCommitSummary[] = stack.revisions.map((rev) => ({
+					hash: rev.short !== "" ? rev.short : rev.revision,
+					title: rev.kind === "working" && rev.title === "" ? "Working tree" : rev.title,
+					...(rev.author !== "" ? { author: rev.author } : {}),
+					...(rev.at > 0 ? { at: rev.at } : {}),
+				}));
+
+				let range: VcsRange | undefined;
+				if (params.commit !== undefined && params.commit !== "") {
+					const matched = stack.revisions.find(
+						(rev) => rev.revision === params.commit || (rev.short !== "" && rev.short === params.commit),
+					);
+					const revId = matched?.revision ?? params.commit;
+					range = { from: revId, to: revId };
+				} else {
+					const newest = stack.revisions[0];
+					const oldest = stack.revisions.at(-1);
+					if (newest !== undefined && oldest !== undefined) {
+						range = { from: oldest.revision, to: newest.revision };
+					}
+				}
+
+				let targetPath = params.path;
+				if (range !== undefined && (targetPath === undefined || targetPath === "")) {
+					const changed = await vcsRef.files({ at: location, range }, subCtx);
+					const preferred = changed.files.find((file) => !file.binary) ?? changed.files[0];
+					targetPath = preferred?.path;
+				}
+
+				if (range === undefined || targetPath === undefined || targetPath === "") {
+					return {
+						session,
+						...(targetPath !== undefined && targetPath !== "" ? { path: targetPath } : {}),
+						...(branch !== undefined ? { branch } : {}),
+						...(baseBranch !== undefined ? { baseBranch } : {}),
+						commits,
+						hunks: [],
+					};
+				}
+
+				const patch = await vcsRef.patch({ at: location, range, path: targetPath }, subCtx);
+				const boundedPatch = truncateUtf8(patch.text, GIT_DIFF_MAX_PATCH_BYTES);
+				const hunks = parseUnifiedDiffHunks(boundedPatch);
+
+				return {
+					session,
+					path: targetPath,
+					...(branch !== undefined ? { branch } : {}),
+					...(baseBranch !== undefined ? { baseBranch } : {}),
+					commits,
+					hunks,
+				};
+			} catch (error) {
+				if (isExpectedUnavailable(error)) return emptySnap;
+				throw error;
+			}
+		};
+
+		let currentSnap = await readGitDiff();
+		emitter.emitSnap(currentSnap);
+
+		try {
+			const wsRef = await ctx.get(Workspace, { workspace: session });
+			bag.addRef(wsRef);
+			const present = withTicks(wsRef, "present");
+			if (present !== undefined) {
+				const actWatch = await present.activity.watch(subCtx);
+				bag.addWatch(actWatch);
+				actWatch.start(async (call) => {
+					if (bag.closed || call.kind !== "value") return;
+					try {
+						const nextSnap = await readGitDiff();
+						if (bag.closed || sameGitDiffSnap(currentSnap, nextSnap)) return;
+						currentSnap = nextSnap;
+						emitter.emitOps([
+							{
+								op: "replace_diff",
+								...(nextSnap.path !== undefined ? { path: nextSnap.path } : {}),
+								...(nextSnap.branch !== undefined ? { branch: nextSnap.branch } : {}),
+								...(nextSnap.baseBranch !== undefined ? { baseBranch: nextSnap.baseBranch } : {}),
+								commits: nextSnap.commits,
+								hunks: nextSnap.hunks,
+							},
+						]);
+					} catch {
+						// Transient machine/git error leaves the last known diff intact.
+					}
+				});
+			}
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		return bag.dispose;
+	} catch (error) {
+		bag.dispose();
+		throw error;
+	}
+}
+
+function sameGitDiffSnap(a: GitDiffSnap, b: GitDiffSnap): boolean {
+	if (a.path !== b.path || a.branch !== b.branch || a.baseBranch !== b.baseBranch) return false;
+	if (a.commits.length !== b.commits.length || a.hunks.length !== b.hunks.length) return false;
+	for (let i = 0; i < a.commits.length; i++) {
+		const ca = a.commits[i]!;
+		const cb = b.commits[i]!;
+		if (ca.hash !== cb.hash || ca.title !== cb.title || ca.author !== cb.author || ca.at !== cb.at) return false;
+	}
+	for (let i = 0; i < a.hunks.length; i++) {
+		const ha = a.hunks[i]!;
+		const hb = b.hunks[i]!;
+		if (ha.header !== hb.header || ha.lines.length !== hb.lines.length) return false;
+		for (let j = 0; j < ha.lines.length; j++) {
+			const la = ha.lines[j]!;
+			const lb = hb.lines[j]!;
+			if (la.kind !== lb.kind || la.oldLine !== lb.oldLine || la.newLine !== lb.newLine || la.text !== lb.text) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// 5c. `session.info`
+// ---------------------------------------------------------------------------
+
+export type SessionInfoInputs = {
+	readonly session: string;
+	readonly model?: ModelChoice | null;
+	readonly location?: Location | null;
+	readonly branch?: string;
+	readonly tokensLimit?: number;
+	readonly conversations?: readonly ConversationInfo[];
+	readonly subagents?: readonly SubagentRow[];
+	readonly mainConversation?: string;
+	readonly view?: ConversationView | null;
+	readonly fallbackPrompt?: string;
+};
+
+/**
+ * Pure builder converting upstream `AgentKind`, `AgentConversation` (`ConversationView` + `pi.usage` + `pi.live`),
+ * and optional VCS branch / model context window into `docs/protocol.md` §2.4's `SessionInfoSnap`.
+ */
+export function buildSessionInfoSnapshot(inputs: SessionInfoInputs): SessionInfoSnap {
+	const view = inputs.view ?? undefined;
+	const docs = view?.docs;
+	const live = docs?.["pi.live"] as LiveState | undefined;
+	const agentDoc = docs?.["pi.agent"] as
+		| {
+				readonly model?: { readonly provider?: string; readonly modelId?: string } | null;
+				readonly thinkingLevel?: string;
+				readonly cwd?: string | null;
+				readonly instructions?: string | null;
+		  }
+		| undefined;
+	const usageDoc = docs?.["pi.usage"] as UsageState | undefined;
+
+	const mainConvKey = inputs.mainConversation ?? ROOT_MAIN;
+	const mainConv = inputs.conversations?.find((c) => c.conversation === mainConvKey);
+	const effectiveModel = mainConv?.model ?? inputs.model ?? null;
+	const effectiveLocation = mainConv?.location ?? inputs.location ?? null;
+
+	const modelStr =
+		effectiveModel !== null
+			? effectiveModel.model
+			: agentDoc?.model?.modelId !== undefined && agentDoc.model.modelId !== ""
+				? agentDoc.model.modelId
+				: undefined;
+	const thinkingStr =
+		effectiveModel !== null
+			? effectiveModel.thinking
+			: typeof agentDoc?.thinkingLevel === "string" && agentDoc.thinkingLevel !== ""
+				? agentDoc.thinkingLevel
+				: undefined;
+	const workingDir =
+		effectiveLocation !== null
+			? effectiveLocation.folder
+			: typeof agentDoc?.cwd === "string" && agentDoc.cwd !== ""
+				? agentDoc.cwd
+				: undefined;
+
+	const { tokensUsed, costUsd } = summarizeUsage(usageDoc, view);
+
+	const overview: SessionInfoOverview = {
+		...(modelStr !== undefined ? { model: modelStr } : {}),
+		...(thinkingStr !== undefined ? { thinking: thinkingStr } : {}),
+		...(tokensUsed !== undefined ? { tokensUsed } : {}),
+		...(inputs.tokensLimit !== undefined ? { tokensLimit: inputs.tokensLimit } : {}),
+		...(costUsd !== undefined ? { costUsd } : {}),
+		...(workingDir !== undefined ? { workingDir } : {}),
+		...(inputs.branch !== undefined && inputs.branch !== "" ? { branch: inputs.branch } : {}),
+	};
+
+	const trace = extractSessionTrace(view);
+	const promptFromView = extractEffectiveSystemPrompt(view);
+	const rawPrompt =
+		promptFromView ??
+		(typeof agentDoc?.instructions === "string" && agentDoc.instructions.trim() !== ""
+			? agentDoc.instructions
+			: inputs.fallbackPrompt);
+	const prompt =
+		rawPrompt !== undefined && rawPrompt !== ""
+			? rawPrompt.length <= SESSION_PROMPT_MAX_CHARS
+				? rawPrompt
+				: `${rawPrompt.slice(0, SESSION_PROMPT_MAX_CHARS - 1)}…`
+			: undefined;
+
+	const tasks = buildSessionTasks(live, inputs.subagents, inputs.conversations, mainConvKey);
+
+	return {
+		session: inputs.session,
+		overview,
+		trace,
+		...(prompt !== undefined ? { prompt } : {}),
+		tasks,
+	};
+}
+
+function summarizeUsage(
+	usageDoc: UsageState | undefined,
+	view: ConversationView | undefined,
+): { readonly tokensUsed?: number; readonly costUsd?: number } {
+	let totalTokens = 0;
+	let totalCost = 0;
+	let hasTokens = false;
+	let hasCost = false;
+
+	if (usageDoc !== undefined && typeof usageDoc === "object") {
+		for (const bucket of [usageDoc.models, usageDoc.tools]) {
+			if (bucket === undefined || typeof bucket !== "object") continue;
+			for (const entry of Object.values(bucket)) {
+				if (entry === undefined || typeof entry !== "object") continue;
+				const rec = entry as {
+					readonly totalTokens?: number;
+					readonly input?: number;
+					readonly output?: number;
+					readonly cacheRead?: number;
+					readonly cacheWrite?: number;
+					readonly cost?: { readonly total?: number };
+				};
+				const tokens =
+					typeof rec.totalTokens === "number"
+						? rec.totalTokens
+						: (rec.input ?? 0) + (rec.output ?? 0) + (rec.cacheRead ?? 0) + (rec.cacheWrite ?? 0);
+				if (Number.isFinite(tokens) && tokens > 0) {
+					totalTokens += tokens;
+					hasTokens = true;
+				}
+				const cost = rec.cost?.total;
+				if (typeof cost === "number" && Number.isFinite(cost)) {
+					totalCost += cost;
+					hasCost = true;
+				}
+			}
+		}
+	}
+
+	if (!hasTokens && view !== undefined) {
+		for (const record of view.entries) {
+			if (record.kind !== "pi.assistant") continue;
+			const msg = record.model?.[0] as
+				| {
+						readonly usage?: {
+							readonly totalTokens?: number;
+							readonly input?: number;
+							readonly output?: number;
+							readonly cacheRead?: number;
+							readonly cacheWrite?: number;
+							readonly cost?: { readonly total?: number };
+						};
+				  }
+				| undefined;
+			const u = msg?.usage;
+			if (u === undefined) continue;
+			const tokens =
+				typeof u.totalTokens === "number"
+					? u.totalTokens
+					: (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+			if (Number.isFinite(tokens) && tokens > 0) {
+				totalTokens += tokens;
+				hasTokens = true;
+			}
+			if (typeof u.cost?.total === "number" && Number.isFinite(u.cost.total)) {
+				totalCost += u.cost.total;
+				hasCost = true;
+			}
+		}
+	}
+
+	return {
+		...(hasTokens ? { tokensUsed: Math.round(totalTokens) } : {}),
+		...(hasCost ? { costUsd: Math.round(totalCost * 1_000_000) / 1_000_000 } : {}),
+	};
+}
+
+function extractSessionTrace(view: ConversationView | undefined): SessionTraceStep[] {
+	if (view === undefined) return [];
+	const steps: SessionTraceStep[] = [];
+	const slice = view.entries.slice(-SESSION_TRACE_MAX);
+	for (const record of slice) {
+		switch (record.kind) {
+			case INPUT_ENTRY:
+			case "pi.user":
+			case ChatEntry.kind:
+				steps.push({ id: `entry_${record.id}`, step: "user", ms: 0, status: "ok" });
+				break;
+			case "pi.assistant": {
+				const msg = record.model?.[0] as
+					| {
+							readonly model?: string;
+							readonly durationMs?: number | null;
+							readonly stopReason?: string;
+					  }
+					| undefined;
+				const label = typeof msg?.model === "string" && msg.model !== "" ? `assistant:${msg.model}` : "assistant";
+				const ms =
+					typeof msg?.durationMs === "number" && Number.isFinite(msg.durationMs) ? Math.round(msg.durationMs) : 0;
+				const status = msg?.stopReason === "error" ? "error" : msg?.stopReason || "ok";
+				steps.push({ id: `entry_${record.id}`, step: label, ms, status });
+				break;
+			}
+			case "pi.tool-result": {
+				const msg = record.model?.[0] as
+					| {
+							readonly toolName?: string;
+							readonly durationMs?: number | null;
+							readonly isError?: boolean;
+					  }
+					| undefined;
+				const label = typeof msg?.toolName === "string" && msg.toolName !== "" ? `tool:${msg.toolName}` : "tool";
+				const ms =
+					typeof msg?.durationMs === "number" && Number.isFinite(msg.durationMs) ? Math.round(msg.durationMs) : 0;
+				steps.push({ id: `entry_${record.id}`, step: label, ms, status: msg?.isError === true ? "error" : "ok" });
+				break;
+			}
+			case "pi.compaction":
+				steps.push({ id: `entry_${record.id}`, step: "compaction", ms: 0, status: "ok" });
+				break;
+			default:
+				break;
+		}
+	}
+	return steps;
+}
+
+function extractEffectiveSystemPrompt(view: ConversationView | undefined): string | undefined {
+	if (view === undefined) return undefined;
+	const baseParts: string[] = [];
+	const sections = new Map<string, string>();
+	for (const record of view.entries) {
+		for (const rawMsg of record.model ?? []) {
+			const msg = rawMsg as
+				| {
+						readonly role?: string;
+						readonly content?: unknown;
+						readonly sections?: Readonly<Record<string, string | null>>;
+				  }
+				| undefined;
+			if (msg?.role !== "system") continue;
+			const text = extractContentText(msg.content);
+			if (text !== "") baseParts.push(text);
+			if (msg.sections !== undefined && typeof msg.sections === "object") {
+				for (const [key, val] of Object.entries(msg.sections)) {
+					if (val === null) sections.delete(key);
+					else if (typeof val === "string") sections.set(key, val);
+				}
+			}
+		}
+	}
+	const combined: string[] = [...baseParts];
+	for (const [key, val] of sections.entries()) {
+		if (val !== "") combined.push(`[${key}]\n${val}`);
+	}
+	return combined.length > 0 ? combined.join("\n\n") : undefined;
+}
+
+function buildSessionTasks(
+	live: LiveState | undefined,
+	subagents: readonly SubagentRow[] | undefined,
+	conversations: readonly ConversationInfo[] | undefined,
+	mainConvKey: string,
+): SessionTaskItem[] {
+	const tasks: SessionTaskItem[] = [];
+	const seen = new Set<string>();
+
+	if (live?.run !== undefined) {
+		const id = `run_${live.run.taskId ?? "active"}`;
+		seen.add(id);
+		tasks.push({
+			id,
+			title: live.generation !== undefined ? "Generating response" : "Active run",
+			status: "running",
+		});
+	}
+
+	for (const slot of live?.tools ?? []) {
+		const id = `tool_${slot.callId}`;
+		if (seen.has(id)) continue;
+		seen.add(id);
+		const slotRec = slot as { readonly callId: string; readonly name?: string; readonly status?: string };
+		tasks.push({
+			id,
+			title: slotRec.name !== undefined && slotRec.name !== "" ? slotRec.name : slot.callId,
+			status: slotRec.status ?? "running",
+		});
+	}
+
+	const subList =
+		subagents !== undefined && subagents.length > 0
+			? subagents
+			: (conversations ?? []).filter((c) => c.conversation !== mainConvKey);
+	for (const sub of subList) {
+		const id = `subagent_${sub.conversation}`;
+		if (seen.has(id)) continue;
+		seen.add(id);
+		tasks.push({
+			id,
+			title: sub.name !== "" ? sub.name : `Subagent ${sub.conversation}`,
+			status: sub.run.kind,
+		});
+	}
+
+	return tasks;
+}
+
+async function subscribeSessionInfo(
+	ctx: Ctx<P4Principal>,
+	subCtx: Context,
+	params: TopicParamsMap["session.info"],
+	deps: ChordServerDeps,
+	emitter: SubscriptionEmitter<"session.info">,
+): Promise<() => void> {
+	const bag = new DisposerBag();
+	try {
+		const session = asSessionId(params.session);
+		const mainConversation = await resolveMainConversation(ctx, subCtx, session);
+
+		let model: ModelChoice | null | undefined;
+		let location: Location | null | undefined;
+		let conversations: readonly ConversationInfo[] | undefined;
+		let subagents: readonly SubagentRow[] | undefined;
+		let view: ConversationView | null | undefined;
+		let branch: string | undefined;
+		let tokensLimit: number | undefined;
+		let fallbackPrompt: string | undefined;
+		let initialEmitted = false;
+		let currentSnap: SessionInfoSnap = { session, overview: {}, trace: [], tasks: [] };
+
+		const refreshBranch = async (loc: Location | null | undefined): Promise<void> => {
+			if (loc === null || loc === undefined || bag.closed) return;
+			let vcsRef: Reference<typeof Vcs> | undefined;
+			try {
+				vcsRef = await ctx.get(Vcs, { session });
+				const stackRead = await vcsRef.stack({ at: loc }, subCtx);
+				branch =
+					stackRead.kind === "repository" && stackRead.stack.branch !== "" ? stackRead.stack.branch : undefined;
+			} catch {
+				// Non-git or unavailable VCS is expected and leaves branch omitted.
+			} finally {
+				vcsRef?.release();
+			}
+		};
+
+		const refreshTokensLimit = async (choice: ModelChoice | null | undefined): Promise<void> => {
+			if (choice === null || choice === undefined || bag.closed) return;
+			const sCtx = deps.serverCtx();
+			if (sCtx === undefined) return;
+			let modelsRef: Reference<typeof SessionModels> | undefined;
+			try {
+				modelsRef = await sCtx.get(SessionModels, { workspace: session, agents: "own" });
+				const worker = withTicks(modelsRef, "worker");
+				if (worker === undefined) return;
+				const rows = await worker.list({}, subCtx);
+				for (const providerRow of rows) {
+					if (providerRow.provider !== choice.provider) continue;
+					const matched = providerRow.models.find((m) => m.model === choice.model);
+					if (matched !== undefined && matched.contextWindow > 0) {
+						tokensLimit = matched.contextWindow;
+						return;
+					}
+				}
+			} catch {
+				// Optional context window lookup.
+			} finally {
+				modelsRef?.release();
+			}
+		};
+
+		const buildCurrent = (): SessionInfoSnap =>
+			buildSessionInfoSnapshot({
+				session,
+				model,
+				location,
+				branch,
+				tokensLimit,
+				conversations,
+				subagents,
+				mainConversation,
+				view,
+				fallbackPrompt,
+			});
+
+		const publishIfChanged = (): void => {
+			if (!initialEmitted || bag.closed) return;
+			const next = buildCurrent();
+			if (sameSessionInfoSnap(currentSnap, next)) return;
+			currentSnap = next;
+			emitter.emitOps([
+				{
+					op: "replace_session_info",
+					overview: next.overview,
+					trace: next.trace,
+					...(next.prompt !== undefined ? { prompt: next.prompt } : {}),
+					tasks: next.tasks,
+				},
+			]);
+		};
+
+		// 1. Watch AgentKind (`model`, `location`, `conversations`, optional `subagents`).
+		let agentListRef: Reference<typeof ThingsList> | undefined;
+		try {
+			agentListRef = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "here" });
+			const listWatch = await agentListRef.list.watch(subCtx);
+			const row = listWatch.value.rows[0];
+			void listWatch.stop();
+			if (row !== undefined) {
+				const agentId = idOf(AgentKind, row);
+				if (agentId !== undefined) {
+					const agentRef = await ctx.get(AgentKind.contract, { workspace: session, thing: agentId });
+					bag.addRef(agentRef);
+
+					if (agentRef.model !== undefined) {
+						const modelWatch = await agentRef.model.watch(subCtx);
+						bag.addWatch(modelWatch);
+						model = modelWatch.value;
+						modelWatch.start(async (call) => {
+							if (bag.closed || call.kind !== "value") return;
+							model = call.value;
+							await refreshTokensLimit(model);
+							publishIfChanged();
+						});
+					}
+
+					if (agentRef.location !== undefined) {
+						const locWatch = await agentRef.location.watch(subCtx);
+						bag.addWatch(locWatch);
+						location = locWatch.value;
+						locWatch.start(async (call) => {
+							if (bag.closed || call.kind !== "value") return;
+							location = call.value;
+							await refreshBranch(location);
+							publishIfChanged();
+						});
+					}
+
+					if (agentRef.conversations !== undefined) {
+						const convsWatch = await agentRef.conversations.watch(subCtx);
+						bag.addWatch(convsWatch);
+						conversations = convsWatch.value.rows;
+						convsWatch.start(async (call) => {
+							if (bag.closed || call.kind !== "value") return;
+							conversations = call.value.rows;
+							publishIfChanged();
+						});
+					}
+
+					if (agentRef.subagents !== undefined && typeof agentRef.subagents.watch === "function") {
+						try {
+							const subWatch = await agentRef.subagents.watch(subCtx);
+							bag.addWatch(subWatch);
+							subagents = subWatch.value.rows;
+							subWatch.start(async (call) => {
+								if (bag.closed || call.kind !== "value") return;
+								subagents = call.value.rows;
+								publishIfChanged();
+							});
+						} catch (error) {
+							if (!isExpectedUnavailable(error)) throw error;
+						}
+					}
+				}
+			}
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+		} finally {
+			agentListRef?.release();
+		}
+
+		// 2. Watch AgentConversation (`view` -> usage, trace, prompt, live tasks).
+		try {
+			const convRef = await ctx.get(AgentConversation, { session, conversation: mainConversation });
+			bag.addRef(convRef);
+			const readable = withTicks(convRef, "read");
+			if (readable !== undefined) {
+				const viewWatch = await readable.view.watch(subCtx);
+				bag.addWatch(viewWatch);
+				view = viewWatch.value as ConversationView | null;
+				viewWatch.start(async (call) => {
+					if (bag.closed || call.kind !== "value") return;
+					view = call.value as ConversationView | null;
+					publishIfChanged();
+				});
+			}
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		// 3. Optional fallback instructions thing when `pi.system` entries are not in the active window.
+		let instrListRef: Reference<typeof ThingsList> | undefined;
+		try {
+			instrListRef = await ctx.get(ThingsList, { workspace: session, kind: InstructionsKind.name, from: "" });
+			const iWatch = await instrListRef.list.watch(subCtx);
+			const firstInstr = iWatch.value.rows[0];
+			void iWatch.stop();
+			if (firstInstr !== undefined) {
+				const instrId = idOf(InstructionsKind, firstInstr);
+				if (instrId !== undefined) {
+					const instrRef = await ctx.get(InstructionsKind.contract, {
+						workspace: firstInstr.from ?? session,
+						thing: instrId,
+					});
+					try {
+						const readableInstr = withTicks(instrRef, "read");
+						if (readableInstr !== undefined) {
+							const textWatch = await readableInstr.text.watch(subCtx);
+							if (textWatch.value.trim() !== "") fallbackPrompt = textWatch.value;
+							void textWatch.stop();
+						}
+					} finally {
+						instrRef.release();
+					}
+				}
+			}
+		} catch {
+			// Instructions thing is optional.
+		} finally {
+			instrListRef?.release();
+		}
+
+		await Promise.all([
+			refreshBranch(location ?? conversations?.find((c) => c.location !== null)?.location),
+			refreshTokensLimit(model ?? conversations?.find((c) => c.model !== null)?.model),
+		]);
+
+		if (!bag.closed) {
+			currentSnap = buildCurrent();
+			initialEmitted = true;
+			emitter.emitSnap(currentSnap);
+		}
+		return bag.dispose;
+	} catch (error) {
+		bag.dispose();
+		throw error;
+	}
+}
+
+function sameSessionInfoSnap(a: SessionInfoSnap, b: SessionInfoSnap): boolean {
+	return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// ---------------------------------------------------------------------------
+// 5d. `home.overview`
+// ---------------------------------------------------------------------------
+
+const BUILTIN_HOME_APPS: readonly HomeAppEntry[] = [
+	{
+		id: CodingApp,
+		title: "Coding",
+		description: "Sessions, files, Git review, and terminals",
+		route: `/?app=${CodingApp}`,
+	},
+	{
+		id: "pi.chrome.inbox",
+		title: "Inbox",
+		description: "Waiting approvals, questions, and history",
+		route: "/inbox",
+	},
+	{
+		id: "pi.chrome.settings",
+		title: "Settings",
+		description: "Model providers, plugins, and Pi configuration",
+		route: "/settings",
+	},
+	{
+		id: "pi.onboarding.app",
+		title: "Show me around",
+		description: "Interactive tour of Pi Roam",
+		route: "/?app=pi.onboarding.app",
+	},
+];
+
+async function subscribeHomeOverview(
+	ctx: Ctx<P4Principal>,
+	subCtx: Context,
+	deps: ChordServerDeps,
+	emitter: SubscriptionEmitter<"home.overview">,
+): Promise<() => void> {
+	const bag = new DisposerBag();
+	try {
+		let piName = deps.fallbackPiName();
+		let globalThings: readonly HomeGlobalThing[] = [];
+		let initialEmitted = false;
+		let currentSnap: HomeOverviewSnap = { piName, apps: BUILTIN_HOME_APPS, globalThings };
+
+		const buildCurrent = (): HomeOverviewSnap => ({
+			piName,
+			apps: BUILTIN_HOME_APPS,
+			globalThings,
+		});
+
+		const publishIfChanged = (): void => {
+			if (!initialEmitted || bag.closed) return;
+			const next = buildCurrent();
+			if (sameHomeOverviewSnap(currentSnap, next)) return;
+			currentSnap = next;
+			emitter.emitOps([
+				{
+					op: "replace_home",
+					piName: next.piName,
+					apps: next.apps,
+					globalThings: next.globalThings,
+				},
+			]);
+		};
+
+		try {
+			const rootRef = await ctx.get(Workspace, { workspace: PI_WORKSPACE });
+			bag.addRef(rootRef);
+			const infoWatch = await rootRef.info.watch(subCtx);
+			bag.addWatch(infoWatch);
+			if (infoWatch.value.name !== "") piName = infoWatch.value.name;
+			infoWatch.start(async (call) => {
+				if (bag.closed || call.kind !== "value") return;
+				piName = call.value.name !== "" ? call.value.name : deps.fallbackPiName();
+				publishIfChanged();
+			});
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		const mapGlobalThingRows = (
+			rows: ReadonlyArray<{
+				readonly thing: string;
+				readonly kind: string;
+				readonly name?: string;
+				readonly hidden?: boolean;
+				readonly available?: boolean;
+				readonly letIn?: boolean;
+				readonly blocked?: unknown;
+			}>,
+		): HomeGlobalThing[] =>
+			rows
+				.filter((row) => row.hidden !== true && row.letIn !== false)
+				.map((row) => ({
+					id: row.thing,
+					kind: row.kind,
+					title: typeof row.name === "string" && row.name !== "" ? row.name : row.kind,
+					status:
+						row.available === false
+							? "unavailable"
+							: row.blocked !== null && row.blocked !== undefined
+								? "blocked"
+								: "active",
+				}));
+
+		let loadedGlobalThings = false;
+		try {
+			const thingsListRef = await ctx.get(ThingsList, {
+				workspace: PI_WORKSPACE,
+				kind: "" as KindName,
+				from: "here",
+			});
+			bag.addRef(thingsListRef);
+			const listWatch = await thingsListRef.list.watch(subCtx);
+			bag.addWatch(listWatch);
+			globalThings = mapGlobalThingRows(listWatch.value.rows);
+			loadedGlobalThings = true;
+			listWatch.start(async (call) => {
+				if (bag.closed || call.kind !== "value") return;
+				globalThings = mapGlobalThingRows(call.value.rows);
+				publishIfChanged();
+			});
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		if (!loadedGlobalThings) {
+			try {
+				const managedRef = await ctx.get(ManagedThingsList, {
+					workspace: PI_WORKSPACE,
+					kind: "" as KindName,
+					from: "",
+				});
+				bag.addRef(managedRef);
+				const listWatch = await managedRef.list.watch(subCtx);
+				bag.addWatch(listWatch);
+				globalThings = mapGlobalThingRows(listWatch.value.rows);
+				listWatch.start(async (call) => {
+					if (bag.closed || call.kind !== "value") return;
+					globalThings = mapGlobalThingRows(call.value.rows);
+					publishIfChanged();
+				});
+			} catch (error) {
+				if (!isExpectedUnavailable(error)) throw error;
+			}
+		}
+
+		if (!bag.closed) {
+			currentSnap = buildCurrent();
+			initialEmitted = true;
+			emitter.emitSnap(currentSnap);
+		}
+		return bag.dispose;
+	} catch (error) {
+		bag.dispose();
+		throw error;
+	}
+}
+
+function sameHomeOverviewSnap(a: HomeOverviewSnap, b: HomeOverviewSnap): boolean {
+	return (
+		a.piName === b.piName &&
+		a.apps.length === b.apps.length &&
+		a.globalThings.length === b.globalThings.length &&
+		a.globalThings.every(
+			(t, i) =>
+				t.id === b.globalThings[i]!.id &&
+				t.kind === b.globalThings[i]!.kind &&
+				t.title === b.globalThings[i]!.title &&
+				t.status === b.globalThings[i]!.status,
+		)
+	);
+}
+
+// ---------------------------------------------------------------------------
 // 6. `terminals.list`
 // ---------------------------------------------------------------------------
 
@@ -1480,6 +2511,7 @@ async function subscribeTerminalsList(
 	params: TopicParamsMap["terminals.list"],
 	deps: ChordServerDeps,
 	knownRootId: WorkspaceId | undefined,
+	shared: BackendSharedState,
 	emitter: SubscriptionEmitter<"terminals.list">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
@@ -1549,6 +2581,23 @@ async function subscribeTerminalsList(
 			}
 		};
 
+		const triggerRefresh = (): void => {
+			void refresh();
+		};
+		let sessionSet = shared.terminalRefreshers.get(session);
+		if (sessionSet === undefined) {
+			sessionSet = new Set();
+			shared.terminalRefreshers.set(session, sessionSet);
+		}
+		const ownSet = sessionSet;
+		ownSet.add(triggerRefresh);
+		bag.add(() => {
+			ownSet.delete(triggerRefresh);
+			if (ownSet.size === 0 && shared.terminalRefreshers.get(session) === ownSet) {
+				shared.terminalRefreshers.delete(session);
+			}
+		});
+
 		machinesWatch.start(async (call) => {
 			if (bag.closed || call.kind !== "value") return;
 			usableMachines = call.value.rows.filter((r) => r.usable).map((r) => r.machine);
@@ -1590,26 +2639,54 @@ function parseKeptTerminalTag(
 }
 
 // ---------------------------------------------------------------------------
-// 7. `settings.overview`
+// 7. `settings.overview` (extended with `plugins` and `providers`)
 // ---------------------------------------------------------------------------
 
 async function subscribeSettingsOverview(
 	ctx: Ctx<P4Principal>,
 	subCtx: Context,
+	deps: ChordServerDeps,
 	emitter: SubscriptionEmitter<"settings.overview">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
 	try {
 		let things: readonly SettingsThing[] = [];
+		let managedProviders: readonly SettingsProvider[] = [];
+		let modelCountsByProvider = new Map<string, number>();
 		let pluginsCount: number | undefined;
 		let pendingApply: number | undefined;
+		let pluginEntries: readonly PluginEntry[] | undefined;
+		let failingRows: readonly FailingPlugin[] = [];
 		let initialEmitted = false;
 
-		const currentOverview = (): SettingsOverviewSnap => ({
-			...(pluginsCount !== undefined ? { pluginsCount } : {}),
-			...(pendingApply !== undefined ? { pendingApply } : {}),
-			things,
-		});
+		const buildPlugins = (): readonly SettingsPlugin[] | undefined => {
+			if (pluginEntries === undefined) return undefined;
+			const failingByPlugin = new Map<string, string[]>();
+			for (const f of failingRows) {
+				const existing = failingByPlugin.get(f.plugin) ?? [];
+				existing.push(...f.lines);
+				failingByPlugin.set(f.plugin, existing);
+			}
+			return pluginEntries.map((row) => mapControlPluginEntry(row, failingByPlugin));
+		};
+
+		const buildProviders = (): readonly SettingsProvider[] =>
+			managedProviders.map((provider) => {
+				const count = modelCountsByProvider.get(provider.id);
+				return count !== undefined ? { ...provider, modelsCount: count } : provider;
+			});
+
+		const currentOverview = (): SettingsOverviewSnap => {
+			const plugins = buildPlugins();
+			const providers = buildProviders();
+			return {
+				...(pluginsCount !== undefined ? { pluginsCount } : {}),
+				...(pendingApply !== undefined ? { pendingApply } : {}),
+				things,
+				...(plugins !== undefined ? { plugins } : {}),
+				providers,
+			};
+		};
 
 		const publish = (): void => {
 			if (!initialEmitted || bag.closed) return;
@@ -1620,8 +2697,31 @@ async function subscribeSettingsOverview(
 					...(snap.pluginsCount !== undefined ? { pluginsCount: snap.pluginsCount } : {}),
 					...(snap.pendingApply !== undefined ? { pendingApply: snap.pendingApply } : {}),
 					things: snap.things,
+					...(snap.plugins !== undefined ? { plugins: snap.plugins } : {}),
+					...(snap.providers !== undefined ? { providers: snap.providers } : {}),
 				},
 			]);
+		};
+
+		const refreshProviderModelCounts = async (): Promise<void> => {
+			const sCtx = deps.serverCtx();
+			if (sCtx === undefined || bag.closed) return;
+			let modelsRef: Reference<typeof SessionModels> | undefined;
+			try {
+				modelsRef = await sCtx.get(SessionModels, { workspace: PI_WORKSPACE, agents: "new" });
+				const worker = withTicks(modelsRef, "worker");
+				if (worker === undefined) return;
+				const rows = await worker.list({}, subCtx);
+				const nextCounts = new Map<string, number>();
+				for (const row of rows) {
+					nextCounts.set(row.provider, row.models.length);
+				}
+				modelCountsByProvider = nextCounts;
+			} catch {
+				// Optional enrichment when SessionModels worker access is unavailable.
+			} finally {
+				modelsRef?.release();
+			}
 		};
 
 		try {
@@ -1633,21 +2733,72 @@ async function subscribeSettingsOverview(
 			bag.addRef(managedRef);
 			const listWatch = await managedRef.list.watch(subCtx);
 			bag.addWatch(listWatch);
-			const mapRows = (rows: typeof listWatch.value.rows): SettingsThing[] =>
-				rows.map((row) => ({
-					id: row.thing,
-					kind: row.kind,
-					title: row.name !== "" ? row.name : row.kind,
-					enabled: !row.hidden && row.available && row.blocked === null,
-				}));
-			things = mapRows(listWatch.value.rows);
+			const mapRows = (
+				rows: typeof listWatch.value.rows,
+			): { readonly things: SettingsThing[]; readonly providers: SettingsProvider[] } => {
+				const mappedThings: SettingsThing[] = [];
+				const mappedProviders: SettingsProvider[] = [];
+				for (const row of rows) {
+					const enabled = !row.hidden && row.available && row.blocked === null;
+					const title = typeof row.name === "string" && row.name !== "" ? row.name : row.kind;
+					mappedThings.push({ id: row.thing, kind: row.kind, title, enabled });
+					if (row.implements === ModelProviderV5.name || row.kind.startsWith("pi.providers.")) {
+						mappedProviders.push({ id: row.thing, name: title, connected: enabled });
+					}
+				}
+				return { things: mappedThings, providers: mappedProviders };
+			};
+			const initial = mapRows(listWatch.value.rows);
+			things = initial.things;
+			managedProviders = initial.providers;
 			listWatch.start(async (call) => {
 				if (bag.closed || call.kind !== "value") return;
-				things = mapRows(call.value.rows);
+				const mapped = mapRows(call.value.rows);
+				things = mapped.things;
+				managedProviders = mapped.providers;
+				await refreshProviderModelCounts();
 				publish();
 			});
 		} catch (error) {
 			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		// Watch `SessionModels` (if accessible) so provider model counts stay live.
+		try {
+			const modelsRef = await ctx.get(SessionModels, { workspace: PI_WORKSPACE, agents: "new" });
+			bag.addRef(modelsRef);
+			if (modelsRef.listed !== undefined && typeof modelsRef.listed.watch === "function") {
+				const listedWatch = await modelsRef.listed.watch(subCtx);
+				bag.addWatch(listedWatch);
+				const worker = withTicks(modelsRef, "worker");
+				if (worker !== undefined) {
+					try {
+						const rows = await worker.list({}, subCtx);
+						modelCountsByProvider = new Map(rows.map((r) => [r.provider, r.models.length]));
+					} catch {
+						// Ignore if worker list isn't granted to caller directly.
+					}
+				} else {
+					await refreshProviderModelCounts();
+				}
+				listedWatch.start(async (call) => {
+					if (bag.closed || call.kind !== "value") return;
+					if (worker !== undefined) {
+						try {
+							const rows = await worker.list({}, subCtx);
+							modelCountsByProvider = new Map(rows.map((r) => [r.provider, r.models.length]));
+						} catch {
+							// Keep last counts.
+						}
+					} else {
+						await refreshProviderModelCounts();
+					}
+					publish();
+				});
+			}
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+			await refreshProviderModelCounts();
 		}
 
 		// Owner-only plugin overview (`ControlPlugins` denies non-owners via `admitOwner`).
@@ -1660,11 +2811,28 @@ async function subscribeSettingsOverview(
 			]);
 			bag.addWatch(pluginsWatch);
 			bag.addWatch(toApplyWatch);
+			pluginEntries = pluginsWatch.value.rows;
 			pluginsCount = pluginsWatch.value.rows.length;
 			pendingApply = toApplyWatch.value;
 
+			if (controlRef.failing !== undefined && typeof controlRef.failing.watch === "function") {
+				try {
+					const failingWatch = await controlRef.failing.watch(subCtx);
+					bag.addWatch(failingWatch);
+					failingRows = failingWatch.value.rows;
+					failingWatch.start(async (call) => {
+						if (bag.closed || call.kind !== "value") return;
+						failingRows = call.value.rows;
+						publish();
+					});
+				} catch (error) {
+					if (!isExpectedUnavailable(error)) throw error;
+				}
+			}
+
 			pluginsWatch.start(async (call) => {
 				if (bag.closed || call.kind !== "value") return;
+				pluginEntries = call.value.rows;
 				pluginsCount = call.value.rows.length;
 				publish();
 			});
@@ -1684,6 +2852,46 @@ async function subscribeSettingsOverview(
 		bag.dispose();
 		throw error;
 	}
+}
+
+function mapControlPluginEntry(
+	row: PluginEntry,
+	failingByPlugin: ReadonlyMap<string, readonly string[]>,
+): SettingsPlugin {
+	const id = row.manifest?.name ?? row.plugin;
+	const title = row.manifest?.title !== undefined && row.manifest.title !== "" ? row.manifest.title : id;
+	const source: "yours" | "builtin" = row.origin === "earendil" ? "builtin" : "yours";
+	let enabled: boolean;
+	if (row.switch !== null) {
+		enabled = row.switch.kind === "required" ? true : row.switch.on;
+	} else {
+		enabled =
+			row.state.kind === "loaded" ||
+			row.state.kind === "changed" ||
+			row.state.kind === "on_pending" ||
+			row.state.kind === "refused_running";
+	}
+	const pending =
+		row.state.kind === "on_pending" ||
+		row.state.kind === "off_pending" ||
+		row.state.kind === "changed" ||
+		row.state.kind === "needs_install";
+
+	const errors: string[] = [];
+	if (row.state.kind === "refused" || row.state.kind === "refused_running") {
+		errors.push(row.state.reason);
+	}
+	const hostErrors = failingByPlugin.get(row.plugin);
+	if (hostErrors !== undefined) errors.push(...hostErrors);
+
+	return {
+		id,
+		title,
+		source,
+		enabled,
+		...(pending ? { pending: true } : {}),
+		...(errors.length > 0 ? { errors } : {}),
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -1974,6 +3182,7 @@ async function callInboxRespond(
 	ctx: Ctx<P4Principal>,
 	callCtx: Context,
 	params: CallParamsMap["inbox.respond"],
+	shared: BackendSharedState,
 ): Promise<CallResultMap["inbox.respond"]> {
 	const requestId = params.id as RequestId;
 	const reqRef = await ctx.get(Request, { request: requestId });
@@ -1984,6 +3193,8 @@ async function callInboxRespond(
 		}
 		if (params.decision === "reject") {
 			await responder.decline(params.note !== undefined && params.note !== "" ? { why: params.note } : {}, callCtx);
+			recordRecentInboxResponse(shared, requestId, "rejected");
+			for (const refresh of shared.inboxRefreshers) refresh();
 			return { ok: true };
 		}
 
@@ -1994,9 +3205,431 @@ async function callInboxRespond(
 		const view = await viewer.read({}, callCtx);
 		const answer = buildApproveAnswer(view, params.note);
 		await responder.answer({ answer }, callCtx);
+		recordRecentInboxResponse(shared, requestId, "approved");
+		for (const refresh of shared.inboxRefreshers) refresh();
 		return { ok: true };
 	} finally {
 		reqRef.release();
+	}
+}
+
+function recordRecentInboxResponse(shared: BackendSharedState, id: string, decision: "approved" | "rejected"): void {
+	const now = shared.now();
+	shared.recentInboxResponses.set(id, { id, decision, resolvedAt: now });
+	// Prune stale records far past the undo window to keep memory bounded.
+	for (const [key, entry] of shared.recentInboxResponses) {
+		if (now - entry.resolvedAt > INBOX_UNDO_WINDOW_MS * 12) {
+			shared.recentInboxResponses.delete(key);
+		}
+	}
+}
+
+type ReversibleRequestExt = {
+	readonly undo?: (args: Record<string, never>, ctx: Context) => Promise<unknown>;
+	readonly reopen?: (args: Record<string, never>, ctx: Context) => Promise<unknown>;
+};
+
+async function callInboxUndo(
+	ctx: Ctx<P4Principal>,
+	callCtx: Context,
+	params: CallParamsMap["inbox.undo"],
+	shared: BackendSharedState,
+): Promise<CallResultMap["inbox.undo"]> {
+	const requestId = params.id as RequestId;
+	const reqRef = await ctx.get(Request, { request: requestId });
+	try {
+		const responder = withTicks(reqRef, "respond");
+		if (responder === undefined) {
+			throw forbidden("You do not have permission to undo this inbox request.");
+		}
+
+		const now = shared.now();
+		const recent = shared.recentInboxResponses.get(requestId);
+		let resolvedAt = recent?.resolvedAt;
+
+		if (resolvedAt === undefined) {
+			const viewer = withTicks(reqRef, "view");
+			if (viewer !== undefined) {
+				const view = await viewer.read({}, callCtx);
+				if (view.outcome === null || view.outcome === undefined) {
+					throw invalid("args", `Inbox request ${requestId} has not been resolved.`);
+				}
+				resolvedAt = view.outcome.at;
+			} else {
+				throw invalid("args", `No recent resolution recorded for inbox request ${requestId}.`);
+			}
+		}
+
+		if (now - resolvedAt > INBOX_UNDO_WINDOW_MS) {
+			shared.recentInboxResponses.delete(requestId);
+			throw invalid("args", "Inbox undo window (5 seconds) has expired.");
+		}
+
+		const reversible = reqRef as unknown as ReversibleRequestExt;
+		const undoFn = typeof reversible.undo === "function" ? reversible.undo : reversible.reopen;
+		if (undoFn === undefined) {
+			throw new ChordError({
+				code: "unavailable",
+				message: "Upstream request settlement is non-reversible and cannot be undone.",
+			});
+		}
+
+		await undoFn.call(reqRef, {}, callCtx);
+		shared.recentInboxResponses.delete(requestId);
+		for (const refresh of shared.inboxRefreshers) refresh();
+		return { ok: true };
+	} finally {
+		reqRef.release();
+	}
+}
+
+async function callFilesRead(
+	ctx: Ctx<P4Principal>,
+	callCtx: Context,
+	params: CallParamsMap["files.read"],
+): Promise<CallResultMap["files.read"]> {
+	const session = asSessionId(params.session);
+	const location = await resolveSessionLocation(ctx, callCtx, session);
+	if (location === null) {
+		throw new ChordError({
+			code: "unavailable",
+			message: `No usable machine is available to read files in session ${session}.`,
+		});
+	}
+
+	const targetPath = resolveFileTargetPath(location.folder, params.path);
+	const language = inferLanguageFromPath(params.path);
+
+	const filesRef = await ctx.get(Files, { workspace: session, machine: location.machine });
+	try {
+		const res = await filesRef.read({ path: targetPath }, callCtx);
+		if (res.kind === "download") {
+			return {
+				path: params.path,
+				content: "",
+				...(language !== undefined ? { language } : {}),
+				binary: true,
+				size: res.size,
+			};
+		}
+		if (res.text.includes("\0")) {
+			return {
+				path: params.path,
+				content: "",
+				...(language !== undefined ? { language } : {}),
+				binary: true,
+				size: res.size,
+			};
+		}
+
+		let content = truncateUtf8(res.text, FILES_READ_MAX_BYTES);
+		if (Buffer.byteLength(JSON.stringify(content), "utf8") > FILES_READ_MAX_JSON_BYTES) {
+			content = truncateUtf8(content, Math.floor(FILES_READ_MAX_BYTES / 2));
+		}
+		return {
+			path: params.path,
+			content,
+			...(language !== undefined ? { language } : {}),
+			binary: false,
+			size: res.size,
+		};
+	} finally {
+		filesRef.release();
+	}
+}
+
+function resolveFileTargetPath(baseFolder: TypedPath, rawPath: string): TypedPath {
+	if (rawPath.startsWith("/") || /^[A-Za-z]:[/\\]/.test(rawPath) || rawPath.startsWith("\\\\")) {
+		return rawPath as TypedPath;
+	}
+	const joined = appendedPath(baseFolder, rawPath);
+	if (joined !== undefined) return joined;
+	const sep = baseFolder.includes("\\") ? "\\" : "/";
+	const trimmedBase = baseFolder.endsWith(sep) ? baseFolder.slice(0, -1) : baseFolder;
+	return `${trimmedBase}${sep}${rawPath}` as TypedPath;
+}
+
+const LANGUAGE_BY_EXTENSION: Readonly<Record<string, string>> = {
+	ts: "typescript",
+	tsx: "tsx",
+	mts: "typescript",
+	cts: "typescript",
+	js: "javascript",
+	jsx: "jsx",
+	mjs: "javascript",
+	cjs: "javascript",
+	odin: "odin",
+	rs: "rust",
+	swift: "swift",
+	cs: "csharp",
+	go: "go",
+	py: "python",
+	rb: "ruby",
+	java: "java",
+	kt: "kotlin",
+	c: "c",
+	h: "c",
+	cpp: "cpp",
+	cc: "cpp",
+	cxx: "cpp",
+	hpp: "cpp",
+	mm: "objective-cpp",
+	m: "objective-c",
+	json: "json",
+	jsonc: "jsonc",
+	md: "markdown",
+	markdown: "markdown",
+	yaml: "yaml",
+	yml: "yaml",
+	toml: "toml",
+	xml: "xml",
+	html: "html",
+	htm: "html",
+	css: "css",
+	scss: "scss",
+	sql: "sql",
+	sh: "shell",
+	bash: "shell",
+	zsh: "shell",
+	ps1: "powershell",
+	dockerfile: "dockerfile",
+	txt: "plaintext",
+};
+
+/** Infers a syntax-highlighting language token from a file path's basename/extension. */
+export function inferLanguageFromPath(filePath: string): string | undefined {
+	const base = filePath.split(/[/\\]/).at(-1) ?? filePath;
+	const lowerBase = base.toLowerCase();
+	if (lowerBase === "dockerfile") return "dockerfile";
+	if (lowerBase === "makefile") return "makefile";
+	const dot = lowerBase.lastIndexOf(".");
+	if (dot <= 0 || dot === lowerBase.length - 1) return undefined;
+	return LANGUAGE_BY_EXTENSION[lowerBase.slice(dot + 1)];
+}
+
+/** Truncates `text` to at most `maxBytes` UTF-8 bytes without splitting a UTF-16 surrogate pair. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+	if (maxBytes <= 0) return "";
+	if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+	let lo = 0;
+	let hi = text.length;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		if (Buffer.byteLength(text.slice(0, mid), "utf8") <= maxBytes) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	let cut = lo;
+	// Avoid leaving a dangling high surrogate at the cut boundary.
+	if (cut > 0) {
+		const code = text.charCodeAt(cut - 1);
+		if (code >= 0xd800 && code <= 0xdbff) cut--;
+	}
+	return text.slice(0, cut);
+}
+
+async function resolveUsableMachinesForSession(
+	ctx: Ctx<P4Principal>,
+	callCtx: Context,
+	session: SessionId,
+): Promise<MachineId[]> {
+	const machinesRef = await ctx.get(Machines, { workspace: session });
+	try {
+		const mWatch = await machinesRef.machines.watch(callCtx);
+		const usable = mWatch.value.rows.filter((r) => r.usable).map((r) => r.machine);
+		void mWatch.stop();
+		return usable;
+	} finally {
+		machinesRef.release();
+	}
+}
+
+async function assertPrincipalCanUseMachine(
+	ctx: Ctx<P4Principal>,
+	callCtx: Context,
+	deps: ChordServerDeps,
+	session: SessionId,
+	machine: MachineId,
+): Promise<void> {
+	if (ctx.principal === undefined || ctx.principal.kind !== "person") {
+		throw forbidden("A signed-in person is required to manage session terminals.");
+	}
+	if (typeof deps.things.answerOf !== "function") return;
+	const caller = callerOfPrincipal(ctx.principal);
+	const answer = await machineAnswer(deps.things, session, machine, caller, callCtx);
+	checkMachine(machine, caller, answer);
+}
+
+async function callTerminalsCreate(
+	ctx: Ctx<P4Principal>,
+	callCtx: Context,
+	params: CallParamsMap["terminals.create"],
+	deps: ChordServerDeps,
+	knownRootId: WorkspaceId | undefined,
+	shared: BackendSharedState,
+): Promise<CallResultMap["terminals.create"]> {
+	const session = asSessionId(params.session);
+	const usableMachines = await resolveUsableMachinesForSession(ctx, callCtx, session);
+	const location = await resolveSessionLocation(ctx, callCtx, session);
+
+	const preferredMachine =
+		location !== null && usableMachines.includes(location.machine) ? location.machine : usableMachines[0];
+	if (preferredMachine === undefined) {
+		throw new ChordError({
+			code: "unavailable",
+			message: `No usable machine is available to open a terminal in session ${session}.`,
+		});
+	}
+
+	await assertPrincipalCanUseMachine(ctx, callCtx, deps, session, preferredMachine);
+
+	const keep = deps.machineKeep();
+	if (keep === undefined) {
+		throw new ChordError({ code: "unavailable", message: "Machine connections are not available." });
+	}
+	const host = await reachMachine(deps.things, keep, session, preferredMachine, callCtx);
+	if (host?.terminals === undefined) {
+		throw new ChordError({
+			code: "unavailable",
+			message: "Target machine does not support kept terminals.",
+		});
+	}
+
+	const piId = knownRootId ?? (await deps.things.pi({}, callCtx));
+	const scope = `pi.terminals.kept:${piId}`;
+	let maxNumber = 0;
+	try {
+		const existing = await host.terminals.list(scope);
+		for (const entry of existing) {
+			const parsed = parseKeptTerminalTag(entry.tag);
+			if (parsed !== undefined && parsed.session === session && parsed.number > maxNumber) {
+				maxNumber = parsed.number;
+			}
+		}
+	} catch {
+		// Fall back to numbering from 1 if list fails transiently.
+	}
+
+	const number = maxNumber + 1;
+	const terminal = uuidv7() as TerminalId;
+	const rawTitle = params.title?.trim() ?? "";
+	const cwd = location !== null && location.machine === preferredMachine ? location.folder : host.home;
+
+	const remote = await host.terminals.open({
+		cwd,
+		env: { TERM: "xterm-256color", COLORTERM: "truecolor" },
+		cols: 120,
+		rows: 36,
+		keep: {
+			scope,
+			tag: {
+				owner: { kind: "session", session },
+				terminal,
+				number,
+				name: rawTitle,
+				folder: cwd,
+			},
+		},
+		onData: () => {},
+	});
+	remote.detach();
+
+	for (const refresh of shared.terminalRefreshers.get(session) ?? []) refresh();
+
+	const title = rawTitle !== "" ? rawTitle : `Terminal ${number}`;
+	return { id: terminal, title };
+}
+
+async function callTerminalsClose(
+	ctx: Ctx<P4Principal>,
+	callCtx: Context,
+	params: CallParamsMap["terminals.close"],
+	deps: ChordServerDeps,
+	knownRootId: WorkspaceId | undefined,
+	shared: BackendSharedState,
+): Promise<CallResultMap["terminals.close"]> {
+	const session = asSessionId(params.session);
+	if (checkValue(TerminalId, params.terminal) !== undefined) {
+		throw invalid("args", `Invalid terminal identifier: ${params.terminal}`);
+	}
+
+	const usableMachines = await resolveUsableMachinesForSession(ctx, callCtx, session);
+	const keep = deps.machineKeep();
+	if (keep === undefined) {
+		throw new ChordError({ code: "unavailable", message: "Machine connections are not available." });
+	}
+
+	const piId = knownRootId ?? (await deps.things.pi({}, callCtx));
+	const scope = `pi.terminals.kept:${piId}`;
+
+	for (const machine of usableMachines) {
+		await assertPrincipalCanUseMachine(ctx, callCtx, deps, session, machine);
+		const host = await reachMachine(deps.things, keep, session, machine, callCtx);
+		if (host?.terminals === undefined) continue;
+		const kept = await host.terminals.list(scope);
+		const match = kept.find((entry) => {
+			const parsed = parseKeptTerminalTag(entry.tag);
+			return parsed !== undefined && parsed.session === session && parsed.terminal === params.terminal;
+		});
+		if (match !== undefined) {
+			await host.terminals.close(scope, match.id);
+			for (const refresh of shared.terminalRefreshers.get(session) ?? []) refresh();
+			return { ok: true };
+		}
+	}
+
+	throw invalid("args", `Terminal ${params.terminal} was not found in session ${session}.`);
+}
+
+async function callSettingsTogglePlugin(
+	ctx: Ctx<P4Principal>,
+	callCtx: Context,
+	params: CallParamsMap["settings.toggle_plugin"],
+): Promise<CallResultMap["settings.toggle_plugin"]> {
+	if (ctx.principal?.kind !== "person") {
+		throw forbidden("Only the Pi owner may toggle plugins.");
+	}
+	// `ControlPlugins` enforces owner-only admission (`admitOwner`), throwing `forbidden` for non-owners.
+	const controlRef = await ctx.get(ControlPlugins, {});
+	try {
+		const answer = await controlRef.switch({ plugins: [params.id], on: params.enabled }, callCtx);
+		if (answer.kind === "refused") {
+			const first = answer.refusals[0];
+			if (
+				first !== undefined &&
+				(first.kind === "required" || first.kind === "locked" || first.kind === "blocked")
+			) {
+				throw forbidden(`Plugin ${params.id} cannot be toggled (${first.kind}).`);
+			}
+			const reason = first !== undefined ? first.kind : "refused";
+			throw invalid("args", `Plugin switch refused for ${params.id}: ${reason}.`);
+		}
+		const pendingApply = typeof controlRef.toApply?.value === "number" ? controlRef.toApply.value : undefined;
+		return {
+			ok: true,
+			...(pendingApply !== undefined ? { pendingApply } : {}),
+		};
+	} finally {
+		controlRef.release();
+	}
+}
+
+async function callSettingsApplyPlugins(
+	ctx: Ctx<P4Principal>,
+	callCtx: Context,
+): Promise<CallResultMap["settings.apply_plugins"]> {
+	if (ctx.principal?.kind !== "person") {
+		throw forbidden("Only the Pi owner may apply plugin changes.");
+	}
+	// `ControlPlugins` enforces owner-only admission (`admitOwner`), throwing `forbidden` for non-owners.
+	const controlRef = await ctx.get(ControlPlugins, {});
+	try {
+		await controlRef.apply({}, callCtx);
+		return { ok: true };
+	} finally {
+		controlRef.release();
 	}
 }
 
