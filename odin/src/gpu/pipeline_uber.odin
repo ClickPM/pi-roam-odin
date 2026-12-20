@@ -211,6 +211,23 @@ quad_cmd_to_instance :: proc(cmd: ui.Quad_Cmd, dpi_scale: f32) -> R_Instance {
 
 	border_px := cmd.border_in_dp ? (cmd.border_thickness * s) : cmd.border_thickness
 
+	if cmd.is_arc {
+		mid_r_px := max((x1 - x0) * 0.5 - (cmd.arc_thickness_dp * s * 0.5 + s), 1.0)
+		half_t_px := max(cmd.arc_thickness_dp * s * 0.5, 0.5)
+		return R_Instance{
+			dst_rect      = {x0, y0, x1, y1},
+			uv_rect       = {cmd.arc_start_rad, cmd.arc_sweep_rad, mid_r_px, half_t_px},
+			color_tl      = cmd.colors[0],
+			color_bl      = cmd.colors[1],
+			color_tr      = cmd.colors[2],
+			color_br      = cmd.colors[3],
+			box_center    = {cx, cy},
+			box_half_size = {hx, hy},
+			corner_radii  = {0, 0, 0, 0},
+			params        = {0, 0, 0, 2.0}, // tex_mode = 2.0 (analytical circular arc SDF)
+		}
+	}
+
 	return R_Instance{
 		dst_rect      = {cx - padded_hx, cy - padded_hy, cx + padded_hx, cy + padded_hy},
 		uv_rect       = {0, 0, 0, 0},

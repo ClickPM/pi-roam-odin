@@ -60,11 +60,17 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: RInstance) -> VsOut {
     let c_bot = mix(inst.color_bl, inst.color_br, bx);
 
     var out: VsOut;
-    out.p_rel         = local_p;
-    out.uv            = vec2<f32>(mix(inst.uv_rect.x, inst.uv_rect.z, bx), mix(inst.uv_rect.y, inst.uv_rect.w, by));
+    out.p_rel = local_p;
+    // When tex_mode == 2.0 (circular arc SDF), pass raw uv_rect as arc parameters (start, sweep, mid_r, half_t)
+    if (inst.params.w > 1.5) {
+        out.uv = inst.uv_rect.xy;
+        out.corner_radii = inst.uv_rect;
+    } else {
+        out.uv = vec2<f32>(mix(inst.uv_rect.x, inst.uv_rect.z, bx), mix(inst.uv_rect.y, inst.uv_rect.w, by));
+        out.corner_radii = inst.corner_radii;
+    }
     out.color         = mix(c_top, c_bot, by);
     out.box_half_size = inst.box_half_size;
-    out.corner_radii  = inst.corner_radii;
     out.params        = inst.params;
 
     out.pos = vec4<f32>(
@@ -97,9 +103,43 @@ fn rounded_box_sdf(d: vec2<f32>, half_ext: vec2<f32>, r: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // Textured R8Unorm glyph coverage mode (safe in any control flow via textureSampleLevel)
+    // Analytical Circular Arc / Progress Ring SDF (`tex_mode == 2.0`)
+    if (in.params.w > 1.5) {
+        let start_rad = in.corner_radii.x;
+        let sweep_rad = in.corner_radii.y;
+        let mid_r = in.corner_radii.z;
+        let half_t = in.corner_radii.w;
+
+        let p = in.p_rel;
+        let dist_r = length(p);
+        var sdf = abs(dist_r - mid_r) - half_t;
+
+        if (sweep_rad < 6.280) {
+            // Clockwise angle from 12-o'clock (0, -1): atan2(x, -y) wrapped to [0, 2*PI)
+            let raw_ang = atan2(p.x, -p.y);
+            let rel_ang = (raw_ang - start_rad + 12.5663706) % 6.2831853;
+            if (rel_ang > sweep_rad) {
+                // Smooth rounded endcaps at start and end angles
+                let end_rad = start_rad + sweep_rad;
+                let cap0 = vec2<f32>(sin(start_rad), -cos(start_rad)) * mid_r;
+                let cap1 = vec2<f32>(sin(end_rad), -cos(end_rad)) * mid_r;
+                sdf = min(length(p - cap0), length(p - cap1)) - half_t;
+            }
+        }
+
+        let cov = clamp(0.5 - sdf, 0.0, 1.0);
+        let final_a = in.color.a * cov;
+        return vec4<f32>(in.color.rgb * final_a, final_a);
+    }
+
+    // Textured R8Unorm glyph coverage mode with perceptual stem-darkening & gamma tuning
     if (in.params.w > 0.5) {
-        let cov = textureSampleLevel(u_atlas, u_samp, in.uv, 0.0).r;
+        let raw_cov = textureSampleLevel(u_atlas, u_samp, in.uv, 0.0).r;
+        // Light text on dark backgrounds gets gentle stem boost (gamma 0.84) for crisp 9-12dp legibility;
+        // Dark text on light backgrounds gets subtle edge tightening (gamma 1.06) to stay print-sharp.
+        let text_luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let gamma = mix(1.06, 0.84, smoothstep(0.25, 0.75, text_luma));
+        let cov = pow(clamp(raw_cov, 0.0, 1.0), gamma);
         let final_a = in.color.a * cov;
         return vec4<f32>(in.color.rgb * final_a, final_a);
     }

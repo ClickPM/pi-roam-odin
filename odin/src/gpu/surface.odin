@@ -570,7 +570,7 @@ encode_draw_list_to_scene :: proc(
 			if sc[2] == 0 || sc[3] == 0 do continue
 			txt := ui.draw_list_text_slice(dl, cmd.text)
 			first := u32(len(ctx.inst_scratch))
-			font_atlas_emit_text_instances(&ctx.font, &ctx.inst_scratch, cmd.text.x, cmd.text.y, txt, cmd.text.font_size_dp, cmd.text.color, cmd.text.is_mono, dpi)
+			font_atlas_emit_text_instances(&ctx.font, &ctx.inst_scratch, cmd.text.x, cmd.text.y, txt, cmd.text.font_size_dp, cmd.text.color, cmd.text.is_mono, dpi, cmd.text.is_bold)
 			count := u32(len(ctx.inst_scratch)) - first
 			if count > 0 {
 				if len(segments) > 0 && segments[len(segments) - 1].kind == .Uber_Batch && segments[len(segments) - 1].scissor_px == sc {

@@ -516,6 +516,19 @@ emit_box_subtree :: proc(
 		dl_push_border_radii(dl, r, bc, box.style.border_radius, max(box.style.border_width, 1.0), false, clip)
 	}
 
+	// Step 4c: Flagship L3 Frosted Glass subtle `1px` top inner specular edge sheen
+	// (`rgba(255,255,255,0.07)` dark / `rgba(255,255,255,0.70)` light) inside the inset border!
+	if has_glass && rect_w(r) > 8.0 && rect_h(r) > 6.0 {
+		sheen_a: f32 = (theme.is_dark ? 0.07 : 0.70) * eff_opacity
+		sheen_col := Color{1.0, 1.0, 1.0, sheen_a}
+		inset_x := max(box.style.border_radius[0] * 0.55, 2.0)
+		sheen_h := 1.0 / max(dl.dpi_scale, 1.0)
+		sheen_r := Rect{r.x0 + inset_x, r.y0 + sheen_h, r.x1 - inset_x, r.y0 + sheen_h * 2.0}
+		if rect_w(sheen_r) > 2.0 {
+			dl_push_rect(dl, sheen_r, sheen_col, 0, clip)
+		}
+	}
+
 	// Optional focus ring (`outline_color` `#2f6feb`)
 	if (.Draw_Outline in box.flags) && box.style.outline_color.a > 0.001 {
 		oc := color_with_alpha(box.style.outline_color, box.style.outline_color.a * eff_opacity)
@@ -546,12 +559,13 @@ emit_box_subtree :: proc(
 		avail_w := max(0.0, rect_w(r) - left_pad - right_pad)
 		font_sz := box.style.font.size_dp * cur_scale.x
 
+		is_bold := box.style.font.weight >= 600
 		if (.Text_Wrap in box.flags) && len(box.wrapped_lines) > 0 {
 			line_h := max(font_sz * 1.52, 16.0)
 			ty := r.y0 + box.style.padding[1]
 			for line in box.wrapped_lines {
 				if ty + line_h >= text_clip.y0 && ty <= text_clip.y1 {
-					dl_push_text(dl, r.x0 + left_pad, ty, line, font_sz, tc, box.style.font.is_mono, text_clip)
+					dl_push_text(dl, r.x0 + left_pad, ty, line, font_sz, tc, box.style.font.is_mono, text_clip, is_bold)
 				}
 				ty += line_h
 			}
@@ -577,7 +591,7 @@ emit_box_subtree :: proc(
 				ty = r.y1 - box.style.padding[3] - font_sz
 			case .None, .Center, .Center_Left, .Center_Right:
 			}
-			dl_push_text(dl, tx, ty, draw_str, font_sz, tc, box.style.font.is_mono, text_clip)
+			dl_push_text(dl, tx, ty, draw_str, font_sz, tc, box.style.font.is_mono, text_clip, is_bold)
 		}
 	}
 
