@@ -8,6 +8,10 @@
 	<string>Pi Roam Remastered</string>
 	<key>CFBundleDisplayName</key>
 	<string>Pi Roam Remastered</string>
+	<key>CFBundleExecutable</key>
+	<string>PiRemastered</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -22,5 +26,9 @@
 	<!-- Disable upstream Sparkle feed for custom builds -->
 	<key>SUFeedURL</key>
 	<string></string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
 </dict>
 </plist>
