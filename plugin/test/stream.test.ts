@@ -18,16 +18,20 @@ import {
 	diffTerminalsSnapshot,
 	diffTranscriptSnapshot,
 	parseClientFrame,
+	parseUnifiedDiffHunks,
 	type ServerFrame,
 	type TopicName,
 	type TopicParamsMap,
 } from "../protocol.ts";
 import {
+	buildSessionInfoSnapshot,
 	buildTranscriptSnapshot,
 	handleOdinStream,
+	inferLanguageFromPath,
 	type StreamBackend,
 	type StreamSocketLike,
 	type SubscriptionEmitter,
+	truncateUtf8,
 } from "../stream.ts";
 
 class FakeStreamSocket implements StreamSocketLike {
@@ -98,7 +102,7 @@ describe("parseClientFrame", () => {
 		}
 	});
 
-	it("validates all 7 subscription topics and rejects unknown topics or invalid params", () => {
+	it("validates all 10 subscription topics (§2.3–§2.4) and rejects unknown topics or invalid params", () => {
 		const okSessions = parseClientFrame(
 			JSON.stringify({ kind: "sub", subId: "s1", topic: "sessions.list", params: { workspace: "root" } }),
 		);
@@ -109,12 +113,12 @@ describe("parseClientFrame", () => {
 		);
 		assert.equal(okTranscript.ok, true);
 
-		for (const topic of ["inbox.list", "settings.overview"] as const) {
+		for (const topic of ["inbox.list", "home.overview", "settings.overview"] as const) {
 			const parsed = parseClientFrame(JSON.stringify({ kind: "sub", subId: `sub_${topic}`, topic }));
 			assert.equal(parsed.ok, true);
 		}
 
-		for (const topic of ["files.tree", "git.status", "terminals.list"] as const) {
+		for (const topic of ["files.tree", "git.status", "git.diff", "session.info", "terminals.list"] as const) {
 			const ok = parseClientFrame(
 				JSON.stringify({ kind: "sub", subId: `sub_${topic}`, topic, params: { session: "ses_1" } }),
 			);
@@ -128,6 +132,27 @@ describe("parseClientFrame", () => {
 			}
 		}
 
+		const okGitDiffFull = parseClientFrame(
+			JSON.stringify({
+				kind: "sub",
+				subId: "s_diff",
+				topic: "git.diff",
+				params: { session: "ses_1", path: "plugin/stream.ts", commit: "abc1234" },
+			}),
+		);
+		assert.equal(okGitDiffFull.ok, true);
+
+		const badGitDiff = parseClientFrame(
+			JSON.stringify({
+				kind: "sub",
+				subId: "s_diff_bad",
+				topic: "git.diff",
+				params: { session: "ses_1", commit: 42 },
+			}),
+		);
+		assert.equal(badGitDiff.ok, false);
+		if (!badGitDiff.ok) assert.equal(badGitDiff.error.code, "invalid_params");
+
 		const badTopic = parseClientFrame(JSON.stringify({ kind: "sub", subId: "s99", topic: "unknown.topic" }));
 		assert.equal(badTopic.ok, false);
 		if (!badTopic.ok) {
@@ -136,7 +161,7 @@ describe("parseClientFrame", () => {
 		}
 	});
 
-	it("validates all 6 RPC call methods and parameter constraints", () => {
+	it("validates all 12 RPC call methods (§2.3–§2.4) and parameter constraints", () => {
 		const validCalls = [
 			{
 				kind: "call",
@@ -149,24 +174,42 @@ describe("parseClientFrame", () => {
 			{ kind: "call", callId: "c4", method: "sessions.pin", params: { session: "s1", pinned: true } },
 			{ kind: "call", callId: "c5", method: "sessions.archive", params: { session: "s1", archived: false } },
 			{ kind: "call", callId: "c6", method: "inbox.respond", params: { id: "req_1", decision: "approve" } },
+			{ kind: "call", callId: "c7", method: "inbox.undo", params: { id: "req_1" } },
+			{ kind: "call", callId: "c8", method: "files.read", params: { session: "s1", path: "README.md" } },
+			{ kind: "call", callId: "c9", method: "terminals.create", params: { session: "s1", title: "Build" } },
+			{ kind: "call", callId: "c10", method: "terminals.close", params: { session: "s1", terminal: "term_1" } },
+			{
+				kind: "call",
+				callId: "c11",
+				method: "settings.toggle_plugin",
+				params: { id: "clickpm.odin", enabled: true },
+			},
+			{ kind: "call", callId: "c12", method: "settings.apply_plugins", params: {} },
 		];
 		for (const raw of validCalls) {
 			const res = parseClientFrame(JSON.stringify(raw));
 			assert.equal(res.ok, true, `Expected valid call for ${raw.method}`);
 		}
 
-		const blankSend = parseClientFrame(
-			JSON.stringify({
+		const invalidCalls = [
+			{
 				kind: "call",
 				callId: "c_blank",
 				method: "transcript.send",
 				params: { session: "s1", text: "   " },
-			}),
-		);
-		assert.equal(blankSend.ok, false);
-		if (!blankSend.ok) {
-			assert.equal(blankSend.error.code, "invalid_params");
-			assert.equal(blankSend.error.callId, "c_blank");
+			},
+			{ kind: "call", callId: "c_fr", method: "files.read", params: { session: "s1" } },
+			{ kind: "call", callId: "c_tc", method: "terminals.close", params: { session: "s1" } },
+			{ kind: "call", callId: "c_iu", method: "inbox.undo", params: {} },
+			{ kind: "call", callId: "c_tp", method: "settings.toggle_plugin", params: { id: "p", enabled: "yes" } },
+		];
+		for (const raw of invalidCalls) {
+			const res = parseClientFrame(JSON.stringify(raw));
+			assert.equal(res.ok, false, `Expected invalid params for ${raw.method}`);
+			if (!res.ok) {
+				assert.equal(res.error.code, "invalid_params");
+				assert.equal(res.error.callId, raw.callId);
+			}
 		}
 
 		const badMethod = parseClientFrame(JSON.stringify({ kind: "call", callId: "c_bad", method: "sessions.drop" }));
@@ -482,15 +525,193 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 			{
 				waiting: [{ id: "r1", sessionId: "s1", sessionTitle: "S1", kind: "q", title: "Approve?", createdAt: 10 }],
 				unreadCount: 1,
+				history: [],
 			},
-			{ waiting: [], unreadCount: 0 },
+			{
+				waiting: [],
+				unreadCount: 0,
+				history: [
+					{
+						id: "r1",
+						sessionId: "s1",
+						sessionTitle: "S1",
+						kind: "q",
+						title: "Approve?",
+						decision: "approved",
+						resolvedAt: 25,
+					},
+				],
+			},
 		);
-		assert.deepEqual(inboxOps, [{ op: "remove_inbox", id: "r1", unreadCount: 0 }]);
+		assert.deepEqual(inboxOps, [
+			{ op: "remove_inbox", id: "r1", unreadCount: 0 },
+			{
+				op: "upsert_history",
+				item: {
+					id: "r1",
+					sessionId: "s1",
+					sessionTitle: "S1",
+					kind: "q",
+					title: "Approve?",
+					decision: "approved",
+					resolvedAt: 25,
+				},
+			},
+		]);
 
 		const termOps = diffTerminalsSnapshot(
 			{ session: "s1", rows: [{ id: "t1", title: "zsh", running: true }] },
 			{ session: "s1", rows: [{ id: "t1", title: "zsh", running: false }] },
 		);
 		assert.deepEqual(termOps, [{ op: "upsert_terminal", row: { id: "t1", title: "zsh", running: false } }]);
+	});
+
+	it("parses unified diffs into structured GitDiffHunk rows with line numbers and bounds", () => {
+		const samplePatch = [
+			"diff --git a/src/app.ts b/src/app.ts",
+			"index 1111111..2222222 100644",
+			"--- a/src/app.ts",
+			"+++ b/src/app.ts",
+			"@@ -10,3 +10,4 @@ export function run()",
+			" const a = 1;",
+			"-const b = 2;",
+			"+const b = 3;",
+			"+const c = 4;",
+			"\\ No newline at end of file",
+		].join("\n");
+
+		const hunks = parseUnifiedDiffHunks(samplePatch);
+		assert.deepEqual(hunks, [
+			{
+				header: "@@ -10,3 +10,4 @@ export function run()",
+				lines: [
+					{ kind: "ctx", oldLine: 10, newLine: 10, text: "const a = 1;" },
+					{ kind: "del", oldLine: 11, text: "const b = 2;" },
+					{ kind: "add", newLine: 11, text: "const b = 3;" },
+					{ kind: "add", newLine: 12, text: "const c = 4;" },
+				],
+			},
+		]);
+
+		const capped = parseUnifiedDiffHunks(samplePatch, 2);
+		assert.equal(capped[0]?.lines.length, 2);
+	});
+
+	it("builds SessionInfoSnap from Durable ConversationView, usage, system prompt, and live tasks", () => {
+		const view = {
+			conversation: { id: 1 },
+			entries: [
+				{
+					id: 1,
+					conversationId: 1,
+					kind: "pi.system",
+					model: [
+						{
+							role: "system",
+							content: "You are Pi.",
+							sections: { rules: "Never fork vendor/pi." },
+							timestamp: 100,
+						},
+					],
+				},
+				{
+					id: 2,
+					conversationId: 1,
+					kind: "pi.user",
+					model: [{ role: "user", content: "Check status", timestamp: 200 }],
+				},
+				{
+					id: 3,
+					conversationId: 1,
+					kind: "pi.assistant",
+					model: [
+						{
+							role: "assistant",
+							model: "claude-sonnet-4-6",
+							durationMs: 420.4,
+							stopReason: "stop",
+							content: [{ type: "text", text: "Done." }],
+							timestamp: 300,
+						},
+					],
+				},
+				{
+					id: 4,
+					conversationId: 1,
+					kind: "pi.tool-result",
+					model: [
+						{
+							role: "toolResult",
+							toolName: "bash",
+							durationMs: 85,
+							isError: false,
+							content: [{ type: "text", text: "ok" }],
+							timestamp: 350,
+						},
+					],
+				},
+			],
+			docs: {
+				"pi.usage": {
+					models: {
+						"anthropic/claude-sonnet-4-6": {
+							input: 1200,
+							output: 300,
+							cacheRead: 500,
+							cacheWrite: 0,
+							totalTokens: 2000,
+							cost: { input: 0.003, output: 0.004, cacheRead: 0.0005, cacheWrite: 0, total: 0.0075 },
+						},
+					},
+					tools: {},
+				},
+				"pi.live": {
+					run: { taskId: 7, inputs: [2], turns: 1 },
+					tools: [{ callId: "tc_1", name: "bash", status: "running" }],
+				},
+			},
+		} as unknown as ConversationView;
+
+		const snap = buildSessionInfoSnapshot({
+			session: "ses_1",
+			model: { provider: "prov_1" as never, model: "claude-sonnet-4-6" as never, thinking: "high" },
+			location: { machine: "mach_1" as never, folder: "/repo" as never },
+			branch: "feat/p3-plugin-full",
+			tokensLimit: 200_000,
+			view,
+		});
+
+		assert.deepEqual(snap.overview, {
+			model: "claude-sonnet-4-6",
+			thinking: "high",
+			tokensUsed: 2000,
+			tokensLimit: 200_000,
+			costUsd: 0.0075,
+			workingDir: "/repo",
+			branch: "feat/p3-plugin-full",
+		});
+		assert.equal(snap.prompt, "You are Pi.\n\n[rules]\nNever fork vendor/pi.");
+		assert.equal(snap.trace.length, 3);
+		assert.deepEqual(snap.trace[1], {
+			id: "entry_3",
+			step: "assistant:claude-sonnet-4-6",
+			ms: 420,
+			status: "stop",
+		});
+		assert.equal(snap.tasks.length, 2);
+		assert.equal(snap.tasks[0]?.status, "running");
+	});
+
+	it("truncates UTF-8 text on safe codepoint boundaries and infers file languages", () => {
+		assert.equal(inferLanguageFromPath("/repo/odin/engine.odin"), "odin");
+		assert.equal(inferLanguageFromPath("plugin/web.tsx"), "tsx");
+		assert.equal(inferLanguageFromPath("Dockerfile"), "dockerfile");
+		assert.equal(inferLanguageFromPath("README"), undefined);
+
+		// 4-byte emoji surrogate pair must never be split mid-pair.
+		const emojis = "😀😀😀";
+		const cut = truncateUtf8(emojis, 6);
+		assert.equal(cut, "😀");
+		assert.equal(Buffer.byteLength(cut, "utf8"), 4);
 	});
 });

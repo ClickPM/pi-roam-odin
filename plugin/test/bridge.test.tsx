@@ -448,6 +448,30 @@ describe("RemasteredProbe React component & async ticket flush", () => {
 		const notCancelled = window.dispatchEvent(f5Event);
 		assert.equal(notCancelled, false, "F5 keydown must call preventDefault()");
 
+		const togglesBeforeMacShortcut = sent.filter((m) => m.type === "toggle").length;
+		const macShortcut = new window.KeyboardEvent("keydown", {
+			key: "g",
+			code: "KeyG",
+			altKey: true,
+			metaKey: true,
+			cancelable: true,
+		});
+		const macNotCancelled = window.dispatchEvent(macShortcut);
+		assert.equal(macNotCancelled, false, "macOS ⌥⌘G keydown must call preventDefault()");
+		assert.equal(sent.filter((m) => m.type === "toggle").length, togglesBeforeMacShortcut + 1);
+
+		// Late-injection wakeup events (`pi-odin-ready` and `pi-odin-host-ready`) must re-sync
+		// `live`, `route`, `areas`, and `theme` cleanly even when `__piOdinHost` keeps the same identity.
+		const liveBeforeReady = sent.filter((m) => m.type === "live").length;
+		window.dispatchEvent(new window.Event("pi-odin-ready"));
+		await waitFor(() => {
+			assert.equal(sent.filter((m) => m.type === "live").length, liveBeforeReady + 1);
+		});
+		window.dispatchEvent(new window.Event("pi-odin-host-ready"));
+		await waitFor(() => {
+			assert.equal(sent.filter((m) => m.type === "live").length, liveBeforeReady + 2);
+		});
+
 		window.dispatchEvent(new window.CustomEvent("pi-odin", { detail: { type: "engine", remastered: true } }));
 		window.dispatchEvent(
 			new window.CustomEvent("pi-odin", {
