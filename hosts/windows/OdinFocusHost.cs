@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
@@ -37,6 +38,8 @@ sealed partial class OdinFocusHost : ContentControl
 
 		IsTabStop = true;
 		UseSystemFocusVisuals = false;
+		XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Disabled;
+		TabFocusNavigation = KeyboardNavigationMode.Cycle;
 		HorizontalAlignment = HorizontalAlignment.Stretch;
 		VerticalAlignment = VerticalAlignment.Stretch;
 		HorizontalContentAlignment = HorizontalAlignment.Left;
@@ -94,6 +97,8 @@ sealed partial class OdinFocusHost : ContentControl
 	internal List<OdinA11yNode> SnapshotNodes() => a11yProvider?.Invoke() ?? [];
 
 	internal void InvokeNode(ulong nodeId) => a11yAction?.Invoke(nodeId, 1);
+
+	internal void FocusNode(ulong nodeId) => a11yAction?.Invoke(nodeId, 2);
 
 	internal Rect ToScreenRect(OdinCssRect rect) => cssToScreenRect?.Invoke(rect) ?? new Rect(rect.X, rect.Y, rect.W, rect.H);
 
@@ -168,6 +173,8 @@ sealed partial class OdinNodeAutomationPeer : AutomationPeer, IInvokeProvider
 
 	protected override bool HasKeyboardFocusCore() => node.Focused;
 
+	protected override void SetFocusCore() => host.FocusNode(node.Id);
+
 	protected override Rect GetBoundingRectangleCore() => host.ToScreenRect(node.Rect);
 
 	protected override AutomationControlType GetAutomationControlTypeCore() => node.Role switch
@@ -179,7 +186,7 @@ sealed partial class OdinNodeAutomationPeer : AutomationPeer, IInvokeProvider
 		"staticText" => AutomationControlType.Text,
 		"menu" => AutomationControlType.Menu,
 		"menuItem" => AutomationControlType.MenuItem,
-		"dialog" => AutomationControlType.Window,
+		"dialog" or "window" => AutomationControlType.Window,
 		_ => AutomationControlType.Group,
 	};
 }
