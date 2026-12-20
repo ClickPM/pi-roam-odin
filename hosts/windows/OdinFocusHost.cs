@@ -6,6 +6,7 @@
 // - Native Windows Chinese IME (`IMM32` `WM_IME_*` + `ImmSetCandidateWindow` / `ImmSetCompositionWindow`)
 //   for unpackaged WinUI 3 Desktop windows, keeping candidate popups pinned to Odin's `ime_caret`.
 using System.Runtime.InteropServices;
+using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -36,24 +37,34 @@ sealed partial class OdinFocusHost : ContentControl
 			VerticalAlignment = VerticalAlignment.Top,
 		};
 
+		// Host `SwapChainPanel` inside an unclipped `Canvas` with a transparent hit-test surface:
+		// 1. `Canvas` measures children with `(Infinity, Infinity)` so WinUI 3 never applies a pre-transform
+		//    `LayoutClip` to the physical-pixel-sized `SwapChainPanel` on 125%/150%/175%/200% DPI monitors.
+		// 2. A transparent `Background` guarantees pointer hit-testing across the entire Odin surface.
+		var canvas = new Canvas { Background = new SolidColorBrush(Colors.Transparent) };
+		Canvas.SetLeft(panel, 0);
+		Canvas.SetTop(panel, 0);
+		canvas.Children.Add(panel);
+
 		IsTabStop = true;
 		UseSystemFocusVisuals = false;
 		XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Disabled;
 		TabFocusNavigation = KeyboardNavigationMode.Cycle;
 		HorizontalAlignment = HorizontalAlignment.Stretch;
 		VerticalAlignment = VerticalAlignment.Stretch;
-		HorizontalContentAlignment = HorizontalAlignment.Left;
-		VerticalContentAlignment = VerticalAlignment.Top;
-		Content = panel;
+		HorizontalContentAlignment = HorizontalAlignment.Stretch;
+		VerticalContentAlignment = VerticalAlignment.Stretch;
+		Background = new SolidColorBrush(Colors.Transparent);
+		Content = canvas;
 		Visibility = Visibility.Collapsed;
 		IsHitTestVisible = false;
 	}
 
 	public SwapChainPanel Panel => panel;
 
-	public double CompositionScaleX => panel.CompositionScaleX > 0 ? panel.CompositionScaleX : 1.0;
+	public double CompositionScaleX => XamlRoot?.RasterizationScale ?? 1.0;
 
-	public double CompositionScaleY => panel.CompositionScaleY > 0 ? panel.CompositionScaleY : 1.0;
+	public double CompositionScaleY => XamlRoot?.RasterizationScale ?? 1.0;
 
 	public void BindAccessibility(
 		Func<List<OdinA11yNode>> provider,
@@ -65,15 +76,15 @@ sealed partial class OdinFocusHost : ContentControl
 		cssToScreenRect = toScreenRect;
 	}
 
-	public void SyncPanelScale(double rootWidthDip, double rootHeightDip)
+	public void SyncPanelScale(double rootWidthDip, double rootHeightDip, double rasterScale)
 	{
-		double sx = CompositionScaleX;
-		double sy = CompositionScaleY;
-		inverseDpiTransform.ScaleX = 1.0 / sx;
-		inverseDpiTransform.ScaleY = 1.0 / sy;
+		double s = rasterScale > 0.0 ? rasterScale : (XamlRoot?.RasterizationScale ?? 1.0);
+		if (s <= 0.0) s = 1.0;
+		inverseDpiTransform.ScaleX = 1.0 / s;
+		inverseDpiTransform.ScaleY = 1.0 / s;
 		// Ceiling physical pixels matches Odin `physical_pixels` (`math.ceil`) to eliminate 1px fractional-DPI seams (`W-14`).
-		panel.Width = Math.Max(1.0, Math.Ceiling(rootWidthDip * sx));
-		panel.Height = Math.Max(1.0, Math.Ceiling(rootHeightDip * sy));
+		panel.Width = Math.Max(1.0, Math.Ceiling(rootWidthDip * s));
+		panel.Height = Math.Max(1.0, Math.Ceiling(rootHeightDip * s));
 	}
 
 	public void SetCursor(OdinNative.CursorKind cursor)

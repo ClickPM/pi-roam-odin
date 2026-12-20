@@ -43,12 +43,23 @@ engine_create :: proc(host: Host_Callbacks) -> ^Engine {
 	e.ctx = context
 	e.host = host
 	gpu.gpu_context_init(&e.gpu_ctx)
+	if e.host.log != nil {
+		gpu.gpu_set_log_callback(engine_gpu_log_cb, e)
+	}
 	return e
 }
 
 engine_destroy :: proc(e: ^Engine) {
+	gpu.gpu_set_log_callback(nil, nil)
 	gpu.gpu_context_destroy(&e.gpu_ctx)
 	free(e)
+}
+
+@(private)
+engine_gpu_log_cb :: proc(user_data: rawptr, level: i32, msg: string) {
+	e := (^Engine)(user_data)
+	if e == nil || e.host.log == nil || len(msg) == 0 do return
+	e.host.log(e.host.user_data, c.int32_t(level), string_to_str(msg))
 }
 
 view_create :: proc(e: ^Engine, desc: Surface_Desc) -> ^View {

@@ -519,7 +519,7 @@ sealed partial class OdinBridge : IDisposable
 	static void OnLogNative(nint _userData, int level, OdinNative.PiOdinStr msg)
 	{
 		string tag = level switch { 0 => "DBG", 1 => "INF", 2 => "WRN", 3 => "ERR", _ => "LOG" };
-		Trace.WriteLine($"[pi_odin:{tag}] {ReadUtf8(msg)}");
+		OdinLayer.LogDiag($"[native:{tag}] {ReadUtf8(msg)}");
 	}
 
 	[LibraryImport("user32.dll")]

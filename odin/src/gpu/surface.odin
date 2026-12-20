@@ -89,6 +89,40 @@ gpu_context_init :: proc(ctx: ^Gpu_Context) {
 	font_atlas_init_cpu(&ctx.font)
 }
 
+Gpu_Log_Proc :: #type proc(user_data: rawptr, level: i32, msg: string)
+
+@(private="file")
+g_gpu_log_proc: Gpu_Log_Proc
+@(private="file")
+g_gpu_log_ud: rawptr
+
+@(private="file")
+wgpu_log_trampoline :: proc "c" (level: wgpu.LogLevel, message: wgpu.StringView, _ud: rawptr) {
+	cb := g_gpu_log_proc
+	if cb == nil do return
+	context = {}
+	lvl: i32 = 1
+	#partial switch level {
+	case .Error: lvl = 3
+	case .Warn:  lvl = 2
+	case .Info:  lvl = 1
+	case:        lvl = 0
+	}
+	cb(g_gpu_log_ud, lvl, string(message))
+}
+
+gpu_set_log_callback :: proc(cb: Gpu_Log_Proc, user_data: rawptr) {
+	g_gpu_log_proc = cb
+	g_gpu_log_ud = user_data
+	if cb != nil {
+		wgpu.SetLogLevel(.Warn)
+		wgpu.SetLogCallback(wgpu_log_trampoline, nil)
+	} else {
+		wgpu.SetLogLevel(.Off)
+		wgpu.SetLogCallback(nil, nil)
+	}
+}
+
 gpu_context_destroy :: proc(ctx: ^Gpu_Context) {
 	release_offscreen_resources(&ctx.offscreen_gs)
 	delete(ctx.inst_scratch)

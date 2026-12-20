@@ -78,6 +78,9 @@ sealed partial class OdinLayer : IOdinHostSink
 	OdinBridge? bridge;
 	WebView2? observedWebView;
 	CoreWebView2? attachedCore;
+	int attachedCoreGen;
+	TypedEventHandler<CoreWebView2, CoreWebView2WebMessageReceivedEventArgs>? webMessageHandler;
+	TypedEventHandler<CoreWebView2, CoreWebView2NavigationStartingEventArgs>? navStartingHandler;
 	long coverVisibilityToken;
 
 	bool probeLive;
@@ -107,6 +110,7 @@ sealed partial class OdinLayer : IOdinHostSink
 			(id, act) => bridge?.PerformA11yAction(id, act),
 			CssRectToScreen);
 
+		focusHost.Panel.Loaded += (_, _) => OnGeometryChanged();
 		focusHost.Panel.CompositionScaleChanged += (_, _) => OnGeometryChanged();
 		focusHost.PointerMoved += OnPointerMoved;
 		focusHost.PointerPressed += OnPointerPressed;
@@ -184,6 +188,21 @@ sealed partial class OdinLayer : IOdinHostSink
 		ApplyEngineTransition();
 	}
 
+	static readonly string? DebugLogPath = Environment.GetEnvironmentVariable("PI_ODIN_DEBUG_LOG");
+
+	internal static void LogDiag(string line)
+	{
+		Trace.WriteLine($"[pi_odin] {line}");
+		if (!string.IsNullOrEmpty(DebugLogPath))
+		{
+			try
+			{
+				File.AppendAllText(DebugLogPath, $"{DateTime.Now:HH:mm:ss.fff} {line}{Environment.NewLine}");
+			}
+			catch { }
+		}
+	}
+
 	// -------------------------------------------------------------------------
 	// IOdinHostSink callbacks (already marshalled onto UI DispatcherQueue)
 	// -------------------------------------------------------------------------
@@ -205,7 +224,7 @@ sealed partial class OdinLayer : IOdinHostSink
 				if (remasteredRequested) ToggleEngine();
 				break;
 			case OdinPageCommandKind.Fallback:
-				Trace.WriteLine($"[pi_odin] Engine requested fallback to Classic: {cmd.Text}");
+				LogDiag($"Engine requested fallback to Classic: {cmd.Text}");
 				fallbackLocked = true;
 				remasteredRequested = false;
 				ApplyEngineTransition();
@@ -264,10 +283,11 @@ sealed partial class OdinLayer : IOdinHostSink
 		bridge = OdinBridge.TryCreate(this, focusHost.Panel, cssW, cssH, scale, out string? error);
 		if (bridge is null)
 		{
-			Trace.WriteLine($"[pi_odin] Bridge unavailable, staying in Classic mode: {error}");
+			LogDiag($"Bridge unavailable, staying in Classic mode: {error}");
 			fallbackLocked = true;
 			return;
 		}
+		LogDiag($"Bridge created ok css={cssW}x{cssH} scale={scale}");
 		SendHostContext();
 		SyncSafeAreasToOdin();
 	}
@@ -289,6 +309,11 @@ sealed partial class OdinLayer : IOdinHostSink
 
 			revealTimeoutTimer.Stop();
 			windowMinimized = IsWindowMinimized();
+
+			// Make focusHost visible before measuring/syncing SwapChainPanel scale so `RasterScale()`
+			// uses the live monitor scale (e.g. 1.75x) from Frame 1 instead of Collapsed's 1.0 default.
+			focusHost.Visibility = Visibility.Visible;
+			focusHost.IsHitTestVisible = true;
 			OnGeometryChanged();
 			if (!windowMinimized)
 			{
@@ -302,8 +327,6 @@ sealed partial class OdinLayer : IOdinHostSink
 			SendToPage(OdinControlPlane.BuildMirrorJson(barHeightCss, lastTitlebarControls));
 			SyncRemasteredAppearance();
 
-			focusHost.Visibility = Visibility.Visible;
-			focusHost.IsHitTestVisible = true;
 			if (window.ClassicWebView is { } web)
 			{
 				web.Visibility = Visibility.Collapsed;
@@ -441,7 +464,7 @@ sealed partial class OdinLayer : IOdinHostSink
 		if (caption.Length > 0)
 			source.SetRegionRects(NonClientRegionKind.Caption, caption);
 		else
-			source.ClearRegionRects(NonClientRegionKind.Caption);
+			source.SetRegionRects(NonClientRegionKind.Caption, [new RectInt32(0, 0, 0, 0)]);
 	}
 
 	void ClearPassthroughRegions()
@@ -450,7 +473,9 @@ sealed partial class OdinLayer : IOdinHostSink
 		{
 			var source = InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id);
 			source.ClearRegionRects(NonClientRegionKind.Passthrough);
-			source.ClearRegionRects(NonClientRegionKind.Caption);
+			// Match upstream `PiWindow.MarkCaption([])`: clearing Caption returns the entire titlebar to
+			// WinUI system drag, which would swallow Classic titlebar button clicks after returning from Odin.
+			source.SetRegionRects(NonClientRegionKind.Caption, [new RectInt32(0, 0, 0, 0)]);
 		}
 		catch { }
 	}
@@ -543,6 +568,7 @@ sealed partial class OdinLayer : IOdinHostSink
 
 	void DetachObservedWebView()
 	{
+		attachedCoreGen++;
 		if (observedWebView is not null)
 		{
 			observedWebView.CoreWebView2Initialized -= OnCoreWebView2Initialized;
@@ -550,45 +576,52 @@ sealed partial class OdinLayer : IOdinHostSink
 		}
 		if (attachedCore is not null)
 		{
-			attachedCore.WebMessageReceived -= OnWebMessageReceived;
-			attachedCore.NavigationStarting -= OnNavigationStarting;
+			if (webMessageHandler is not null) attachedCore.WebMessageReceived -= webMessageHandler;
+			if (navStartingHandler is not null) attachedCore.NavigationStarting -= navStartingHandler;
+			webMessageHandler = null;
+			navStartingHandler = null;
 			attachedCore = null;
 		}
 	}
 
 	void OnCoreWebView2Initialized(WebView2 sender, CoreWebView2InitializedEventArgs args)
 	{
-		if (closed || !ReferenceEquals(sender, observedWebView) || sender.CoreWebView2 is null) return;
+		if (closed || observedWebView is null || sender.CoreWebView2 is null) return;
 		AttachCoreWebView2(sender.CoreWebView2);
 	}
 
 	async void AttachCoreWebView2(CoreWebView2 core)
 	{
-		if (ReferenceEquals(core, attachedCore)) return;
-		if (attachedCore is not null)
-		{
-			attachedCore.WebMessageReceived -= OnWebMessageReceived;
-			attachedCore.NavigationStarting -= OnNavigationStarting;
-		}
+		if (attachedCore is not null) return;
+		int gen = ++attachedCoreGen;
 		attachedCore = core;
-		core.WebMessageReceived += OnWebMessageReceived;
-		core.NavigationStarting += OnNavigationStarting;
+
+		// CsWinRT projects a fresh `CoreWebView2` wrapper instance on each event callback, so
+		// `ReferenceEquals`/`Equals` against `attachedCore` returns false. Capture `gen` instead!
+		TypedEventHandler<CoreWebView2, CoreWebView2WebMessageReceivedEventArgs> msgHandler =
+			(s, a) => OnWebMessageReceived(gen, s, a);
+		TypedEventHandler<CoreWebView2, CoreWebView2NavigationStartingEventArgs> navHandler =
+			(s, a) => OnNavigationStarting(gen, s, a);
+		webMessageHandler = msgHandler;
+		navStartingHandler = navHandler;
+		core.WebMessageReceived += msgHandler;
+		core.NavigationStarting += navHandler;
 
 		try
 		{
 			await core.AddScriptToExecuteOnDocumentCreatedAsync(BootstrapScript);
-			if (!closed && ReferenceEquals(core, attachedCore))
+			if (!closed && attachedCoreGen == gen)
 				await core.ExecuteScriptAsync(BootstrapScript);
 		}
-		catch
+		catch (Exception ex)
 		{
-			// WebView2 may close during shutdown or page replacement.
+			LogDiag($"AttachCoreWebView2 error: {ex.Message}");
 		}
 	}
 
-	void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
+	void OnNavigationStarting(int gen, CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
 	{
-		if (!ReferenceEquals(sender, attachedCore)) return;
+		if (closed || gen != attachedCoreGen) return;
 		// Full document navigation invalidates the previous probe; drop cleanly to Classic until new `live`.
 		probeLive = false;
 		transport.Disconnect(intentional: true);
@@ -596,9 +629,9 @@ sealed partial class OdinLayer : IOdinHostSink
 		if (remasteredShown) HideOdinImmediately(restoreWebView: true);
 	}
 
-	void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
+	void OnWebMessageReceived(int gen, CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
 	{
-		if (closed || !ReferenceEquals(sender, attachedCore)) return;
+		if (closed || gen != attachedCoreGen) return;
 		string raw = args.WebMessageAsJson;
 		var msg = OdinControlPlane.ParseWebMessage(raw);
 		if (msg.Kind == ProbeMessageKind.Ignore) return;
@@ -665,9 +698,10 @@ sealed partial class OdinLayer : IOdinHostSink
 
 	double RasterScale()
 	{
-		double sx = focusHost.CompositionScaleX;
-		if (sx > 0.0) return sx;
-		return window.RemasteredRoot.XamlRoot?.RasterizationScale ?? 1.0;
+		// Always read the monitor's XAML rasterization scale (never `panel.CompositionScaleX`, which
+		// reflects `RasterizationScale * inverseDpiTransform.ScaleX == 1.0` once inverse-scaled).
+		double xamlScale = window.RemasteredRoot.XamlRoot?.RasterizationScale ?? (GetWindowDpiSafe() / 96.0);
+		return xamlScale > 0.0 ? xamlScale : 1.0;
 	}
 
 	double CssToPhysicalScale() => Math.Max(0.5, RasterScale() * window.CurrentTextScale);
@@ -684,7 +718,7 @@ sealed partial class OdinLayer : IOdinHostSink
 	{
 		if (closed) return;
 		lastWindowDpi = GetWindowDpiSafe();
-		focusHost.SyncPanelScale(window.RemasteredRoot.ActualWidth, window.RemasteredRoot.ActualHeight);
+		focusHost.SyncPanelScale(window.RemasteredRoot.ActualWidth, window.RemasteredRoot.ActualHeight, RasterScale());
 		var (cssW, cssH, scale) = CurrentMetrics();
 		bridge?.Resize(cssW, cssH, scale);
 		SyncSafeAreasToOdin();
@@ -731,7 +765,7 @@ sealed partial class OdinLayer : IOdinHostSink
 
 		if (restoredFromMinimized || args.DidPresenterChange || args.DidSizeChange || args.DidVisibilityChange || dpiChanged)
 		{
-			focusHost.SyncPanelScale(window.RemasteredRoot.ActualWidth, window.RemasteredRoot.ActualHeight);
+			focusHost.SyncPanelScale(window.RemasteredRoot.ActualWidth, window.RemasteredRoot.ActualHeight, RasterScale());
 			var (cssW, cssH, scale) = CurrentMetrics();
 			bridge?.Resize(cssW, cssH, scale);
 			SyncSafeAreasToOdin();

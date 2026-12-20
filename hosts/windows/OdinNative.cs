@@ -130,12 +130,15 @@ static unsafe partial class OdinNative
 			reason = "C ABI struct layout size mismatch";
 			return false;
 		}
-		if (!NativeLibrary.TryLoad("pi_odin", typeof(OdinNative).Assembly, DllImportSearchPath.ApplicationDirectory, out var handle))
+		string candidatePath = Path.Combine(AppContext.BaseDirectory, "pi_odin.dll");
+		// Use absolute path + `SafeDirectories` (ApplicationDirectory | System32 | UserDirectories) so
+		// Windows resolves `pi_odin.dll`'s System32 DX12/Win32 imports under Native AOT (`PublishAot=true`).
+		if (!NativeLibrary.TryLoad(candidatePath, out var handle) &&
+			!NativeLibrary.TryLoad("pi_odin", typeof(OdinNative).Assembly, DllImportSearchPath.SafeDirectories, out handle))
 		{
-			reason = "pi_odin.dll not found next to PiRemastered.exe";
+			reason = $"pi_odin.dll could not be loaded from {candidatePath}";
 			return false;
 		}
-		NativeLibrary.Free(handle);
 		try
 		{
 			uint version = pi_odin_abi_version();
@@ -151,6 +154,10 @@ static unsafe partial class OdinNative
 		{
 			reason = ex.Message;
 			return false;
+		}
+		finally
+		{
+			NativeLibrary.Free(handle);
 		}
 	}
 
