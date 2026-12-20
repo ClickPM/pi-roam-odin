@@ -2,39 +2,52 @@ package pi_odin
 
 import "base:runtime"
 import "core:c"
-import "core:strings"
+import "core:fmt"
+import a11y "a11y"
+import gpu "gpu"
+import proto "proto"
+import ui "ui"
+
+// Pi Roam Remastered Core Engine & On-Demand Dirty-Frame View Scheduler.
+// Strictly enforces 0% GPU work in Classic mode (`active == false`), zero-sized views, and idle frames.
 
 Engine :: struct {
-	ctx:  runtime.Context,
-	host: Host_Callbacks,
+	ctx:     runtime.Context,
+	host:    Host_Callbacks,
+	gpu_ctx: gpu.Gpu_Context,
 }
 
 View :: struct {
 	ctx:                 runtime.Context,
 	engine:              ^Engine,
 	surface:             Surface_Desc,
+	gpu_surface:         gpu.Gpu_Surface,
+
 	active:              bool,
 	dirty:               bool,
 	focused:             bool,
 	in_live_resize:      bool,
-	transport_connected: bool,
 	last_close_code:     c.int32_t,
-	titlebar_height:     f32,
-	titlebar_controls:   [dynamic]Rect,
-	current_route:       string,
-	ime_marked:          string,
-	ime_sel_start:       c.int32_t,
-	ime_sel_len:         c.int32_t,
+
+	store:               proto.Stream_Store,
+	shell:               ui.Shell,
+	a11y_tree:           a11y.Tree,
+
+	// Diagnostics / testing counters
+	frames_rendered:     u64,
+	gpu_presents:        u64,
 }
 
 engine_create :: proc(host: Host_Callbacks) -> ^Engine {
 	e := new(Engine)
 	e.ctx = context
 	e.host = host
+	gpu.gpu_context_init(&e.gpu_ctx)
 	return e
 }
 
 engine_destroy :: proc(e: ^Engine) {
+	gpu.gpu_context_destroy(&e.gpu_ctx)
 	free(e)
 }
 
@@ -43,15 +56,38 @@ view_create :: proc(e: ^Engine, desc: Surface_Desc) -> ^View {
 	v.ctx = e.ctx
 	v.engine = e
 	v.surface = desc
-	v.titlebar_height = 52.0
+	if v.surface.scale <= 0 {
+		v.surface.scale = 1.0
+	}
+
+	proto.store_init(&v.store)
+	ui.shell_init(&v.shell, v.surface.width, v.surface.height, v.surface.scale)
+	v.shell.measure_fn = view_measure_text_cb
+	v.shell.measure_ud = v
+
+	v.gpu_surface = gpu.gpu_surface_create(
+		&e.gpu_ctx,
+		i32(desc.kind),
+		desc.native_handle,
+		v.surface.width,
+		v.surface.height,
+		v.surface.scale,
+	)
+
+	// Perform initial headless layout so hit-test, titlebar rects, and a11y tree are valid immediately.
 	v.dirty = true
+	if v.surface.width > 0 && v.surface.height > 0 {
+		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, 0)
+		flush_shell_effects(v)
+	}
 	return v
 }
 
 view_destroy :: proc(v: ^View) {
-	delete(v.titlebar_controls)
-	if len(v.current_route) > 0 do delete(v.current_route)
-	if len(v.ime_marked) > 0 do delete(v.ime_marked)
+	gpu.gpu_surface_destroy(&v.gpu_surface)
+	a11y.tree_destroy(&v.a11y_tree)
+	ui.shell_destroy(&v.shell)
+	proto.store_destroy(&v.store)
 	free(v)
 }
 
@@ -65,15 +101,31 @@ view_mark_dirty :: proc(v: ^View) {
 }
 
 view_resize :: proc(v: ^View, width, height, scale: f32) {
+	s := scale > 0 ? scale : (v.surface.scale > 0 ? v.surface.scale : 1.0)
 	v.surface.width = width
 	v.surface.height = height
-	v.surface.scale = scale
+	v.surface.scale = s
+	v.shell.win_w = max(width, 0.0)
+	v.shell.win_h = max(height, 0.0)
+	v.shell.dpi_scale = s
+
+	if width > 0 && height > 0 {
+		gpu.gpu_surface_configure(&v.engine.gpu_ctx, &v.gpu_surface, width, height, s)
+		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+		flush_shell_effects(v)
+	}
 	view_mark_dirty(v)
 }
 
 view_set_active :: proc(v: ^View, active: bool) {
+	was_active := v.active
 	v.active = active
 	if active {
+		if !was_active && v.surface.width > 0 && v.surface.height > 0 {
+			// Ensure titlebar control regions are synchronized immediately upon entering Remastered mode.
+			v.shell.titlebar.last_reported = v.shell.titlebar.last_reported
+			report_titlebar_controls(v)
+		}
 		v.dirty = true
 		if v.engine.host.request_frame != nil {
 			v.engine.host.request_frame(v.engine.host.user_data, v)
@@ -81,70 +133,383 @@ view_set_active :: proc(v: ^View, active: bool) {
 	}
 }
 
-view_render_frame :: proc(v: ^View, _now_seconds: f64) -> bool {
-	// Never acquire or present swapchain textures while inactive or collapsed.
+view_set_live_resize :: proc(v: ^View, in_live_resize: bool) {
+	v.in_live_resize = in_live_resize
+	if in_live_resize {
+		view_mark_dirty(v)
+	}
+}
+
+// Strict on-demand dirty-frame rendering:
+// - NEVER acquires or presents swapchain textures when `active == false`, zero-sized, or clean & idle.
+// - Returns `true` ONLY when an active animation needs the next vsync; otherwise returns `false`.
+view_render_frame :: proc(v: ^View, now_seconds: f64) -> bool {
 	if !v.active || v.surface.width <= 0 || v.surface.height <= 0 {
 		return false
 	}
-	if !v.dirty {
+
+	wakeup_due := v.shell.menu.scheduled_wakeup_at_s > 0 && now_seconds >= v.shell.menu.scheduled_wakeup_at_s
+	animating := ui.shell_needs_next_frame(&v.shell, now_seconds)
+	if !v.dirty && !animating && !wakeup_due {
 		return false
 	}
+
 	v.dirty = false
-	// Phase 1 GPU spike target: wgpu surface render pass draws here.
-	return false
+	ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, now_seconds)
+	flush_shell_effects(v)
+
+	v.frames_rendered += 1
+	if !v.gpu_surface.headless {
+		if gpu.gpu_surface_render_frame(&v.engine.gpu_ctx, &v.gpu_surface, &v.shell.draw_list) {
+			v.gpu_presents += 1
+		}
+	}
+
+	// Re-check whether an active animation (e.g., 100ms popup reveal, newly opened submenu, toast reveal)
+	// requires another immediate vsync frame. Idle/static views strictly return `false`.
+	return ui.shell_needs_next_frame(&v.shell, now_seconds) || v.dirty
 }
 
+// Headless offscreen GPU render-and-readback helper for visual review tooling and tests.
+// Renders `v.shell.draw_list` through the exact production `vendor:wgpu` pipeline into `out_rgba`.
+view_render_offscreen_rgba :: proc(v: ^View, backdrop_rgba: [4]f32, out_rgba: []u8) -> (width_px: u32, height_px: u32, ok: bool) {
+	if v == nil || v.engine == nil || v.surface.width <= 0 || v.surface.height <= 0 {
+		return 0, 0, false
+	}
+	phys := gpu.physical_pixels(v.surface.width, v.surface.height, v.surface.scale)
+	ok = gpu.gpu_render_offscreen_rgba(&v.engine.gpu_ctx, &v.shell.draw_list, phys.width_px, phys.height_px, backdrop_rgba, out_rgba)
+	return phys.width_px, phys.height_px, ok
+}
+
+// ============================================================================
+// Control Plane (`pi_odin_view_page_message`)
+// ============================================================================
+
 view_handle_page_message :: proc(v: ^View, msg_json: string) {
-	_ = msg_json
+	ev := proto.parse_page_message(&v.store, msg_json)
+	switch ev.kind {
+	case .None:
+		return
+
+	case .Host_Changed:
+		v.shell.backdrop = v.store.host_ctx.backdrop
+		if len(v.store.theme_resolved) == 0 {
+			ui.shell_sync_appearance(&v.shell, v.store.host_ctx.dark)
+		}
+		if v.surface.width > 0 && v.surface.height > 0 {
+			ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+			flush_shell_effects(v)
+		}
+		view_mark_dirty(v)
+
+	case .Live:
+		host_log(v, 1, "Classic probe reported live")
+		view_mark_dirty(v)
+
+	case .Route_Changed:
+		matched := proto.match_session_from_route(&v.store)
+		if len(matched) > 0 && matched != v.store.active_session_id {
+			subscribe_session_transcript(v, matched)
+		}
+		view_mark_dirty(v)
+
+	case .Areas_Changed:
+		if v.surface.width > 0 && v.surface.height > 0 {
+			ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+			flush_shell_effects(v)
+		}
+		view_mark_dirty(v)
+
+	case .Theme_Changed:
+		ui.shell_sync_appearance(&v.shell, ev.theme_resolved != "light")
+		view_mark_dirty(v)
+
+	case .Painted:
+		host_log(v, 0, "Classic probe reported painted")
+	}
+}
+
+// ============================================================================
+// Data Plane (`/x/clickpm.odin/stream`)
+// ============================================================================
+
+view_handle_transport_open :: proc(v: ^View) {
+	proto.store_reset_transport(&v.store, connected = true)
+	host_log(v, 1, "Stream transport opened; awaiting hello handshake")
+	view_mark_dirty(v)
+}
+
+view_handle_transport_closed :: proc(v: ^View, close_code: c.int32_t) {
+	v.last_close_code = close_code
+	proto.store_reset_transport(&v.store, connected = false)
+	host_log(v, 2, fmt.tprintf("Stream transport closed (code=%d)", close_code))
 	view_mark_dirty(v)
 }
 
 view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
-	_ = payload
-	_ = is_text
-	view_mark_dirty(v)
+	ev := proto.parse_stream_frame(&v.store, payload, is_text)
+	switch ev.kind {
+	case .None:
+		return
+
+	case .Hello_Incompatible:
+		host_log(v, 3, fmt.tprintf("Stream handshake rejected: %s", ev.reason))
+		fb := proto.build_page_fallback(ev.reason)
+		defer delete(fb)
+		host_page_send(v, fb)
+		view_mark_dirty(v)
+
+	case .Hello_OK:
+		host_log(v, 1, fmt.tprintf("Stream hello verified (v=%d, p4=%s)", v.store.protocol_v, v.store.p4_version))
+		sub_sess := proto.build_sub_sessions(&v.store)
+		defer delete(sub_sess)
+		host_transport_send_text(v, sub_sess)
+
+		sub_inbox := proto.build_sub_inbox(&v.store)
+		defer delete(sub_inbox)
+		host_transport_send_text(v, sub_inbox)
+
+		if len(v.store.active_session_id) > 0 {
+			subscribe_session_transcript(v, v.store.active_session_id)
+		}
+		view_mark_dirty(v)
+
+	case .Sessions_Updated:
+		// If route matches a session (or no session is active yet), subscribe to its transcript.
+		matched := proto.match_session_from_route(&v.store)
+		if len(matched) > 0 && matched != v.store.active_session_id {
+			subscribe_session_transcript(v, matched)
+		} else if len(v.store.active_session_id) == 0 && len(v.store.sessions) > 0 {
+			for row in v.store.sessions {
+				if !row.archived && len(row.id) > 0 {
+					subscribe_session_transcript(v, row.id)
+					break
+				}
+			}
+		}
+		if v.shell.palette.open {
+			ui.palette_rebuild_entries(&v.shell.palette, &v.store, &v.shell.catalog)
+		}
+		view_mark_dirty(v)
+
+	case .Transcript_Updated:
+		view_mark_dirty(v)
+
+	case .Inbox_Updated:
+		view_mark_dirty(v)
+
+	case .Session_Created:
+		if len(ev.created_route) > 0 {
+			nav := proto.build_page_navigate(ev.created_route)
+			defer delete(nav)
+			host_page_send(v, nav)
+		}
+		if len(ev.created_id) > 0 {
+			subscribe_session_transcript(v, ev.created_id)
+		}
+		view_mark_dirty(v)
+
+	case .Call_Result:
+		view_mark_dirty(v)
+
+	case .Call_Error:
+		host_log(v, 2, fmt.tprintf("Stream call error (%s): %s", ev.error_code, ev.error_message))
+		ui.shell_show_toast(&v.shell, fmt.tprintf("操作失败: %s", ev.error_message), v.shell.last_now_s)
+		view_mark_dirty(v)
+	}
 }
+
+// ============================================================================
+// Input, IME, Focus, Hit-Testing, and Accessibility
+// ============================================================================
 
 view_handle_pointer :: proc(v: ^View, ev: Pointer_Event) -> bool {
-	return view_hit_test(v, ev.x, ev.y) != .Drag
+	consumed := ui.shell_handle_pointer(&v.shell, &v.store, &v.a11y_tree, ui.Pointer_Input{
+		phase        = i32(ev.phase),
+		button       = i32(ev.button),
+		pointer_type = i32(ev.pointer_type),
+		x            = ev.x,
+		y            = ev.y,
+		dx           = ev.dx,
+		dy           = ev.dy,
+		modifiers    = ev.modifiers,
+		click_count  = ev.click_count,
+		timestamp_s  = ev.timestamp_sec,
+	})
+	flush_shell_effects(v)
+	return consumed
 }
 
-view_handle_key :: proc(_v: ^View, _ev: Key_Event) -> bool {
-	return false
+view_handle_key :: proc(v: ^View, ev: Key_Event) -> bool {
+	consumed := ui.shell_handle_key(&v.shell, &v.store, ui.Key_Input{
+		phase     = i32(ev.phase),
+		key_code  = ev.key_code,
+		scan_code = ev.scan_code,
+		modifiers = ev.modifiers,
+		is_repeat = ev.is_repeat,
+	})
+	flush_shell_effects(v)
+	return consumed
 }
 
 view_insert_text :: proc(v: ^View, text: string) {
-	_ = text
-	view_mark_dirty(v)
+	ui.shell_insert_text(&v.shell, &v.store, text)
+	flush_shell_effects(v)
 }
 
 view_set_ime_composition :: proc(v: ^View, marked: string, sel_start, sel_len: c.int32_t) {
-	if len(v.ime_marked) > 0 do delete(v.ime_marked)
-	v.ime_marked = strings.clone(marked)
-	v.ime_sel_start = sel_start
-	v.ime_sel_len = sel_len
-	view_mark_dirty(v)
+	ui.shell_ime_compose(&v.shell, marked, i32(sel_start), i32(sel_len))
+	flush_shell_effects(v)
 }
 
 view_commit_ime_text :: proc(v: ^View, text: string) {
-	if len(v.ime_marked) > 0 {
-		delete(v.ime_marked)
-		v.ime_marked = ""
-	}
-	view_insert_text(v, text)
+	ui.shell_ime_commit(&v.shell, &v.store, text)
+	flush_shell_effects(v)
+}
+
+view_set_focus :: proc(v: ^View, focused: bool) {
+	v.focused = focused
+	v.shell.composer_focused = focused && v.store.route_kind == .Coding_Session
+	view_mark_dirty(v)
 }
 
 view_hit_test :: proc(v: ^View, x, y: f32) -> Hit_Kind {
-	if y < 0 || x < 0 || x > v.surface.width || y > v.surface.height {
-		return .None
+	return Hit_Kind(ui.shell_hit_test(&v.shell, x, y))
+}
+
+view_a11y_snapshot :: proc(v: ^View, buf: [^]u8, cap: c.size_t) -> c.size_t {
+	if len(v.a11y_tree.nodes) == 0 && v.surface.width > 0 && v.surface.height > 0 {
+		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+		flush_shell_effects(v)
 	}
-	if y <= v.titlebar_height {
-		for rect in v.titlebar_controls {
-			if x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h {
-				return .Control
+	return a11y.tree_write_snapshot(&v.a11y_tree, buf, cap)
+}
+
+view_a11y_action :: proc(v: ^View, node_id: u64, action: c.int32_t) {
+	ui.shell_handle_a11y_action(&v.shell, &v.store, node_id, a11y.Action_Kind(action))
+	flush_shell_effects(v)
+}
+
+// ============================================================================
+// Internal Host Callback Dispatchers
+// ============================================================================
+
+@(private)
+flush_shell_effects :: proc(v: ^View) {
+	fx := &v.shell.effects
+
+	for msg in fx.page_messages {
+		host_page_send(v, msg)
+	}
+	for msg in fx.transport_messages {
+		host_transport_send_text(v, msg)
+	}
+	if fx.titlebar_changed {
+		report_titlebar_controls(v)
+	}
+	if fx.caret_changed && v.engine.host.ime_caret != nil {
+		v.engine.host.ime_caret(v.engine.host.user_data, v, Rect{
+			x = fx.caret_rect.x,
+			y = fx.caret_rect.y,
+			w = fx.caret_rect.w,
+			h = fx.caret_rect.h,
+		})
+	}
+	if fx.cursor_changed && v.engine.host.set_cursor != nil {
+		v.engine.host.set_cursor(v.engine.host.user_data, v, c.int32_t(fx.cursor))
+	}
+	if fx.a11y_changed && v.engine.host.a11y_changed != nil {
+		v.engine.host.a11y_changed(v.engine.host.user_data, v)
+	}
+	if len(fx.clipboard_set) > 0 && v.engine.host.clipboard_set != nil {
+		v.engine.host.clipboard_set(v.engine.host.user_data, string_to_str(fx.clipboard_set))
+	}
+
+	want_paste := fx.request_paste
+	want_dirty := fx.dirty
+	ui.shell_effects_clear(fx)
+
+	if want_paste && v.engine.host.clipboard_get != nil {
+		needed := v.engine.host.clipboard_get(v.engine.host.user_data, nil, 0)
+		if needed > 0 && needed < 1024 * 1024 {
+			buf := make([]u8, int(needed), context.temp_allocator)
+			got := v.engine.host.clipboard_get(v.engine.host.user_data, raw_data(buf), needed)
+			if got > 0 {
+				clamped := min(int(got), len(buf))
+				ui.shell_insert_text(&v.shell, &v.store, string(buf[:clamped]))
+				want_dirty = true
 			}
 		}
-		return .Drag
 	}
-	return .Control
+
+	if want_dirty {
+		view_mark_dirty(v)
+	}
+}
+
+@(private)
+report_titlebar_controls :: proc(v: ^View) {
+	if v.engine.host.titlebar_controls == nil do return
+	n := len(v.shell.titlebar_rects)
+	if n == 0 {
+		v.engine.host.titlebar_controls(v.engine.host.user_data, v, nil, 0)
+		return
+	}
+	rects := make([]Rect, n, context.temp_allocator)
+	for r, i in v.shell.titlebar_rects {
+		rects[i] = Rect{
+			x = r.x0,
+			y = r.y0,
+			w = ui.rect_w(r),
+			h = ui.rect_h(r),
+		}
+	}
+	v.engine.host.titlebar_controls(v.engine.host.user_data, v, raw_data(rects), c.size_t(n))
+}
+
+@(private)
+subscribe_session_transcript :: proc(v: ^View, session_id: string) {
+	if len(session_id) == 0 do return
+	if len(v.store.sub_transcript_id) > 0 {
+		unsub := proto.build_unsub(v.store.sub_transcript_id)
+		defer delete(unsub)
+		host_transport_send_text(v, unsub)
+	}
+	conv := ""
+	for row in v.store.sessions {
+		if row.id == session_id {
+			conv = row.main_conversation
+			break
+		}
+	}
+	sub := proto.build_sub_transcript(&v.store, session_id, conv)
+	defer delete(sub)
+	host_transport_send_text(v, sub)
+}
+
+@(private)
+host_page_send :: proc(v: ^View, msg: string) {
+	if v.engine.host.page_send == nil || len(msg) == 0 do return
+	v.engine.host.page_send(v.engine.host.user_data, v, string_to_str(msg))
+}
+
+@(private)
+host_transport_send_text :: proc(v: ^View, msg: string) {
+	if v.engine.host.transport_send == nil || len(msg) == 0 do return
+	v.engine.host.transport_send(v.engine.host.user_data, v, raw_data(msg), c.size_t(len(msg)), true)
+}
+
+@(private)
+host_log :: proc(v: ^View, level: c.int32_t, msg: string) {
+	if v.engine.host.log == nil || len(msg) == 0 do return
+	v.engine.host.log(v.engine.host.user_data, level, string_to_str(msg))
+}
+
+@(private)
+view_measure_text_cb :: proc(user_data: rawptr, text: string, font_size_dp: f32, is_mono: bool) -> f32 {
+	v := (^View)(user_data)
+	if v == nil || v.engine == nil {
+		return ui.fallback_measure_text(text, font_size_dp, is_mono)
+	}
+	return gpu.font_atlas_measure_text(&v.engine.gpu_ctx.font, text, font_size_dp, is_mono, v.surface.scale)
 }

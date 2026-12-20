@@ -1,0 +1,789 @@
+package pi_odin_ui
+
+import "core:math"
+import "core:slice"
+import a11y "../a11y"
+
+// 5-Pass Immediate-Mode Flex Layout Solver, Z-Ordered Layer Bucket Emitter,
+// Interactive Scrollbar (`14dp` gutter / `6dp` thumb / `2dp` radius), Hit-Tester,
+// Titlebar Control Extractor, and Direct `UI_Box -> a11y.Tree` Exporter.
+
+// ============================================================================
+// 5-Pass Flex Layout Engine
+// ============================================================================
+
+ui_layout :: proc(ctx: ^UI_Context) {
+	if ctx.root == nil do return
+
+	// Pass 0: Propagate effective Z layer_index top-down so subtrees inherit overlay layer.
+	propagate_layers(ctx.root, LAYER_MAIN)
+
+	// Pass 1: Standalone sizes (`.Pixels`, `.Text_Content`).
+	layout_standalone(ctx, ctx.root)
+
+	// Pass 2: Parent-dependent sizes (`.Percent_Of_Parent`) top-down.
+	layout_percent_top_down(ctx.root)
+
+	// Pass 3: Bottom-up `.Children_Sum` (X first so wrapped text knows its width, then Y).
+	layout_children_sum(ctx, ctx.root, .X)
+	layout_resolve_axis(ctx, ctx.root, .X)
+	layout_wrap_text_pass(ctx, ctx.root)
+	layout_children_sum(ctx, ctx.root, .Y)
+	layout_resolve_axis(ctx, ctx.root, .Y)
+
+	// Pass 5: Compute final screen rects, alignment, floating positions, scroll clamping & scissor rects.
+	root_clip := Rect{0, 0, ctx.win_w, ctx.win_h}
+	ctx.root.rect = Rect{0, 0, ctx.root.computed_size[0], ctx.root.computed_size[1]}
+	ctx.root.scissor_rect = root_clip
+	layout_position_children(ctx, ctx.root, root_clip)
+
+	// Update interactive scrollbar thumb dragging if active.
+	handle_scrollbar_drag(ctx, ctx.root)
+}
+
+@(private)
+propagate_layers :: proc(box: ^UI_Box, inherited: i32) {
+	eff := max(inherited, box.style.layer_index)
+	box.effective_layer = eff
+	for c := box.first_child; c != nil; c = c.next {
+		propagate_layers(c, eff)
+	}
+}
+
+@(private)
+layout_standalone :: proc(ctx: ^UI_Context, box: ^UI_Box) {
+	if .Hidden in box.flags {
+		box.computed_size = {0, 0}
+		return
+	}
+
+	pad_x := box.style.padding[0] + box.style.padding[2]
+	pad_y := box.style.padding[1] + box.style.padding[3]
+	line_h := max(box.style.font.size_dp * 1.45, 14.0)
+
+	// Width
+	switch box.style.size.width.kind {
+	case .Pixels:
+		box.computed_size[0] = box.style.size.width.value
+	case .Text_Content:
+		tw := ui_measure_text(ctx, box.text, box.style.font)
+		iw := box.icon != .None ? (box.icon_size > 0 ? box.icon_size + 6.0 : 18.0) : 0.0
+		box.computed_size[0] = tw + iw + pad_x + box.style.size.width.value
+	case .Null, .Percent_Of_Parent, .Children_Sum, .Grow:
+		box.computed_size[0] = 0
+	}
+
+	// Height
+	switch box.style.size.height.kind {
+	case .Pixels:
+		box.computed_size[1] = box.style.size.height.value
+	case .Text_Content:
+		th := len(box.text) > 0 ? line_h : (box.icon != .None ? max(box.icon_size, 16.0) : 0.0)
+		box.computed_size[1] = th + pad_y + box.style.size.height.value
+	case .Null, .Percent_Of_Parent, .Children_Sum, .Grow:
+		box.computed_size[1] = 0
+	}
+
+	clamp_box_min_max(box, .X)
+	clamp_box_min_max(box, .Y)
+
+	for c := box.first_child; c != nil; c = c.next {
+		layout_standalone(ctx, c)
+	}
+}
+
+@(private)
+layout_percent_top_down :: proc(box: ^UI_Box) {
+	if .Hidden in box.flags do return
+	inner_w := max(0.0, box.computed_size[0] - box.style.padding[0] - box.style.padding[2])
+	inner_h := max(0.0, box.computed_size[1] - box.style.padding[1] - box.style.padding[3])
+
+	for c := box.first_child; c != nil; c = c.next {
+		if .Hidden in c.flags do continue
+		if c.style.size.width.kind == .Percent_Of_Parent && inner_w > 0 {
+			c.computed_size[0] = inner_w * c.style.size.width.value
+			clamp_box_min_max(c, .X)
+		}
+		if c.style.size.height.kind == .Percent_Of_Parent && inner_h > 0 {
+			c.computed_size[1] = inner_h * c.style.size.height.value
+			clamp_box_min_max(c, .Y)
+		}
+		layout_percent_top_down(c)
+	}
+}
+
+@(private)
+layout_children_sum :: proc(ctx: ^UI_Context, box: ^UI_Box, axis: UI_Axis) {
+	if .Hidden in box.flags do return
+	ai := int(axis)
+
+	// Recurse bottom-up first
+	for c := box.first_child; c != nil; c = c.next {
+		layout_children_sum(ctx, c, axis)
+	}
+
+	sz := axis == .X ? box.style.size.width : box.style.size.height
+	if sz.kind != .Children_Sum do return
+
+	pad := axis == .X ? (box.style.padding[0] + box.style.padding[2]) : (box.style.padding[1] + box.style.padding[3])
+	total: f32 = 0
+	count := 0
+	for c := box.first_child; c != nil; c = c.next {
+		if .Hidden in c.flags do continue
+		if is_floating_on_axis(c, axis) do continue
+		if box.style.direction == axis {
+			total += c.computed_size[ai]
+			count += 1
+		} else {
+			if c.computed_size[ai] > total {
+				total = c.computed_size[ai]
+			}
+		}
+	}
+	if box.style.direction == axis && count > 1 {
+		total += box.style.gap * f32(count - 1)
+	}
+	box.computed_size[ai] = total + pad
+	clamp_box_min_max(box, axis)
+}
+
+@(private)
+layout_resolve_axis :: proc(ctx: ^UI_Context, box: ^UI_Box, axis: UI_Axis) {
+	if .Hidden in box.flags do return
+	ai := int(axis)
+	pad := axis == .X ? (box.style.padding[0] + box.style.padding[2]) : (box.style.padding[1] + box.style.padding[3])
+	inner := max(0.0, box.computed_size[ai] - pad)
+
+	if box.style.direction == axis {
+		// Main axis: first resolve any `.Percent_Of_Parent` children (needed when parent itself came from `.Grow`),
+		// then compute fixed sum + grow/shrink weights.
+		for c := box.first_child; c != nil; c = c.next {
+			if .Hidden in c.flags || is_floating_on_axis(c, axis) do continue
+			csz := axis == .X ? c.style.size.width : c.style.size.height
+			if csz.kind == .Percent_Of_Parent && inner > 0 {
+				c.computed_size[ai] = inner * csz.value
+				clamp_box_min_max(c, axis)
+			}
+		}
+
+		fixed_sum: f32 = 0
+		grow_weight: f32 = 0
+		shrink_weight: f32 = 0
+		flow_count := 0
+		for c := box.first_child; c != nil; c = c.next {
+			if .Hidden in c.flags || is_floating_on_axis(c, axis) do continue
+			flow_count += 1
+			csz := axis == .X ? c.style.size.width : c.style.size.height
+			if csz.kind == .Grow {
+				grow_weight += max(csz.value, 0.01)
+			} else {
+				fixed_sum += c.computed_size[ai]
+				if csz.strictness < 1.0 {
+					shrink_weight += c.computed_size[ai] * (1.0 - csz.strictness)
+				}
+			}
+		}
+		gaps := flow_count > 1 ? box.style.gap * f32(flow_count - 1) : 0.0
+		remaining := inner - fixed_sum - gaps
+
+		if grow_weight > 0 && remaining > 0 {
+			for c := box.first_child; c != nil; c = c.next {
+				if .Hidden in c.flags || is_floating_on_axis(c, axis) do continue
+				csz := axis == .X ? c.style.size.width : c.style.size.height
+				if csz.kind == .Grow {
+					c.computed_size[ai] = remaining * (max(csz.value, 0.01) / grow_weight)
+					clamp_box_min_max(c, axis)
+				}
+			}
+		} else if remaining < 0 && !is_scroll_on_axis(box, axis) && shrink_weight > 0 {
+			overflow := -remaining
+			for c := box.first_child; c != nil; c = c.next {
+				if .Hidden in c.flags || is_floating_on_axis(c, axis) do continue
+				csz := axis == .X ? c.style.size.width : c.style.size.height
+				if csz.kind != .Grow && csz.strictness < 1.0 {
+					cap_shrink := c.computed_size[ai] * (1.0 - csz.strictness)
+					delta := min(cap_shrink, overflow * (cap_shrink / shrink_weight))
+					c.computed_size[ai] = max(0.0, c.computed_size[ai] - delta)
+					clamp_box_min_max(c, axis)
+				}
+			}
+		}
+	} else {
+		// Cross axis: resolve `.Grow`, `.Percent_Of_Parent`, `.Stretch`, and strictness overflow
+		cross_align := axis == .X ? box.style.align.x : box.style.align.y
+		for c := box.first_child; c != nil; c = c.next {
+			if .Hidden in c.flags do continue
+			csz := axis == .X ? c.style.size.width : c.style.size.height
+			self_align := axis == .X ? c.style.align_self.x : c.style.align_self.y
+			eff_align := self_align != .None ? self_align : cross_align
+			if csz.kind == .Grow || (csz.kind == .Null && eff_align == .Stretch) {
+				c.computed_size[ai] = inner
+				clamp_box_min_max(c, axis)
+			} else if csz.kind == .Percent_Of_Parent {
+				c.computed_size[ai] = inner * csz.value
+				clamp_box_min_max(c, axis)
+			} else if c.computed_size[ai] > inner && !is_scroll_on_axis(box, axis) && csz.strictness < 1.0 {
+				c.computed_size[ai] = inner
+				clamp_box_min_max(c, axis)
+			}
+		}
+	}
+
+	// Recurse top-down now that children have resolved sizes on `axis`
+	for c := box.first_child; c != nil; c = c.next {
+		layout_resolve_axis(ctx, c, axis)
+	}
+}
+
+// Wraps `.Text_Wrap` boxes once their X width is resolved so their Y height is exact before Y Children_Sum!
+@(private)
+layout_wrap_text_pass :: proc(ctx: ^UI_Context, box: ^UI_Box) {
+	if .Hidden in box.flags do return
+	if (.Text_Wrap in box.flags) && len(box.text) > 0 {
+		pad_x := box.style.padding[0] + box.style.padding[2]
+		pad_y := box.style.padding[1] + box.style.padding[3]
+		avail_w := max(48.0, box.computed_size[0] - pad_x)
+		box.wrapped_lines = ui_wrap_text_lines(ctx, box.text, avail_w, box.style.font)
+		line_h := max(box.style.font.size_dp * 1.52, 16.0)
+		if box.style.size.height.kind == .Text_Content || box.style.size.height.kind == .Children_Sum {
+			box.computed_size[1] = f32(max(len(box.wrapped_lines), 1)) * line_h + pad_y + box.style.size.height.value
+			clamp_box_min_max(box, .Y)
+		}
+	}
+	for c := box.first_child; c != nil; c = c.next {
+		layout_wrap_text_pass(ctx, c)
+	}
+}
+
+@(private)
+layout_position_children :: proc(ctx: ^UI_Context, box: ^UI_Box, parent_clip: Rect) {
+	if .Hidden in box.flags do return
+
+	inner_x0 := box.rect.x0 + box.style.padding[0]
+	inner_y0 := box.rect.y0 + box.style.padding[1]
+	inner_w := max(0.0, rect_w(box.rect) - box.style.padding[0] - box.style.padding[2])
+	inner_h := max(0.0, rect_h(box.rect) - box.style.padding[1] - box.style.padding[3])
+
+	// Measure total flow content size for main-axis alignment & scroll bounds
+	main_axis := box.style.direction
+	mi := int(main_axis)
+	flow_sum: f32 = 0
+	max_cross: f32 = 0
+	flow_count := 0
+	for c := box.first_child; c != nil; c = c.next {
+		if .Hidden in c.flags || is_floating_on_axis(c, main_axis) do continue
+		flow_sum += c.computed_size[mi]
+		ci := 1 - mi
+		if c.computed_size[ci] > max_cross do max_cross = c.computed_size[ci]
+		flow_count += 1
+	}
+	if flow_count > 1 {
+		flow_sum += box.style.gap * f32(flow_count - 1)
+	}
+
+	if main_axis == .X {
+		box.view_bounds = {flow_sum + box.style.padding[0] + box.style.padding[2], max_cross + box.style.padding[1] + box.style.padding[3]}
+	} else {
+		box.view_bounds = {max_cross + box.style.padding[0] + box.style.padding[2], flow_sum + box.style.padding[1] + box.style.padding[3]}
+	}
+
+	// Clamp retained scroll offsets to live content bounds
+	if .Scroll_X in box.flags {
+		box.scroll.x = clamp(box.scroll.x, 0.0, max(0.0, box.view_bounds.x - rect_w(box.rect)))
+	} else {
+		box.scroll.x = 0
+	}
+	if .Scroll_Y in box.flags {
+		box.scroll.y = clamp(box.scroll.y, 0.0, max(0.0, box.view_bounds.y - rect_h(box.rect)))
+	} else {
+		box.scroll.y = 0
+	}
+
+	main_inner := main_axis == .X ? inner_w : inner_h
+	main_align := main_axis == .X ? box.style.align.x : box.style.align.y
+	cursor: f32 = 0
+	extra_gap: f32 = 0
+	free_space := max(0.0, main_inner - flow_sum)
+	switch main_align {
+	case .None, .Start, .Stretch:
+	case .End:
+		cursor = free_space
+	case .Center:
+		cursor = free_space * 0.5
+	case .Space_Between:
+		if flow_count > 1 do extra_gap = free_space / f32(flow_count - 1)
+	case .Space_Around:
+		if flow_count > 0 {
+			step := free_space / f32(flow_count)
+			cursor = step * 0.5
+			extra_gap = step
+		}
+	case .Space_Evenly:
+		if flow_count > 0 {
+			step := free_space / f32(flow_count + 1)
+			cursor = step
+			extra_gap = step
+		}
+	}
+
+	child_clip := parent_clip
+	if (.Clip in box.flags) && !(.No_Clip in box.flags) {
+		child_clip = rect_intersect(parent_clip, box.rect)
+	}
+
+	for c := box.first_child; c != nil; c = c.next {
+		if .Hidden in c.flags do continue
+
+		cx := inner_x0 - box.scroll.x
+		cy := inner_y0 - box.scroll.y
+
+		if (.Float_X in c.flags) || (.Float_Y in c.flags) {
+			if .Float_X in c.flags {
+				cx = box.rect.x0 + c.float_pos.x
+			}
+			if .Float_Y in c.flags {
+				cy = box.rect.y0 + c.float_pos.y
+			}
+		} else if main_axis == .X {
+			cx += cursor
+			align_y := c.style.align_self.y != .None ? c.style.align_self.y : box.style.align.y
+			switch align_y {
+			case .Center: cy += max(0.0, (inner_h - c.computed_size[1]) * 0.5)
+			case .End:    cy += max(0.0, inner_h - c.computed_size[1])
+			case .None, .Start, .Stretch, .Space_Between, .Space_Around, .Space_Evenly:
+			}
+			cursor += c.computed_size[0] + box.style.gap + extra_gap
+		} else {
+			cy += cursor
+			align_x := c.style.align_self.x != .None ? c.style.align_self.x : box.style.align.x
+			switch align_x {
+			case .Center: cx += max(0.0, (inner_w - c.computed_size[0]) * 0.5)
+			case .End:    cx += max(0.0, inner_w - c.computed_size[0])
+			case .None, .Start, .Stretch, .Space_Between, .Space_Around, .Space_Evenly:
+			}
+			cursor += c.computed_size[1] + box.style.gap + extra_gap
+		}
+
+		c.rect = Rect{cx, cy, cx + c.computed_size[0], cy + c.computed_size[1]}
+		c_clip := child_clip
+		if (.Float_X in c.flags) && (.Float_Y in c.flags) && c.effective_layer > box.effective_layer {
+			c_clip = Rect{0, 0, ctx.win_w, ctx.win_h}
+		}
+		c.scissor_rect = c_clip
+		layout_position_children(ctx, c, c_clip)
+	}
+}
+
+@(private)
+clamp_box_min_max :: proc(box: ^UI_Box, axis: UI_Axis) {
+	ai := int(axis)
+	if box.style.min_size[ai] > 0 && box.computed_size[ai] < box.style.min_size[ai] {
+		box.computed_size[ai] = box.style.min_size[ai]
+	}
+	if box.style.max_size[ai] > 0 && box.computed_size[ai] > box.style.max_size[ai] {
+		box.computed_size[ai] = box.style.max_size[ai]
+	}
+}
+
+@(private)
+is_floating_on_axis :: proc(box: ^UI_Box, axis: UI_Axis) -> bool {
+	return axis == .X ? (.Float_X in box.flags) : (.Float_Y in box.flags)
+}
+
+@(private)
+is_scroll_on_axis :: proc(box: ^UI_Box, axis: UI_Axis) -> bool {
+	return axis == .X ? (.Scroll_X in box.flags) : (.Scroll_Y in box.flags)
+}
+
+// ============================================================================
+// Z-Ordered Layer Bucket Emitter (`UI_Box` Tree -> `Draw_List`)
+// ============================================================================
+
+@(private)
+Layer_Root :: struct {
+	layer: i32,
+	order: int,
+	box:   ^UI_Box,
+}
+
+ui_emit_draw_list :: proc(ctx: ^UI_Context, dl: ^Draw_List, theme: ^Theme) {
+	if ctx.root == nil do return
+
+	// Collect all layer roots (root itself + any box whose `effective_layer` > parent's `effective_layer`)
+	roots := make([dynamic]Layer_Root, context.temp_allocator)
+	collect_layer_roots(ctx.root, -1000000, &roots)
+
+	slice.sort_by(roots[:], proc(a, b: Layer_Root) -> bool {
+		if a.layer != b.layer do return a.layer < b.layer
+		return a.order < b.order
+	})
+
+	for lr in roots {
+		emit_box_subtree(ctx, lr.box, dl, theme, lr.layer, 1.0, {1.0, 1.0}, {0, 0}, false, Rect{0, 0, ctx.win_w, ctx.win_h})
+	}
+}
+
+@(private)
+collect_layer_roots :: proc(box: ^UI_Box, parent_layer: i32, out: ^[dynamic]Layer_Root) {
+	if .Hidden in box.flags do return
+	if box.effective_layer != parent_layer {
+		append(out, Layer_Root{layer = box.effective_layer, order = len(out), box = box})
+	}
+	for c := box.first_child; c != nil; c = c.next {
+		collect_layer_roots(c, box.effective_layer, out)
+	}
+}
+
+@(private)
+emit_box_subtree :: proc(
+	ctx: ^UI_Context,
+	box: ^UI_Box,
+	dl: ^Draw_List,
+	theme: ^Theme,
+	bucket_layer: i32,
+	parent_opacity: f32,
+	parent_scale: Vec2,
+	parent_pivot: Vec2,
+	has_parent_scale: bool,
+	parent_clip: Rect,
+) {
+	if .Hidden in box.flags do return
+
+	eff_opacity := parent_opacity * clamp(box.style.opacity, 0.0, 1.0)
+	if eff_opacity <= 0.001 do return
+
+	// Apply anchor scaling transform when `.Layer` animation is active (`100ms` popup reveal)
+	cur_scale := parent_scale
+	cur_pivot := parent_pivot
+	cur_scaled := has_parent_scale
+
+	r := box.rect
+	if cur_scaled {
+		r = transform_rect_around_pivot(r, cur_pivot, cur_scale)
+	}
+	if (.Layer in box.flags) && (abs(box.style.scale.x - 1.0) > 1e-4 || abs(box.style.scale.y - 1.0) > 1e-4) {
+		piv := Vec2{
+			r.x0 + rect_w(r) * box.style.anchor.x,
+			r.y0 + rect_h(r) * box.style.anchor.y,
+		}
+		r = transform_rect_around_pivot(r, piv, box.style.scale)
+		cur_scale = {cur_scale.x * box.style.scale.x, cur_scale.y * box.style.scale.y}
+		cur_pivot = piv
+		cur_scaled = true
+	}
+
+	box.draw_rect = r
+	box.draw_opacity = eff_opacity
+	box.draw_scale = cur_scale.x
+
+	clip := parent_clip
+	if (.No_Clip in box.flags) {
+		clip = Rect{0, 0, ctx.win_w, ctx.win_h}
+	}
+
+	// ---- Glass-Odin R_Backdrop_Part 3-Step Ordering: `.Capture -> Scrim & Shadow -> .Draw` ----
+	has_glass := (.Draw_Backdrop_Blur in box.flags) && box.style.backdrop_blur > 0
+	if has_glass {
+		// Step 1: Capture clean scene BEFORE scrim and outer Gaussian drop shadow!
+		dl_push_backdrop_capture(dl, r, box.style.backdrop_blur)
+	}
+
+	// Step 2a: Full-viewport scrim (for Command Palette `0.35` / Modal `0.45`) drawn AFTER `.Capture`!
+	if box.style.scrim_color.a > 0.001 {
+		dl_push_rect(dl, Rect{0, 0, ctx.win_w, ctx.win_h}, color_with_alpha(box.style.scrim_color, box.style.scrim_color.a * eff_opacity))
+	}
+
+	// Step 2b: 4-strip Abramowitz-Stegun `erf()` analytic Gaussian outer drop shadow
+	if (.Draw_Drop_Shadow in box.flags) && box.style.shadow.blur_radius > 0 && box.style.shadow.color.a > 0.001 {
+		sh_col := color_with_alpha(box.style.shadow.color, box.style.shadow.color.a * eff_opacity)
+		dl_push_shadow(dl, r, box.style.shadow.offset.x, box.style.shadow.offset.y, box.style.shadow.blur_radius, sh_col, box.style.border_radius, clip)
+	}
+
+	// Step 3: Pass 2 vertical blur + rounded-rect SDF clip + Rec.709 `backdrop_lift` + `eff_opacity`
+	if has_glass {
+		dl_push_backdrop_draw(dl, r, box.style.border_radius, box.style.backdrop_blur, eff_opacity, box.style.backdrop_lift)
+	}
+
+	// Step 4a: Surface / Background fill
+	if (.Draw_Background in box.flags) && box.style.background_color.a > 0.001 {
+		bg := color_with_alpha(box.style.background_color, box.style.background_color.a * eff_opacity)
+		dl_push_rect_radii(dl, r, bg, box.style.border_radius, clip)
+	}
+
+	// Step 4b: `1px` inset SDF border
+	if (.Draw_Border in box.flags) && box.style.border_color.a > 0.001 {
+		bc := color_with_alpha(box.style.border_color, box.style.border_color.a * eff_opacity)
+		dl_push_border_radii(dl, r, bc, box.style.border_radius, max(box.style.border_width, 1.0), false, clip)
+	}
+
+	// Optional focus ring (`outline_color` `#2f6feb`)
+	if (.Draw_Outline in box.flags) && box.style.outline_color.a > 0.001 {
+		oc := color_with_alpha(box.style.outline_color, box.style.outline_color.a * eff_opacity)
+		dl_push_border_radii(dl, r, oc, box.style.border_radius, 1.5, false, clip)
+	}
+
+	// Vector icon (1.5px stroke Lucide style)
+	if box.icon != .None {
+		ic_sz := box.icon_size > 0 ? box.icon_size : 14.0
+		ic_col := box.icon_color.a > 0.001 ? box.icon_color : box.style.text_color
+		ic_col = color_with_alpha(ic_col, ic_col.a * eff_opacity)
+		ic_center := Vec2{r.x0 + rect_w(r) * 0.5, r.y0 + rect_h(r) * 0.5}
+		if (.Draw_Text in box.flags) && len(box.text) > 0 {
+			ic_center = Vec2{r.x0 + box.style.padding[0] + ic_sz * 0.5, r.y0 + rect_h(r) * 0.5}
+		}
+		draw_vector_icon(dl, box.icon, ic_center, ic_sz * cur_scale.x, ic_col, clip, box.icon_rotation)
+	}
+
+	// Text content (aligned, truncated, or multi-line wrapped)
+	if (.Draw_Text in box.flags) && len(box.text) > 0 {
+		tc := color_with_alpha(box.style.text_color, box.style.text_color.a * eff_opacity)
+		text_clip := rect_intersect(clip, r)
+		left_pad := box.style.padding[0]
+		if box.icon != .None {
+			left_pad += (box.icon_size > 0 ? box.icon_size : 14.0) + 6.0
+		}
+		right_pad := box.style.padding[2]
+		avail_w := max(0.0, rect_w(r) - left_pad - right_pad)
+		font_sz := box.style.font.size_dp * cur_scale.x
+
+		if (.Text_Wrap in box.flags) && len(box.wrapped_lines) > 0 {
+			line_h := max(font_sz * 1.52, 16.0)
+			ty := r.y0 + box.style.padding[1]
+			for line in box.wrapped_lines {
+				if ty + line_h >= text_clip.y0 && ty <= text_clip.y1 {
+					dl_push_text(dl, r.x0 + left_pad, ty, line, font_sz, tc, box.style.font.is_mono, text_clip)
+				}
+				ty += line_h
+			}
+		} else {
+			draw_str := box.text
+			if .Text_Truncate in box.flags {
+				draw_str = ellipsize_text(box.text, avail_w, font_sz, box.style.font.is_mono, ctx.measure_fn, ctx.measure_ud)
+			}
+			tw := ui_measure_text(ctx, draw_str, UI_Font_Spec{size_dp = font_sz, is_mono = box.style.font.is_mono})
+			tx := r.x0 + left_pad
+			ty := r.y0 + (rect_h(r) - font_sz) * 0.5 - 1.0
+			switch box.style.text_align {
+			case .Center, .Top_Center, .Bottom_Center:
+				tx = r.x0 + left_pad + max(0.0, (avail_w - tw) * 0.5)
+			case .Center_Right, .Top_Right, .Bottom_Right:
+				tx = r.x1 - right_pad - tw
+			case .None, .Center_Left, .Top_Left, .Bottom_Left:
+			}
+			switch box.style.text_align {
+			case .Top_Left, .Top_Center, .Top_Right:
+				ty = r.y0 + box.style.padding[1]
+			case .Bottom_Left, .Bottom_Center, .Bottom_Right:
+				ty = r.y1 - box.style.padding[3] - font_sz
+			case .None, .Center, .Center_Left, .Center_Right:
+			}
+			dl_push_text(dl, tx, ty, draw_str, font_sz, tc, box.style.font.is_mono, text_clip)
+		}
+	}
+
+	// Custom draw hook (composer IME underline / caret / custom graphics)
+	if box.custom_draw != nil {
+		box.custom_draw(ctx, box, dl)
+	}
+
+	// Recurse into children that belong to this same layer bucket
+	child_clip := clip
+	if (.Clip in box.flags) && !(.No_Clip in box.flags) {
+		child_clip = rect_intersect(clip, r)
+	}
+	for c := box.first_child; c != nil; c = c.next {
+		if c.effective_layer != bucket_layer do continue
+		emit_box_subtree(ctx, c, dl, theme, bucket_layer, eff_opacity, cur_scale, cur_pivot, cur_scaled, child_clip)
+	}
+
+	// Glass-Odin `14dp` gutter / `6dp` wide / `2dp` radius floating scrollbar thumb when `.Scroll_Y` overflows
+	if (.Scroll_Y in box.flags) && box.view_bounds.y > rect_h(box.rect) + 2.0 {
+		thumb_r, ok := compute_vscrollbar_thumb(box)
+		if ok {
+			is_hot := rect_contains(thumb_r, ctx.mouse) || ui_key_eq(ctx.scrollbar_drag_key, box.key)
+			sb_col := is_hot ? theme.scrollbar_active_color : theme.scrollbar_bar_color
+			dl_push_rect(dl, thumb_r, color_with_alpha(sb_col, sb_col.a * eff_opacity), SCROLLBAR_THUMB_RAD, clip)
+		}
+	}
+}
+
+@(private)
+compute_vscrollbar_thumb :: proc(box: ^UI_Box) -> (Rect, bool) {
+	vh := rect_h(box.rect)
+	ch := box.view_bounds.y
+	if ch <= vh + 1.0 || vh < 24.0 do return {}, false
+
+	track_pad: f32 = 4.0
+	track_h := max(12.0, vh - track_pad * 2.0)
+	thumb_h := clamp(track_h * (vh / ch), 24.0, track_h)
+	max_scroll := max(1.0, ch - vh)
+	ratio := clamp(box.scroll.y / max_scroll, 0.0, 1.0)
+	ty := box.rect.y0 + track_pad + (track_h - thumb_h) * ratio
+	tx := box.rect.x1 - (SCROLLBAR_GUTTER_DP + SCROLLBAR_THUMB_W_DP) * 0.5
+	return Rect{tx, ty, tx + SCROLLBAR_THUMB_W_DP, ty + thumb_h}, true
+}
+
+@(private)
+handle_scrollbar_drag :: proc(ctx: ^UI_Context, box: ^UI_Box) {
+	if .Hidden in box.flags do return
+	if (.Scroll_Y in box.flags) && box.view_bounds.y > rect_h(box.rect) + 2.0 {
+		thumb_r, ok := compute_vscrollbar_thumb(box)
+		if ok {
+			hit_r := Rect{thumb_r.x0 - 4.0, thumb_r.y0, thumb_r.x1 + 4.0, thumb_r.y1}
+			if ctx.mouse_pressed[1] && rect_contains(hit_r, ctx.mouse) {
+				ctx.scrollbar_drag_key = box.key
+				ctx.scrollbar_drag_off = ctx.mouse.y - thumb_r.y0
+			}
+			if ui_key_eq(ctx.scrollbar_drag_key, box.key) && ctx.mouse_down[1] {
+				vh := rect_h(box.rect)
+				ch := box.view_bounds.y
+				track_h := max(12.0, vh - 8.0)
+				thumb_h := clamp(track_h * (vh / ch), 24.0, track_h)
+				travel := max(1.0, track_h - thumb_h)
+				ratio := clamp((ctx.mouse.y - ctx.scrollbar_drag_off - (box.rect.y0 + 4.0)) / travel, 0.0, 1.0)
+				box.scroll.y = ratio * max(0.0, ch - vh)
+			}
+		}
+	}
+	for c := box.first_child; c != nil; c = c.next {
+		handle_scrollbar_drag(ctx, c)
+	}
+}
+
+@(private)
+transform_rect_around_pivot :: proc(r: Rect, pivot, scale: Vec2) -> Rect {
+	return Rect{
+		x0 = pivot.x + (r.x0 - pivot.x) * scale.x,
+		y0 = pivot.y + (r.y0 - pivot.y) * scale.y,
+		x1 = pivot.x + (r.x1 - pivot.x) * scale.x,
+		y1 = pivot.y + (r.y1 - pivot.y) * scale.y,
+	}
+}
+
+// ============================================================================
+// Automatic Hit-Testing, Titlebar Control Extraction & A11y Tree Export
+// ============================================================================
+
+ui_hit_test :: proc(ctx: ^UI_Context, x, y: f32) -> Ui_Hit_Kind {
+	if x < 0 || y < 0 || x > ctx.win_w || y > ctx.win_h || ctx.root == nil {
+		return .None
+	}
+	p := Vec2{x, y}
+	best_layer := min(i32)
+	best_kind := Ui_Hit_Kind.Control
+	found := false
+
+	walk_hit :: proc(box: ^UI_Box, p: Vec2, best_layer: ^i32, best_kind: ^Ui_Hit_Kind, found: ^bool) {
+		if .Hidden in box.flags || .No_Touchy in box.flags do return
+		if !rect_is_empty(box.scissor_rect) && !rect_contains(box.scissor_rect, p) && box.effective_layer == LAYER_MAIN {
+			return
+		}
+		if rect_contains(box.rect, p) {
+			if .Text_Input in box.flags {
+				if !found^ || box.effective_layer >= best_layer^ {
+					best_layer^ = box.effective_layer
+					best_kind^ = .Text
+					found^ = true
+				}
+			} else if (.Titlebar_Control in box.flags) || (.Clickable in box.flags) || (.Mouse_Sink in box.flags) || box.effective_layer > LAYER_MAIN {
+				if !found^ || box.effective_layer >= best_layer^ {
+					best_layer^ = box.effective_layer
+					best_kind^ = .Control
+					found^ = true
+				}
+			} else if .Titlebar_Drag in box.flags {
+				if !found^ || box.effective_layer >= best_layer^ {
+					best_layer^ = box.effective_layer
+					best_kind^ = .Drag
+					found^ = true
+				}
+			}
+		}
+		for c := box.first_child; c != nil; c = c.next {
+			walk_hit(c, p, best_layer, best_kind, found)
+		}
+	}
+
+	walk_hit(ctx.root, p, &best_layer, &best_kind, &found)
+	return best_kind
+}
+
+// Automatically extracts all `.Titlebar_Control` boxes in CSS px for `host.titlebar_controls`.
+ui_collect_titlebar_rects :: proc(ctx: ^UI_Context, out: ^[dynamic]Rect) {
+	clear(out)
+	if ctx.root == nil do return
+	walk :: proc(box: ^UI_Box, out: ^[dynamic]Rect) {
+		if .Hidden in box.flags do return
+		if (.Titlebar_Control in box.flags) && !rect_is_empty(box.rect) {
+			append(out, box.rect)
+		}
+		for c := box.first_child; c != nil; c = c.next {
+			walk(c, out)
+		}
+	}
+	walk(ctx.root, out)
+}
+
+// Automatically builds the semantic `a11y.Tree` directly from the live `UI_Box` hierarchy!
+ui_export_a11y_tree :: proc(ctx: ^UI_Context, tree: ^a11y.Tree) -> (changed: bool) {
+	if ctx.root == nil || tree == nil do return false
+	a11y.tree_begin(tree)
+	next_auto_id := u64(100000)
+
+	export_walk :: proc(ctx: ^UI_Context, box: ^UI_Box, parent_a11y_id: u64, tree: ^a11y.Tree, next_auto_id: ^u64) {
+		if .Hidden in box.flags do return
+		cur_parent := parent_a11y_id
+		if box.role != .None {
+			nid := box.a11y_id
+			if nid == 0 {
+				if box.key.u64 != 0 {
+					// Keep auto-assigned IDs within IEEE-754 53-bit safe integer range for JSON bridges.
+					nid = (box.key.u64 & 0x000FFFFFFFFFFFFF) | 0x0010000000000000
+				} else {
+					nid = next_auto_id^
+					next_auto_id^ += 1
+				}
+			}
+			lbl := len(box.aria.label) > 0 ? box.aria.label : box.text
+			a11y.tree_push(tree, a11y.Node{
+				id       = nid,
+				parent   = parent_a11y_id,
+				role     = map_ui_role_to_a11y(box.role),
+				name     = lbl,
+				value    = box.aria.value_text,
+				x        = box.rect.x0,
+				y        = box.rect.y0,
+				w        = rect_w(box.rect),
+				h        = rect_h(box.rect),
+				enabled  = !box.aria.disabled && !(.Disabled in box.flags),
+				focused  = box.key.u64 != 0 && ui_key_eq(ctx.focus_key, box.key),
+				selected = box.aria.selected,
+				expanded = box.aria.expanded,
+			})
+			cur_parent = nid
+		}
+		for c := box.first_child; c != nil; c = c.next {
+			export_walk(ctx, c, cur_parent, tree, next_auto_id)
+		}
+	}
+
+	export_walk(ctx, ctx.root, 0, tree, &next_auto_id)
+	return a11y.tree_end(tree)
+}
+
+@(private)
+map_ui_role_to_a11y :: proc(r: UI_Role) -> a11y.Role {
+	switch r {
+	case .Window:                     return .Window
+	case .Button, .Tab, .Checkbox, .Switch: return .Button
+	case .Textbox:                    return .Text_Input
+	case .Listbox, .Tablist:          return .List
+	case .Option:                     return .List_Item
+	case .Menu:                       return .Menu
+	case .Menuitem:                   return .Menu_Item
+	case .Dialog:                     return .Dialog
+	case .Text, .Paragraph, .Heading, .Status, .Tooltip: return .Static
+	case .None, .Group, .Toolbar:     return .Group
+	}
+	return .Group
+}

@@ -1,0 +1,615 @@
+package pi_odin
+
+import "base:runtime"
+import "core:c"
+import "core:encoding/json"
+import "core:math"
+import "core:strings"
+import "core:testing"
+import "core:thread"
+import a11y "a11y"
+import gpu "gpu"
+import proto "proto"
+import ui "ui"
+
+// ============================================================================
+// Mock Host Harness for End-to-End C ABI Verification
+// ============================================================================
+
+Mock_Host_State :: struct {
+	test_ctx:            runtime.Context,
+	request_frame_count: int,
+	a11y_changed_count:  int,
+	ime_caret_count:     int,
+	last_caret:          Rect,
+	last_cursor:         c.int32_t,
+	titlebar_rects:      [dynamic]Rect,
+	page_sends:          [dynamic]string,
+	transport_sends:     [dynamic]string,
+	logs:                [dynamic]string,
+	clipboard:           string,
+}
+
+mock_host_destroy :: proc(m: ^Mock_Host_State) {
+	delete(m.titlebar_rects)
+	for s in m.page_sends do delete(s)
+	delete(m.page_sends)
+	for s in m.transport_sends do delete(s)
+	delete(m.transport_sends)
+	for s in m.logs do delete(s)
+	delete(m.logs)
+	if len(m.clipboard) > 0 do delete(m.clipboard)
+}
+
+make_mock_callbacks :: proc(state: ^Mock_Host_State) -> Host_Callbacks {
+	state.test_ctx = context
+	return Host_Callbacks{
+		struct_size = size_of(Host_Callbacks),
+		user_data   = state,
+		request_frame = proc "c" (ud: rawptr, _view: ^View) {
+			s := (^Mock_Host_State)(ud)
+			s.request_frame_count += 1
+		},
+		transport_send = proc "c" (ud: rawptr, _view: ^View, bytes: [^]u8, length: c.size_t, _is_text: bool) {
+			s := (^Mock_Host_State)(ud)
+			context = s.test_ctx
+			if bytes != nil && length > 0 {
+				append(&s.transport_sends, strings.clone(string(bytes[:length])))
+			}
+		},
+		page_send = proc "c" (ud: rawptr, _view: ^View, msg: Str) {
+			s := (^Mock_Host_State)(ud)
+			context = s.test_ctx
+			if msg.ptr != nil && msg.len > 0 {
+				append(&s.page_sends, strings.clone(string(msg.ptr[:msg.len])))
+			}
+		},
+		titlebar_controls = proc "c" (ud: rawptr, _view: ^View, rects: [^]Rect, count: c.size_t) {
+			s := (^Mock_Host_State)(ud)
+			context = s.test_ctx
+			clear(&s.titlebar_rects)
+			if rects != nil && count > 0 {
+				for r in rects[:count] {
+					append(&s.titlebar_rects, r)
+				}
+			}
+		},
+		set_cursor = proc "c" (ud: rawptr, _view: ^View, cursor: c.int32_t) {
+			s := (^Mock_Host_State)(ud)
+			s.last_cursor = cursor
+		},
+		ime_caret = proc "c" (ud: rawptr, _view: ^View, caret: Rect) {
+			s := (^Mock_Host_State)(ud)
+			s.ime_caret_count += 1
+			s.last_caret = caret
+		},
+		clipboard_set = proc "c" (ud: rawptr, text: Str) {
+			s := (^Mock_Host_State)(ud)
+			context = s.test_ctx
+			if len(s.clipboard) > 0 do delete(s.clipboard)
+			s.clipboard = text.ptr != nil && text.len > 0 ? strings.clone(string(text.ptr[:text.len])) : ""
+		},
+		clipboard_get = proc "c" (ud: rawptr, buf: [^]u8, cap: c.size_t) -> c.size_t {
+			s := (^Mock_Host_State)(ud)
+			n := c.size_t(len(s.clipboard))
+			if buf != nil && cap >= n && n > 0 {
+				copy(buf[:n], transmute([]u8)s.clipboard)
+			}
+			return n
+		},
+		a11y_changed = proc "c" (ud: rawptr, _view: ^View) {
+			s := (^Mock_Host_State)(ud)
+			s.a11y_changed_count += 1
+		},
+		log = proc "c" (ud: rawptr, _level: c.int32_t, msg: Str) {
+			s := (^Mock_Host_State)(ud)
+			context = s.test_ctx
+			if msg.ptr != nil && msg.len > 0 {
+				append(&s.logs, strings.clone(string(msg.ptr[:msg.len])))
+			}
+		},
+	}
+}
+
+click_at :: proc(view: ^View, x, y: f32, t_s: f64 = 1.0) {
+	mv := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = x, y = y, timestamp_sec = t_s}
+	_ = pi_odin_view_pointer(view, &mv)
+	dn := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 1, x = x, y = y, timestamp_sec = t_s + 0.005}
+	_ = pi_odin_view_pointer(view, &dn)
+	up := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = x, y = y, timestamp_sec = t_s + 0.010}
+	_ = pi_odin_view_pointer(view, &up)
+}
+
+// ============================================================================
+// 1. C ABI Struct Sizes, Alignment & Null/Size Guards
+// ============================================================================
+
+@(test)
+test_abi_struct_layout_and_guards :: proc(t: ^testing.T) {
+	testing.expect_value(t, pi_odin_abi_version(), u32(1))
+	testing.expect_value(t, size_of(Str), 16)
+	testing.expect_value(t, size_of(Rect), 16)
+	testing.expect_value(t, size_of(Surface_Desc), 32)
+	testing.expect_value(t, size_of(Host_Callbacks), 104)
+	testing.expect_value(t, size_of(Pointer_Event), 56)
+	testing.expect_value(t, size_of(Key_Event), 24)
+	testing.expect_value(t, size_of(gpu.R_Instance), 144)
+
+	bad_host := Host_Callbacks{struct_size = 4}
+	testing.expect(t, pi_odin_engine_create(&bad_host) == nil, "undersized host struct should fail")
+
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := pi_odin_engine_create(&cb)
+	testing.expect(t, eng != nil, "engine should create with valid struct_size")
+	defer pi_odin_engine_destroy(eng)
+
+	bad_desc := Surface_Desc{struct_size = 8}
+	testing.expect(t, pi_odin_view_create(eng, &bad_desc) == nil, "undersized surface desc should fail")
+}
+
+// ============================================================================
+// 2. Strict 0% GPU in Classic Mode, On-Demand Dirty Frames & Glass Ordering
+// ============================================================================
+
+@(test)
+test_classic_mode_zero_gpu_and_ondemand_frames :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := pi_odin_engine_create(&cb)
+	defer pi_odin_engine_destroy(eng)
+
+	desc := Surface_Desc{
+		struct_size   = size_of(Surface_Desc),
+		kind          = .Swap_Chain_Panel,
+		native_handle = nil,
+		width         = 1280,
+		height        = 800,
+		scale         = 1.5,
+	}
+	view := pi_odin_view_create(eng, &desc)
+	testing.expect(t, view != nil, "headless view creation should succeed")
+	defer pi_odin_view_destroy(view)
+
+	// Classic mode (`active == false`): MUST render 0 frames and return false
+	testing.expect(t, !pi_odin_view_frame(view, 1.0), "inactive view must return false")
+	testing.expect_value(t, view.frames_rendered, u64(0))
+	testing.expect_value(t, view.gpu_presents, u64(0))
+
+	// Activate Remastered mode: first frame renders and settles (returns false when no animation active)
+	pi_odin_view_set_active(view, true)
+	testing.expect(t, !pi_odin_view_frame(view, 1.0), "idle static frame must return false")
+	testing.expect_value(t, view.frames_rendered, u64(1))
+
+	// Second call while clean & idle: MUST NOT re-render
+	testing.expect(t, !pi_odin_view_frame(view, 1.016), "clean idle view must not render")
+	testing.expect_value(t, view.frames_rendered, u64(1))
+
+	// Zero-sized view must never render even when active & dirty
+	pi_odin_view_resize(view, 0, 0, 1.0)
+	testing.expect(t, !pi_odin_view_frame(view, 2.0), "zero-sized view must return false")
+	testing.expect_value(t, view.frames_rendered, u64(1))
+
+	// Restore size and open Command Palette (Ctrl+K) -> 100ms reveal returns true while active, then false!
+	pi_odin_view_resize(view, 1280, 800, 1.0)
+	_ = pi_odin_view_frame(view, 2.0)
+
+	key_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4B, modifiers = 2}
+	testing.expect(t, pi_odin_view_key(view, &key_k), "Ctrl+K should open command palette")
+	testing.expect(t, view.shell.palette.open, "palette should be open")
+
+	// During 100ms reveal (`2.033s`): frame returns true (next vsync needed)
+	testing.expect(t, pi_odin_view_frame(view, 2.033), "active 100ms popup reveal must request next frame")
+	// After 100ms reveal completes (`2.120s`): frame returns false (idle again)
+	testing.expect(t, !pi_odin_view_frame(view, 2.120), "completed popup reveal must return false")
+
+	// Verify `.Capture -> Scrim & Shadow -> .Draw` ordering inside Draw_List (`R_Backdrop_Part`)!
+	cap_idx, scrim_idx, shadow_idx, draw_idx := -1, -1, -1, -1
+	for cmd, idx in view.shell.draw_list.cmds {
+		if cmd.kind == .Backdrop_Blur && cmd.backdrop.part == .Capture && cap_idx < 0 do cap_idx = idx
+		if cmd.kind == .Backdrop_Blur && cmd.backdrop.part == .Draw && draw_idx < 0 do draw_idx = idx
+		if cap_idx >= 0 && draw_idx < 0 && cmd.kind == .Quad {
+			if cmd.quad.softness_dp > 0 && shadow_idx < 0 {
+				shadow_idx = idx
+			} else if ui.rect_w(cmd.quad.rect) >= 1279.0 && scrim_idx < 0 {
+				scrim_idx = idx
+			}
+		}
+	}
+	testing.expect(t, cap_idx >= 0 && scrim_idx > cap_idx && shadow_idx > cap_idx && draw_idx > shadow_idx,
+		"Command Palette must strictly order Backdrop_Capture -> Scrim & Shadow -> Backdrop_Draw")
+}
+
+// ============================================================================
+// 3. Retained `UI_Box` Flex Layout Solver & Z-Order Layer Buckets
+// ============================================================================
+
+@(test)
+test_ui_box_flex_layout_and_layer_buckets :: proc(t: ^testing.T) {
+	ctx: ui.UI_Context
+	ui.ui_ctx_init(&ctx)
+	defer ui.ui_ctx_destroy(&ctx)
+
+	theme := ui.make_default_dark_theme()
+	ui.ui_begin_frame(&ctx, 1000, 600, 1.0, 1.0)
+
+	// Horizontal container: 240px left rail + Grow right pane + 6px gap
+	left := ui.ui_make_box_s(&ctx, "##left", {.Draw_Background})
+	left.style.size = {ui.ui_px(240), ui.ui_pct(1.0)}
+	left.style.background_color = theme.surface_color
+
+	right := ui.ui_make_box_s(&ctx, "##right", {.Draw_Background})
+	right.style.size = {ui.ui_grow(1.0), ui.ui_pct(1.0)}
+	right.style.background_color = theme.background
+
+	// Push high-layer floating menu (1008) before a mid-layer palette (1002) -> Z-bucket sort MUST put 1002 before 1008!
+	ui.ui_push_layer(&ctx, ui.LAYER_CONTEXT_MENU)
+	menu_box := ui.ui_make_box_s(&ctx, "##menu_l", {.Float_X, .Float_Y, .Draw_Background})
+	menu_box.float_pos = {100, 100}
+	menu_box.style.size = {ui.ui_px(200), ui.ui_px(120)}
+	menu_box.style.background_color = ui.Color{1, 0, 0, 1}
+	ui.ui_pop_layer(&ctx)
+
+	ui.ui_push_layer(&ctx, ui.LAYER_COMMAND_PALETTE)
+	pal_box := ui.ui_make_box_s(&ctx, "##pal_l", {.Float_X, .Float_Y, .Draw_Background})
+	pal_box.float_pos = {200, 80}
+	pal_box.style.size = {ui.ui_px(560), ui.ui_px(300)}
+	pal_box.style.background_color = ui.Color{0, 1, 0, 1}
+	ui.ui_pop_layer(&ctx)
+
+	ui.ui_layout(&ctx)
+	testing.expect(t, math.abs(ui.rect_w(left.rect) - 240.0) < 0.5, "left rail must be 240dp")
+	testing.expect(t, math.abs(ui.rect_w(right.rect) - 760.0) < 0.5, "grow right pane must fill remaining 760dp")
+	testing.expect(t, math.abs(right.rect.x0 - 240.0) < 0.5, "right pane must start at x=240")
+
+	dl: ui.Draw_List
+	defer ui.draw_list_destroy(&dl)
+	ui.draw_list_reset(&dl, 1000, 600, 1.0, theme.background)
+	ui.ui_emit_draw_list(&ctx, &dl, &theme)
+
+	pal_draw_idx, menu_draw_idx := -1, -1
+	for cmd, idx in dl.cmds {
+		if cmd.kind != .Quad do continue
+		if cmd.quad.colors[0] == (ui.Color{0, 1, 0, 1}) do pal_draw_idx = idx
+		if cmd.quad.colors[0] == (ui.Color{1, 0, 0, 1}) do menu_draw_idx = idx
+	}
+	testing.expect(t, pal_draw_idx >= 0 && menu_draw_idx > pal_draw_idx, "layer 1002 must draw strictly before layer 1008")
+	ui.ui_end_frame(&ctx)
+}
+
+// ============================================================================
+// 4. Protocol v1 Handshake, Subscriptions, Snap/Ops & Fallback
+// ============================================================================
+
+@(test)
+test_protocol_v1_stream_and_control_plane :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := pi_odin_engine_create(&cb)
+	defer pi_odin_engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1200, height = 800, scale = 1.0}
+	view := pi_odin_view_create(eng, &desc)
+	defer pi_odin_view_destroy(view)
+
+	// Incompatible hello -> must emit `{"type":"fallback",...}` via `page_send`
+	pi_odin_view_transport_open(view)
+	bad_hello := `{"kind":"hello","v":2,"p4":"2.0.0"}`
+	pi_odin_view_transport_recv(view, raw_data(bad_hello), c.size_t(len(bad_hello)), true)
+	found_fallback := false
+	for msg in mock.page_sends {
+		if strings.contains(msg, `"type":"fallback"`) do found_fallback = true
+	}
+	testing.expect(t, found_fallback, "incompatible hello must trigger fallback page_send")
+
+	// Valid hello (`v == 1`, `p4` starts with `"1.10."`) -> auto-subscribes `sessions.list` & `inbox.list`
+	good_hello := `{"kind":"hello","v":1,"p4":"1.10.0","piName":"Test Pi","rootWorkspace":"ws_main"}`
+	pi_odin_view_transport_recv(view, raw_data(good_hello), c.size_t(len(good_hello)), true)
+	testing.expect(t, view.store.hello_valid, "hello v1 + p4 1.10.0 must validate")
+
+	sub_sessions, sub_inbox := false, false
+	for frame in mock.transport_sends {
+		if strings.contains(frame, `"topic":"sessions.list"`) do sub_sessions = true
+		if strings.contains(frame, `"topic":"inbox.list"`) do sub_inbox = true
+	}
+	testing.expect(t, sub_sessions && sub_inbox, "valid hello must subscribe to sessions.list and inbox.list")
+
+	// Sessions snapshot + incremental ops
+	snap_sess := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"p1","name":"pi-roam"}],"rows":[{"id":"ses_1","title":"Glass Renderer","projectId":"p1","pinned":true,"run":"idle"}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_sess), c.size_t(len(snap_sess)), true)
+	testing.expect_value(t, len(view.store.sessions), 1)
+	testing.expect_value(t, view.store.active_session_id, "ses_1")
+
+	ops_sess := `{"kind":"ops","subId":"s1","ops":[{"op":"upsert_session","id":"ses_2","title":"中文会话测试","run":"busy"},{"op":"remove_session","id":"ses_nonexistent"}]}`
+	pi_odin_view_transport_recv(view, raw_data(ops_sess), c.size_t(len(ops_sess)), true)
+	testing.expect_value(t, len(view.store.sessions), 2)
+
+	// Transcript snapshot + streaming append_text + append_thinking + set_run
+	snap_tr := `{"kind":"snap","subId":"s3","topic":"transcript.entries","data":{"session":"ses_1","run":"busy","entries":[{"id":"m1","role":"user","text":"你好"},{"id":"m2","role":"assistant","text":"Hello"}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_tr), c.size_t(len(snap_tr)), true)
+	testing.expect_value(t, len(view.store.transcript_entries), 2)
+
+	ops_tr := `{"kind":"ops","subId":"s3","ops":[{"op":"append_text","entryId":"m2","delta":" 世界"},{"op":"append_thinking","entryId":"m2","delta":"step 1"},{"op":"set_run","run":"idle"}]}`
+	pi_odin_view_transport_recv(view, raw_data(ops_tr), c.size_t(len(ops_tr)), true)
+	testing.expect_value(t, view.store.transcript_entries[1].text, "Hello 世界")
+	testing.expect_value(t, view.store.transcript_entries[1].thinking, "step 1")
+	testing.expect_value(t, view.store.transcript_run, proto.Run_State.Idle)
+
+	// Dynamic theme switch & uncovered route progressive fallback
+	light_msg := `{"type":"theme","resolved":"light"}`
+	pi_odin_view_page_message(view, string_to_str(light_msg))
+	testing.expect(t, !view.shell.theme.is_dark, "theme message resolved=light must switch to Light theme")
+	testing.expect(t, abs(view.shell.theme.backdrop_lift - 0.4) < 0.01, "Light theme must set backdrop_lift=0.4")
+
+	route_msg := `{"type":"route","entry":"/w/ws_main/~settings"}`
+	pi_odin_view_page_message(view, string_to_str(route_msg))
+	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Fallback_Classic)
+}
+
+// ============================================================================
+// 5. OKLab + WCAG Theme Derivation, 43 Catalog Palettes & 11 Easing Curves
+// ============================================================================
+
+@(test)
+test_oklab_wcag_theme_and_easings :: proc(t: ^testing.T) {
+	cat: ui.Theme_Catalog
+	ui.theme_catalog_init(&cat)
+	defer ui.theme_catalog_destroy(&cat)
+
+	testing.expect_value(t, len(cat.palettes), 43)
+
+	dd, ok_dd := ui.theme_catalog_find(&cat, "default_dark")
+	dl, ok_dl := ui.theme_catalog_find(&cat, "default_light")
+	md, ok_md := ui.theme_catalog_find(&cat, "merino_dark")
+	ml, ok_ml := ui.theme_catalog_find(&cat, "merino_light")
+	testing.expect(t, ok_dd && ok_dl && ok_md && ok_ml, "4 core themes must load from embedded design-tokens.json")
+	testing.expect(t, dd.is_dark && abs(dd.backdrop_lift - 0.0) < 0.001, "Default Dark lift must be 0.0")
+	testing.expect(t, !dl.is_dark && abs(dl.backdrop_lift - 0.4) < 0.001, "Default Light lift must be 0.4")
+
+	synth_dark := ui.derive_theme_from_base("custom_d", "Custom Dark", ui.color_hex(0x14171e), ui.color_hex(0xd8dee9), ui.color_hex(0x5b9cff))
+	testing.expect(t, synth_dark.is_dark, "dark base must classify as dark")
+	testing.expect(t, ui.wcag_contrast_ratio(synth_dark.text_muted_color, synth_dark.background) >= 4.45, "dark muted text must meet WCAG AA 4.5:1")
+	testing.expect(t, ui.wcag_contrast_ratio(synth_dark.divider_color, synth_dark.background) >= 1.65, "dark divider must meet 1.7:1 target")
+	testing.expect(t, ui.wcag_contrast_ratio(synth_dark.scrollbar_active_color, synth_dark.background) >= 2.05, "scrollbar active must meet 2.1:1 target")
+
+	synth_light := ui.derive_theme_from_base("custom_l", "Custom Light", ui.color_hex(0xfafafa), ui.color_hex(0x1f2328), ui.color_hex(0x0969da))
+	testing.expect(t, !synth_light.is_dark, "light base must classify as light")
+	testing.expect(t, abs(synth_light.backdrop_lift - 0.4) < 0.01, "synthesized light theme must get backdrop_lift=0.4")
+	testing.expect(t, ui.wcag_contrast_ratio(synth_light.text_muted_color, synth_light.background) >= 4.45, "light muted text must meet WCAG AA 4.5:1")
+
+	for kind in ui.Easing_Kind {
+		testing.expect(t, abs(ui.eval_easing(kind, 0.0)) < 1e-4, "easing(0) must be 0")
+		testing.expect(t, abs(ui.eval_easing(kind, 1.0) - 1.0) < 1e-4, "easing(1) must be 1")
+	}
+	rev33 := ui.eval_popup_reveal(0.033)
+	testing.expect(t, rev33.layered && rev33.opacity > 0.69 && rev33.opacity < 0.72, "at 33ms Ease_Out_Cubic should be ~70.4%")
+	rev100 := ui.eval_popup_reveal(0.100)
+	testing.expect(t, !rev100.layered && rev100.scale == 1.0 && rev100.opacity == 1.0, "at 100ms reveal must finish")
+}
+
+// ============================================================================
+// 6. Safe Triangle (`8dp / 200ms`) & Wakeup Scheduling
+// ============================================================================
+
+@(test)
+test_safe_triangle_and_wakeup :: proc(t: ^testing.T) {
+	tr := ui.Safe_Triangle_Tracker{
+		active_parent_idx = 3,
+		has_open_submenu  = true,
+		submenu_on_left   = false,
+		submenu_rect      = ui.Rect{x0 = 300, y0 = 100, x1 = 500, y1 = 260},
+		aim_point         = {200, 140},
+		aim_timestamp_s   = 10.0,
+	}
+
+	resolved, wakeup := ui.update_menu_safe_triangle(&tr, 4, {220, 152}, 10.050, 1.0)
+	testing.expect_value(t, resolved, 3)
+	testing.expect(t, math.abs(wakeup - 10.250) < 0.001, "progressing cursor should refresh 200ms wakeup deadline")
+
+	resolved2, wakeup2 := ui.update_menu_safe_triangle(&tr, 4, {220, 152}, 10.260, 1.0)
+	testing.expect_value(t, resolved2, 4)
+	testing.expect_value(t, wakeup2, f64(0))
+
+	tr.active_parent_idx = 3
+	tr.aim_point = {200, 140}
+	tr.aim_timestamp_s = 20.0
+	resolved3, wakeup3 := ui.update_menu_safe_triangle(&tr, 5, {180, 290}, 20.010, 1.0)
+	testing.expect_value(t, resolved3, 5)
+	testing.expect_value(t, wakeup3, f64(0))
+
+	wjson := proto.build_page_wakeup(200)
+	defer delete(wjson)
+	testing.expect_value(t, wjson, `{"type":"wakeup","delayMs":200}`)
+	wval, werr := json.parse_string(wjson)
+	testing.expect_value(t, werr, json.Error.None)
+	defer json.destroy_value(wval)
+
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := pi_odin_engine_create(&cb)
+	defer pi_odin_engine_destroy(eng)
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := pi_odin_view_create(eng, &desc)
+	defer pi_odin_view_destroy(view)
+	pi_odin_view_set_active(view, true)
+
+	// Open frosted glass cascading menu via right-click at (200, 100)
+	rclick := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 200, y = 100, timestamp_sec = 1.0}
+	testing.expect(t, pi_odin_view_pointer(view, &rclick), "right-click must open frosted glass menu")
+	testing.expect(t, view.shell.menu.open, "menu should be open")
+
+	// Hover item 3 ("Theme" submenu) -> opens level-1 submenu to the right
+	mv_theme := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 240, y = 100 + 5 + 24 * 2 + 9 + 12, timestamp_sec = 1.15}
+	_ = pi_odin_view_pointer(view, &mv_theme)
+	testing.expect(t, view.shell.menu.levels[1].open, "hovering Theme item must open level-1 submenu")
+
+	// Move diagonally inside 8dp safe triangle -> locks parent 3 and emits `{"type":"wakeup","delayMs":...}`!
+	mv_diag := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 320, y = 100 + 5 + 24 * 3 + 9 + 12, timestamp_sec = 1.18}
+	_ = pi_odin_view_pointer(view, &mv_diag)
+	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, 3)
+
+	found_wakeup := false
+	for msg in mock.page_sends {
+		if strings.contains(msg, `"type":"wakeup"`) && strings.contains(msg, `"delayMs":`) do found_wakeup = true
+	}
+	testing.expect(t, found_wakeup, "moving inside safe triangle must emit wakeup message via host.page_send")
+
+	// After 200ms hardware wakeup fires at 1.40s, `pi_odin_view_frame` auto-switches to sibling item 4!
+	_ = pi_odin_view_frame(view, 1.40)
+	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, 4)
+}
+
+// ============================================================================
+// 7. Hit-Testing, Titlebar Controls, IME Caret, Composer Send & A11y Snapshot
+// ============================================================================
+
+@(test)
+test_hit_test_titlebar_ime_and_a11y :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := pi_odin_engine_create(&cb)
+	defer pi_odin_engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := pi_odin_view_create(eng, &desc)
+	defer pi_odin_view_destroy(view)
+	pi_odin_view_set_active(view, true)
+
+	host_msg := `{"type":"host","platform":"windows","dark":true,"backdrop":"mica"}`
+	pi_odin_view_page_message(view, string_to_str(host_msg))
+	testing.expect(t, len(mock.titlebar_rects) >= 3, "must report interactive titlebar controls")
+
+	// Hit-test: out-of-bounds (.None), open titlebar drag spacer (.Drag), titlebar button (.Control), composer (.Text)
+	testing.expect_value(t, pi_odin_view_hit_test(view, -5, 10), Hit_Kind.None)
+	testing.expect_value(t, pi_odin_view_hit_test(view, 560, 18), Hit_Kind.Drag)
+	classic_ctrl := mock.titlebar_rects[len(mock.titlebar_rects) - 1] // Classic / 经典 button inside segmented pill
+	testing.expect_value(t, pi_odin_view_hit_test(view, classic_ctrl.x + 8, classic_ctrl.y + 8), Hit_Kind.Control)
+	testing.expect_value(
+		t,
+		pi_odin_view_hit_test(view, view.shell.composer_text_rect.x0 + 10, view.shell.composer_text_rect.y0 + 10),
+		Hit_Kind.Text,
+	)
+
+	// Clicking Classic toggle pill emits `{"type":"toggle"}`
+	click_at(view, classic_ctrl.x + 12, classic_ctrl.y + 10, 1.0)
+	found_toggle := false
+	for m in mock.page_sends {
+		if m == `{"type":"toggle"}` do found_toggle = true
+	}
+	testing.expect(t, found_toggle, "Classic pill click must emit toggle control message")
+
+	// Live stream session + IME composition + commit + Enter sends `transcript.send`
+	good_hello := `{"kind":"hello","v":1,"p4":"1.10.0"}`
+	pi_odin_view_transport_open(view)
+	pi_odin_view_transport_recv(view, raw_data(good_hello), c.size_t(len(good_hello)), true)
+	snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_ime","title":"IME测试","run":"idle"}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+
+	pi_odin_view_ime_compose(view, string_to_str("nihao"), 0, 5)
+	_ = pi_odin_view_frame(view, 3.0)
+	testing.expect(t, mock.ime_caret_count > 0, "IME compose must emit host.ime_caret")
+	pi_odin_view_ime_commit(view, string_to_str("你好世界"))
+	_ = pi_odin_view_frame(view, 3.05)
+
+	// Accessibility snapshot size query & auto-exported live UI_Box semantic JSON
+	needed := pi_odin_view_a11y_snapshot(view, nil, 0)
+	testing.expect(t, needed > 64, "a11y snapshot size query must return required byte length")
+
+	small: [16]u8
+	testing.expect_value(t, pi_odin_view_a11y_snapshot(view, &small[0], 16), needed)
+
+	buf := make([]u8, int(needed))
+	defer delete(buf)
+	written := pi_odin_view_a11y_snapshot(view, raw_data(buf), needed)
+	testing.expect_value(t, written, needed)
+
+	parsed, err := json.parse(buf)
+	if err != .None {
+		testing.expectf(t, false, "invalid a11y JSON (%v): %s", err, string(buf))
+	}
+	defer json.destroy_value(parsed)
+
+	snap_str := string(buf)
+	testing.expect(t, strings.contains(snap_str, "Classic / 经典"), "a11y tree must include titlebar Classic button")
+	testing.expect(t, strings.contains(snap_str, "IME测试"), "a11y tree must include session row")
+	testing.expect(t, strings.contains(snap_str, "Message Composer"), "a11y tree must include composer input")
+	testing.expect(t, strings.contains(snap_str, "你好世界"), "a11y composer value must reflect committed UTF-8 CJK text")
+	testing.expect(t, mock.a11y_changed_count > 0, "a11y_changed must be signaled on structural updates")
+
+	// Enter submits composer text over transport
+	enter_key := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+	testing.expect(t, pi_odin_view_key(view, &enter_key), "Enter should submit composer")
+	found_send := false
+	for frame in mock.transport_sends {
+		if strings.contains(frame, `"method":"transcript.send"`) && strings.contains(frame, "你好世界") {
+			found_send = true
+		}
+	}
+	testing.expect(t, found_send, "Enter in composer must emit transcript.send with committed UTF-8 CJK text")
+
+	// A11y action on Classic button triggers toggle
+	prev_sends := len(mock.page_sends)
+	pi_odin_view_a11y_action(view, a11y.NODE_BTN_CLASSIC, c.int32_t(a11y.Action_Kind.Press))
+	testing.expect(t, len(mock.page_sends) > prev_sends, "a11y press on Classic button must emit toggle")
+}
+
+// ============================================================================
+// 8. Real `vendor:wgpu` DX12/Metal Unified `R_Instance` + `R_Backdrop_Part` Smoke Test
+// ============================================================================
+
+@(test)
+test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
+	// Run DX12/Metal device & pipeline smoke on a worker thread so Windows DX12/DXC
+	// internal first-chance C++ exceptions (`0xE06D7363`) are handled by DX12's SEH
+	// rather than intercepted by Odin's test runner VEH on the test thread.
+	Smoke_Job :: struct {
+		dl:          ^ui.Draw_List,
+		ok:          bool,
+		readback_ok: bool,
+		non_zero_px: int,
+	}
+
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	sh: ui.Shell
+	ui.shell_init(&sh, 640, 400, 1.0)
+	defer ui.shell_destroy(&sh)
+
+	tree: a11y.Tree
+	defer a11y.tree_destroy(&tree)
+
+	ui.palette_open(&sh.palette, 1.0, sh.theme.id, &store, &sh.catalog)
+	ui.shell_layout_and_build(&sh, &store, &tree, 1.05)
+
+	job := Smoke_Job{dl = &sh.draw_list}
+	worker := thread.create_and_start_with_data(&job, proc(raw: rawptr) {
+		j := (^Smoke_Job)(raw)
+		ctx: gpu.Gpu_Context
+		gpu.gpu_context_init(&ctx)
+		defer gpu.gpu_context_destroy(&ctx)
+		j.ok = gpu.gpu_smoke_test_offscreen(&ctx, j.dl)
+
+		rgba := make([]u8, 640 * 400 * 4)
+		defer delete(rgba)
+		j.readback_ok = gpu.gpu_render_offscreen_rgba(&ctx, j.dl, 640, 400, {0.10, 0.13, 0.20, 1.0}, rgba)
+		if j.readback_ok {
+			for i := 0; i < len(rgba); i += 4 {
+				if (rgba[i] | rgba[i + 1] | rgba[i + 2]) != 0 && rgba[i + 3] == 255 {
+					j.non_zero_px += 1
+				}
+			}
+		}
+	})
+	thread.join(worker)
+	thread.destroy(worker)
+
+	testing.expect(t, job.ok, "DX12/Metal wgpu shaders (ui_uber.wgsl, glass_blur.wgsl, blit.wgsl), Lucide icons, CJK font atlas, and 3-step glass blur must execute cleanly")
+	testing.expect(t, job.readback_ok && job.non_zero_px > 10000, "gpu_render_offscreen_rgba must read back valid composited RGBA8 pixels")
+}
