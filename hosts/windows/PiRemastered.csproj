@@ -4,6 +4,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.22000.0</SupportedOSPlatformVersion>
     <RootNamespace>Pi</RootNamespace>
     <AssemblyName>PiRemastered</AssemblyName>
     <UseWinUI>true</UseWinUI>
@@ -18,6 +19,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefaultItemExcludes>$(DefaultItemExcludes);PiRemastered.Tests\**</DefaultItemExcludes>
     <Platforms>ARM64;x64</Platforms>
     <RuntimeIdentifiers>win-arm64;win-x64</RuntimeIdentifiers>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -38,5 +40,8 @@
     <Content Include="$(PiWin)Pi\Assets\Pi.ico" Link="Assets\Pi.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(P4Fixture)stand-in.html;$(P4Fixture)stand-in.js;$(P4Fixture)stand-in-signed-out.html;$(P4Fixture)stand-in-signed-out.js"
              Link="StandIn\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\odin\build\pi_odin.dll"
+          Condition="Exists('$(MSBuildThisFileDirectory)..\..\odin\build\pi_odin.dll')"
+          Link="pi_odin.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

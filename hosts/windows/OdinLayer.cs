@@ -1,119 +1,895 @@
-// WinUI 3 Dual-Engine compositor layer (`OdinLayer`):
-// - Inserts a focusable host control wrapping `SwapChainPanel` at `Root.Children.Insert(1, ...)`
-//   with `Canvas.ZIndex = 1`: above `WebView2` (`ZIndex = 0`), beneath `Cover` (`ZIndex = 1`, later
-//   child order) and `UpdateBar` (`ZIndex = 2`), and before `WebView2` in the UI Automation tree.
-// - Compensates for `wgpu` omitting `IDXGISwapChain2::SetMatrixTransform` via an inverse
-//   `ScaleTransform(1 / CompositionScaleX, 1 / CompositionScaleY)`.
-// - Sets `InputNonClientPointerSource` `NonClientRegionKind.Passthrough` rects for Odin's titlebar
-//   controls while Remastered is active, and clears them when returning to Classic.
+// WinUI 3 Dual-Engine compositor & lifecycle coordinator (`OdinLayer`):
+// - Inserts `OdinFocusHost` (`SwapChainPanel` + inverse DPI `ScaleTransform`) at `Root.Children.Insert(1, ...)`
+//   with `Canvas.ZIndex = 1` (above `WebView2`, below `Cover` and `UpdateBar`, before `WebView2` in UIA).
+// - Zero-conflict `CoreWebView2` bridge (`ch: "pi-odin"`), automatic rebind across `ReplacePage`.
+// - Dedicated `WindowSubclass` (`Id = 2`) for foreground `VK_F5` anti-refresh hotkey (`HotKey = 2`),
+//   live resize (`WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE`), and Win32 `IMM32` CJK IME.
+// - On-demand `CompositionTarget.Rendering` dirty-frame scheduling (0% GPU in Classic/idle/minimized).
+// - Two-phase flicker-free toggle (`reveal` -> `painted` with 500ms safety timeout) + `MicaBackdrop`/
+//   `DesktopAcrylicBackdrop` switching + `InputNonClientPointerSource` `Passthrough` & `Caption` regions.
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.Web.WebView2.Core;
+using Pi.Core;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.System;
+using Windows.UI.Core;
+using DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
+using WindowActivatedEventArgs = Microsoft.UI.Xaml.WindowActivatedEventArgs;
 
 namespace Pi;
 
-sealed class OdinLayer
+sealed partial class OdinLayer : IOdinHostSink
 {
+	const nuint SubclassId = 2; // Upstream `WindowSubclass.cs` uses Id = 1.
+	const int F5HotKeyId = 2;   // Upstream `FullScreenKey.cs` uses HotKey = 1 (`VK_F11`).
+	const uint WM_HOTKEY = 0x0312;
+	const uint WM_ENTERSIZEMOVE = 0x0231;
+	const uint WM_EXITSIZEMOVE = 0x0232;
+	const uint VK_F5 = 0x74;
+	const uint MOD_NOREPEAT = 0x4000;
+	const string BootstrapScript = """
+		(() => {
+			const prev = window.__piOdinHost;
+			if (!prev) {
+				window.__piOdinHost = {
+					platform: "windows",
+					send(payload) {
+						window.chrome.webview.postMessage({ ch: "pi-odin", ...payload });
+					}
+				};
+			}
+			window.dispatchEvent(new Event("pi-odin-ready"));
+		})();
+		""";
+
 	readonly PiWindow window;
-	readonly ContentControl focusHost;
-	readonly SwapChainPanel panel;
-	readonly ScaleTransform inverseDpiTransform = new();
-	bool remasteredActive;
+	readonly nint hwnd;
+	readonly OdinFocusHost focusHost;
+	readonly OdinTransport transport;
+	readonly DispatcherQueueTimer wakeupTimer;
+	readonly DispatcherQueueTimer revealTimeoutTimer;
+	readonly Stopwatch clock = Stopwatch.StartNew();
+
+	GCHandle subclassHandle;
+	bool subclassInstalled;
+	bool f5HotKeyRegistered;
+	bool windowActive;
+	bool closed;
+
+	OdinBridge? bridge;
+	WebView2? observedWebView;
+	CoreWebView2? attachedCore;
+	long coverVisibilityToken;
+
+	bool probeLive;
+	bool remasteredRequested;
+	bool remasteredShown;
+	bool fallbackLocked;
+	bool renderHooked;
+	bool frameDirty;
+	string activeBackdrop = "mica";
+	OdinCssRect[] lastTitlebarControls = [];
+	OdinCssRect lastImeCaret = new(320, 760, 2, 20);
+	double lastFrameMs;
+	double maxFrameMs;
 
 	OdinLayer(PiWindow window)
 	{
 		this.window = window;
-		panel = new SwapChainPanel
-		{
-			RenderTransformOrigin = new Point(0, 0),
-			RenderTransform = inverseDpiTransform,
-		};
-		panel.CompositionScaleChanged += OnCompositionScaleChanged;
+		hwnd = Win32Interop.GetWindowFromWindowId(window.AppWindow.Id);
 
-		focusHost = new ContentControl
-		{
-			IsTabStop = true,
-			HorizontalContentAlignment = HorizontalAlignment.Stretch,
-			VerticalContentAlignment = VerticalAlignment.Stretch,
-			Content = panel,
-			Visibility = Visibility.Collapsed,
-			IsHitTestVisible = false,
-		};
+		focusHost = new OdinFocusHost();
 		Canvas.SetZIndex(focusHost, 1);
+		focusHost.BindAccessibility(
+			() => bridge?.ReadA11ySnapshot() ?? [],
+			(id, act) => bridge?.PerformA11yAction(id, act),
+			CssRectToScreen);
 
-		var toggleShortcut = new KeyboardAccelerator { Key = VirtualKey.F5 };
-		toggleShortcut.Invoked += (_, args) =>
+		focusHost.Panel.CompositionScaleChanged += (_, _) => OnGeometryChanged();
+		focusHost.PointerMoved += OnPointerMoved;
+		focusHost.PointerPressed += OnPointerPressed;
+		focusHost.PointerReleased += OnPointerReleased;
+		focusHost.PointerCanceled += OnPointerCanceled;
+		focusHost.PointerExited += OnPointerExited;
+		focusHost.PointerWheelChanged += OnPointerWheelChanged;
+		focusHost.KeyDown += OnKeyDown;
+		focusHost.KeyUp += OnKeyUp;
+		focusHost.CharacterReceived += OnCharacterReceived;
+		focusHost.GotFocus += (_, _) => bridge?.SetFocus(true);
+		focusHost.LostFocus += (_, _) => bridge?.SetFocus(false);
+
+		var toggleAccelerator = new KeyboardAccelerator { Key = VirtualKey.F5 };
+		toggleAccelerator.Invoked += (_, args) =>
 		{
 			args.Handled = true;
 			ToggleEngine();
 		};
-		focusHost.KeyboardAccelerators.Add(toggleShortcut);
+		focusHost.KeyboardAccelerators.Add(toggleAccelerator);
+
+		transport = new OdinTransport(
+			window.DispatcherQueue,
+			() => bridge?.NotifyTransportOpen(),
+			(bytes, isText) => bridge?.NotifyTransportRecv(bytes, isText),
+			code => bridge?.NotifyTransportClosed(code),
+			() => SendToPage(OdinControlPlane.BuildSimpleTypeJson("ticket")));
+
+		wakeupTimer = window.DispatcherQueue.CreateTimer();
+		wakeupTimer.IsRepeating = false;
+		wakeupTimer.Tick += (_, _) => ScheduleFrame();
+
+		revealTimeoutTimer = window.DispatcherQueue.CreateTimer();
+		revealTimeoutTimer.IsRepeating = false;
+		revealTimeoutTimer.Interval = TimeSpan.FromMilliseconds(500);
+		revealTimeoutTimer.Tick += (_, _) => CompleteReturnToClassic();
 
 		// Index 1 places Odin after KeyboardHold (0) and before Cover, UpdateBar, and dynamically added WebView2.
 		window.RemasteredRoot.Children.Insert(1, focusHost);
-		window.RemasteredRoot.SizeChanged += (_, _) => SyncPanelScale();
+		window.RemasteredRoot.SizeChanged += (_, _) => OnGeometryChanged();
+		window.RemasteredRoot.ActualThemeChanged += (_, _) => SendHostContext();
+		window.RemasteredRoot.LayoutUpdated += OnRootLayoutUpdated;
+		coverVisibilityToken = window.RemasteredCover.RegisterPropertyChangedCallback(
+			UIElement.VisibilityProperty, OnCoverVisibilityChanged);
+
+		window.Activated += OnWindowActivated;
+		window.Closed += OnWindowClosed;
+
+		InstallSubclass();
+		AttachWebViewIfChanged();
 	}
 
 	public static OdinLayer Attach(PiWindow window) => new(window);
 
+	public DispatcherQueue Dispatcher => window.DispatcherQueue;
+
+	public double LastFrameMs => lastFrameMs;
+
+	public double MaxFrameMs => maxFrameMs;
+
 	public void ToggleEngine()
 	{
-		remasteredActive = !remasteredActive;
-		if (remasteredActive)
+		if (closed || fallbackLocked || !probeLive) return;
+		if (window.ClassicState is not WindowState.Shown || window.RemasteredCover.Visibility == Visibility.Visible)
+			return;
+		remasteredRequested = !remasteredRequested;
+		ApplyEngineTransition();
+	}
+
+	// -------------------------------------------------------------------------
+	// IOdinHostSink callbacks (already marshalled onto UI DispatcherQueue)
+	// -------------------------------------------------------------------------
+
+	public void OnRequestFrame() => ScheduleFrame();
+
+	public void OnTransportSend(byte[] payload, bool isText) => transport.Send(payload, isText);
+
+	public void OnPageSend(string json)
+	{
+		if (closed) return;
+		var cmd = OdinControlPlane.ParseOdinPageSend(json);
+		switch (cmd.Kind)
 		{
-			SyncPanelScale();
-			focusHost.Visibility = Visibility.Visible;
-			focusHost.IsHitTestVisible = true;
-			if (window.ClassicWebView is { } web) web.Visibility = Visibility.Collapsed;
-			focusHost.Focus(FocusState.Programmatic);
-		}
-		else
-		{
-			ClearPassthroughRegions();
-			if (window.ClassicWebView is { } web)
-			{
-				web.Visibility = Visibility.Visible;
-				web.Focus(FocusState.Programmatic);
-			}
-			focusHost.IsHitTestVisible = false;
-			focusHost.Visibility = Visibility.Collapsed;
+			case OdinPageCommandKind.Navigate when !string.IsNullOrEmpty(cmd.Text):
+				SendToPage(OdinControlPlane.BuildNavigateJson(cmd.Text, cmd.Flag));
+				break;
+			case OdinPageCommandKind.Toggle:
+				if (remasteredRequested) ToggleEngine();
+				break;
+			case OdinPageCommandKind.Fallback:
+				Trace.WriteLine($"[pi_odin] Engine requested fallback to Classic: {cmd.Text}");
+				fallbackLocked = true;
+				remasteredRequested = false;
+				ApplyEngineTransition();
+				break;
+			case OdinPageCommandKind.Backdrop:
+				activeBackdrop = cmd.Text ?? "mica";
+				if (remasteredShown) ApplyBackdrop(activeBackdrop);
+				break;
+			case OdinPageCommandKind.Wakeup:
+				wakeupTimer.Stop();
+				wakeupTimer.Interval = TimeSpan.FromMilliseconds(cmd.Number);
+				wakeupTimer.Start();
+				break;
 		}
 	}
 
-	public void UpdatePassthroughRegions(ReadOnlySpan<RectInt32> controlRectsPx)
+	public void OnTitlebarControls(OdinCssRect[] rects)
 	{
-		if (!remasteredActive) return;
-		var source = InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id);
-		if (controlRectsPx.IsEmpty)
+		lastTitlebarControls = rects;
+		double barHeight = window.CurrentSafeAreas?.TitlebarArea.Height ?? 52.0;
+		SendToPage(OdinControlPlane.BuildMirrorJson(barHeight, rects));
+		if (remasteredShown) ApplyNonClientRegions();
+	}
+
+	public void OnSetCursor(OdinNative.CursorKind cursor) => focusHost.SetCursor(cursor);
+
+	public void OnImeCaret(OdinCssRect caret)
+	{
+		lastImeCaret = caret;
+		double cssToPx = CssToPhysicalScale();
+		OdinImeBridge.UpdateCaretPosition(
+			hwnd,
+			(int)Math.Round(caret.X * cssToPx),
+			(int)Math.Round(caret.Y * cssToPx),
+			(int)Math.Round(Math.Max(16f, caret.H) * cssToPx));
+	}
+
+	public void OnA11yChanged() => focusHost.NotifyA11yStructureChanged();
+
+	// -------------------------------------------------------------------------
+	// Dual-engine two-phase flicker-free transition & Cover precedence
+	// -------------------------------------------------------------------------
+
+	void EnsureBridgeCreated()
+	{
+		if (bridge is not null || closed || fallbackLocked) return;
+		var (cssW, cssH, scale) = CurrentMetrics();
+		bridge = OdinBridge.TryCreate(this, focusHost.Panel, cssW, cssH, scale, out string? error);
+		if (bridge is null)
 		{
-			source.ClearRegionRects(NonClientRegionKind.Passthrough);
+			Trace.WriteLine($"[pi_odin] Bridge unavailable, staying in Classic mode: {error}");
+			fallbackLocked = true;
+			return;
+		}
+		SendHostContext();
+		SyncSafeAreasToOdin();
+	}
+
+	void ApplyEngineTransition()
+	{
+		bool coverUp = window.RemasteredCover.Visibility == Visibility.Visible ||
+			window.ClassicState is not WindowState.Shown;
+		if (coverUp || !probeLive || fallbackLocked)
+		{
+			HideOdinImmediately(restoreWebView: !coverUp);
+			return;
+		}
+
+		if (remasteredRequested)
+		{
+			EnsureBridgeCreated();
+			if (bridge is null) return;
+
+			revealTimeoutTimer.Stop();
+			OnGeometryChanged();
+			bridge.SetActive(true);
+			RenderOneFrameNow();
+
+			remasteredShown = true;
+			SendToPage(OdinControlPlane.BuildEngineJson(remastered: true));
+			double barHeight = window.CurrentSafeAreas?.TitlebarArea.Height ?? 52.0;
+			SendToPage(OdinControlPlane.BuildMirrorJson(barHeight, lastTitlebarControls));
+			ApplyBackdrop(activeBackdrop);
+
+			focusHost.Visibility = Visibility.Visible;
+			focusHost.IsHitTestVisible = true;
+			if (window.ClassicWebView is { } web)
+			{
+				web.Visibility = Visibility.Collapsed;
+				web.IsTabStop = false;
+			}
+			ApplyNonClientRegions();
+			focusHost.Focus(FocusState.Programmatic);
+			ScheduleFrame();
+		}
+		else if (remasteredShown)
+		{
+			// Phase 1 of flicker-free return: unhide Classic WebView and wait for 2-rAF `painted`.
+			if (window.ClassicWebView is { } web)
+			{
+				web.Visibility = Visibility.Visible;
+				web.IsTabStop = true;
+			}
+			ClearPassthroughRegions();
+			SendToPage(OdinControlPlane.BuildEngineJson(remastered: false));
+			SendToPage(OdinControlPlane.BuildSimpleTypeJson("reveal"));
+			revealTimeoutTimer.Stop();
+			revealTimeoutTimer.Start();
 		}
 		else
 		{
-			source.SetRegionRects(NonClientRegionKind.Passthrough, controlRectsPx.ToArray());
+			CompleteReturnToClassic();
 		}
+	}
+
+	void CompleteReturnToClassic()
+	{
+		revealTimeoutTimer.Stop();
+		if (remasteredRequested && probeLive && !fallbackLocked) return;
+		HideOdinImmediately(restoreWebView: true);
+	}
+
+	void HideOdinImmediately(bool restoreWebView)
+	{
+		revealTimeoutTimer.Stop();
+		remasteredShown = false;
+		UnhookRendering();
+		bridge?.SetActive(false);
+		ClearPassthroughRegions();
+		focusHost.IsHitTestVisible = false;
+		focusHost.Visibility = Visibility.Collapsed;
+		ApplyBackdrop("none");
+		if (restoreWebView && window.ClassicWebView is { } web)
+		{
+			web.Visibility = Visibility.Visible;
+			web.IsTabStop = true;
+			web.Focus(FocusState.Programmatic);
+			window.RestoreClassicCaption();
+		}
+	}
+
+	void ApplyBackdrop(string material)
+	{
+		try
+		{
+			window.SystemBackdrop = material switch
+			{
+				"mica" => new MicaBackdrop(),
+				"acrylic" => new DesktopAcrylicBackdrop(),
+				_ => null,
+			};
+		}
+		catch
+		{
+			window.SystemBackdrop = null;
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Non-client titlebar Passthrough + Caption region sync (P0 Spike #3)
+	// -------------------------------------------------------------------------
+
+	void ApplyNonClientRegions()
+	{
+		if (!remasteredShown) return;
+		var source = InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id);
+		double cssToPx = CssToPhysicalScale();
+		RectInt32 titlebarPx = default;
+		if (window.CurrentSafeAreas is { } areas)
+		{
+			var bar = areas.TitlebarArea;
+			int x = (int)Math.Ceiling(bar.X * cssToPx);
+			int y = (int)Math.Ceiling(bar.Y * cssToPx);
+			int r = (int)Math.Round(bar.Right * cssToPx);
+			int b = (int)Math.Round(bar.Bottom * cssToPx);
+			if (r > x && b > y) titlebarPx = new RectInt32(x, y, r - x, b - y);
+		}
+
+		var (passthrough, caption) = OdinControlPlane.ComputeTitlebarRegions(titlebarPx, lastTitlebarControls, cssToPx);
+		if (passthrough.Length == 0)
+			source.ClearRegionRects(NonClientRegionKind.Passthrough);
+		else
+			source.SetRegionRects(NonClientRegionKind.Passthrough, passthrough);
+
+		if (caption.Length > 0)
+			source.SetRegionRects(NonClientRegionKind.Caption, caption);
+		else
+			source.SetRegionRects(NonClientRegionKind.Caption, [new RectInt32(0, 0, 0, 0)]);
 	}
 
 	void ClearPassthroughRegions()
 	{
-		var source = InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id);
-		source.ClearRegionRects(NonClientRegionKind.Passthrough);
+		try
+		{
+			var source = InputNonClientPointerSource.GetForWindowId(window.AppWindow.Id);
+			source.ClearRegionRects(NonClientRegionKind.Passthrough);
+		}
+		catch { }
 	}
 
-	void OnCompositionScaleChanged(SwapChainPanel sender, object args) => SyncPanelScale();
+	// -------------------------------------------------------------------------
+	// On-demand dirty-frame rendering (0% GPU in Classic/idle, P0 Spike #8)
+	// -------------------------------------------------------------------------
 
-	void SyncPanelScale()
+	void ScheduleFrame()
 	{
-		double sx = panel.CompositionScaleX > 0 ? panel.CompositionScaleX : 1.0;
-		double sy = panel.CompositionScaleY > 0 ? panel.CompositionScaleY : 1.0;
-		inverseDpiTransform.ScaleX = 1.0 / sx;
-		inverseDpiTransform.ScaleY = 1.0 / sy;
-		panel.Width = Math.Max(1.0, window.RemasteredRoot.ActualWidth * sx);
-		panel.Height = Math.Max(1.0, window.RemasteredRoot.ActualHeight * sy);
+		if (closed || !remasteredShown || bridge is null || IsIconic(hwnd)) return;
+		frameDirty = true;
+		if (!renderHooked)
+		{
+			CompositionTarget.Rendering += OnCompositionRendering;
+			renderHooked = true;
+		}
 	}
+
+	void UnhookRendering()
+	{
+		frameDirty = false;
+		if (renderHooked)
+		{
+			CompositionTarget.Rendering -= OnCompositionRendering;
+			renderHooked = false;
+		}
+	}
+
+	void OnCompositionRendering(object? sender, object args)
+	{
+		if (closed || !remasteredShown || bridge is null || IsIconic(hwnd) ||
+			window.RemasteredRoot.ActualWidth <= 0 || window.RemasteredRoot.ActualHeight <= 0)
+		{
+			UnhookRendering();
+			return;
+		}
+
+		bool wantsMore = RenderOneFrameNow();
+		if (!wantsMore && !frameDirty)
+			UnhookRendering();
+	}
+
+	bool RenderOneFrameNow()
+	{
+		if (bridge is null || closed) return false;
+		frameDirty = false;
+		double t0 = clock.Elapsed.TotalSeconds;
+		bool wantsMore = bridge.RenderFrame(t0);
+		double dtMs = (clock.Elapsed.TotalSeconds - t0) * 1000.0;
+		lastFrameMs = dtMs;
+		if (dtMs > maxFrameMs) maxFrameMs = dtMs;
+		return wantsMore;
+	}
+
+	// -------------------------------------------------------------------------
+	// CoreWebView2 zero-conflict `ch: "pi-odin"` probe binding & ReplacePage
+	// -------------------------------------------------------------------------
+
+	void OnRootLayoutUpdated(object? sender, object e) => AttachWebViewIfChanged();
+
+	void OnCoverVisibilityChanged(DependencyObject sender, DependencyProperty dp)
+	{
+		AttachWebViewIfChanged();
+		ApplyEngineTransition();
+	}
+
+	void AttachWebViewIfChanged()
+	{
+		if (closed) return;
+		var current = window.ClassicWebView;
+		if (ReferenceEquals(current, observedWebView)) return;
+
+		DetachObservedWebView();
+		observedWebView = current;
+		probeLive = false;
+		transport.Disconnect(intentional: true);
+		SyncF5HotKey();
+
+		if (current is null)
+		{
+			ApplyEngineTransition();
+			return;
+		}
+
+		current.CoreWebView2Initialized += OnCoreWebView2Initialized;
+		if (current.CoreWebView2 is { } core)
+			AttachCoreWebView2(core);
+	}
+
+	void DetachObservedWebView()
+	{
+		if (observedWebView is not null)
+		{
+			observedWebView.CoreWebView2Initialized -= OnCoreWebView2Initialized;
+			observedWebView = null;
+		}
+		if (attachedCore is not null)
+		{
+			attachedCore.WebMessageReceived -= OnWebMessageReceived;
+			attachedCore.NavigationStarting -= OnNavigationStarting;
+			attachedCore = null;
+		}
+	}
+
+	void OnCoreWebView2Initialized(WebView2 sender, CoreWebView2InitializedEventArgs args)
+	{
+		if (closed || !ReferenceEquals(sender, observedWebView) || sender.CoreWebView2 is null) return;
+		AttachCoreWebView2(sender.CoreWebView2);
+	}
+
+	async void AttachCoreWebView2(CoreWebView2 core)
+	{
+		if (ReferenceEquals(core, attachedCore)) return;
+		if (attachedCore is not null)
+		{
+			attachedCore.WebMessageReceived -= OnWebMessageReceived;
+			attachedCore.NavigationStarting -= OnNavigationStarting;
+		}
+		attachedCore = core;
+		core.WebMessageReceived += OnWebMessageReceived;
+		core.NavigationStarting += OnNavigationStarting;
+
+		try
+		{
+			await core.AddScriptToExecuteOnDocumentCreatedAsync(BootstrapScript);
+			if (!closed && ReferenceEquals(core, attachedCore))
+				await core.ExecuteScriptAsync(BootstrapScript);
+		}
+		catch
+		{
+			// WebView2 may close during shutdown or page replacement.
+		}
+	}
+
+	void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
+	{
+		if (!ReferenceEquals(sender, attachedCore)) return;
+		// Full document navigation invalidates the previous probe; drop cleanly to Classic until new `live`.
+		probeLive = false;
+		transport.Disconnect(intentional: true);
+		SyncF5HotKey();
+		if (remasteredShown) HideOdinImmediately(restoreWebView: true);
+	}
+
+	void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
+	{
+		if (closed || !ReferenceEquals(sender, attachedCore)) return;
+		string raw = args.WebMessageAsJson;
+		var msg = OdinControlPlane.ParseWebMessage(raw);
+		if (msg.Kind == ProbeMessageKind.Ignore) return;
+
+		switch (msg.Kind)
+		{
+			case ProbeMessageKind.Live:
+				probeLive = true;
+				SyncF5HotKey();
+				EnsureBridgeCreated();
+				bridge?.SendPageMessage(raw);
+				SendToPage(OdinControlPlane.BuildSimpleTypeJson("ticket"));
+				ApplyEngineTransition();
+				break;
+			case ProbeMessageKind.Route:
+			case ProbeMessageKind.Areas:
+			case ProbeMessageKind.Theme:
+				bridge?.SendPageMessage(raw);
+				break;
+			case ProbeMessageKind.Ticket:
+				Uri? origin = Uri.TryCreate(sender.Source, UriKind.Absolute, out var src) ? src : null;
+				if (OdinControlPlane.ResolveTicketUri(msg.TicketUrl, origin) is { } wsUri)
+					transport.Connect(wsUri);
+				break;
+			case ProbeMessageKind.Toggle:
+				ToggleEngine();
+				break;
+			case ProbeMessageKind.Painted:
+				bridge?.SendPageMessage(raw);
+				CompleteReturnToClassic();
+				break;
+		}
+	}
+
+	void SendToPage(string payloadJson)
+	{
+		if (closed || attachedCore is null) return;
+		string script = $"window.dispatchEvent(new CustomEvent('pi-odin', {{ detail: {payloadJson} }}));";
+		_ = attachedCore.ExecuteScriptAsync(script);
+	}
+
+	void SendHostContext() =>
+		bridge?.SendPageMessage(OdinControlPlane.BuildHostContextJson(window.IsRemasteredDark, activeBackdrop));
+
+	void SyncSafeAreasToOdin()
+	{
+		if (bridge is null || window.CurrentSafeAreas is not { } areas) return;
+		var bar = areas.TitlebarArea;
+		bridge.SendPageMessage(OdinControlPlane.BuildAreasJson(
+			areas.Insets.Top, areas.Insets.Right, areas.Insets.Bottom, areas.Insets.Left,
+			bar.X, bar.Y, bar.Width, bar.Height,
+			CssToPhysicalScale()));
+	}
+
+	// -------------------------------------------------------------------------
+	// Geometry, Pointer, Keyboard, and IME Coordinate Mapping (P0 Spike #7)
+	// -------------------------------------------------------------------------
+
+	double CssToPhysicalScale()
+	{
+		double raster = window.RemasteredRoot.XamlRoot?.RasterizationScale ?? focusHost.CompositionScaleX;
+		return Math.Max(0.5, raster * window.CurrentTextScale);
+	}
+
+	(float CssWidth, float CssHeight, float Scale) CurrentMetrics()
+	{
+		double textScale = window.CurrentTextScale;
+		double cssW = window.RemasteredRoot.ActualWidth / textScale;
+		double cssH = window.RemasteredRoot.ActualHeight / textScale;
+		return ((float)Math.Max(0.0, cssW), (float)Math.Max(0.0, cssH), (float)CssToPhysicalScale());
+	}
+
+	void OnGeometryChanged()
+	{
+		if (closed) return;
+		focusHost.SyncPanelScale(window.RemasteredRoot.ActualWidth, window.RemasteredRoot.ActualHeight);
+		var (cssW, cssH, scale) = CurrentMetrics();
+		bridge?.Resize(cssW, cssH, scale);
+		SyncSafeAreasToOdin();
+		if (remasteredShown)
+		{
+			ApplyNonClientRegions();
+			ScheduleFrame();
+		}
+	}
+
+	(float X, float Y) ToCssPoint(PointerRoutedEventArgs e)
+	{
+		var pt = e.GetCurrentPoint(window.RemasteredRoot).Position;
+		double textScale = window.CurrentTextScale;
+		return ((float)(pt.X / textScale), (float)(pt.Y / textScale));
+	}
+
+	Rect CssRectToScreen(OdinCssRect rect)
+	{
+		double cssToPx = CssToPhysicalScale();
+		var origin = new Win32Point { X = (int)Math.Round(rect.X * cssToPx), Y = (int)Math.Round(rect.Y * cssToPx) };
+		ClientToScreen(hwnd, ref origin);
+		return new Rect(origin.X, origin.Y, rect.W * cssToPx, rect.H * cssToPx);
+	}
+
+	static uint CurrentModifiers()
+	{
+		uint m = 0;
+		if (IsKeyDown(VirtualKey.Shift)) m |= 1u;
+		if (IsKeyDown(VirtualKey.Control)) m |= 2u;
+		if (IsKeyDown(VirtualKey.Menu)) m |= 4u;
+		if (IsKeyDown(VirtualKey.LeftWindows) || IsKeyDown(VirtualKey.RightWindows)) m |= 8u;
+		return m;
+	}
+
+	static bool IsKeyDown(VirtualKey key) =>
+		InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+
+	static int PointerButtonFromUpdate(PointerUpdateKind kind) => kind switch
+	{
+		PointerUpdateKind.LeftButtonPressed or PointerUpdateKind.LeftButtonReleased => 1,
+		PointerUpdateKind.RightButtonPressed or PointerUpdateKind.RightButtonReleased => 2,
+		PointerUpdateKind.MiddleButtonPressed or PointerUpdateKind.MiddleButtonReleased => 3,
+		PointerUpdateKind.XButton1Pressed or PointerUpdateKind.XButton1Released => 4,
+		PointerUpdateKind.XButton2Pressed or PointerUpdateKind.XButton2Released => 5,
+		_ => 0,
+	};
+
+	static int PointerDeviceType(PointerDeviceType type) => type switch
+	{
+		Microsoft.UI.Input.PointerDeviceType.Touch => 1,
+		Microsoft.UI.Input.PointerDeviceType.Pen => 2,
+		_ => 0,
+	};
+
+	unsafe void DispatchPointerEvent(PointerRoutedEventArgs e, int phase, float dx = 0f, float dy = 0f)
+	{
+		if (!remasteredShown || bridge is null) return;
+		var cp = e.GetCurrentPoint(window.RemasteredRoot);
+		var (x, y) = ToCssPoint(e);
+		var ev = new OdinNative.PiOdinPointer
+		{
+			StructSize = (uint)sizeof(OdinNative.PiOdinPointer),
+			Phase = phase,
+			Button = PointerButtonFromUpdate(cp.Properties.PointerUpdateKind),
+			PointerType = PointerDeviceType(cp.PointerDeviceType),
+			X = x,
+			Y = y,
+			Dx = dx,
+			Dy = dy,
+			Pressure = cp.Properties.Pressure,
+			Modifiers = CurrentModifiers(),
+			ClickCount = phase == 1 ? 1u : 0u,
+			TimestampSec = clock.Elapsed.TotalSeconds,
+		};
+		if (bridge.DispatchPointer(in ev)) e.Handled = true;
+	}
+
+	void OnPointerMoved(object sender, PointerRoutedEventArgs e) => DispatchPointerEvent(e, phase: 0);
+
+	void OnPointerPressed(object sender, PointerRoutedEventArgs e)
+	{
+		focusHost.Focus(FocusState.Pointer);
+		focusHost.CapturePointer(e.Pointer);
+		DispatchPointerEvent(e, phase: 1);
+	}
+
+	void OnPointerReleased(object sender, PointerRoutedEventArgs e)
+	{
+		DispatchPointerEvent(e, phase: 2);
+		focusHost.ReleasePointerCapture(e.Pointer);
+	}
+
+	void OnPointerCanceled(object sender, PointerRoutedEventArgs e)
+	{
+		DispatchPointerEvent(e, phase: 3);
+		focusHost.ReleasePointerCapture(e.Pointer);
+	}
+
+	void OnPointerExited(object sender, PointerRoutedEventArgs e) => DispatchPointerEvent(e, phase: 3);
+
+	void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+	{
+		var props = e.GetCurrentPoint(window.RemasteredRoot).Properties;
+		float delta = -(props.MouseWheelDelta / 120f) * 48f;
+		DispatchPointerEvent(e, phase: 4, dx: props.IsHorizontalMouseWheel ? delta : 0f, dy: props.IsHorizontalMouseWheel ? 0f : delta);
+	}
+
+	unsafe void OnKeyDown(object sender, KeyRoutedEventArgs e)
+	{
+		if (!remasteredShown || bridge is null) return;
+		var ev = new OdinNative.PiOdinKey
+		{
+			StructSize = (uint)sizeof(OdinNative.PiOdinKey),
+			Phase = 1,
+			KeyCode = (uint)e.Key,
+			ScanCode = e.KeyStatus.ScanCode,
+			Modifiers = CurrentModifiers(),
+			IsRepeat = e.KeyStatus.WasKeyDown ? (byte)1 : (byte)0,
+		};
+		if (bridge.DispatchKey(in ev)) e.Handled = true;
+	}
+
+	unsafe void OnKeyUp(object sender, KeyRoutedEventArgs e)
+	{
+		if (!remasteredShown || bridge is null) return;
+		var ev = new OdinNative.PiOdinKey
+		{
+			StructSize = (uint)sizeof(OdinNative.PiOdinKey),
+			Phase = 2,
+			KeyCode = (uint)e.Key,
+			ScanCode = e.KeyStatus.ScanCode,
+			Modifiers = CurrentModifiers(),
+			IsRepeat = 0,
+		};
+		if (bridge.DispatchKey(in ev)) e.Handled = true;
+	}
+
+	void OnCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs args)
+	{
+		if (!remasteredShown || bridge is null) return;
+		char ch = args.Character;
+		if (ch < 0x20 || ch == 0x7F) return;
+		bridge.DispatchText(ch.ToString());
+		args.Handled = true;
+	}
+
+	// -------------------------------------------------------------------------
+	// Win32 Subclass (`Id = 2`): F5 HotKey (Spike #6), Live Resize, IMM32 IME
+	// -------------------------------------------------------------------------
+
+	unsafe void InstallSubclass()
+	{
+		subclassHandle = GCHandle.Alloc(this);
+		subclassInstalled = SetWindowSubclass(hwnd, &SubclassProc, SubclassId, GCHandle.ToIntPtr(subclassHandle));
+		if (!subclassInstalled) subclassHandle.Free();
+	}
+
+	void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+	{
+		windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+		SyncF5HotKey();
+	}
+
+	void SyncF5HotKey()
+	{
+		bool want = !closed && windowActive && probeLive && !fallbackLocked;
+		if (want && !f5HotKeyRegistered)
+		{
+			f5HotKeyRegistered = RegisterHotKey(hwnd, F5HotKeyId, MOD_NOREPEAT, VK_F5);
+		}
+		else if (!want && f5HotKeyRegistered)
+		{
+			UnregisterHotKey(hwnd, F5HotKeyId);
+			f5HotKeyRegistered = false;
+		}
+	}
+
+	unsafe void OnWindowClosed(object sender, WindowEventArgs args)
+	{
+		closed = true;
+		SyncF5HotKey();
+		UnhookRendering();
+		wakeupTimer.Stop();
+		revealTimeoutTimer.Stop();
+		window.RemasteredRoot.LayoutUpdated -= OnRootLayoutUpdated;
+		window.RemasteredCover.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, coverVisibilityToken);
+		window.Activated -= OnWindowActivated;
+		window.Closed -= OnWindowClosed;
+		DetachObservedWebView();
+		transport.Dispose();
+		bridge?.Dispose();
+		bridge = null;
+		if (subclassInstalled)
+		{
+			RemoveWindowSubclass(hwnd, &SubclassProc, SubclassId);
+			subclassHandle.Free();
+			subclassInstalled = false;
+		}
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	static nint SubclassProc(nint hwnd, uint message, nint wParam, nint lParam, nuint id, nint data)
+	{
+		var self = (OdinLayer)GCHandle.FromIntPtr(data).Target!;
+		try
+		{
+			if (message == WM_HOTKEY && wParam == F5HotKeyId && GetForegroundWindow() == hwnd)
+			{
+				self.window.DispatcherQueue.TryEnqueue(() =>
+				{
+					if (!self.closed && GetForegroundWindow() == hwnd) self.ToggleEngine();
+				});
+				return 0;
+			}
+			if (message == WM_ENTERSIZEMOVE)
+			{
+				self.bridge?.SetLiveResize(true);
+			}
+			else if (message == WM_EXITSIZEMOVE)
+			{
+				self.bridge?.SetLiveResize(false);
+				self.ScheduleFrame();
+			}
+			else if (self.remasteredShown && self.bridge is not null)
+			{
+				if (message == OdinImeBridge.WM_IME_STARTCOMPOSITION)
+				{
+					self.OnImeCaret(self.lastImeCaret);
+				}
+				else if (message == OdinImeBridge.WM_IME_COMPOSITION)
+				{
+					var (comp, cursorPos, result) = OdinImeBridge.ReadComposition(hwnd, lParam);
+					if (comp is not null) self.bridge.DispatchImeCompose(comp, cursorPos, 0);
+					if (result is not null) self.bridge.DispatchImeCommit(result);
+					self.OnImeCaret(self.lastImeCaret);
+					return 0;
+				}
+				else if (message == OdinImeBridge.WM_IME_ENDCOMPOSITION)
+				{
+					self.bridge.DispatchImeCompose("", 0, 0);
+				}
+			}
+		}
+		catch (Exception error)
+		{
+			App.End(error);
+		}
+		return DefSubclassProc(hwnd, message, wParam, lParam);
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	struct Win32Point { public int X, Y; }
+
+	[LibraryImport("comctl32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static unsafe partial bool SetWindowSubclass(
+		nint hwnd, delegate* unmanaged[Stdcall]<nint, uint, nint, nint, nuint, nint, nint> proc, nuint id, nint data);
+
+	[LibraryImport("comctl32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static unsafe partial bool RemoveWindowSubclass(
+		nint hwnd, delegate* unmanaged[Stdcall]<nint, uint, nint, nint, nuint, nint, nint> proc, nuint id);
+
+	[LibraryImport("comctl32.dll")]
+	private static partial nint DefSubclassProc(nint hwnd, uint message, nint wParam, nint lParam);
+
+	[LibraryImport("user32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
+
+	[LibraryImport("user32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool UnregisterHotKey(nint hwnd, int id);
+
+	[LibraryImport("user32.dll")]
+	private static partial nint GetForegroundWindow();
+
+	[LibraryImport("user32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool IsIconic(nint hwnd);
+
+	[LibraryImport("user32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool ClientToScreen(nint hwnd, ref Win32Point point);
 }
