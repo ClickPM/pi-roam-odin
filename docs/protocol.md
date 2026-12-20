@@ -133,3 +133,21 @@
 - `sessions.pin`: `{ session: string, pinned: boolean }` -> `{ ok: true }`
 - `sessions.archive`: `{ session: string, archived: boolean }` -> `{ ok: true }`
 - `inbox.respond`: `{ id: string, decision: "approve" | "reject", note?: string }` -> `{ ok: true }`
+
+### 2.4 Phase 3 全量 7 画板扩展主题与方法 (`v1` 向后兼容扩展)
+
+| 主题 (`topic`) | 订阅参数 (`params`) | `snap.data` 结构 | 支持的 `ops` 操作 |
+| :--- | :--- | :--- | :--- |
+| `inbox.list`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `history: Array<{ id, sessionId, sessionTitle, kind, title, decision: "approved"\|"rejected", resolvedAt }>` | `upsert_inbox`, `remove_inbox`, `upsert_history` |
+| `git.diff` | `{ session: string, path?: string, commit?: string }` | `{ session, path?, branch?, baseBranch?, commits: Array<{ hash, title, author?, at? }>, hunks: Array<{ header, lines: Array<{ kind: "ctx"\|"add"\|"del", oldLine?, newLine?, text }> }> }` | `replace_diff` |
+| `session.info` | `{ session: string }` | `{ session, overview: { model?, thinking?, tokensUsed?, tokensLimit?, costUsd?, workingDir?, branch? }, trace: Array<{ id, step, ms, status }>, prompt?: string, tasks: Array<{ id, title, status }> }` | `replace_session_info` |
+| `home.overview` | `{}` | `{ piName, apps: Array<{ id, title, description, route }>, globalThings: Array<{ id, kind, title, status? }> }` | `replace_home` |
+| `settings.overview`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `plugins: Array<{ id, title, source: "yours"\|"builtin", enabled, pending?, errors? }>`, `providers: Array<{ id, name, connected, modelsCount? }>` | `replace_settings` |
+
+**Phase 3 扩展动作方法 (`call.method`)**：
+- `files.read`: `{ session: string, path: string }` -> `{ path: string, content: string, language?: string, binary?: boolean, size?: number }`
+- `terminals.create`: `{ session: string, title?: string }` -> `{ id: string, title: string }`
+- `terminals.close`: `{ session: string, terminal: string }` -> `{ ok: true }`
+- `inbox.undo`: `{ id: string }` -> `{ ok: true }`
+- `settings.toggle_plugin`: `{ id: string, enabled: boolean }` -> `{ ok: true, pendingApply?: number }`
+- `settings.apply_plugins`: `{}` -> `{ ok: true }`
