@@ -75,39 +75,38 @@ ui_button :: proc(
 
 	sig := ui_signal_from_box(ctx, box)
 
-	// Glass-Odin exact `overlay_tint` alpha ramp: 0.06 / 0.10 / 0.12 / 0.18
+	// Glass-Odin exact `overlay_tint` alpha ramp (0.06 / 0.10 / 0.12 / 0.18), animated via
+	// retained `hot_t` / `active_t` — resting states land exactly on the spec alphas.
+	active_f: f32 = active ? 1.0 : 0.0
 	switch variant {
 	case .Ghost:
 		a: f32 = active ? 0.14 : 0.0
-		if sig.hovered do a = 0.10
-		if sig.pressed do a = 0.18
+		if !active do a = max(a, 0.10 * box.hot_t)
+		a = max(a, 0.18 * box.active_t)
 		box.style.background_color = color_with_alpha(theme.overlay_tint_color, a)
-		box.style.text_color = (sig.hovered || active) ? theme.text_color : theme.text_muted_color
+		fg_t := max(box.hot_t, active_f)
+		box.style.text_color = color_lerp(theme.text_muted_color, theme.text_color, fg_t)
 		box.icon_color = box.style.text_color
 
 	case .Secondary:
 		a: f32 = active ? 0.14 : 0.06
-		if sig.hovered do a = 0.12
-		if sig.pressed do a = 0.18
+		if !active do a += (0.12 - 0.06) * box.hot_t
+		a = max(a, 0.18 * box.active_t)
 		box.style.background_color = color_with_alpha(theme.overlay_tint_color, a)
-		box.style.text_color = (sig.hovered || active) ? theme.text_color : theme.text_muted_color
+		fg_t := max(box.hot_t, active_f)
+		box.style.text_color = color_lerp(theme.text_muted_color, theme.text_color, fg_t)
 		box.icon_color = box.style.text_color
 
 	case .Primary:
-		col := theme.accent_color
-		if sig.pressed {
-			col = color_lerp(theme.accent_color, Color{0, 0, 0, 1}, 0.12)
-		} else if sig.hovered {
-			col = color_lerp(theme.accent_color, theme.overlay_tint_color, 0.12)
-		}
+		col := color_lerp(theme.accent_color, theme.overlay_tint_color, 0.12 * box.hot_t)
+		col = color_lerp(col, Color{0, 0, 0, 1}, 0.12 * box.active_t)
 		box.style.background_color = col
 		box.style.text_color = theme.on_accent_color
 		box.icon_color = theme.on_accent_color
 
 	case .Danger:
-		a: f32 = 0.16
-		if sig.hovered do a = 0.24
-		if sig.pressed do a = 0.32
+		a: f32 = 0.16 + (0.24 - 0.16) * box.hot_t
+		a = max(a, 0.32 * box.active_t)
 		fg := theme.is_dark ? color_lerp(theme.danger_color, Color{1.0, 0.76, 0.78, 1.0}, 0.45) : color_lerp(theme.danger_color, Color{0.52, 0.05, 0.08, 1.0}, 0.22)
 		box.flags += {.Draw_Border}
 		box.style.background_color = color_with_alpha(theme.danger_color, a)
@@ -146,10 +145,18 @@ ui_icon_button :: proc(
 
 	sig := ui_signal_from_box(ctx, box)
 	a: f32 = active ? 0.14 : 0.0
-	if sig.hovered do a = 0.10
-	if sig.pressed do a = 0.18
+	if !active do a = max(a, 0.10 * box.hot_t)
+	a = max(a, 0.18 * box.active_t)
 	box.style.background_color = color_with_alpha(theme.overlay_tint_color, a)
-	box.icon_color = (sig.hovered || active) ? theme.text_color : theme.text_muted_color
+	active_f: f32 = active ? 1.0 : 0.0
+	box.icon_color = color_lerp(theme.text_muted_color, theme.text_color, max(box.hot_t, active_f))
+
+	// Hit forgiveness: compact icon buttons (<= 24dp) get a forgiving invisible hit target
+	// so dense toolbars never feel twitchy — the visual rect is strictly unchanged.
+	if size_dp <= 24.0 {
+		m: f32 = min(3.0, (24.0 - size_dp) * 0.5 + 2.0)
+		box.style.hit_overflow = {m, m, m, m}
+	}
 
 	if show_badge_dot {
 		ui_push_parent(ctx, box)
@@ -217,14 +224,16 @@ ui_checkbox_row :: proc(
 	ttl.text = ui_frame_string(ctx, title)
 	ttl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 	ttl.style.font = {size_dp = 11.5, weight = 600}
-	ttl.style.text_color = disabled ? color_with_alpha(theme.text_muted_color, 0.60) : theme.text_color
+	// Disabled text is always opaque (never translucent over frosted glass): pre-blend
+	// the muted color 50% toward the local surface so it stays crisp everywhere.
+	ttl.style.text_color = disabled ? color_lerp(theme.text_muted_color, theme.surface_color, 0.50) : theme.text_color
 
 	if len(subtitle) > 0 {
 		sub := ui_make_box_f(ctx, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s##s", id)
 		sub.text = ui_frame_string(ctx, subtitle)
 		sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		sub.style.font = {size_dp = 10.0}
-		sub.style.text_color = disabled ? color_with_alpha(theme.text_muted_color, 0.55) : theme.text_muted_color
+		sub.style.text_color = disabled ? color_lerp(theme.text_muted_color, theme.surface_color, 0.50) : theme.text_muted_color
 	}
 	ui_pop_parent(ctx) // col
 	ui_pop_parent(ctx) // row
@@ -252,11 +261,17 @@ ui_toggle_switch :: proc(
 	sw.style.cursor = disabled ? .Default : .Pointer
 
 	sig := ui_signal_from_box(ctx, sw)
-	track_col := checked ? theme.accent_color : color_with_alpha(theme.overlay_tint_color, 0.18)
+
+	// Animated knob slide + track crossfade through retained box state (`anim_t`):
+	// resumable mid-flight, snaps exactly onto endpoints, idle GPU once settled.
+	t := ui_anim_toward(ctx, sw, checked ? 1.0 : 0.0, 0.140)
+	accent_track := theme.accent_color
+	gray_track := color_with_alpha(theme.overlay_tint_color, 0.18)
+	track_col := color_lerp(gray_track, accent_track, t)
 	if disabled do track_col = color_with_alpha(track_col, track_col.a * 0.45)
 	sw.style.background_color = track_col
 
-	knob_x: f32 = checked ? 16.0 : 2.0
+	knob_x: f32 = 2.0 + (16.0 - 2.0) * t
 	ui_push_parent(ctx, sw)
 	knob := ui_make_box_f(ctx, {.Float_X, .Float_Y, .Draw_Background, .No_Touchy}, "%s##knob", id)
 	knob.float_pos = {knob_x, 2.0}
@@ -294,14 +309,21 @@ ui_dropdown_trigger :: proc(
 	box.style.cursor = .Pointer
 
 	sig := ui_signal_from_box(ctx, box)
+	expanded_f: f32 = expanded ? 1.0 : 0.0
+	emphasis := max(box.hot_t, expanded_f)
 	a: f32 = bare ? 0.0 : 0.06
-	if sig.hovered || expanded do a = bare ? 0.10 : 0.12
-	if sig.pressed do a = 0.18
+	if bare {
+		a = max(a, 0.10 * emphasis)
+	} else {
+		a += (0.12 - 0.06) * emphasis
+	}
+	a = max(a, 0.18 * box.active_t)
 	box.style.background_color = color_with_alpha(theme.overlay_tint_color, a)
 	box.style.border_color = theme.hairline_color
 	box.style.border_width = 1.0
 
-	fg := (sig.hovered || expanded || !bare) ? theme.text_color : theme.text_muted_color
+	fg_t: f32 = (!bare || expanded) ? 1.0 : emphasis
+	fg := color_lerp(theme.text_muted_color, theme.text_color, fg_t)
 	ui_push_parent(ctx, box)
 	if icon != .None {
 		ic := ui_make_box_f(ctx, {.No_Touchy}, "%s##ic", id)
@@ -317,11 +339,13 @@ ui_dropdown_trigger :: proc(
 	lbl.style.text_color = fg
 	lbl.style.text_align = .Center_Left
 
+	// 120ms rotating chevron (`Ease_Out_Cubic` positional bias, resumable mid-flight)
+	chev_t := ui_anim_toward(ctx, box, expanded_f, DROPDOWN_CHEVRON_DURATION_S)
 	ch := ui_make_box_f(ctx, {.No_Touchy}, "%s##chev", id)
 	ch.icon = .Chevron_Down
 	ch.icon_size = 12.0
 	ch.icon_color = theme.text_muted_color
-	ch.icon_rotation = expanded ? f32(math.PI) : 0.0
+	ch.icon_rotation = chev_t * f32(math.PI)
 	ch.style.size = {ui_px(13.0), ui_px(13.0)}
 	ui_pop_parent(ctx)
 	return sig
@@ -474,6 +498,9 @@ ui_scroll_begin :: proc(ctx: ^UI_Context, id: string, pad: [4]f32 = {0, 0, 0, 0}
 	box.style.direction = .Y
 	box.style.padding = pad
 	box.style.gap = gap
+	// Craft optical hygiene: soft gradient fades on vertical scroll edges whenever
+	// content is actually hidden — replacing hard scissor cliffs everywhere this helper is used.
+	box.style.edge_fade = {0.0, 14.0, 0.0, 14.0}
 	_ = ui_signal_from_box(ctx, box)
 	ui_push_parent(ctx, box)
 	return box
@@ -510,8 +537,8 @@ ui_session_row :: proc(
 
 	sig := ui_signal_from_box(ctx, box)
 	bg_a: f32 = is_active ? 0.12 : 0.0
-	if !is_active && sig.hovered do bg_a = 0.06
-	if sig.pressed do bg_a = 0.16
+	if !is_active do bg_a = max(bg_a, 0.06 * box.hot_t)
+	bg_a = max(bg_a, 0.16 * box.active_t)
 	box.style.background_color = color_with_alpha(theme.overlay_tint_color, bg_a)
 
 	ui_push_parent(ctx, box)
@@ -531,7 +558,8 @@ ui_session_row :: proc(
 	lbl.text = ui_frame_string(ctx, title)
 	lbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
 	lbl.style.font = {size_dp = 11.5, weight = is_active ? 600 : 400}
-	lbl.style.text_color = (is_active || sig.hovered) ? theme.text_color : theme.text_muted_color
+	active_f: f32 = is_active ? 1.0 : 0.0
+	lbl.style.text_color = color_lerp(theme.text_muted_color, theme.text_color, max(box.hot_t, active_f))
 	lbl.style.text_align = .Center_Left
 
 	if sig.hovered {

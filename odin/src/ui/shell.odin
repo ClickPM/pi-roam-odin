@@ -80,6 +80,7 @@ Shell :: struct {
 	win_h:               f32,
 	dpi_scale:           f32,
 	last_now_s:          f64,
+	prev_route_kind:     i32, // major route/mode transition detector (snaps animation state 1:1)
 
 	// Sidebar Rail state
 	rail_width:          f32,
@@ -310,6 +311,12 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	sh.ui.measure_ud = sh.measure_ud
 	sh.menu.platform = store.host_ctx.platform
 
+	// Craft: major route/mode transitions snap all continuous animation state 1:1 this frame.
+	if sh.prev_route_kind != i32(store.route_kind) {
+		sh.ui.disable_animations_this_frame = true
+		sh.prev_route_kind = i32(store.route_kind)
+	}
+
 	if menu_tick(&sh.menu, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog) {
 		sh.effects.dirty = true
 	}
@@ -433,6 +440,22 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		emit_page_msg(sh, proto.build_page_modal(modal_open))
 	}
 
+	// 3.5 Craft Diagnostics: duplicate-key warning badge (purely diagnostic, bottom-left,
+	// `LAYER_TOAST` so it floats above everything; inert in shipping UI since conflicts are 0).
+	if sh.ui.key_conflicts_this_frame > 0 {
+		ui_push_layer(&sh.ui, LAYER_TOAST)
+		badge := ui_make_box_s(&sh.ui, "##keyconf_badge", {.Float_X, .Float_Y, .Draw_Background, .Draw_Text, .No_Touchy})
+		badge.float_pos = {12.0, sh.win_h - 30.0}
+		badge.style.size = {ui_text_sz(14.0, 0.0), ui_px(22.0, 1.0)}
+		badge.style.padding = {8.0, 0, 8.0, 0}
+		badge.style.border_radius = {5.0, 5.0, 5.0, 5.0}
+		badge.style.background_color = color_with_alpha(sh.theme.status_red, 0.85)
+		badge.text = ui_frame_string(&sh.ui, fmt.tprintf("KEY CONFLICTS x%d", sh.ui.key_conflicts_this_frame))
+		badge.style.font = {size_dp = 10.0, weight = 700}
+		badge.style.text_color = sh.theme.on_accent_color
+		ui_pop_layer(&sh.ui)
+	}
+
 	// 4. 5-Pass Flex Layout Solver
 	ui_layout(&sh.ui)
 
@@ -496,9 +519,11 @@ build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	build_pane_group_column(sh, store, 0, left_weight, tb_h, !show_two, right_safe, now_s)
 
 	if show_two {
-		// Draggable `6dp` L1 Translucent Split Divider (`Pane_Divider`)
+		// Draggable `6dp` L1 Translucent Split Divider (`Pane_Divider`) — hit forgiveness:
+		// the invisible grab target extends 3dp into each pod while the visual stays 6dp.
 		div := ui_make_box_s(&sh.ui, "##pane_split_divider", {.Draggable, .Hoverable, .Draw_Background})
 		div.style.size = {ui_px(PANE_MARGIN_DP, 1.0), ui_pct(1.0, 0.0)}
+		div.style.hit_overflow = {3.0, 0.0, 3.0, 0.0} // 6dp visual + 3dp overflow each side = full 6dp forgiving reach from the seam
 		div.style.cursor = .Resize_EW
 		dsig := ui_signal_from_box(&sh.ui, div)
 		sh.panes.divider.dragging = dsig.dragging
@@ -649,7 +674,7 @@ build_pane_group_column :: proc(
 				tab.style.border_color = sh.theme.hairline_color
 				tab.style.border_width = 1.0
 			} else {
-				tab.style.background_color = sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+				tab.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * tab.hot_t)
 				tab.style.border_color = Color{}
 			}
 			if sig.clicked {
@@ -671,7 +696,8 @@ build_pane_group_column :: proc(
 				lbl.text = pane_kind_label(tk)
 				lbl.style.size = {UI_Size{kind = .Text_Content, value = 0, strictness = 0.0}, ui_px(22.0, 1.0)}
 				lbl.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
-				lbl.style.text_color = (on || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
+				on_f: f32 = on ? 1.0 : 0.0
+				lbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, max(tab.hot_t, on_f))
 				lbl.style.text_align = tk == .Chat ? .Center : .Center_Left
 			}
 
@@ -692,8 +718,8 @@ build_pane_group_column :: proc(
 				xbtn.icon = .X
 				xbtn.icon_size = 9.5
 				xsig := ui_signal_from_box(&sh.ui, xbtn)
-				xbtn.style.background_color = xsig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.14) : Color{}
-				xbtn.icon_color = xsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+				xbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.14 * xbtn.hot_t)
+				xbtn.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, xbtn.hot_t)
 				if xsig.clicked {
 					want_close_tab^ = true
 					close_tab_kind^ = tk
@@ -763,6 +789,8 @@ build_pane_group_column :: proc(
 	pod.style.border_color = is_active_pane ? color_with_alpha(sh.theme.accent_color, sh.theme.is_dark ? 0.30 : 0.25) : sh.theme.hairline_color
 	pod.style.border_width = 1.0
 	pod.style.border_radius = {0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
+	// Clip forgiveness: the pod's own 1px border and focus accents at pane edges are never shaved.
+	pod.style.clip_overflow = {1.0, 1.0, 1.0, 1.0}
 	sh.pod_bridge_draws[g_idx] = Tab_Bridge_Draw{tab_box = active_tab_box, bg = sh.theme.background}
 	pod.custom_draw = pane_pod_tab_bridge_draw
 	pod.custom_user = &sh.pod_bridge_draws[g_idx]
@@ -813,6 +841,7 @@ build_single_pod_wrapper :: proc(
 	pod.style.border_color = sh.theme.hairline_color
 	pod.style.border_width = 1.0
 	pod.style.border_radius = {full_pad_left ? PANE_RADIUS_DP : 0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
+	pod.style.clip_overflow = {1.0, 1.0, 1.0, 1.0}
 	ui_push_parent(&sh.ui, pod)
 	body_fn(sh, store, now_s)
 	ui_pop_parent(&sh.ui)
@@ -909,7 +938,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		nrow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 		nrow.style.cursor = .Pointer
 		nsig := ui_signal_from_box(&sh.ui, nrow)
-		nrow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, store.route_kind == .Start_Project ? 0.12 : (nsig.hovered ? 0.08 : 0.0))
+		nrow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, store.route_kind == .Start_Project ? 0.12 : 0.08 * nrow.hot_t)
 		if nsig.clicked {
 			store.route_kind = .Start_Project
 			sh.effects.dirty = true
@@ -917,19 +946,22 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		ui_push_parent(&sh.ui, nrow)
 		nic := ui_make_box_s(&sh.ui, "##rail_nic", {.No_Touchy})
 		nic.icon = .Plus; nic.icon_size = 14.0
-		nic.icon_color = nsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+		nic.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, nrow.hot_t)
 		nic.style.size = {ui_px(15.0), ui_px(15.0)}
 		nlbl := ui_make_box_s(&sh.ui, "##rail_nlbl", {.Draw_Text, .No_Touchy})
 		nlbl.text = "New"
 		nlbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
 		nlbl.style.font = {size_dp = 11.5}
-		nlbl.style.text_color = nsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+		nlbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, nrow.hot_t)
 		_ = ui_kbd_chip(&sh.ui, &sh.theme, "##rail_nkbd", format_shortcut(store.host_ctx.platform, "⌘N"))
 		ui_pop_parent(&sh.ui)
 		ui_pop_parent(&sh.ui)
 
 		// Scrollable Tree: Pinned + Collapsible Project Folder Tree + Ungrouped Sessions + Archive
 		slist := ui_scroll_begin(&sh.ui, "##rail_sessions_scroll", {8.0, 2.0, 8.0, 6.0}, 2.0)
+		// Clip forgiveness: pinned rows & project chevrons hugging the rail edge keep their
+		// full 1px borders instead of being shaved by the scissor.
+		slist.style.clip_overflow = {0.0, 1.0, 0.0, 1.0}
 		slist.role = .Listbox
 		slist.aria.label = "Sessions"
 		slist.a11y_id = a11y.NODE_SESSION_LIST
@@ -967,7 +999,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 				prow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 				prow.style.cursor = .Pointer
 				psig := ui_signal_from_box(&sh.ui, prow)
-				prow.style.background_color = psig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+				prow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * prow.hot_t)
 				if psig.clicked {
 					if shut {
 						sh.collapsed_projects[proj.id] = false
@@ -993,7 +1025,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 				pn.text = ui_frame_string(&sh.ui, proj.name)
 				pn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
 				pn.style.font = {size_dp = 11.5, weight = 600}
-				pn.style.text_color = psig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+				pn.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, prow.hot_t)
 				ui_pop_parent(&sh.ui)
 
 				if !shut {
@@ -1076,7 +1108,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		arch.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 		arch.style.cursor = .Pointer
 		asig := ui_signal_from_box(&sh.ui, arch)
-		arch.style.background_color = asig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+		arch.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * arch.hot_t)
 		if asig.clicked {
 			sh.archive_expanded = !sh.archive_expanded
 			sh.effects.dirty = true
@@ -1162,6 +1194,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		grip := ui_make_box_s(&sh.ui, "##rail_resize_grip", {.Float_X, .Float_Y, .Draggable, .Hoverable, .Draw_Background})
 		grip.float_pos = {rail_w - 4.0, tb_h}
 		grip.style.size = {ui_px(6.0), ui_px(max(40.0, sh.win_h - tb_h - 6.0))}
+		grip.style.hit_overflow = {3.0, 0.0, 3.0, 0.0} // 6dp visual + 3dp overflow each side = full 6dp forgiving reach from the seam
 		grip.style.cursor = .Resize_EW
 		gsig := ui_signal_from_box(&sh.ui, grip)
 		grip.style.background_color = (gsig.hovered || gsig.dragging) ? color_with_alpha(sh.theme.scrollbar_active_color, 0.45) : Color{}
@@ -1213,7 +1246,7 @@ build_fallback_view :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	h.style.text_color = sh.theme.text_color
 	h.style.text_align = .Center
 
-	sub := ui_make_box_s(&sh.ui, "##fb_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+	sub := ui_make_box_s(&sh.ui, "##fb_sub", {.Draw_Text, .Text_Wrap, .Text_Balance, .No_Touchy})
 	sub.text = "您可以在经典模式中完成此页面配置，切回重制模式后会话状态将无缝保留。"
 	sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 	sub.style.font = {size_dp = 11.5}
@@ -1398,6 +1431,12 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	is_home := (ev.key_code == 0x24) || (is_mac && ev.key_code == 115)
 	is_end := (ev.key_code == 0x23) || (is_mac && ev.key_code == 119)
 	is_f5 := (ev.key_code == 0x74) || (is_mac && ev.key_code == 96)
+
+	// Focus etiquette: directional / Tab navigation reveals keyboard focus rings
+	// (pointer presses suppress them again in `ui_feed_pointer`).
+	if is_tab || is_left || is_right || is_up || is_down {
+		sh.ui.using_keyboard_navigation = true
+	}
 
 	if is_f5 {
 		emit_page_msg(sh, proto.build_page_toggle())

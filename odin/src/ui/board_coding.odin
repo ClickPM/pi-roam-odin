@@ -1,6 +1,7 @@
 package pi_odin_ui
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import a11y "../a11y"
 import ime "../ime"
@@ -101,7 +102,7 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	sub_cap.style.border_width = 1.0
 	sub_cap.style.cursor = .Pointer
 	sc_sig := ui_signal_from_box(&sh.ui, sub_cap)
-	sub_cap.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, sc_sig.hovered ? 0.08 : 0.03)
+	sub_cap.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.03 + 0.05 * sub_cap.hot_t)
 	if sc_sig.clicked {
 		panes_open_tab(&sh.panes, .Session_Info)
 		sh.effects.dirty = true
@@ -118,7 +119,7 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	sl.text = "Subagents · 2 running"
 	sl.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 	sl.style.font = {size_dp = 10.5}
-	sl.style.text_color = sc_sig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+	sl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, sub_cap.hot_t)
 	ui_pop_parent(&sh.ui) // sub_cap
 
 	// `@` Mention Context Chip (hide when pane is narrow `<380dp` so right-edge share icon never clips! `M-38`)
@@ -268,9 +269,9 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	mbtn.icon = .Chevron_Down
 	mbtn.icon_size = 12.0
 	mbtn.icon_color = sh.theme.on_accent_color
-	mbtn.icon_rotation = (sh.dropdown.open && sh.dropdown.kind == .Send_Mode) ? 3.14159 : 0.0
+	mbtn.icon_rotation = f32(math.PI) * ui_anim_toward(&sh.ui, mbtn, (sh.dropdown.open && sh.dropdown.kind == .Send_Mode) ? 1.0 : 0.0, DROPDOWN_CHEVRON_DURATION_S)
 	msig := ui_signal_from_box(&sh.ui, mbtn)
-	mbtn.style.background_color = msig.hovered ? color_with_alpha(sh.theme.on_accent_color, 0.14) : Color{}
+	mbtn.style.background_color = color_with_alpha(sh.theme.on_accent_color, 0.14 * mbtn.hot_t)
 	if msig.clicked {
 		dropdown_open(&sh.dropdown, .Send_Mode, mbtn.rect, sh.win_w, sh.win_h, now_s, sh.send_mode)
 		sh.effects.dirty = true
@@ -328,7 +329,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		ctx_btn.style.border_radius = {4.0, 4.0, 4.0, 4.0}
 		ctx_btn.style.cursor = .Pointer
 		ctx_sig := ui_signal_from_box(&sh.ui, ctx_btn)
-		ctx_btn.style.background_color = ctx_sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.08) : Color{}
+		ctx_btn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.08 * ctx_btn.hot_t)
 		if ctx_sig.clicked {
 			panes_open_tab(&sh.panes, .Session_Info)
 			sh.session_info_tab = 3 // Context tab
@@ -391,7 +392,7 @@ build_compaction_marker :: proc(sh: ^Shell) {
 	lbl.text = "Context compacted · Summary #3"
 	lbl.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
 	lbl.style.font = {size_dp = 9.5}
-	lbl.style.text_color = sig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+	lbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, row.hot_t)
 
 	l2 := ui_make_box_s(&sh.ui, "##cm_l2", {.Draw_Background, .No_Touchy})
 	l2.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
@@ -513,7 +514,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 			tl.text = "思考了 12 秒"
 			tl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
 			tl.style.font = {size_dp = 10.5}
-			tl.style.text_color = tsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+			tl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, th_hdr.hot_t)
 			ui_pop_parent(&sh.ui)
 
 			if sh.thinking_expanded {
@@ -1099,7 +1100,7 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		r.style.border_radius = {4.0, 4.0, 4.0, 4.0}
 		r.style.cursor = .Pointer
 		sig := ui_signal_from_box(&sh.ui, r)
-		r.style.background_color = is_sel ? color_with_alpha(sh.theme.overlay_tint_color, 0.12) : (sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{})
+		r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, is_sel ? 0.12 : 0.06 * r.hot_t)
 		if sig.clicked && !nd.is_dir {
 			sh.selected_file_name = nd.name
 			if len(store.active_session_id) > 0 {
@@ -1313,7 +1314,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64)
 			r.style.border_radius = {5.0, 5.0, 5.0, 5.0}
 			r.style.cursor = .Pointer
 			sig := ui_signal_from_box(&sh.ui, r)
-			r.style.background_color = on ? color_with_alpha(sh.theme.overlay_tint_color, 0.12) : (sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{})
+			r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, on ? 0.12 : 0.06 * r.hot_t)
 			if sig.clicked {
 				sh.active_terminal_idx = ti
 				sh.effects.dirty = true
@@ -1350,7 +1351,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64)
 			r.style.border_radius = {5.0, 5.0, 5.0, 5.0}
 			r.style.cursor = .Pointer
 			sig := ui_signal_from_box(&sh.ui, r)
-			r.style.background_color = on ? color_with_alpha(sh.theme.overlay_tint_color, 0.12) : (sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{})
+			r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, on ? 0.12 : 0.06 * r.hot_t)
 			if sig.clicked {
 				sh.active_terminal_idx = si
 				sh.effects.dirty = true

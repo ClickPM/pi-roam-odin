@@ -405,7 +405,7 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 	card.style.cursor = .Pointer
 	sig := ui_signal_from_box(&sh.ui, card)
-	card.style.background_color = selected ? color_with_alpha(sh.theme.overlay_tint_color, 0.10) : (sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.05) : Color{})
+	card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, selected ? 0.10 : 0.05 * card.hot_t)
 	if sig.clicked {
 		sh.inbox_selected_idx = idx
 		sh.effects.dirty = true
@@ -483,7 +483,7 @@ build_inbox_history_row :: proc(sh: ^Shell, idx: int, who, sess, title, decision
 	card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 	card.style.cursor = .Pointer
 	sig := ui_signal_from_box(&sh.ui, card)
-	card.style.background_color = selected ? color_with_alpha(sh.theme.overlay_tint_color, 0.10) : (sig.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.05) : Color{})
+	card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, selected ? 0.10 : 0.05 * card.hot_t)
 	if sig.clicked {
 		sh.inbox_selected_idx = idx
 		sh.effects.dirty = true

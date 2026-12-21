@@ -262,6 +262,9 @@ layout_wrap_text_pass :: proc(ctx: ^UI_Context, box: ^UI_Box) {
 		pad_y := box.style.padding[1] + box.style.padding[3]
 		avail_w := max(48.0, box.computed_size[0] - pad_x)
 		box.wrapped_lines = ui_wrap_text_lines(ctx, box.text, avail_w, box.style.font)
+		if (.Text_Balance in box.flags) && len(box.wrapped_lines) >= 2 && len(box.wrapped_lines) <= 4 {
+			box.wrapped_lines = ui_balance_text_lines(ctx, box.text, avail_w, box.style.font, box.wrapped_lines)
+		}
 		line_h := max(box.style.font.size_dp * 1.52, 16.0)
 		if box.style.size.height.kind == .Text_Content || box.style.size.height.kind == .Children_Sum {
 			box.computed_size[1] = f32(max(len(box.wrapped_lines), 1)) * line_h + pad_y + box.style.size.height.value
@@ -271,6 +274,39 @@ layout_wrap_text_pass :: proc(ctx: ^UI_Context, box: ^UI_Box) {
 	for c := box.first_child; c != nil; c = c.next {
 		layout_wrap_text_pass(ctx, c)
 	}
+}
+
+// Typographic `text-wrap: balance` for short 2–4 line headings, descriptions, and empty
+// states: binary-searches the narrowest wrap width that preserves the original line count,
+// eliminating orphan words and ragged trailing lines. Never adds lines; falls back to the
+// plain greedy wrap whenever a narrower width cannot hold the line count.
+ui_balance_text_lines :: proc(ctx: ^UI_Context, text: string, max_w: f32, font: UI_Font_Spec, plain_lines: []string) -> []string {
+	n := len(plain_lines)
+	if n < 2 || n > 4 || len(text) == 0 {
+		return plain_lines
+	}
+	// Shortest single-line width is the theoretical lower bound; skip when already tight.
+	total_w := ui_measure_text(ctx, text, font)
+	lo := max(total_w / f32(n) * 0.82, 48.0)
+	hi := max_w
+	if hi - lo < 2.0 {
+		return plain_lines
+	}
+	best := plain_lines
+	for _ in 0 ..< 18 {
+		mid := (lo + hi) * 0.5
+		lines := ui_wrap_text_lines(ctx, text, mid, font)
+		if len(lines) <= n {
+			if len(lines) == n {
+				best = lines
+			}
+			hi = mid
+		} else {
+			lo = mid
+		}
+		if hi - lo < 1.0 do break
+	}
+	return best
 }
 
 @(private)
@@ -305,16 +341,39 @@ layout_position_children :: proc(ctx: ^UI_Context, box: ^UI_Box, parent_clip: Re
 		box.view_bounds = {max_cross + box.style.padding[0] + box.style.padding[2], flow_sum + box.style.padding[1] + box.style.padding[3]}
 	}
 
-	// Clamp retained scroll offsets to live content bounds
+	// Clamp retained scroll offsets to live content bounds and ease the visible offset
+	// toward `scroll_target` with frame-rate independent exponential damping (~16/s).
+	// Scrollbar thumb drags write both fields directly (1:1); inside the `1e-3` epsilon
+	// the offset snaps exactly onto the target so static content never spins VSync.
 	if .Scroll_X in box.flags {
-		box.scroll.x = clamp(box.scroll.x, 0.0, max(0.0, box.view_bounds.x - rect_w(box.rect)))
+		max_sx := max(0.0, box.view_bounds.x - rect_w(box.rect))
+		box.scroll_target.x = clamp(box.scroll_target.x, 0.0, max_sx)
+		box.scroll.x = clamp(box.scroll.x, 0.0, max_sx)
+		if ctx.disable_animations_this_frame {
+			box.scroll.x = box.scroll_target.x
+		} else if abs(box.scroll_target.x - box.scroll.x) > 1e-3 {
+			next, active := step_continuous(box.scroll.x, box.scroll_target.x, 16.0, ctx.dt_s)
+			box.scroll.x = next
+			if active do ctx.animating = true
+		}
 	} else {
 		box.scroll.x = 0
+		box.scroll_target.x = 0
 	}
 	if .Scroll_Y in box.flags {
-		box.scroll.y = clamp(box.scroll.y, 0.0, max(0.0, box.view_bounds.y - rect_h(box.rect)))
+		max_sy := max(0.0, box.view_bounds.y - rect_h(box.rect))
+		box.scroll_target.y = clamp(box.scroll_target.y, 0.0, max_sy)
+		box.scroll.y = clamp(box.scroll.y, 0.0, max_sy)
+		if ctx.disable_animations_this_frame {
+			box.scroll.y = box.scroll_target.y
+		} else if abs(box.scroll_target.y - box.scroll.y) > 1e-3 {
+			next, active := step_continuous(box.scroll.y, box.scroll_target.y, 16.0, ctx.dt_s)
+			box.scroll.y = next
+			if active do ctx.animating = true
+		}
 	} else {
 		box.scroll.y = 0
+		box.scroll_target.y = 0
 	}
 
 	main_inner := main_axis == .X ? inner_w : inner_h
@@ -346,7 +405,10 @@ layout_position_children :: proc(ctx: ^UI_Context, box: ^UI_Box, parent_clip: Re
 
 	child_clip := parent_clip
 	if (.Clip in box.flags) && !(.No_Clip in box.flags) {
-		child_clip = rect_intersect(parent_clip, box.rect)
+		// `clip_overflow` widens the scissor by a few dp so 1px borders, focus outlines,
+		// and hairline accents on children hugging the edge are never shaved off.
+		expanded := rect_expand_edges(box.rect, box.style.clip_overflow)
+		child_clip = rect_intersect(parent_clip, expanded)
 	}
 
 	for c := box.first_child; c != nil; c = c.next {
@@ -559,10 +621,15 @@ emit_box_subtree :: proc(
 		}
 	}
 
-	// Optional focus ring (`outline_color` `#2f6feb`)
+	// Optional focus ring (`outline_color` `#2f6feb`) — focus etiquette: suppressed on
+	// non-text-input controls while the user is pointer-driving, always honored for
+	// text inputs (their caret/border state is part of the control itself).
 	if (.Draw_Outline in box.flags) && box.style.outline_color.a > 0.001 {
-		oc := color_with_alpha(box.style.outline_color, box.style.outline_color.a * eff_opacity)
-		dl_push_border_radii(dl, r, oc, box.style.border_radius, 1.5, false, clip)
+		is_text_input := .Text_Input in box.flags
+		if is_text_input || ctx.using_keyboard_navigation {
+			oc := color_with_alpha(box.style.outline_color, box.style.outline_color.a * eff_opacity)
+			dl_push_border_radii(dl, r, oc, box.style.border_radius, 1.5, false, clip)
+		}
 	}
 
 	// Vector icon (1.5px stroke Lucide style)
@@ -633,11 +700,19 @@ emit_box_subtree :: proc(
 	// Recurse into children that belong to this same layer bucket
 	child_clip := clip
 	if (.Clip in box.flags) && !(.No_Clip in box.flags) {
-		child_clip = rect_intersect(clip, r)
+		child_clip = rect_intersect(clip, rect_expand_edges(r, box.style.clip_overflow))
 	}
 	for c := box.first_child; c != nil; c = c.next {
 		if c.effective_layer != bucket_layer do continue
 		emit_box_subtree(ctx, c, dl, theme, bucket_layer, eff_opacity, cur_scale, cur_pivot, cur_scaled, child_clip)
+	}
+
+	// Craft optical edge fade: soft gradient (transparent -> surface) over scroll edges
+	// that actually hide overflow, replacing hard scissor cliffs. The fade blends toward
+	// the container's own surface color, or toward the L1 clear color for translucent
+	// chrome, so it never seams on solid pods nor on frosted glass.
+	if (.Scroll_Y in box.flags) && (box.style.edge_fade[1] > 0.5 || box.style.edge_fade[3] > 0.5) {
+		emit_scroll_edge_fade(ctx, box, dl, theme, r, clip)
 	}
 
 	// Glass-Odin `14dp` gutter / `6dp` wide / `2dp` radius floating scrollbar thumb when `.Scroll_Y` overflows
@@ -649,6 +724,40 @@ emit_box_subtree :: proc(
 			dl_push_rect(dl, thumb_r, color_with_alpha(sb_col, sb_col.a * eff_opacity), SCROLLBAR_THUMB_RAD, clip)
 		}
 	}
+}
+
+@(private)
+emit_scroll_edge_fade :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List, theme: ^Theme, r, clip: Rect) {
+	// Resolve fade color: the container's own surface when it draws an opaque-ish
+	// background, the frosted-glass surface tint on floating overlay layers (L3),
+	// otherwise the translucent L1 clear color painted beneath everything.
+	fade_base := dl.clear_color
+	if box.effective_layer >= LAYER_FLOATING_BASE && theme.surface_color.a > 0.03 {
+		fade_base = color_with_alpha(theme.surface_color, max(theme.surface_color.a, 0.60))
+	} else if (.Draw_Background in box.flags) && box.style.background_color.a > 0.03 {
+		fade_base = box.style.background_color
+	}
+	if fade_base.a <= 0.02 do return
+	gut: f32 = SCROLLBAR_GUTTER_DP * 0.5
+	vh := rect_h(box.rect)
+	ch := box.view_bounds.y
+	// Top edge: hidden content above the current scroll offset
+	fh := min(box.style.edge_fade[1], max(0.0, vh * 0.25))
+	if box.scroll.y > 0.5 && fh > 0.5 {
+		c0 := color_with_alpha(fade_base, fade_base.a * box.draw_opacity)
+		c1 := color_with_alpha(fade_base, 0.0)
+		dl_push_rect_gradient_v(dl, Rect{r.x0 + 1.0, r.y0 + 1.0, r.x1 - gut, min(r.y0 + 1.0 + fh, r.y1)}, c0, c1, {}, clip)
+	}
+	// Bottom edge: hidden content below the current viewport
+	fb := min(box.style.edge_fade[3], max(0.0, vh * 0.25))
+	if box.scroll.y < ch - vh - 0.5 && fb > 0.5 {
+		c0 := color_with_alpha(fade_base, fade_base.a * box.draw_opacity)
+		c1 := color_with_alpha(fade_base, 0.0)
+		y0 := max(r.y1 - 1.0 - fb, r.y0)
+		dl_push_rect_gradient_v(dl, Rect{r.x0 + 1.0, y0, r.x1 - gut, r.y1 - 1.0}, c1, c0, {}, clip)
+	}
+	_ = theme
+	_ = ctx
 }
 
 @(private)
@@ -685,7 +794,10 @@ handle_scrollbar_drag :: proc(ctx: ^UI_Context, box: ^UI_Box) {
 				thumb_h := clamp(track_h * (vh / ch), 24.0, track_h)
 				travel := max(1.0, track_h - thumb_h)
 				ratio := clamp((ctx.mouse.y - ctx.scrollbar_drag_off - (box.rect.y0 + 4.0)) / travel, 0.0, 1.0)
+				// Direct thumb manipulation is always instantaneous (1:1), never eased.
 				box.scroll.y = ratio * max(0.0, ch - vh)
+				box.scroll_target.y = box.scroll.y
+				ctx.animating = true
 			}
 		}
 	}
@@ -723,7 +835,8 @@ ui_hit_test :: proc(ctx: ^UI_Context, x, y: f32) -> Ui_Hit_Kind {
 		if !rect_contains(box.scissor_rect, p) && box.effective_layer == LAYER_MAIN {
 			return
 		}
-		if rect_contains(box.rect, p) {
+		hit_r := rect_expand_edges(box.rect, box.style.hit_overflow)
+		if rect_contains(hit_r, p) {
 			if .Text_Input in box.flags {
 				if !found^ || box.effective_layer >= best_layer^ {
 					best_layer^ = box.effective_layer

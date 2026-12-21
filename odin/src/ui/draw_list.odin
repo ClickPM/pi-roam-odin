@@ -41,6 +41,12 @@ rect_is_empty :: #force_inline proc(r: Rect) -> bool {
 	return r.x1 <= r.x0 || r.y1 <= r.y0
 }
 
+// Per-edge expansion: `{left, top, right, bottom}` in logical dp.
+// Used for ergonomic hit targets (`UI_Style.hit_overflow`) and clip forgiveness (`UI_Style.clip_overflow`).
+rect_expand_edges :: #force_inline proc(r: Rect, e: [4]f32) -> Rect {
+	return Rect{r.x0 - e[0], r.y0 - e[1], r.x1 + e[2], r.y1 + e[3]}
+}
+
 // Explicit sentinel for "no clip passed" so an empty intersection rect NEVER falls back to full viewport!
 NO_CLIP :: Rect{-1e9, -1e9, 1e9, 1e9}
 

@@ -421,7 +421,18 @@ main :: proc() {
 
 	record_common :: proc(sr: ^Scenario_Report, view: ^pi.View, hc: ^Host_Capture, now_s: f64) {
 		sr.active_dirty_frame_returned = pi.pi_odin_view_frame(view, now_s)
-		sr.idle_frame_returned = pi.pi_odin_view_frame(view, now_s + 0.016)
+		// Craft-layer micro-motion tweens converge over a handful of rendered frames; each frame
+		// consumes at most 100ms of tween progress (`dt` is clamped to 100ms). Step the settle
+		// frames in 100ms strides so up to ~800ms of animation time elapses before the strict
+		// zero-idle assertion — mirroring what a continuous 60fps compositor would render.
+		settle_now := now_s
+		settle_ret := true
+		for _ in 0 ..< 8 {
+			if !settle_ret do break
+			settle_now += 0.1
+			settle_ret = pi.pi_odin_view_frame(view, settle_now)
+		}
+		sr.idle_frame_returned = pi.pi_odin_view_frame(view, settle_now + 0.016)
 		sr.scale = view.surface.scale
 		for r in hc.titlebar_rects {
 			append(&sr.titlebar_controls, r)
@@ -518,6 +529,13 @@ main :: proc() {
 		_ = send_pointer(view, 0, 0, lvl0.x1 - 22.0, theme_y + ui.MENU_ITEM_HEIGHT_DP * 0.85, 3.08)
 		wakeup_ms := extract_wakeup_delay_ms(hc.page_sends[:])
 		view.dirty = true
+
+		// Craft settle stepping advances wall-clock time, which would cross the 200ms Safe-Triangle
+		// aim deadline and collapse level 2 (real users continuously feed pointer input while
+		// aiming). Park the cursor inside the level-2 submenu panel before capture — the natural
+		// end state of diagonal navigation — which keeps every level open regardless of deadlines.
+		lvl2 := view.shell.menu.levels[2].rect
+		_ = send_pointer(view, 0, 0, (lvl2.x0 + lvl2.x1) * 0.5, (lvl2.y0 + lvl2.y1) * 0.5, 3.19)
 
 		sr := Scenario_Report{name = "03-board2-glass-3level-menu-dark", wakeup_delay_ms = wakeup_ms}
 		record_common(&sr, view, &hc, 3.20)

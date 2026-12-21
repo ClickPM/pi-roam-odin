@@ -3,6 +3,7 @@ package pi_odin_ui
 import "core:fmt"
 import "core:hash"
 import "core:math"
+import "core:mem/virtual"
 import "core:strings"
 
 // Retained-Key Immediate-Mode `UI_Box` Engine (`Glass-Odin v1.0`).
@@ -172,6 +173,10 @@ UI_Style :: struct {
 	scale:            [2]f32,
 	anchor:           [2]f32,
 	layer_index:      i32,
+	// Craft-layer ergonomics (invisible at rest — never alter the static design spec):
+	clip_overflow:    [4]f32, // `{l, t, r, b}` dp: widen `.Clip` scissors so 1px borders / focus outlines are never shaved
+	hit_overflow:     [4]f32, // `{l, t, r, b}` dp: forgiving hit-target expansion — the visual rect is unchanged
+	edge_fade:        [4]f32, // `{l, t, r, b}` dp: soft gradient fade on scroll edges that have hidden overflow
 }
 
 ui_style_default :: proc() -> UI_Style {
@@ -203,6 +208,7 @@ UI_Box_Flag :: enum u32 {
 	Draw_Backdrop_Blur,
 	Draw_Outline,
 	Text_Wrap,
+	Text_Balance, // typographic balance: minimize ragged width while preserving line count (CSS `text-wrap: balance`)
 	Text_Truncate,
 	Layer,
 	Disabled,
@@ -271,6 +277,12 @@ UI_Box :: struct {
 	first_time_touched:  f64,
 	hot_t:               f32, // Smooth hover animation progress [0..1]
 	active_t:            f32, // Smooth press animation progress [0..1]
+	// Generic resumable 0..1 interaction tween (toggle knob slide, rotating chevrons)
+	anim_t:              f32,
+	anim_target:         f32,
+	anim_prev:           f32,
+	anim_direction:      i8, // 0 idle · +1 opening · -1 closing — mid-flight retargets resume without pops
+	anim_start_s:        f64,
 
 	// Per-frame configuration
 	flags:         UI_Box_Flags,
@@ -296,6 +308,7 @@ UI_Box :: struct {
 	scissor_rect:     Rect,
 	view_bounds:      [2]f32,   // Total content extent inside scroll container
 	scroll:           [2]f32,   // Retained scroll offset in CSS dp
+	scroll_target:    [2]f32,   // Wheel destination — `scroll` eases toward it exponentially and snaps inside epsilon
 	effective_layer:  i32,
 	build_order:      u32,      // Monotonic pre-order index within the frame (deterministic hit-test)
 	draw_opacity:     f32,
@@ -358,13 +371,29 @@ UI_Context :: struct {
 	measure_fn:         Text_Measure_Proc,
 	measure_ud:         rawptr,
 
-	// String scratch buffer for per-frame text copies inside UI_Box
-	frame_strings:      [dynamic]string,
+	// Per-frame scratch strings live in a growing virtual-memory arena —
+	// reclaimed in O(1) at each `ui_begin_frame` (zero per-string malloc/free churn).
+	frame_arena:        virtual.Arena,
+
+	// Craft frame-wide animation kill-switch: auto-enabled on the first frames,
+	// during live window resizes, and on major route/mode transitions — continuous
+	// state (hover/press tweens, scroll easing, popup reveals) snaps 1:1 that frame.
+	disable_animations_this_frame: bool,
+	in_live_resize:                bool,
+	prev_win_w:                    f32,
+	prev_win_h:                    f32,
+
+	// Focus etiquette: pointer presses clear this, Tab / arrow-key navigation sets it.
+	// `.Draw_Outline` focus rings on non-text-input controls are gated on this flag.
+	using_keyboard_navigation:     bool,
+	// Retained-key integrity diagnostic: count of non-null keys built twice in one frame.
+	key_conflicts_this_frame:      u32,
 }
 
 ui_ctx_init :: proc(ctx: ^UI_Context) {
 	ctx.frame_index = 0
 	ctx.dpi_scale = 1.0
+	_ = virtual.arena_init_growing(&ctx.frame_arena)
 }
 
 ui_ctx_destroy :: proc(ctx: ^UI_Context) {
@@ -378,17 +407,12 @@ ui_ctx_destroy :: proc(ctx: ^UI_Context) {
 	delete(ctx.transient_boxes)
 	delete(ctx.parent_stack)
 	delete(ctx.layer_stack)
-	for s in ctx.frame_strings {
-		delete(s)
-	}
-	delete(ctx.frame_strings)
+	virtual.arena_destroy(&ctx.frame_arena)
 }
 
 ui_frame_string :: proc(ctx: ^UI_Context, s: string) -> string {
 	if len(s) == 0 do return ""
-	c := strings.clone(s)
-	append(&ctx.frame_strings, c)
-	return c
+	return strings.clone(s, virtual.arena_allocator(&ctx.frame_arena))
 }
 
 ui_begin_frame :: proc(ctx: ^UI_Context, win_w, win_h, dpi_scale: f32, now_s: f64) {
@@ -405,15 +429,22 @@ ui_begin_frame :: proc(ctx: ^UI_Context, win_w, win_h, dpi_scale: f32, now_s: f6
 	ctx.animating = false
 	ctx.desired_cursor = .Default
 
-	// Free previous frame's transient boxes & strings
+	// Craft animation kill-switch: first frames, live window resizes, and any
+	// window dimension change snap all continuous state 1:1 (no lagging layout).
+	win_resized := ctx.prev_win_w != win_w || ctx.prev_win_h != win_h
+	if ctx.frame_index <= 1 || ctx.in_live_resize || win_resized {
+		ctx.disable_animations_this_frame = true
+	}
+	ctx.prev_win_w = win_w
+	ctx.prev_win_h = win_h
+
+	// Reclaim previous frame's transient boxes & arena scratch strings in O(1)
 	for b in ctx.transient_boxes {
 		free(b)
 	}
 	clear(&ctx.transient_boxes)
-	for s in ctx.frame_strings {
-		delete(s)
-	}
-	clear(&ctx.frame_strings)
+	virtual.arena_free_all(&ctx.frame_arena)
+	ctx.key_conflicts_this_frame = 0
 	clear(&ctx.parent_stack)
 	clear(&ctx.layer_stack)
 	append(&ctx.layer_stack, LAYER_MAIN)
@@ -456,6 +487,7 @@ ui_end_frame :: proc(ctx: ^UI_Context) {
 	}
 	ctx.wheel_delta = {0, 0}
 	ctx.mouse_prev = ctx.mouse
+	ctx.disable_animations_this_frame = false
 }
 
 ui_push_parent :: proc(ctx: ^UI_Context, box: ^UI_Box) {
@@ -493,6 +525,11 @@ ui_make_box :: proc(ctx: ^UI_Context, key: UI_Key, flags: UI_Box_Flags = {}) -> 
 	box: ^UI_Box
 	if key.u64 != 0 {
 		if existing, ok := ctx.box_cache[key]; ok {
+			if existing.last_frame_touched == ctx.frame_index {
+				// The same retained key was built twice inside one frame — the second
+				// build aliases the first box's interaction state (hover tweens, scroll).
+				ctx.key_conflicts_this_frame += 1
+			}
 			box = existing
 		} else {
 			box = new(UI_Box)
@@ -601,7 +638,7 @@ ui_popup_reveal :: proc(
 	duration_s: f64 = POPUP_REVEAL_DURATION_S,
 ) -> Popup_Reveal_State {
 	elapsed := max(ctx.now_s - box.first_time_touched, 0.0)
-	rev := eval_popup_reveal(elapsed, is_modal, duration_s, ctx.animations_disabled)
+	rev := eval_popup_reveal(elapsed, is_modal, duration_s, ctx.animations_disabled || ctx.disable_animations_this_frame)
 	box.style.anchor = anchor
 	box.style.scale = {rev.scale, rev.scale}
 	box.style.opacity = rev.opacity
@@ -620,9 +657,12 @@ ui_signal_from_box :: proc(ctx: ^UI_Context, box: ^UI_Box) -> UI_Signal {
 	}
 
 	is_hovered := box.key.u64 != 0 && ui_key_eq(ctx.hover_key, box.key)
-	// Fallback geometric check for boxes mounted on this very first frame (e.g., programmatic tests)
-	if !is_hovered && !rect_is_empty(box.rect) && rect_contains(box.rect, ctx.mouse) {
-		if ctx.hover_key.u64 == 0 {
+	// Fallback geometric check for boxes mounted on this very first frame (e.g., programmatic tests).
+	// Uses the same `hit_overflow` forgiving target as the retained hit-test so clicks
+	// started inside the expanded region never drop when frames reorder.
+	if !is_hovered && !rect_is_empty(box.rect) {
+		hit_r := rect_expand_edges(box.rect, box.style.hit_overflow)
+		if rect_contains(hit_r, ctx.mouse) && ctx.hover_key.u64 == 0 {
 			is_hovered = true
 		}
 	}
@@ -681,25 +721,90 @@ ui_signal_from_box :: proc(ctx: ^UI_Context, box: ^UI_Box) -> UI_Signal {
 	if ((.Scroll_Y in box.flags) || (.Scroll_X in box.flags)) && !rect_is_empty(box.rect) && rect_contains(box.rect, ctx.mouse) {
 		if abs(ctx.wheel_delta.y) > 0.001 || abs(ctx.wheel_delta.x) > 0.001 {
 			sig.scroll_delta = ctx.wheel_delta
+			// Wheel input accumulates into `scroll_target`; the layout pass eases the
+			// visible `scroll` offset toward it with exponential damping (instant when
+			// animations are disabled for this frame).
 			if .Scroll_Y in box.flags {
 				max_sy := max(0.0, box.view_bounds.y - rect_h(box.rect))
-				box.scroll.y = clamp(box.scroll.y - ctx.wheel_delta.y * 28.0, 0.0, max_sy)
+				box.scroll_target.y = clamp(box.scroll_target.y - ctx.wheel_delta.y * 28.0, 0.0, max_sy)
+				if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame {
+					box.scroll.y = box.scroll_target.y
+				}
 			}
 			if .Scroll_X in box.flags {
 				max_sx := max(0.0, box.view_bounds.x - rect_w(box.rect))
-				box.scroll.x = clamp(box.scroll.x - ctx.wheel_delta.x * 28.0, 0.0, max_sx)
+				box.scroll_target.x = clamp(box.scroll_target.x - ctx.wheel_delta.x * 28.0, 0.0, max_sx)
+				if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame {
+					box.scroll.x = box.scroll_target.x
+				}
 			}
 		}
 	}
 
-	// Update smooth hover/active visual progress (instant settle if idle to avoid unnecessary VSync spin)
-	box.hot_t = sig.hovered ? 1.0 : 0.0
-	box.active_t = sig.pressed ? 1.0 : 0.0
+	// Smooth micro-motion: frame-rate independent critically-damped approach
+	// (~26/s ≈ 90% in 88ms). `step_continuous` snaps exactly onto 0.0 / 1.0 inside
+	// epsilon, so resting states bit-match the static design spec and the engine
+	// returns to strict 0% idle GPU the frame the tween settles.
+	hot_target: f32 = sig.hovered ? 1.0 : 0.0
+	active_target: f32 = sig.pressed ? 1.0 : 0.0
+	// `hot_t` exists only to drive hover *visuals*, which `.Hoverable`-flagged boxes consume.
+	// Pure input blockers (full-viewport `.Mouse_Sink` scrims, pod click-catchers) snap instantly
+	// so opening an overlay near the pointer never spins the GPU on an invisible tween.
+	wants_hover_tween := .Hoverable in box.flags
+	if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame || !wants_hover_tween {
+		box.hot_t = hot_target
+		box.active_t = active_target
+	} else {
+		hot_next, hot_active := step_continuous(box.hot_t, hot_target, 26.0, ctx.dt_s)
+		box.hot_t = hot_next
+		active_next, act_active := step_continuous(box.active_t, active_target, 26.0, ctx.dt_s)
+		box.active_t = active_next
+		if hot_active || act_active {
+			ctx.animating = true
+		}
+	}
 
 	if (sig.hovered || sig.dragging) && box.style.cursor != .Default {
 		ctx.desired_cursor = box.style.cursor
 	}
 	return sig
+}
+
+// Resumable 0..1 interaction tween for retained widgets (toggle knobs, rotating
+// chevrons). Retargeting mid-flight starts from the current value — never pops —
+// and an Ease_Out_Cubic positional bias on linear progress gives a fast attack
+// with a gentle landing. Snaps exactly onto 0.0 / 1.0 so idle GPU is preserved.
+ui_anim_toward :: proc(ctx: ^UI_Context, box: ^UI_Box, target_in: f32, duration_s: f64) -> f32 {
+	target := clamp(target_in, 0.0, 1.0)
+	if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame {
+		box.anim_t = target
+		box.anim_prev = target
+		box.anim_target = target
+		box.anim_direction = 0
+		return target
+	}
+	if target != box.anim_target {
+		box.anim_prev = box.anim_t
+		box.anim_target = target
+		box.anim_direction = target > box.anim_t ? +1 : (target < box.anim_t ? -1 : 0)
+		box.anim_start_s = ctx.now_s
+	}
+	if box.anim_direction == 0 {
+		return box.anim_t
+	}
+	dur := max(duration_s, 1e-4)
+	raw := clamp(f32((ctx.now_s - box.anim_start_s) / dur), 0.0, 1.0)
+	// Ease_Out_Cubic bias on linear progress: fast attack, gentle deceleration.
+	ease_t := raw + (1.0 - raw) * raw * 0.6
+	t := box.anim_prev + (box.anim_target - box.anim_prev) * clamp(ease_t, 0.0, 1.0)
+	if raw >= 1.0 || abs(box.anim_target - t) <= 1e-3 {
+		t = box.anim_target
+		box.anim_direction = 0
+	} else {
+		ctx.animating = true
+	}
+	box.anim_t = clamp(t, 0.0, 1.0)
+	return box.anim_t
 }
 
 // Feed raw pointer event into `UI_Context`.
@@ -712,6 +817,9 @@ ui_feed_pointer :: proc(ctx: ^UI_Context, ev: Pointer_Input) {
 			ctx.mouse_down[ev.button] = true
 			ctx.mouse_pressed[ev.button] = true
 			ctx.mouse_click_count = ev.click_count
+			// Focus etiquette: any pointer press suppresses keyboard focus rings
+			// until the user navigates with Tab / arrow keys again.
+			ctx.using_keyboard_navigation = false
 		}
 	case 2: // up
 		if ev.button >= 1 && ev.button < len(ctx.mouse_down) {
@@ -746,7 +854,10 @@ ui_find_hover_key_prev_frame :: proc(ctx: ^UI_Context, pos: Vec2) -> UI_Key {
 		}
 		if rect_is_empty(b.rect) do continue
 		if rect_is_empty(b.scissor_rect) || !rect_contains(b.scissor_rect, pos) do continue
-		if !rect_contains(b.rect, pos) do continue
+		// Hit forgiveness: `hit_overflow` widens the interactive target in CSS dp
+		// without touching the visual `rect` — Z-layer precedence is unchanged.
+		hit_r := rect_expand_edges(b.rect, b.style.hit_overflow)
+		if !rect_contains(hit_r, pos) do continue
 		if !found || b.effective_layer > best_layer || (b.effective_layer == best_layer && b.build_order > best_order) {
 			best_layer = b.effective_layer
 			best_order = b.build_order

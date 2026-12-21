@@ -1258,7 +1258,7 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 		row.style.border_radius = {4.0, 4.0, 4.0, 4.0}
 		row.style.cursor = .Pointer
 		sig := ui_signal_from_box(ctx, row)
-		row.style.background_color = sig.hovered ? color_with_alpha(theme.overlay_tint_color, 0.12) : Color{}
+		row.style.background_color = color_with_alpha(theme.overlay_tint_color, 0.12 * row.hot_t)
 		if sig.clicked {
 			chosen = true
 			act = opt.action
@@ -1846,7 +1846,8 @@ palette_build_ui :: proc(
 				is_sel = true
 				hovered_changed = true
 			}
-			row.style.background_color = is_sel ? color_with_alpha(theme.overlay_tint_color, 0.12) : Color{}
+			// Selection stays boolean (keyboard-driven); hover eases in on top through `hot_t`.
+			row.style.background_color = color_with_alpha(theme.overlay_tint_color, is_sel ? 0.12 : 0.10 * row.hot_t)
 			if sig.clicked {
 				p.selected_idx = i
 				closed, chosen_act := palette_activate_selected(p, store, catalog)

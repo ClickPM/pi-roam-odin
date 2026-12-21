@@ -119,6 +119,9 @@ view_resize :: proc(v: ^View, width, height, scale: f32) {
 	v.shell.win_w = max(width, 0.0)
 	v.shell.win_h = max(height, 0.0)
 	v.shell.dpi_scale = s
+	// Craft: propagate host live-resize state into the UI context so every continuous
+	// animation (scroll easing, hover tweens, popup reveals) snaps 1:1 while dragging.
+	v.shell.ui.in_live_resize = v.in_live_resize
 
 	if width > 0 && height > 0 {
 		gpu.gpu_surface_configure(&v.engine.gpu_ctx, &v.gpu_surface, width, height, s)
@@ -146,6 +149,7 @@ view_set_active :: proc(v: ^View, active: bool) {
 
 view_set_live_resize :: proc(v: ^View, in_live_resize: bool) {
 	v.in_live_resize = in_live_resize
+	v.shell.ui.in_live_resize = in_live_resize
 	if in_live_resize {
 		view_mark_dirty(v)
 	}
