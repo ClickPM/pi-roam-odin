@@ -728,14 +728,19 @@ emit_box_subtree :: proc(
 
 @(private)
 emit_scroll_edge_fade :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List, theme: ^Theme, r, clip: Rect) {
-	// Resolve fade color: the container's own surface when it draws an opaque-ish
-	// background, the frosted-glass surface tint on floating overlay layers (L3),
-	// otherwise the translucent L1 clear color painted beneath everything.
+	// Resolve fade color: frosted-glass surface tint on floating overlay layers (L3),
+	// otherwise walk up the same-layer ancestor chain for the nearest drawn surface
+	// (e.g., L2 solid reading pod `theme.background`), falling back to L1 `clear_color`.
 	fade_base := dl.clear_color
 	if box.effective_layer >= LAYER_FLOATING_BASE && theme.surface_color.a > 0.03 {
 		fade_base = color_with_alpha(theme.surface_color, max(theme.surface_color.a, 0.60))
-	} else if (.Draw_Background in box.flags) && box.style.background_color.a > 0.03 {
-		fade_base = box.style.background_color
+	} else {
+		for p := box; p != nil && p.effective_layer == box.effective_layer; p = p.parent {
+			if (.Draw_Background in p.flags) && p.style.background_color.a > 0.03 {
+				fade_base = p.style.background_color
+				break
+			}
+		}
 	}
 	if fade_base.a <= 0.02 do return
 	gut: f32 = SCROLLBAR_GUTTER_DP * 0.5
@@ -795,9 +800,15 @@ handle_scrollbar_drag :: proc(ctx: ^UI_Context, box: ^UI_Box) {
 				travel := max(1.0, track_h - thumb_h)
 				ratio := clamp((ctx.mouse.y - ctx.scrollbar_drag_off - (box.rect.y0 + 4.0)) / travel, 0.0, 1.0)
 				// Direct thumb manipulation is always instantaneous (1:1), never eased.
-				box.scroll.y = ratio * max(0.0, ch - vh)
-				box.scroll_target.y = box.scroll.y
-				ctx.animating = true
+				new_sy := ratio * max(0.0, ch - vh)
+				if abs(new_sy - box.scroll.y) > 0.01 {
+					box.scroll.y = new_sy
+					box.scroll_target.y = new_sy
+					ctx.animating = true
+				} else {
+					box.scroll.y = new_sy
+					box.scroll_target.y = new_sy
+				}
 			}
 		}
 	}

@@ -794,8 +794,8 @@ ui_anim_toward :: proc(ctx: ^UI_Context, box: ^UI_Box, target_in: f32, duration_
 	}
 	dur := max(duration_s, 1e-4)
 	raw := clamp(f32((ctx.now_s - box.anim_start_s) / dur), 0.0, 1.0)
-	// Ease_Out_Cubic bias on linear progress: fast attack, gentle deceleration.
-	ease_t := raw + (1.0 - raw) * raw * 0.6
+	// True Ease_Out_Cubic (`1 - (1 - t)^3`): fast attack, gentle deceleration.
+	ease_t := ease_out_cubic(raw)
 	t := box.anim_prev + (box.anim_target - box.anim_prev) * clamp(ease_t, 0.0, 1.0)
 	if raw >= 1.0 || abs(box.anim_target - t) <= 1e-3 {
 		t = box.anim_target
