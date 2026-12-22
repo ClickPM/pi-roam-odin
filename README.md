@@ -1,8 +1,32 @@
 # Pi Roam Remastered (`pi-roam-odin`)
 
-> **100% 零分叉 (Zero-Fork) 导入官方 `pi-roam` 后端与原生桌面外壳，支持在同一个窗口内像《暗黑破坏神 II：重制版》一样瞬时切换「Odin 原生图形引擎」与「官方经典网页视图 (WebView)」。**
-
+[![Status: Archived](https://img.shields.io/badge/Status-Archived-lightgrey.svg)](#归档说明)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+> **本项目已于 2026-12-21 归档停止开发**，保留作为 **Odin + WebGPU (`wgpu`) 跨平台原生 UI 引擎** 与 **零分叉双引擎桌面宿主架构** 的工程参考样本。
+
+## 归档说明
+
+**为什么在此停止**
+
+官方 Pi Roam 正式版的核心定位已非常明确：**Web-first、可由智能体实时自我改造的插件化 Agentic OS**——智能体可通过 React/Chord 插件直接热替换原版 UI 组件（`replaces: true`）、注入插槽、动态构建独立 `appView` 与版本化沙箱 `html-widgets`，并免重启热生效、同步共享至网页端与移动端。
+
+`pi-roam-odin` 采用静态编译的 Odin 原生图形引擎重写前端界面，虽然保留了 `F5` 同窗切换经典 WebView 的退路，但从架构基因上与“智能体随时热改前端”存在根本取舍；继续投入 [M1–M4 路线图](docs/usability-roadmap.md) 在 Odin 内从零补齐 Markdown、多行编辑器、PTY 终端以追平 Web 端体验的工程性价比不再成立。因此选择在架构与渲染原型验证完成后体面归档，不再推进后续业务开发。
+
+**已验证并可复用的技术沉淀**
+
+本仓库停留在全部架构、渲染底座与视觉工艺验证通过的干净基线（18 项 Odin 零泄漏单测全绿、12 帧 macOS Metal / Windows DX12 真实 GPU 视觉审查通过、`vendor/pi` 零字节改动），以下模块可直接作为后续原生桌面项目的参考底座：
+
+- **Odin + `wgpu` 跨平台嵌入式渲染底座 (`odin/src/gpu/`)**：macOS 纯 `CAMetalLayer` + `presentsWithTransaction` 无撕裂实时缩放；Windows WinUI 3 `SurfaceSourceSwapChainPanel` + HiDPI 逆矩阵补偿 + Native AOT 适配；严格脏帧调度（静息 0% GPU 占用）。
+- **原生 UI 与微动效工艺层 (`odin/src/ui/`)**：Retained-box 指数缓动、可打断 `ease_out_cubic` 动画、滚动边缘光学渐隐、命中热区宽容 (`hit_overflow`)、键盘焦点礼仪、中英文混排断词与双端 CoreText / DirectWrite 字形光栅化。
+- **跨端 C ABI 与中文 IME / 无障碍桥接 (`odin/abi/pi_odin.h`, `odin/src/ime/`, `odin/src/a11y/`)**：Swift 与 C# 共用头文件，支持中日韩输入法候选框跟随与语义树快照。
+- **零分叉导入与同窗双引擎无闪烁切换 (`hosts/`, `plugin/`)**：不修改上游子模块源码即可接入官方原生外壳，通过单次 URL 票据 + 两阶段 `reveal -> painted` 握手实现双引擎无缝瞬切。
+
+> 若希望定制 Pi Roam 外观或交互体验，推荐直接顺应上游体系编写官方 React / Chord 插件，享受免重启热更新与全端共享能力。
+
+---
+
+> **原项目定位**：100% 零分叉 (Zero-Fork) 导入官方 `pi-roam` 后端与原生桌面外壳，支持在同一个窗口内像《暗黑破坏神 II：重制版》一样瞬时切换「Odin 原生图形引擎」与「官方经典网页视图 (WebView)」。
 
 ---
 
