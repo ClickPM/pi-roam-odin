@@ -1,11 +1,12 @@
 # 设计画布源文件
 
-Claude 设计画布《Pi Roam Remastered 设计稿》的源文件，由 [`../prototype/index.html`](../prototype/index.html) 拆分而来，共 85 张画板。文件与画布逐字节一致。
+Claude 设计画布《Pi Roam Remastered 设计稿》的源文件，由 [`../prototype/index.html`](../prototype/index.html) 拆分而来，共 119 张画板。文件与画布逐字节一致。
 
 | 页 | 画板 | 内容 | 文件（省略 `.dc.html`） |
 | :--- | ---: | :--- | :--- |
-| 画板 | 29 | 29 张 `1440×900` 界面状态，按原型 7 个板块编号，相关入口之间用链接跳转 | `Main`、`CodingBranch`、`CodingElevated`、`CodingAddView`、`CodingCompact`、`CodingSessionSettings`、`CodingTerminals`、`Menus`、`Palette`、`PaletteMessages`、`Inbox`、`InboxHistory`、`InboxConversation`、`Start`、`StartCreateFolder`、`Home`、`HomeRadius`、`HomeTour`、`Settings`、`SettingsTools`、`SettingsProject`、`AccountDevice`、`AccountKeys`、`Share`、`Plugins`、`DocMarkdown`、`DocCanvas`、`DocWidget`、`SessionInfo` |
-| 组件 | 29 | 可复用组件，由界面画板引用 | `Rail`、`RailCompact`、`Backdrop`、`WindowActions`、`Transcript`、`ChangesPane`、`FilesPane`、`InboxList`、`QueuedMessage`、`SettledRequest`、`ReviewThread`、`ChatDock`、`Composer`、`StartComposer`、`RequestCard`、`ElevationRequest`、`ContextMenu`、`PathMenu`、`AddViewMenu`、`LocationMenu`、`ElevationPopover`、`Dropdown`、`CommandPalette`、`MessageSearch`、`SharePanel`、`TourCard`、`SettingsNav`、`AccountNav`、`DeviceLink` |
+| macOS 外壳 | 29 | 29 张 `1440×900` 界面状态，按原型 7 个板块编号，相关入口之间用链接跳转 | `Main`、`CodingBranch`、`CodingElevated`、`CodingAddView`、`CodingCompact`、`CodingSessionSettings`、`CodingTerminals`、`Menus`、`Palette`、`PaletteMessages`、`Inbox`、`InboxHistory`、`InboxConversation`、`Start`、`StartCreateFolder`、`Home`、`HomeRadius`、`HomeTour`、`Settings`、`SettingsTools`、`SettingsProject`、`AccountDevice`、`AccountKeys`、`Share`、`Plugins`、`DocMarkdown`、`DocCanvas`、`DocWidget`、`SessionInfo` |
+| Windows 外壳 | 33 | 外壳规格，同样 29 张界面的 Windows 版，另有浅色与 Acrylic 三张 | `WinShell`、`Win` 加上上一行的同名文件，如 `WinMain`、`WinInbox`，以及 `WinLight`、`WinAcrylic`、`WinMenusLight` |
+| 组件 | 30 | 可复用组件，由界面画板引用 | `Rail`、`RailCompact`、`Backdrop`、`WindowActions`、`CaptionButtons`、`Transcript`、`ChangesPane`、`FilesPane`、`InboxList`、`QueuedMessage`、`SettledRequest`、`ReviewThread`、`ChatDock`、`Composer`、`StartComposer`、`RequestCard`、`ElevationRequest`、`ContextMenu`、`PathMenu`、`AddViewMenu`、`LocationMenu`、`ElevationPopover`、`Dropdown`、`CommandPalette`、`MessageSearch`、`SharePanel`、`TourCard`、`SettingsNav`、`AccountNav`、`DeviceLink` |
 | 元素 | 15 | 可调元素与全状态表 | `Button`、`IconButton`、`StatusChip`、`Toggle`、`CheckRow`、`Segmented`、`Tab`、`MenuItem`、`Avatar`、`Toast`、`Field`、`ButtonStates`、`ControlStates`、`FeedbackStates`、`ListStates` |
 | 基础规范 | 6 | 颜色、字体、图标、间距、毛玻璃、动效 | `Colors`、`Typography`、`Icons`、`Spacing`、`Glass`、`Motion` |
 | 主题 | 6 | 其余三套主题、Acrylic 材质与浅色菜单、Inbox | `ThemeMerinoDark`、`ThemeDefaultLight`、`ThemeMerinoLight`、`ThemeAcrylic`、`ThemeMenusLight`、`ThemeInboxLight` |
@@ -21,8 +22,22 @@ Claude 设计画布《Pi Roam Remastered 设计稿》的源文件，由 [`../pro
 ## 与原型的关系
 
 - 完整交互以原型为准。画布上可操作的只有级联菜单（安全三角、`200 ms` 等待、10× 慢放）、下拉、开关、勾选、分段切换、侧栏条目显示和动效重播，排队消息编辑、审批撤销等流程是静态画面。
-- 画布没有 `macOS / Windows` 窗控切换和 `1:1 dp` 开关：固定为 macOS 窗控，界面字号比程序内 `dp` 值大 `2 px`。
+- 画布没有 `1:1 dp` 开关：界面字号比程序内 `dp` 值大 `2 px`。
+- Windows 外壳以画布为准，原型里的 Windows 模式只换了窗控，没有跟进下面这些差异。
 - 主题和材质按画板单独设置，跳转后不沿用。
+
+## 两套外壳
+
+每张界面和相关组件都有 `platform` 选项（`macOS` / `Windows`），两端差异写在同一个文件里。`Win*.dc.html` 只是把同名界面以 Windows 外壳引用一次，改内容只需改原文件。
+
+| 项目 | macOS | Windows | 依据 |
+| :--- | :--- | :--- | :--- |
+| 标题栏高 | `38` | `48` | `PiWindow.xaml.cs` 的 `TitleBarHeightOption.Tall`，`titlebar.odin` 按宿主上报值取高 |
+| 窗控 | 左侧三圆点 | 右侧三键 `138 × 48`，左侧留 `8` | `WINDOWS_CAPTION_INSET`、`SafeAreas.Gap` |
+| 标签 | 高 `32`，贴底 | 高 `32`，贴底；放不下时未选中的只留图标 | `shell.odin` 的 `icon_only_inactive` |
+| 快捷键 | `⇧⌘F` | `Ctrl+Shift+F`，依次为 Ctrl、Alt、Shift | 上游 `key-events.ts` 的 `otherModifiers` |
+| 界面字体 | SF Pro Text、PingFang SC | Segoe UI Variable Text、Segoe UI | `design-system.md` 字体栈 |
+| 完整路径 | `/Users/…` | `C:\Users\…`；主目录内仍写 `~/…` | 上游 `pathLabel` |
 
 ## 背板图
 

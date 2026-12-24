@@ -13,25 +13,31 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" style="position: relative; width: 161.03px; height: 38px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text); display: flex; align-items: center; gap: 6px; padding-left: 10px">
+<div data-t="{{ t }}" data-os="{{ os }}" style="position: relative; width: {{ plat.d1 }}; height: {{ plat.d2 }}; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text); display: flex; align-items: center; gap: 6px; padding-left: 10px">
 <div style="display: flex; align-items: center; height: 24px; border-radius: 6px; background: var(--soft); padding: 2px; font-size: 11px">
 <button type="button" aria-pressed="{{ r.on }}" onClick="{{ r.pick }}" style="background: {{ r.bg }}; color: {{ r.ink }}; height: 20px; padding: 0 8px; border-radius: 4px; ">重制</button>
 <button type="button" aria-pressed="{{ c.on }}" onClick="{{ c.pick }}" style="background: {{ c.bg }}; color: {{ c.ink }}; height: 20px; padding: 0 8px; border-radius: 4px; ">经典</button>
 </div>
-<a class="hv" href="AccountDevice.dc.html" style="height: 26px; padding: 0 8px 0 3px; border-radius: 13px; display: flex; gap: 6px; align-items: center; color: var(--muted)">
+<a class="hv" href="{{ to.AccountDevice }}" style="height: 26px; padding: 0 8px 0 3px; border-radius: 13px; display: flex; gap: 6px; align-items: center; color: var(--muted)">
 <span style="width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; background: var(--sky); color: #071018; flex: none">
 C
 </span>
 <span>Click</span>
 </a>
+<sc-if value="{{ win }}" hint-placeholder-val="{{ false }}">
+<div style="align-self: stretch; flex: none; width: 138px; margin-left: 2px">
+<dc-import name="CaptionButtons" hint-size="138px,48px"></dc-import>
 </div>
+
+</sc-if></div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"engine":{"editor":"enum","options":["重制","经典"],"default":"重制"},"$preview":{"width":162,"height":38}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"platform":{"editor":"enum","options":["macOS","Windows"],"default":"macOS","section":"外观"},"engine":{"editor":"enum","options":["重制","经典"],"default":"重制"},"$preview":{"width":162,"height":38}}'>
 class Component extends DCLogic {
 state = { engine: null };
 renderVals() {
+const win = this.props.platform === 'Windows', plat = win ? { d1: "307.03px", d2: "48px" } : { d1: "161.03px", d2: "38px" };
 const e = this.state.engine ?? this.props.engine ?? '重制', o = (n) => ({ on: e === n, bg: e === n ? 'var(--tint-14)' : 'transparent', ink: e === n ? 'var(--text)' : 'var(--muted)', pick: () => this.setState({ engine: n }) });
-return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), r: o('重制'), c: o('经典') };
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), r: o('重制'), c: o('经典'), platform: this.props.platform, plat, win, mac: !win, to: Object.fromEntries(["AccountDevice"].map((n) => [n, (win ? 'Win' : '') + n + '.dc.html'])), os: this.props.platform ? (win ? 'win' : 'mac') : undefined };
 }
 }
 </script>

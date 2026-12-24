@@ -12,7 +12,11 @@
  "pages": [
   {
    "id": "screens",
-   "name": "画板"
+   "name": "macOS 外壳"
+  },
+  {
+   "id": "windows",
+   "name": "Windows 外壳"
   },
   {
    "id": "components",
@@ -293,6 +297,302 @@
    "page": "screens",
    "is_interactive": true
   },
+  "WinShell.dc.html": {
+   "x": 0,
+   "y": 230,
+   "w": 1536,
+   "h": 956,
+   "title": "Windows 外壳规格",
+   "page": "windows"
+  },
+  "WinMain.dc.html": {
+   "x": 0,
+   "y": 1656,
+   "w": 1440,
+   "h": 900,
+   "title": "01 Coding 主工作区 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinCodingBranch.dc.html": {
+   "x": 1520,
+   "y": 1656,
+   "w": 1440,
+   "h": 900,
+   "title": "01 Changes 的 Branch 视图 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinCodingElevated.dc.html": {
+   "x": 3040,
+   "y": 1656,
+   "w": 1440,
+   "h": 900,
+   "title": "01 提权浮层 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinCodingAddView.dc.html": {
+   "x": 4560,
+   "y": 1656,
+   "w": 1440,
+   "h": 900,
+   "title": "01 + 菜单 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinCodingCompact.dc.html": {
+   "x": 6080,
+   "y": 1656,
+   "w": 1440,
+   "h": 900,
+   "title": "01 收起侧栏与路径菜单 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinCodingSessionSettings.dc.html": {
+   "x": 7600,
+   "y": 1656,
+   "w": 1440,
+   "h": 900,
+   "title": "01 Session Settings · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinCodingTerminals.dc.html": {
+   "x": 9120,
+   "y": 1656,
+   "w": 1440,
+   "h": 900,
+   "title": "01 终端 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinMenus.dc.html": {
+   "x": 0,
+   "y": 3026,
+   "w": 1440,
+   "h": 900,
+   "title": "02 毛玻璃与级联菜单 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinPalette.dc.html": {
+   "x": 1720,
+   "y": 3026,
+   "w": 1440,
+   "h": 900,
+   "title": "03 命令面板 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinPaletteMessages.dc.html": {
+   "x": 3240,
+   "y": 3026,
+   "w": 1440,
+   "h": 900,
+   "title": "03 搜索消息 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinInbox.dc.html": {
+   "x": 4960,
+   "y": 3026,
+   "w": 1440,
+   "h": 900,
+   "title": "04 临时提权请求 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinInboxHistory.dc.html": {
+   "x": 6480,
+   "y": 3026,
+   "w": 1440,
+   "h": 900,
+   "title": "04 History · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinInboxConversation.dc.html": {
+   "x": 8000,
+   "y": 3026,
+   "w": 1440,
+   "h": 900,
+   "title": "04 对话内请求卡片 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinStart.dc.html": {
+   "x": 0,
+   "y": 4396,
+   "w": 1440,
+   "h": 900,
+   "title": "05 新建会话 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinStartCreateFolder.dc.html": {
+   "x": 1520,
+   "y": 4396,
+   "w": 1440,
+   "h": 900,
+   "title": "05 就地创建目录 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinHome.dc.html": {
+   "x": 3040,
+   "y": 4396,
+   "w": 1440,
+   "h": 900,
+   "title": "05 Home · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinHomeRadius.dc.html": {
+   "x": 4560,
+   "y": 4396,
+   "w": 1440,
+   "h": 900,
+   "title": "05 Radius 登录等待 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinHomeTour.dc.html": {
+   "x": 6080,
+   "y": 4396,
+   "w": 1440,
+   "h": 900,
+   "title": "05 引导 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSettings.dc.html": {
+   "x": 0,
+   "y": 5766,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Model Providers · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSettingsTools.dc.html": {
+   "x": 1520,
+   "y": 5766,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Coding tools · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSettingsProject.dc.html": {
+   "x": 3040,
+   "y": 5766,
+   "w": 1440,
+   "h": 900,
+   "title": "06 项目设置 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinAccountDevice.dc.html": {
+   "x": 4560,
+   "y": 5766,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Sign in another device · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinAccountKeys.dc.html": {
+   "x": 6080,
+   "y": 5766,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Keyboard shortcuts · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinShare.dc.html": {
+   "x": 7600,
+   "y": 5766,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Share · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinPlugins.dc.html": {
+   "x": 9120,
+   "y": 5766,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Plugins · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinDocMarkdown.dc.html": {
+   "x": 0,
+   "y": 7136,
+   "w": 1440,
+   "h": 900,
+   "title": "07 Markdown 文档 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinDocCanvas.dc.html": {
+   "x": 1520,
+   "y": 7136,
+   "w": 1440,
+   "h": 900,
+   "title": "07 Canvas 白板 · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinDocWidget.dc.html": {
+   "x": 3040,
+   "y": 7136,
+   "w": 1440,
+   "h": 900,
+   "title": "07 HTML Widget · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinSessionInfo.dc.html": {
+   "x": 4560,
+   "y": 7136,
+   "w": 1440,
+   "h": 900,
+   "title": "07 Session Info · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinLight.dc.html": {
+   "x": 6280,
+   "y": 7136,
+   "w": 1440,
+   "h": 900,
+   "title": "编码工作区 · Default Light · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinAcrylic.dc.html": {
+   "x": 7800,
+   "y": 7136,
+   "w": 1440,
+   "h": 900,
+   "title": "编码工作区 · Acrylic · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinMenusLight.dc.html": {
+   "x": 9320,
+   "y": 7136,
+   "w": 1440,
+   "h": 900,
+   "title": "级联菜单 · Merino Light · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
   "Rail.dc.html": {
    "x": 0,
    "y": 230,
@@ -324,6 +624,15 @@
    "w": 162,
    "h": 38,
    "title": "双模切换与账户",
+   "page": "components",
+   "is_interactive": true
+  },
+  "CaptionButtons.dc.html": {
+   "x": 2254,
+   "y": 230,
+   "w": 138,
+   "h": 48,
+   "title": "Windows 系统三键",
    "page": "components",
    "is_interactive": true
   },
@@ -783,10 +1092,44 @@
   "DocCanvas.dc.html",
   "DocWidget.dc.html",
   "SessionInfo.dc.html",
+  "WinShell.dc.html",
+  "WinMain.dc.html",
+  "WinCodingBranch.dc.html",
+  "WinCodingElevated.dc.html",
+  "WinCodingAddView.dc.html",
+  "WinCodingCompact.dc.html",
+  "WinCodingSessionSettings.dc.html",
+  "WinCodingTerminals.dc.html",
+  "WinMenus.dc.html",
+  "WinPalette.dc.html",
+  "WinPaletteMessages.dc.html",
+  "WinInbox.dc.html",
+  "WinInboxHistory.dc.html",
+  "WinInboxConversation.dc.html",
+  "WinStart.dc.html",
+  "WinStartCreateFolder.dc.html",
+  "WinHome.dc.html",
+  "WinHomeRadius.dc.html",
+  "WinHomeTour.dc.html",
+  "WinSettings.dc.html",
+  "WinSettingsTools.dc.html",
+  "WinSettingsProject.dc.html",
+  "WinAccountDevice.dc.html",
+  "WinAccountKeys.dc.html",
+  "WinShare.dc.html",
+  "WinPlugins.dc.html",
+  "WinDocMarkdown.dc.html",
+  "WinDocCanvas.dc.html",
+  "WinDocWidget.dc.html",
+  "WinSessionInfo.dc.html",
+  "WinLight.dc.html",
+  "WinAcrylic.dc.html",
+  "WinMenusLight.dc.html",
   "Rail.dc.html",
   "RailCompact.dc.html",
   "Backdrop.dc.html",
   "WindowActions.dc.html",
+  "CaptionButtons.dc.html",
   "Transcript.dc.html",
   "ChangesPane.dc.html",
   "FilesPane.dc.html",
@@ -897,12 +1240,84 @@
    "maxW": 6000,
    "page": "screens"
   },
+  "windows-1": {
+   "x": 0,
+   "y": 0,
+   "text": "外壳规格",
+   "kind": "title1",
+   "maxW": 1536,
+   "page": "windows"
+  },
+  "windows-2": {
+   "x": 0,
+   "y": 1426,
+   "text": "01 编码工作区",
+   "kind": "title1",
+   "maxW": 10560,
+   "page": "windows"
+  },
+  "windows-3": {
+   "x": 0,
+   "y": 2796,
+   "text": "02 毛玻璃与级联菜单",
+   "kind": "title1",
+   "maxW": 1440,
+   "page": "windows"
+  },
+  "windows-4": {
+   "x": 1720,
+   "y": 2796,
+   "text": "03 命令面板与消息搜索",
+   "kind": "title1",
+   "maxW": 2960,
+   "page": "windows"
+  },
+  "windows-5": {
+   "x": 4960,
+   "y": 2796,
+   "text": "04 Inbox 与临时提权",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "windows"
+  },
+  "windows-6": {
+   "x": 0,
+   "y": 4166,
+   "text": "05 启动与首页",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "windows"
+  },
+  "windows-7": {
+   "x": 0,
+   "y": 5536,
+   "text": "06 设置、账户与分享",
+   "kind": "title1",
+   "maxW": 10560,
+   "page": "windows"
+  },
+  "windows-8": {
+   "x": 0,
+   "y": 6906,
+   "text": "07 文档与会话信息",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "windows"
+  },
+  "windows-9": {
+   "x": 6280,
+   "y": 6906,
+   "text": "浅色与 Acrylic",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "windows"
+  },
   "components-1": {
    "x": 0,
    "y": 0,
    "text": "框架",
    "kind": "title1",
-   "maxW": 2174,
+   "maxW": 2392,
    "page": "components"
   },
   "components-2": {

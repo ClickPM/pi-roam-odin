@@ -13,21 +13,21 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" style="width: 1440px; height: 900px; position: relative; overflow: hidden; display: flex; font-size: 12px; line-height: 1.45; color: var(--text); transform: none; font-family: var(--ui); font-weight: 400">
+<div data-t="{{ t }}" data-os="{{ os }}" style="width: 1440px; height: 900px; position: relative; overflow: hidden; display: flex; font-size: 12px; line-height: 1.45; color: var(--text); transform: none; font-family: var(--ui); font-weight: 400">
 <div style="position: absolute; inset: 0">
 <dc-import name="Backdrop" material="{{ material }}" hint-size="1440px,900px"></dc-import>
 </div>
-<div style="flex: none; width: 252px; height: 900px"><dc-import name="Rail" active="footInbox" hint-size="252px,900px"></dc-import></div>
+<div style="flex: none; width: 252px; height: 900px"><dc-import name="Rail" platform="{{ platform }}" active="footInbox" hint-size="252px,900px"></dc-import></div>
 <main style="flex: 1; display: flex; flex-direction: column; position: relative">
-<header style="height: 38px; flex: none; display: flex; align-items: stretch; padding-right: 8px; --dim: var(--dim-l1); --muted: var(--muted-l1)">
+<header style="height: {{ plat.d1 }}; flex: none; display: flex; align-items: stretch; padding-right: {{ plat.d2 }}; --dim: var(--dim-l1); --muted: var(--muted-l1)">
 <div style="display: flex; align-items: center; gap: 8px; padding-left: 12px; font-weight: 600">
 Inbox
 <span style="color: var(--dim); font-weight: 400">Requests from your agents</span>
 </div>
-<div style="flex: none; margin-left: auto; width: 161.03px; height: 38px"><dc-import name="WindowActions" hint-size="161.03px,38px"></dc-import></div>
+<div style="flex: none; margin-left: auto; width: {{ plat.d3 }}; height: {{ plat.d1 }}"><dc-import name="WindowActions" platform="{{ platform }}" hint-size="161.03px,38px"></dc-import></div>
 </header>
 <div style="flex: 1; display: flex; min-height: 0; padding: 0 6px 6px 0">
-<div style="flex: none; width: 452px; height: 856px"><dc-import name="InboxList" selected="r1" hint-size="452px,856px"></dc-import></div>
+<div style="flex: none; width: 452px; height: {{ plat.d4 }}"><dc-import name="InboxList" platform="{{ platform }}" selected="r1" hint-size="452px,856px"></dc-import></div>
 <div style="width: 6px; flex: none; position: relative"></div>
 <div style="flex: 1; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; color: var(--fg)">
 <div style="flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--hair); height: 44px">
@@ -39,16 +39,17 @@ Inbox
 </button>
 <span style="color: var(--dim)">2 / 3</span>
 </div>
-<div style="overflow: auto; flex: 1; min-height: 0"><div style="flex: none; margin: 0 auto; width: 640px; height: 367.33px"><dc-import name="ElevationRequest" hint-size="640px,367.33px"></dc-import></div></div>
+<div style="overflow: auto; flex: 1; min-height: 0"><div style="flex: none; margin: 0 auto; width: 640px; height: 367.33px"><dc-import name="ElevationRequest" platform="{{ platform }}" hint-size="640px,367.33px"></dc-import></div></div>
 </div>
 </div>
 </main>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"material":{"editor":"enum","options":["Mica","Acrylic"],"default":"Mica","section":"外观"},"$preview":{"width":1440,"height":900}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"platform":{"editor":"enum","options":["macOS","Windows"],"default":"macOS","section":"外观"},"material":{"editor":"enum","options":["Mica","Acrylic"],"default":"Mica","section":"外观"},"$preview":{"width":1440,"height":900}}'>
 class Component extends DCLogic {
 renderVals() {
-return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? 'dd', material: this.props.material ?? 'Mica' };
+const win = this.props.platform === 'Windows', plat = win ? { d1: "48px", d2: "0", d3: "307.03px", d4: "846px" } : { d1: "38px", d2: "8px", d3: "161.03px", d4: "856px" };
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? 'dd', material: this.props.material ?? 'Mica', platform: this.props.platform, plat, os: win ? 'win' : 'mac' };
 }
 }
 </script>

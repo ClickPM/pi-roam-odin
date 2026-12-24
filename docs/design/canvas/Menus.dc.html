@@ -13,17 +13,17 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" data-glass="{{ glassMode }}" style="width: 1440px; height: 900px; position: relative; overflow: hidden; display: flex; font-size: 12px; line-height: 1.45; color: var(--text); transform: none; font-family: var(--ui); font-weight: 400">
+<div data-t="{{ t }}" data-glass="{{ glassMode }}" data-os="{{ os }}" style="width: 1440px; height: 900px; position: relative; overflow: hidden; display: flex; font-size: 12px; line-height: 1.45; color: var(--text); transform: none; font-family: var(--ui); font-weight: 400">
 <div style="position: absolute; inset: 0">
 <dc-import name="Backdrop" material="{{ material }}" hint-size="1440px,900px"></dc-import>
 </div>
-<div style="flex: none; width: 48px; height: 900px"><dc-import name="RailCompact" hint-size="48px,900px"></dc-import></div>
+<div style="flex: none; width: 48px; height: 900px"><dc-import name="RailCompact" platform="{{ platform }}" hint-size="48px,900px"></dc-import></div>
 <main style="flex: 1; display: flex; flex-direction: column; position: relative">
 <div style="display: flex; flex: 1; min-height: 0; padding: 0 6px 6px 0">
 <div style="display: flex; flex-direction: column; min-height: 0; flex: 1.12">
-<div style="--dim: var(--dim-l1); --muted: var(--muted-l1); display: flex; align-items: flex-end; gap: 1px; height: 38px; padding-left: 28px">
+<div style="--dim: var(--dim-l1); --muted: var(--muted-l1); display: flex; align-items: flex-end; gap: 1px; height: {{ plat.d1 }}; padding-left: {{ plat.d2 }}">
 <div style="display: flex; align-items: center; gap: 7px; height: 32px; min-width: 64px; max-width: 12rem; padding: 0 8px 0 12px; border-radius: 6px 6px 0 0; position: relative; white-space: nowrap; background: var(--bg); color: var(--text); flex-shrink: 0; margin-right: 0">
-<span aria-hidden="true" style="position: absolute; left: -6px; bottom: 0; width: 6px; height: 6px; background: radial-gradient(circle at 0 0, transparent 5.6px, var(--bg) 6px)"></span>
+<span aria-hidden="true" style="position: absolute; left: {{ plat.d3 }}; bottom: {{ plat.d4 }}; width: {{ plat.d5 }}; height: 6px; background: {{ plat.d6 }}"></span>
 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12.5 8 15l2 2.5"></path><path d="m14 12.5 2 2.5-2 2.5"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path></svg>
 <span style="overflow: hidden; text-overflow: ellipsis">menu.odin</span>
 <span aria-hidden="true" style="position: absolute; right: -6px; bottom: 0; width: 6px; height: 6px; background: radial-gradient(circle at 100% 0, transparent 5.6px, var(--bg) 6px)"></span>
@@ -33,7 +33,7 @@ body{margin:0}
 <span style="overflow: hidden; text-overflow: ellipsis">Changes</span>
 <em style="font-style: normal; font-size: 10.5px; color: var(--dim)">2</em>
 </div>
-<a class="hv" href="CodingAddView.dc.html" aria-label="Add a view, things here not open" style="border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none; margin: 0 0 3px 1px; width: 26px; height: 26px">
+<a class="hv" href="{{ to.CodingAddView }}" aria-label="Add a view, things here not open" style="border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none; margin: 0 0 3px 1px; width: 26px; height: 26px">
 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
 <i style="position: absolute; right: 3px; top: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent)"></i>
 </a>
@@ -179,13 +179,13 @@ body{margin:0}
 </div>
 <div style="width: 6px; flex: none; position: relative"></div>
 <div style="display: flex; flex-direction: column; min-height: 0; flex: 1">
-<div style="--dim: var(--dim-l1); --muted: var(--muted-l1); display: flex; align-items: flex-end; gap: 1px; height: 38px">
+<div style="--dim: var(--dim-l1); --muted: var(--muted-l1); display: flex; align-items: flex-end; gap: 1px; height: {{ plat.d1 }}">
 <div style="display: flex; align-items: center; gap: 7px; height: 32px; min-width: 64px; max-width: 12rem; padding: 0 8px 0 12px; border-radius: 6px 6px 0 0; position: relative; white-space: nowrap; background: var(--bg); color: var(--text); flex-shrink: 0; margin-right: 0">
 <span aria-hidden="true" style="position: absolute; left: 0; bottom: -6px; width: 8px; height: 6px; background: var(--bg)"></span>
 <span style="overflow: hidden; text-overflow: ellipsis">Chat</span>
 <span aria-hidden="true" style="position: absolute; right: -6px; bottom: 0; width: 6px; height: 6px; background: radial-gradient(circle at 100% 0, transparent 5.6px, var(--bg) 6px)"></span>
 </div>
-<a class="hv" href="CodingAddView.dc.html" aria-label="Add a view, things here not open" style="border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none; margin: 0 0 3px 1px; width: 26px; height: 26px">
+<a class="hv" href="{{ to.CodingAddView }}" aria-label="Add a view, things here not open" style="border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none; margin: 0 0 3px 1px; width: 26px; height: 26px">
 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
 <i style="position: absolute; right: 3px; top: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent)"></i>
 </a>
@@ -268,8 +268,8 @@ Lines 212–318
 </div>
 <div style="width: 6px; flex: none; position: relative"></div>
 <div style="display: flex; flex-direction: column; min-height: 0; width: 372px; flex: none">
-<div style="display: flex; height: 38px">
-<div style="flex: none; margin-left: auto; width: 161.03px; height: 38px"><dc-import name="WindowActions" hint-size="161.03px,38px"></dc-import></div>
+<div style="display: flex; height: {{ plat.d1 }}">
+<div style="flex: none; margin-left: auto; width: {{ plat.d7 }}; height: {{ plat.d1 }}; margin-right: {{ plat.d4 }}"><dc-import name="WindowActions" platform="{{ platform }}" hint-size="161.03px,38px"></dc-import></div>
 </div>
 <div style="flex: 1; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; color: var(--fg)">
 <div style="overflow: auto; flex: 1; min-height: 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px">
@@ -411,10 +411,10 @@ Default Light
 </div>
 </div>
 </main>
-<div style="position: absolute; left: 116px; top: 140px; width: 520px; height: 320px; z-index: 1008; pointer-events: none"><dc-import name="ContextMenu" show-triangle="{{ tri }}" slow="{{ slow }}" current="{{ themeName }}" epoch="{{ epoch }}" demo="{{ demo }}" on-change="{{ hudIn }}" on-switch="{{ logIn }}" on-progress="{{ progress }}" on-theme="{{ setTheme }}" hint-size="520px,320px"></dc-import></div>
+<div style="position: absolute; left: 116px; top: 140px; width: 520px; height: 320px; z-index: 1008; pointer-events: none"><dc-import name="ContextMenu" platform="{{ platform }}" show-triangle="{{ tri }}" slow="{{ slow }}" current="{{ themeName }}" epoch="{{ epoch }}" demo="{{ demo }}" on-change="{{ hudIn }}" on-switch="{{ logIn }}" on-progress="{{ progress }}" on-theme="{{ setTheme }}" hint-size="520px,320px"></dc-import></div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"material":{"editor":"enum","options":["Mica","Acrylic"],"default":"Mica","section":"外观"},"$preview":{"width":1440,"height":900}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"platform":{"editor":"enum","options":["macOS","Windows"],"default":"macOS","section":"外观"},"material":{"editor":"enum","options":["Mica","Acrylic"],"default":"Mica","section":"外观"},"$preview":{"width":1440,"height":900}}'>
 class Component extends DCLogic {
 constructor(props) {
 super(props);
@@ -426,11 +426,13 @@ this.onLog = (label, why) => this.setState((s) => ({ log: [{ label, why, ink: wh
 this.onTheme = (theme) => this.setState({ theme });
 }
 renderVals() {
+const win = this.props.platform === 'Windows', plat = win ? { d1: "48px", d2: "0", d3: "0", d4: "-6px", d5: "8px", d6: "var(--bg)", d7: "307.03px" } : { d1: "38px", d2: "28px", d3: "-6px", d4: "0", d5: "6px", d6: "radial-gradient(circle at 0 0, transparent 5.6px, var(--bg) 6px)", d7: "161.03px" };
 const s = this.state, name = s.theme ?? this.props.theme ?? 'Default Dark';
 const M = { hold: ['锁定父项', 'var(--accent-18)', 'color-mix(in srgb, var(--accent) 75%, var(--text))'], timeout: ['200 ms 超时切换', 'var(--yellow-18)', 'color-mix(in srgb, var(--yellow) 80%, var(--text))'], instant: ['0 ms 即时切换', 'var(--green-18)', 'var(--ok-text)'], inside: ['在子菜单内'], parent: ['在父项上'], idle: ['等待移动'] }[s.hud.mode];
 const sw = (k) => ({ on: s[k], flip: () => this.setState((v) => ({ [k]: !v[k] })), bg: s[k] ? 'var(--accent)' : 'var(--tint-18)', x: s[k] ? 'translateX(14px)' : 'none' });
 const seg = (v) => ({ on: s.lift === v, pick: () => this.setState({ lift: v }), bg: s.lift === v ? 'var(--tint-14)' : 'transparent', ink: s.lift === v ? 'var(--text)' : 'var(--muted)' });
 return {
+platform: this.props.platform, plat, to: Object.fromEntries(["CodingAddView"].map((n) => [n, (win ? 'Win' : '') + n + '.dc.html'])), os: win ? 'win' : 'mac',
 t: { 'Merino Dark': 'md', 'Default Light': 'dl', 'Merino Light': 'ml' }[name] ?? 'dd', themeName: name, material: this.props.material ?? 'Mica', glassMode: s.glass ? 'on' : 'off',
 tri: s.tri, slow: s.slow, epoch: s.epoch, demo: s.demo, sw: { tri: sw('tri'), slow: sw('slow'), glass: sw('glass') }, l0: seg(false), l1: seg(true), lift: s.lift ? '.4257' : '0', gsat: s.lift ? '1.3195' : '1', liftName: s.lift ? 'lift 0.4' : 'lift 0',
 hud: { label: M[0], bg: M[1] ?? 'var(--soft)', ink: M[2] ?? 'var(--muted)', key: s.hud.key, apex: s.hud.apex }, log: s.log, quiet: s.log.length === 0,

@@ -13,13 +13,13 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" style="position: relative; width: 632.27px; height: 856px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--fg)">
+<div data-t="{{ t }}" data-os="{{ os }}" style="position: relative; width: 632.27px; height: {{ plat.d1 }}; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--fg)">
 <div style="height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--hair)">
-<a class="hv" href="CodingCompact.dc.html" aria-label="Parent folders" style="display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; background: none; box-shadow: none; height: 24px; padding: 0 6px; color: var(--muted); border-radius: 4px; margin-left: -6px">
+<a class="hv" href="{{ to.CodingCompact }}" aria-label="Parent folders" style="display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; background: none; box-shadow: none; height: 24px; padding: 0 6px; color: var(--muted); border-radius: 4px; margin-left: -6px">
 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>
 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
 </a>
-<nav aria-label="/Users/click/Projects/pi-roam-odin" style="display: flex; align-items: center; gap: 2px; white-space: nowrap">
+<nav aria-label="{{ plat.a1 }}" style="display: flex; align-items: center; gap: 2px; white-space: nowrap">
 <button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; flex: none; height: 22px; border-radius: 4px; background: none; padding: 0 4px; color: var(--muted)">
 ~
 </button>
@@ -123,10 +123,11 @@ Projects
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":633,"height":856}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"platform":{"editor":"enum","options":["macOS","Windows"],"default":"macOS","section":"外观"},"$preview":{"width":633,"height":856}}'>
 class Component extends DCLogic {
 renderVals() {
-return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+const win = this.props.platform === 'Windows', plat = win ? { d1: "846px", a1: "C:\\Users\\click\\Projects\\pi-roam-odin" } : { d1: "856px", a1: "/Users/click/Projects/pi-roam-odin" };
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), platform: this.props.platform, plat, to: Object.fromEntries(["CodingCompact"].map((n) => [n, (win ? 'Win' : '') + n + '.dc.html'])), os: this.props.platform ? (win ? 'win' : 'mac') : undefined };
 }
 }
 </script>

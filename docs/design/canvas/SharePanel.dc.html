@@ -13,10 +13,10 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" style="position: relative; width: 540px; height: 671.2px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); color: var(--text); border-radius: 10px; box-shadow: var(--modal-shadow); display: flex; flex-direction: column; overflow: hidden">
+<div data-t="{{ t }}" data-os="{{ os }}" style="position: relative; width: 540px; height: 671.2px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); color: var(--text); border-radius: 10px; box-shadow: var(--modal-shadow); display: flex; flex-direction: column; overflow: hidden">
 <header style="display: flex; align-items: center; gap: 10px; padding: 14px 12px 6px 20px; flex: none">
 <h2 style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; flex: 1; line-height: 1.4">Share Deploy fix &amp; multi-pane audit</h2>
-<a class="hv" href="Main.dc.html" aria-label="Close" style="width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none">
+<a class="hv" href="{{ to.Main }}" aria-label="Close" style="width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none">
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
 </a>
 </header>
@@ -85,10 +85,11 @@ Revoke…
 </button></div></div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":540,"height":672}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"platform":{"editor":null},"$preview":{"width":540,"height":672}}'>
 class Component extends DCLogic {
 renderVals() {
-return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+const win = this.props.platform === 'Windows';
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), platform: this.props.platform, to: Object.fromEntries(["Main"].map((n) => [n, (win ? 'Win' : '') + n + '.dc.html'])), os: this.props.platform ? (win ? 'win' : 'mac') : undefined };
 }
 }
 </script>

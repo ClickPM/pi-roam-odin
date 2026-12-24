@@ -13,11 +13,11 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" style="position: relative; width: 640px; height: 367.33px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--fg); padding: 22px 28px 40px"><div style="display: flex; align-items: center; gap: 9px; margin-bottom: 16px">
+<div data-t="{{ t }}" data-os="{{ os }}" style="position: relative; width: 640px; height: 367.33px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--fg); padding: 22px 28px 40px"><div style="display: flex; align-items: center; gap: 9px; margin-bottom: 16px">
 <span style="width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; background: var(--soft); color: var(--text); flex: none">
 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"></path></svg>
 </span>
-<div style="line-height: 1.45; flex: 1"><div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"><b style="font-weight: 600; color: var(--text)">Pi</b> <span style="color: var(--muted)">Deploy fix &amp; multi-pane audit · pi-roam-odin</span></div><div style="color: var(--muted); font-size: 11px">Admin for an agent · 14:29 · <a href="InboxConversation.dc.html" style="color: var(--accent); display: inline-block">Open in session</a></div></div>
+<div style="line-height: 1.45; flex: 1"><div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"><b style="font-weight: 600; color: var(--text)">Pi</b> <span style="color: var(--muted)">Deploy fix &amp; multi-pane audit · pi-roam-odin</span></div><div style="color: var(--muted); font-size: 11px">Admin for an agent · 14:29 · <a href="{{ to.InboxConversation }}" style="color: var(--accent); display: inline-block">Open in session</a></div></div>
 </div><h2 style="line-height: 1.35; font-weight: 600; color: var(--text); letter-spacing: -.005em; text-wrap: pretty; font-size: 19px">把 radius-eu-1 加为 glass-renderer 的机器，并放宽它的输出上限</h2><p style="color: var(--muted); line-height: 1.6; margin-top: 6px; font-size: 13px">两项都要改 glass-renderer 的设置，我在那里只有 Editor。改完就不再需要 Admin。</p><p style="line-height: 1.6; margin-top: 8px; color: var(--text)">Deploy fix &amp; multi-pane audit asks for Admin at <b style="font-weight: 600">glass-renderer</b></p><p style="color: var(--muted); font-size: 11px; line-height: 1.6">Who may answer: Admins of the requested workspace (or the owner if there are none).</p><div style="border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; margin-top: 14px"><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></svg>
 <span style="flex: 1">Access<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">只在 glass-renderer 生效，由它的主 Agent 和子 Agent 使用</small></span>
@@ -38,10 +38,11 @@ Approve
 </button>
 </div></div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":640,"height":368}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"platform":{"editor":null},"$preview":{"width":640,"height":368}}'>
 class Component extends DCLogic {
 renderVals() {
-return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+const win = this.props.platform === 'Windows';
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), platform: this.props.platform, to: Object.fromEntries(["InboxConversation"].map((n) => [n, (win ? 'Win' : '') + n + '.dc.html'])), os: this.props.platform ? (win ? 'win' : 'mac') : undefined };
 }
 }
 </script>

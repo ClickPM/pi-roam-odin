@@ -13,13 +13,13 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" style="position: relative; width: 212px; height: 676px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text); border-right: 1px solid var(--hair); padding: 12px 8px; display: flex; flex-direction: column; overflow: auto">
+<div data-t="{{ t }}" data-os="{{ os }}" style="position: relative; width: 212px; height: 676px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text); border-right: 1px solid var(--hair); padding: 12px 8px; display: flex; flex-direction: column; overflow: auto">
 <div style="display: flex; align-items: center; gap: 10px; padding: 2px 8px 4px; font-size: 13px; font-weight: 600">
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
 Global
 </div>
 <div style="font-size: 11px; color: var(--dim); padding: 12px 8px 4px">位置</div>
-<a class="hv" href="SettingsProject.dc.html" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; position: relative; white-space: nowrap; height: 28px; background: {{ bg.project }}; color: {{ ink.project }}; font-weight: {{ wt.project }}">
+<a class="hv" href="{{ to.SettingsProject }}" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; position: relative; white-space: nowrap; height: 28px; background: {{ bg.project }}; color: {{ ink.project }}; font-weight: {{ wt.project }}">
 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>
 <span style="overflow: hidden; text-overflow: ellipsis; flex: 1">pi-roam-odin</span>
 </a>
@@ -46,7 +46,7 @@ Global
 <span style="overflow: hidden; text-overflow: ellipsis; flex: 1">MCP Servers</span>
 </button>
 <div style="font-size: 11px; color: var(--dim); padding: 12px 8px 4px">工具</div>
-<a class="hv" href="SettingsTools.dc.html" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; position: relative; white-space: nowrap; height: 28px; background: {{ bg.tools }}; color: {{ ink.tools }}; font-weight: {{ wt.tools }}">
+<a class="hv" href="{{ to.SettingsTools }}" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; position: relative; white-space: nowrap; height: 28px; background: {{ bg.tools }}; color: {{ ink.tools }}; font-weight: {{ wt.tools }}">
 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
 <span style="overflow: hidden; text-overflow: ellipsis; flex: 1">Coding tools</span>
 </a>
@@ -68,21 +68,22 @@ Global
 <span style="overflow: hidden; text-overflow: ellipsis; flex: 1">Vault 与 Backup</span>
 </button>
 <span style="flex: 1"></span>
-<a class="hv" href="AccountDevice.dc.html" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; color: var(--muted); position: relative; white-space: nowrap; height: 28px">
+<a class="hv" href="{{ to.AccountDevice }}" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; color: var(--muted); position: relative; white-space: nowrap; height: 28px">
 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
 <span style="overflow: hidden; text-overflow: ellipsis; flex: 1">Your Settings</span>
 </a>
-<a class="hv" href="Plugins.dc.html" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; color: var(--muted); position: relative; white-space: nowrap; height: 28px">
+<a class="hv" href="{{ to.Plugins }}" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; color: var(--muted); position: relative; white-space: nowrap; height: 28px">
 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"></path></svg>
 <span style="overflow: hidden; text-overflow: ellipsis; flex: 1">Plugins</span>
 </a>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"active":{"editor":"enum","options":["project", "session", "prov", "defaults", "agents", "mcp", "tools", "ctx", "mtools", "device", "vault"],"default":"prov"},"$preview":{"width":212,"height":676}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"platform":{"editor":null},"active":{"editor":"enum","options":["project", "session", "prov", "defaults", "agents", "mcp", "tools", "ctx", "mtools", "device", "vault"],"default":"prov"},"$preview":{"width":212,"height":676}}'>
 class Component extends DCLogic {
 renderVals() {
+const win = this.props.platform === 'Windows';
 const a = this.props.active ?? 'prov', K = ["project", "session", "prov", "defaults", "agents", "mcp", "tools", "ctx", "mtools", "device", "vault"], m = (on, off) => Object.fromEntries(K.map((k) => [k, k === a ? on : off]));
-return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), bg: m('var(--tint-12)', 'transparent'), ink: m('var(--text)', 'var(--muted)'), wt: m(500, 400) };
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), bg: m('var(--tint-12)', 'transparent'), ink: m('var(--text)', 'var(--muted)'), wt: m(500, 400), platform: this.props.platform, to: Object.fromEntries(["AccountDevice", "Plugins", "SettingsProject", "SettingsTools"].map((n) => [n, (win ? 'Win' : '') + n + '.dc.html'])), os: this.props.platform ? (win ? 'win' : 'mac') : undefined };
 }
 }
 </script>

@@ -6,6 +6,7 @@
   --dim-l1: #c0c2cc; --muted-l1: #dcdce4;
   --soft: color-mix(in srgb, var(--ov) 6%, transparent);
   --lift: 0; --gsat: 1;
+  --cap: #fff; --cap-hover: rgba(255, 255, 255, .08); --cap-press: rgba(255, 255, 255, .13);
   --show-dark: block; --show-light: none;
   --glass: linear-gradient(color-mix(in srgb, var(--surface) 60%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
   --glass-dense: linear-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
@@ -19,6 +20,7 @@
   --dim-l1: #c2c9d1; --muted-l1: #e0e7ee;
   --soft: color-mix(in srgb, var(--ov) 6%, transparent);
   --lift: 0; --gsat: 1;
+  --cap: #fff; --cap-hover: rgba(255, 255, 255, .08); --cap-press: rgba(255, 255, 255, .13);
   --show-dark: block; --show-light: none;
   --glass: linear-gradient(color-mix(in srgb, var(--surface) 60%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
   --glass-dense: linear-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
@@ -32,6 +34,7 @@
   --dim-l1: #4b4f57; --muted-l1: #3d4149;
   --soft: color-mix(in srgb, var(--ov) 5%, transparent);
   --lift: .4257; --gsat: 1.3195;
+  --cap: #000; --cap-hover: rgba(0, 0, 0, .06); --cap-press: rgba(0, 0, 0, .11);
   --show-dark: none; --show-light: block;
   --glass: linear-gradient(color-mix(in srgb, var(--surface) 60%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
   --glass-dense: linear-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
@@ -45,6 +48,7 @@
   --dim-l1: #474b51; --muted-l1: #3b3f45;
   --soft: color-mix(in srgb, var(--ov) 5%, transparent);
   --lift: .4257; --gsat: 1.3195;
+  --cap: #000; --cap-hover: rgba(0, 0, 0, .06); --cap-press: rgba(0, 0, 0, .11);
   --show-dark: none; --show-light: block;
   --glass: linear-gradient(color-mix(in srgb, var(--surface) 60%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
   --glass-dense: linear-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
@@ -52,6 +56,11 @@
   --accent-14: color-mix(in srgb, var(--accent) 14%, transparent); --accent-16: color-mix(in srgb, var(--accent) 16%, transparent); --accent-18: color-mix(in srgb, var(--accent) 18%, transparent); --accent-20: color-mix(in srgb, var(--accent) 20%, transparent); --accent-7: color-mix(in srgb, var(--accent) 7%, transparent); --gold-26: color-mix(in srgb, var(--gold) 26%, transparent); --green-13: color-mix(in srgb, var(--green) 13%, transparent); --green-18: color-mix(in srgb, var(--green) 18%, transparent); --green-34: color-mix(in srgb, var(--green) 34%, transparent); --red-12: color-mix(in srgb, var(--red) 12%, transparent); --red-16: color-mix(in srgb, var(--red) 16%, transparent); --red-34: color-mix(in srgb, var(--red) 34%, transparent); --tint-10: color-mix(in srgb, var(--ov) 10%, transparent); --tint-12: color-mix(in srgb, var(--ov) 12%, transparent); --tint-14: color-mix(in srgb, var(--ov) 14%, transparent); --tint-18: color-mix(in srgb, var(--ov) 18%, transparent); --tint-22: color-mix(in srgb, var(--ov) 22%, transparent); --tint-3: color-mix(in srgb, var(--ov) 3%, transparent); --tint-4: color-mix(in srgb, var(--ov) 4%, transparent); --tint-5: color-mix(in srgb, var(--ov) 5%, transparent); --tint-6: color-mix(in srgb, var(--ov) 6%, transparent); --tint-7: color-mix(in srgb, var(--ov) 7%, transparent); --tint-8: color-mix(in srgb, var(--ov) 8%, transparent); --yellow-14: color-mix(in srgb, var(--yellow) 14%, transparent); --yellow-18: color-mix(in srgb, var(--yellow) 18%, transparent); 
 }
 :root { --danger: #db262e; --ring: #2f6feb; --hit: rgba(255,214,10,.45); --coral: #ee8f87; --gold: #f4bf4f; --sky: #4d97bf; --aqua: #7fd0cf; --ui: "PingFang SC","SF Pro Text","HarmonyOS Sans SC","Segoe UI",system-ui,sans-serif; --mono: "SF Mono","Cascadia Mono","JetBrains Mono",ui-monospace,Menlo,monospace; --out: cubic-bezier(.33,1,.68,1); }
+/* Windows shell: system fonts and caption buttons */
+[data-os="win"] { --ui: "Segoe UI Variable Text", "Segoe UI", "HarmonyOS Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; --mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace; }
+.cap:hover { background: var(--cap-hover) !important; }
+.cap:active { background: var(--cap-press) !important; }
+.cap-x:hover { background: #c42b1c !important; color: #fff !important; }
 [data-glass="off"], [data-glass="off"] [data-t] { --glass: linear-gradient(var(--surface) 0 0); --glass-dense: linear-gradient(var(--surface) 0 0); --glass-blur: none; }
 html { background: var(--bg); }
 html:has([data-t="md"]) { background: #0d1117; }

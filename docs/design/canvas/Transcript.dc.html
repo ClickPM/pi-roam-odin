@@ -13,7 +13,7 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" style="position: relative; width: 543.73px; height: 743px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--fg); overflow: auto; min-height: 0"><div style="padding: 18px 22px 8px; display: flex; flex-direction: column; gap: 14px; font-size: 14px; line-height: 1.65; max-width: 760px; width: 100%; margin-inline: auto; padding-bottom: 52px">
+<div data-t="{{ t }}" data-os="{{ os }}" style="position: relative; width: 543.73px; height: {{ plat.d1 }}; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--fg); overflow: auto; min-height: 0"><div style="padding: 18px 22px 8px; display: flex; flex-direction: column; gap: 14px; font-size: 14px; line-height: 1.65; max-width: 760px; width: 100%; margin-inline: auto; padding-bottom: 52px">
 <div style="align-self: flex-end; max-width: 84%; background: var(--tint-8); border-radius: 8px; padding: 8px 12px"><span style="display: inline-flex; align-items: center; gap: 4px; vertical-align: -4px; height: 20px; padding: 0 6px 0 5px; border-radius: 4px; background: var(--accent-16); color: color-mix(in srgb, var(--accent) 70%, var(--text)); font-size: 12px; white-space: nowrap">
 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12.5 8 15l2 2.5"></path><path d="m14 12.5 2 2.5-2 2.5"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path></svg>
 src/ui/menu.odin
@@ -81,10 +81,11 @@ Lines 212–318
 </div>
 </div></div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":544,"height":743}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"platform":{"editor":"enum","options":["macOS","Windows"],"default":"macOS","section":"外观"},"$preview":{"width":544,"height":743}}'>
 class Component extends DCLogic {
 renderVals() {
-return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+const win = this.props.platform === 'Windows', plat = win ? { d1: "733px" } : { d1: "743px" };
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), platform: this.props.platform, plat, os: this.props.platform ? (win ? 'win' : 'mac') : undefined };
 }
 }
 </script>

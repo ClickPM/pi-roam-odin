@@ -13,7 +13,7 @@
 body{margin:0}
 </style>
 </helmet>
-<div data-t="{{ t }}" style="position: relative; width: 632.27px; height: 856px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--fg)">
+<div data-t="{{ t }}" data-os="{{ os }}" style="position: relative; width: 632.27px; height: {{ plat.d1 }}; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--fg)">
 <div style="height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--hair)">
 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
 <span style="font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text)">feat/glass-menu</span>
@@ -30,7 +30,7 @@ body{margin:0}
 <div style="height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--hair)">
 <div style="display: inline-flex; border-radius: 6px; background: var(--soft); padding: 2px; flex: none">
 <button aria-pressed="true" type="button" style="height: 20px; padding: 0 9px; border-radius: 4px; background: var(--tint-14); color: var(--text)">Uncommitted</button>
-<a href="CodingBranch.dc.html" aria-pressed="false" style="height: 20px; padding: 0 9px; border-radius: 4px; color: var(--muted); display: inline-block">Branch</a>
+<a href="{{ to.CodingBranch }}" aria-pressed="false" style="height: 20px; padding: 0 9px; border-radius: 4px; color: var(--muted); display: inline-block">Branch</a>
 </div>
 <span style="flex: 1"></span>
 <span style="color: var(--muted); white-space: nowrap">2 files changed</span>
@@ -223,10 +223,11 @@ Viewed
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":633,"height":856}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"platform":{"editor":"enum","options":["macOS","Windows"],"default":"macOS","section":"外观"},"$preview":{"width":633,"height":856}}'>
 class Component extends DCLogic {
 renderVals() {
-return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+const win = this.props.platform === 'Windows', plat = win ? { d1: "846px" } : { d1: "856px" };
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), platform: this.props.platform, plat, to: Object.fromEntries(["CodingBranch"].map((n) => [n, (win ? 'Win' : '') + n + '.dc.html'])), os: this.props.platform ? (win ? 'win' : 'mac') : undefined };
 }
 }
 </script>

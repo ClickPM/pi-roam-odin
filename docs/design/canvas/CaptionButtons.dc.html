@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Windows 系统三键</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 138px; height: 48px; display: flex; font-family: var(--ui)">
+<button class="cap" type="button" aria-label="Minimize" style="width: 46px; height: 48px; display: grid; place-items: center; flex: none; background: {{ a.bg }}; color: {{ a.ink }}"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M0 5.5h10"></path></svg></button>
+<button class="cap" type="button" aria-label="{{ maxName }}" style="width: 46px; height: 48px; display: grid; place-items: center; flex: none; background: {{ b.bg }}; color: {{ b.ink }}"><sc-if value="{{ normal }}" hint-placeholder-val="{{ true }}"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" rx="1.5"></rect></svg></sc-if><sc-if value="{{ big }}" hint-placeholder-val="{{ false }}"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M2.5 2.5V2A1.5 1.5 0 0 1 4 .5h4A1.5 1.5 0 0 1 9.5 2v4A1.5 1.5 0 0 1 8 7.5h-.5"></path><rect x="0.5" y="2.5" width="7" height="7" rx="1.2"></rect></svg></sc-if></button>
+<button class="cap cap-x" type="button" aria-label="Close" style="width: 46px; height: 48px; display: grid; place-items: center; flex: none; background: {{ c.bg }}; color: {{ c.ink }}"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M.5.5l9 9M9.5.5l-9 9"></path></svg></button>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"state":{"editor":"enum","options":["默认","悬停","按下","失去焦点"],"default":"默认","section":"状态"},"target":{"editor":"enum","options":["最小化","最大化","关闭"],"default":"最大化","section":"状态"},"maximized":{"editor":"boolean","default":false,"section":"状态"},"$preview":{"width":138,"height":48}}'>
+class Component extends DCLogic {
+renderVals() {
+const at = { '最小化': 'a', '最大化': 'b', '关闭': 'c' }[this.props.target ?? '最大化'], st = this.props.state ?? '默认', big = !!this.props.maximized;
+const look = (k) => { const on = k === at && (st === '悬停' || st === '按下'), red = on && k === 'c'; return { bg: red ? (st === '按下' ? 'rgba(196, 43, 28, .9)' : '#c42b1c') : on ? (st === '按下' ? 'var(--cap-press)' : 'var(--cap-hover)') : 'transparent', ink: red ? '#fff' : st === '失去焦点' ? 'color-mix(in srgb, var(--cap) 50%, transparent)' : 'var(--cap)' }; };
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), a: look('a'), b: look('b'), c: look('c'), big, normal: !big, maxName: big ? 'Restore' : 'Maximize' };
+}
+}
+</script>
+</body>
+</html>
