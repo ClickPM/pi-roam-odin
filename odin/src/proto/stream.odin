@@ -8,7 +8,8 @@ import "core:strings"
 // Wire structures correspond 1:1 with `docs/protocol.md` (v1 + Phase 3 §2.4 backward-compatible extensions).
 
 PROTOCOL_VERSION   :: 1
-REQUIRED_P4_PREFIX :: "1.10."
+REQUIRED_P4_PREFIX :: "1.11."
+COMPAT_P4_PREFIX   :: "1.10."
 
 Platform_Kind :: enum {
 	Unknown,
@@ -633,7 +634,7 @@ match_session_from_route :: proc(s: ^Stream_Store) -> string {
 // ============================================================================
 
 is_compatible_hello :: proc(v: int, p4: string) -> bool {
-	return v == PROTOCOL_VERSION && strings.has_prefix(p4, REQUIRED_P4_PREFIX)
+	return v == PROTOCOL_VERSION && (strings.has_prefix(p4, REQUIRED_P4_PREFIX) || strings.has_prefix(p4, COMPAT_P4_PREFIX))
 }
 
 parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> Stream_Event {

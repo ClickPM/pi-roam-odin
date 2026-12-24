@@ -1,8 +1,8 @@
 # `pi-roam-odin` 可用化改造分阶段路线图（M1–M4）
 
-> **归档状态（2026-12-21）**：本项目已归档停止开发，本文档所列 M1–M4 阶段不再实施，仅作为历史调研与工程评估记录留存。归档原因详见 [`README.md`](../README.md#归档说明)。
+> **定位与基线（2026-12-23 更新）**：本项目定位于**重制官方 Pi Roam 原生自带的内置 GUI**（后续在其上扩展专属原生 GUI 定制），所有数据与控制面能力严格通过官方插件 (`plugin/` -> `clickpm.odin`，依赖 `@earendil-works/pi-roam/v1/*`) 提供，**绝不 Fork 或修改上游 `vendor/pi`**。上游子模块现已同步至官方 **`v1.11.0`** Release（`968e93846`，覆盖 macOS 正式版所用的 `apps/roam` / `apps/roam-mac` / `apps/roam-windows` 布局）。
 >
-> **原编制背景（2026-12-20）**：项目前期已完成零分叉双端宿主壳、Odin + WebGPU (`wgpu`) 硬件渲染引擎、`clickpm.odin` 基础桥接插件及 12 帧双端视觉精修；但在首次 Windows 实机安装试用后核查发现，前端业务层仍大量残留视觉走查阶段的硬编码演示数据（假 Provider/API Key/模型、假终端与 Diff、假 Inbox 载荷），且存在发消息默认不触发 Agent 的致命 Bug、7/10 后端主题未订阅、缺少 Markdown/选区/多行输入等基础可用性缺口。
+> **编制背景（2026-12-20）**：项目前期已完成零分叉双端宿主壳、Odin + WebGPU (`wgpu`) 硬件渲染引擎、`clickpm.odin` 基础桥接插件及 12 帧双端视觉精修；但在首次 Windows 实机安装试用后核查发现，前端业务层仍大量残留视觉走查阶段的硬编码演示数据（假 Provider/API Key/模型、假终端与 Diff、假 Inbox 载荷），且存在发消息默认不触发 Agent 的致命 Bug、7/10 后端主题未订阅、缺少 Markdown/选区/多行输入等基础可用性缺口。
 >
 > 本文档将“从视觉原型走向真正可用的双引擎桌面客户端”拆解为 **4 个独立可验收的阶段（M1–M4）**，作为后续排期与验收的权威依据。由于上游 `earendil-works/pi` 尚未发布正式 Release，**本路线图不单设发版阶段**；完成 M1–M4 后，每一轮发版均以跟进上游新 Release 为触发点。
 
@@ -14,7 +14,8 @@
 
 1. **零伪造（No Fake State）**：任何面板都不得在后端未连接或无数据时伪造“Anthropic / OpenAI 已连接 · API key”、假模型、假 Token 费用、假 Diff 或假终端日志。
 2. **诚实回退（Honest Classic Fallback）**：本阶段尚未原生实现的重交互能力（如 OAuth/API Key 录入、Vault 备份、Canvas/HTML Widget），统一提供明确的“在经典模式 (`F5`) 中打开”入口，而不是渲染无效的装饰性控件。
-3. **坚持零分叉（Zero-Fork）**：全阶段继续遵守 `vendor/pi` 只读子模块约束，所有后端扩展均通过 `plugin/`（`clickpm.odin`）走官方 `@earendil-works/p4/v1/*` 导出完成。
+3. **坚持零分叉（Zero-Fork）与插件供数**：全阶段继续遵守 `vendor/pi` 只读子模块约束，绝不 Fork 上游项目；所有面向重制版 GUI 的后端扩展与数据面订阅均通过 `plugin/`（`clickpm.odin`）走官方 `@earendil-works/pi-roam/v1/*` 导出完成。
+4. **先重制官方自带 GUI、再做增量定制**：M1–M4 优先把官方自带核心 GUI 做到真实可用，后续再在稳定的原生重制版 GUI 上叠加专属视觉与交互定制。
 
 ### 四阶段总览
 
@@ -205,7 +206,7 @@ flowchart LR
 
 ## 后续发版机制（跟进上游 Release）
 
-上游仓库 `earendil-works/pi`（`vendor/pi`）目前尚未发布正式 Release。完成 M1–M4 后，不再单设静态发版阶段，而是转为 **按上游每次 Release 滚动跟进发版**：
+上游仓库 `earendil-works/pi`（`vendor/pi`）现已发布 `v1.11.0` 及 macOS 正式版，当前子模块与依赖已同步至 `v1.11.0`。后续按**上游每次正式 Release 滚动跟进**：
 
-- 每当上游发布新 Release 时，推进 `vendor/pi` 子模块基线，校验零分叉守卫与契约兼容性，并同步跟进上游 Windows 后端演进（如 `ERNDL-1059`）；
-- 随该轮上游 Release 同步产出对应的 Windows / macOS 构建包、插件随包校验与回归验证。
+- 每当上游发布新 Release 时，推进 `vendor/pi` 子模块基线，校验零分叉守卫与 `@earendil-works/pi-roam/v1/*` 契约兼容性；
+- 在完成 M1–M4 重制版官方 GUI 可用基线后，同步产出对应的 Windows / macOS 构建包，并按需在重制版 GUI 之上迭代额外的原生 GUI 定制。

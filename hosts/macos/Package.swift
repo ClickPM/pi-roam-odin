@@ -29,7 +29,7 @@ let package = Package(
 		.executable(name: "PiRemastered", targets: ["PiRemastered"]),
 	],
 	dependencies: [
-		.package(path: "../../vendor/pi/apps/p4-mac/PiKit"),
+		.package(path: "../../vendor/pi/apps/roam-mac/PiKit"),
 	],
 	targets: [
 		.target(

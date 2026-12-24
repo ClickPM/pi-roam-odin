@@ -20,7 +20,7 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.2</string>
-	<!-- Debug builds resolve `pi-roam` directly from the read-only `vendor/pi` checkout via PiKit's P4Command.swift -->
+	<!-- Debug builds resolve `pi-roam` directly from the read-only `vendor/pi` checkout via PiKit's PiRoamCommand.swift -->
 	<key>PiCheckout</key>
 	<string>$(SRCROOT)/../../vendor/pi</string>
 	<!-- Disable upstream Sparkle feed for custom builds -->

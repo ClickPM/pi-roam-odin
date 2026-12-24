@@ -15,23 +15,23 @@ import {
 	forbidden,
 	ManagedThingsList,
 	MyMarks,
-	type P4Principal,
+	type PiRoamPrincipal,
 	Question,
 	type Reference,
 	Request,
 	RequestInbox,
 	ThingsList,
 	Workspace,
-} from "@earendil-works/p4/v1";
-import { Project } from "@earendil-works/p4/v1/coding";
-import { ControlPlugins } from "@earendil-works/p4/v1/control";
-import { Machines } from "@earendil-works/p4/v1/environments";
-import { Files, FolderListing } from "@earendil-works/p4/v1/files";
-import { ModelProviderV5, SessionModels } from "@earendil-works/p4/v1/providers";
-import type { Things } from "@earendil-works/p4/v1/server";
-import type { MachineKeep } from "@earendil-works/p4/v1/server/environments";
-import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
-import { Vcs } from "@earendil-works/p4/v1/vcs";
+} from "@earendil-works/pi-roam/v1";
+import { Project } from "@earendil-works/pi-roam/v1/coding";
+import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
+import { Machines } from "@earendil-works/pi-roam/v1/environments";
+import { Files, FolderListing } from "@earendil-works/pi-roam/v1/files";
+import { ModelProvider, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import type { Things } from "@earendil-works/pi-roam/v1/server";
+import type { MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
+import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { Vcs } from "@earendil-works/pi-roam/v1/vcs";
 import { OdinBridge, STREAM_ROUTE } from "../contract.ts";
 import type {
 	GitDiffSnap,
@@ -98,7 +98,7 @@ describe("OdinBridge.ticket & STREAM_ROUTE", () => {
 		let servedFactory: ((...args: unknown[]) => unknown) | undefined;
 		const urlTokenCalls: unknown[] = [];
 
-		const host: FacetHost<P4Principal> = {
+		const host: FacetHost<PiRoamPrincipal> = {
 			serve: (Type: { readonly name: string }, impl: unknown) => {
 				if (Type.name === OdinBridge.name) {
 					servedFactory = impl as (...args: unknown[]) => unknown;
@@ -123,7 +123,7 @@ describe("OdinBridge.ticket & STREAM_ROUTE", () => {
 			}),
 		};
 		const instance = servedFactory({}, { kind: "person", person: "per_1", name: "Alice" }, {}, objectSelf) as {
-			ticket: (args: Record<string, never>, ctx: Ctx<P4Principal>) => Promise<{ url: string }>;
+			ticket: (args: Record<string, never>, ctx: Ctx<PiRoamPrincipal>) => Promise<{ url: string }>;
 		};
 
 		// Rejects missing signIn or non-person principal.
@@ -131,14 +131,14 @@ describe("OdinBridge.ticket & STREAM_ROUTE", () => {
 			instance.ticket({}, {
 				...BACKGROUND_CONTEXT,
 				principal: { kind: "person", person: "per_1", name: "Alice" },
-			} as unknown as Ctx<P4Principal>),
+			} as unknown as Ctx<PiRoamPrincipal>),
 		);
 
 		// Mints single-use ticket for signed-in person.
 		const res = await instance.ticket({}, {
 			...BACKGROUND_CONTEXT,
 			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_99" },
-		} as unknown as Ctx<P4Principal>);
+		} as unknown as Ctx<PiRoamPrincipal>);
 
 		assert.equal(res.url, "/x/clickpm.odin/stream?pi-roam-token=once_tok_1");
 		assert.deepEqual(urlTokenCalls, [{ signIn: "si_99", path: "/x/clickpm.odin/stream", lasts: "once" }]);
@@ -415,7 +415,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 						throw forbidden(`Unhandled contract in mock: ${Type.name}`);
 				}
 			},
-		} as unknown as Ctx<P4Principal>;
+		} as unknown as Ctx<PiRoamPrincipal>;
 
 		const backend = createChordStreamBackend(mockCtx, {
 			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
@@ -577,7 +577,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 				{
 					thing: "prov_anthropic",
 					kind: "pi.providers.anthropic",
-					implements: ModelProviderV5.name,
+					implements: ModelProvider.name,
 					name: "Anthropic",
 					hidden: false,
 					available: true,
@@ -860,7 +860,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 					case Machines.name:
 						return trackRef({
 							machines: makeWatchable({
-								rows: [{ machine: "mach_1", usable: true }],
+								rows: [{ machine: "mach_1", access: "use" }],
 							}),
 						});
 					case ManagedThingsList.name:
@@ -923,7 +923,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 						throw forbidden(`Unhandled contract in Phase 3 mock: ${Type.name}`);
 				}
 			},
-		} as unknown as Ctx<P4Principal>;
+		} as unknown as Ctx<PiRoamPrincipal>;
 
 		const fakeKeep: MachineKeep = {
 			reach: async () =>
@@ -1348,7 +1348,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 				}
 				throw forbidden(`Denied in minimal test: ${Type.name}`);
 			},
-		} as unknown as Ctx<P4Principal>;
+		} as unknown as Ctx<PiRoamPrincipal>;
 
 		const backend = createChordStreamBackend(mockCtx, {
 			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,

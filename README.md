@@ -1,44 +1,21 @@
 # Pi Roam Remastered (`pi-roam-odin`)
 
-[![Status: Archived](https://img.shields.io/badge/Status-Archived-lightgrey.svg)](#归档说明)
+> **专注重制官方 Pi Roam 原生自带 GUI，并通过官方标准插件提供数据支撑、100% 零分叉 (Zero-Fork) 接入上游后端与桌面外壳；后续在重制版官方 GUI 之上叠加专属原生 GUI 定制。**
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-> **本项目已于 2026-12-21 归档停止开发**，保留作为 **Odin + WebGPU (`wgpu`) 跨平台原生 UI 引擎** 与 **零分叉双引擎桌面宿主架构** 的工程参考样本。
-
-## 归档说明
-
-**为什么在此停止**
-
-官方 Pi Roam 正式版的核心定位已非常明确：**Web-first、可由智能体实时自我改造的插件化 Agentic OS**——智能体可通过 React/Chord 插件直接热替换原版 UI 组件（`replaces: true`）、注入插槽、动态构建独立 `appView` 与版本化沙箱 `html-widgets`，并免重启热生效、同步共享至网页端与移动端。
-
-`pi-roam-odin` 采用静态编译的 Odin 原生图形引擎重写前端界面，虽然保留了 `F5` 同窗切换经典 WebView 的退路，但从架构基因上与“智能体随时热改前端”存在根本取舍；继续投入 [M1–M4 路线图](docs/usability-roadmap.md) 在 Odin 内从零补齐 Markdown、多行编辑器、PTY 终端以追平 Web 端体验的工程性价比不再成立。因此选择在架构与渲染原型验证完成后体面归档，不再推进后续业务开发。
-
-**已验证并可复用的技术沉淀**
-
-本仓库停留在全部架构、渲染底座与视觉工艺验证通过的干净基线（18 项 Odin 零泄漏单测全绿、12 帧 macOS Metal / Windows DX12 真实 GPU 视觉审查通过、`vendor/pi` 零字节改动），以下模块可直接作为后续原生桌面项目的参考底座：
-
-- **Odin + `wgpu` 跨平台嵌入式渲染底座 (`odin/src/gpu/`)**：macOS 纯 `CAMetalLayer` + `presentsWithTransaction` 无撕裂实时缩放；Windows WinUI 3 `SurfaceSourceSwapChainPanel` + HiDPI 逆矩阵补偿 + Native AOT 适配；严格脏帧调度（静息 0% GPU 占用）。
-- **原生 UI 与微动效工艺层 (`odin/src/ui/`)**：Retained-box 指数缓动、可打断 `ease_out_cubic` 动画、滚动边缘光学渐隐、命中热区宽容 (`hit_overflow`)、键盘焦点礼仪、中英文混排断词与双端 CoreText / DirectWrite 字形光栅化。
-- **跨端 C ABI 与中文 IME / 无障碍桥接 (`odin/abi/pi_odin.h`, `odin/src/ime/`, `odin/src/a11y/`)**：Swift 与 C# 共用头文件，支持中日韩输入法候选框跟随与语义树快照。
-- **零分叉导入与同窗双引擎无闪烁切换 (`hosts/`, `plugin/`)**：不修改上游子模块源码即可接入官方原生外壳，通过单次 URL 票据 + 两阶段 `reveal -> painted` 握手实现双引擎无缝瞬切。
-
-> 若希望定制 Pi Roam 外观或交互体验，推荐直接顺应上游体系编写官方 React / Chord 插件，享受免重启热更新与全端共享能力。
-
----
-
-> **原项目定位**：100% 零分叉 (Zero-Fork) 导入官方 `pi-roam` 后端与原生桌面外壳，支持在同一个窗口内像《暗黑破坏神 II：重制版》一样瞬时切换「Odin 原生图形引擎」与「官方经典网页视图 (WebView)」。
+[![Upstream: pi v1.11.0](https://img.shields.io/badge/Upstream-pi%20v1.11.0-informational.svg)](https://github.com/earendil-works/pi/releases/tag/v1.11.0)
 
 ---
 
 ## 项目定位
 
-[Pi Roam (`apps/p4`)](https://github.com/earendil-works/pi/tree/main/apps/p4) 拥有极其优秀的本机智能体运行时、多会话隔离进程、权限与工作区模型（Things），以及精细打磨的 macOS SwiftUI 与 Windows WinUI 3 原生窗口外壳。
+[Pi Roam (`apps/roam`)](https://github.com/earendil-works/pi/tree/v1.11.0/apps/roam) 拥有优秀的本机智能体运行时、多会话隔离进程、权限与工作区模型（Things），以及精细打磨的 macOS SwiftUI (`apps/roam-mac`) 与 Windows WinUI 3 (`apps/roam-windows`) 原生窗口外壳。
 
-**`pi-roam-odin`** 在**不修改上游任何一行源码**的前提下，用 **Odin** 与 **WebGPU (`vendor:wgpu`)** 重新设计并实现跨平台原生用户界面 (User Interface, UI) 与交互层：
+**`pi-roam-odin`** 坚守两大铁律——**只重制官方自带 GUI（并在此基础上做额外 GUI 定制）**、**绝不 Fork 上游项目**：
 
-1. **100% 零分叉纯导入**：上游仓库 [`earendil-works/pi`](https://github.com/earendil-works/pi) 作为只读子模块 (`vendor/pi`) 挂载。后端契约通过 `@earendil-works/p4/v1/*` 官方导出接入；macOS 宿主直接 `import PiKit`；Windows 宿主直接引用 `Pi.Core` 并通过构建系统 (MSBuild) 原样链接 `PiWindow`。
-2. **保留官方 Swift / WinUI 3 外壳**：进程生命周期托管、多实例切换器 (`PiSwitcher`)、Radius 远程实例连接、登录遮罩 (`Cover`)、窗口状态恢复与托盘菜单全部沿用官方实现。
-3. **双引擎同窗锁步切换**：同一窗口内同时挂载底层经典网页视图与顶层 Odin 原生硬件加速图层。按下 `F5`（macOS 支持 `⌥⌘G`）或点击标题栏按钮即可无闪烁瞬切，双端共享同一登录会话与同一导航路由。
+1. **专注官方内置 GUI 重制与定制**：用 **Odin** 与 **WebGPU (`vendor:wgpu`)** 硬件加速引擎重新打磨官方自带核心工作台（Coding 会话、文件树、Git Diff、收件箱、持久终端、Home 与设置等），并在重制版 GUI 之上演进专属视觉工艺与交互定制；官方生态中由智能体动态热改/生成的第三方插件视图与 `html-widgets` 仍由底层经典 WebView 原样承接。
+2. **插件提供数据、100% 零分叉**：上游仓库 [`earendil-works/pi`](https://github.com/earendil-works/pi) 作为只读子模块 (`vendor/pi`，当前跟踪 **`v1.11.0`**) 挂载，不改上游任何一行源码。所有面向重制版 GUI 的实时数据流与控制面 RPC 均由标准插件 [`clickpm.odin`](plugin/) 通过 `@earendil-works/pi-roam/v1/*` 官方契约提供；macOS 宿主直接 `import PiKit` (`apps/roam-mac/PiKit`)；Windows 宿主直接引用 `Pi.Core` (`apps/roam-windows/Pi.Core`) 并原样链接 `PiWindow`。
+3. **保留官方外壳与双引擎同窗锁步切换**：进程生命周期、多实例切换器 (`PiSwitcher`)、Radius 远程实例、登录遮罩 (`Cover`) 全部沿用官方实现。同一窗口内按下 `F5`（macOS 支持 `⌥⌘G`）或点击标题栏按钮即可在「Odin 重制版 GUI」与「官方经典 WebView」之间无闪烁瞬切，共享同一登录会话与导航路由。
 
 ---
 
@@ -52,7 +29,7 @@ flowchart TB
         ClassicView["底层：官方经典 WebView (WKWebView / WebView2)\n重制模式下隐藏但保持存活，维护权威导航历史与标题栏命中镜像"]
     end
 
-    subgraph PiDaemon["原版 pi-roam 服务端进程 (Node >= 26.3.1)"]
+    subgraph PiDaemon["原版 pi-roam 服务端进程 (Node >= 26.15.1)"]
         BuiltinPlugins["官方内置插件集 (sessions / transcript / terminals / files / git / things ...)"]
         OdinPlugin["clickpm.odin 服务端切面 (/x/clickpm.odin/stream)"]
         BuiltinPlugins <-->|"Chord 进程内契约持有"| OdinPlugin
@@ -101,7 +78,7 @@ pi-roam-odin/
 │   ├── server.ts                # SignIns.urlToken 签发与 /x/clickpm.odin/stream 数据流服务
 │   └── web.tsx                  # 宿主环境探针、F5/⌥⌘G 命令注册、TitleBarItem 按钮与 DOM 命中镜像
 ├── hosts/
-│   ├── macos/                   # macOS 零分叉薄宿主 (SwiftPM 依赖 vendor/pi/apps/p4-mac/PiKit)
+│   ├── macos/                   # macOS 零分叉薄宿主 (SwiftPM 依赖 vendor/pi/apps/roam-mac/PiKit)
 │   └── windows/                 # Windows 零分叉薄宿主 (引用 Pi.Core + 原样链接 PiWindow + SwapChainPanel)
 ├── scripts/
 │   ├── check-zero-fork.sh       # POSIX 零分叉守卫与 C11/C++20 ABI 校验脚本

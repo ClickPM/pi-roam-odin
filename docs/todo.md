@@ -1,8 +1,9 @@
 # `pi-roam-odin`（Pi Roam Remastered）待办与 1.0 收尾路线图
 
-> **归档状态（2026-12-21）**：本项目已归档停止开发，本清单仅作为历史工程基线保留，M1–M4 后续任务不再执行。原因与可复用技术资产总结见根目录 [`README.md`](../README.md#归档说明)。
->
-> **归档前最终基线**：Phase 0–3 渲染底座、双端宿主壳、桥接插件骨架、12 帧双端 GPU 视觉精修与 Glass Craft 微动效层已完成（18/18 Odin 单测零泄漏通过，上游只读子模块 `vendor/pi` 锁定在 `b525f59` 且零修改）。详细历史拆解见 **[可用化改造分阶段路线图 (`docs/usability-roadmap.md`)](usability-roadmap.md)**。
+> **当前基线（2026-12-23 更新）**：
+> - **项目定位明确**：聚焦重制官方 Pi Roam 原生自带 GUI，并通过标准插件 (`plugin/` -> `clickpm.odin`) 提供全部数据与控制面支持（**严守零分叉，绝不修改 `vendor/pi`**）；在重制版官方 GUI 完整可用后，再叠加额外的原生 GUI 定制与交互增强。
+> - **上游依赖已跟进至官方 `v1.11.0` (`968e93846`)**：已同步上游 `apps/p4` -> `apps/roam`、`apps/p4-mac` -> `apps/roam-mac`、`apps/p4-windows` -> `apps/roam-windows` 与 `@earendil-works/pi-roam` (`1.11.0`，`peerDependencies >=1.10.0 <1.12.0` 同步兼容 macOS 正式版内置 `1.10.0` 运行时与 `1.11.0`)。
+> - **当前验证基线**：Phase 0–3 渲染底座、双端宿主壳、桥接插件、12 帧双端 GPU 视觉精修与 Glass Craft 微动效层已完成（Odin 18/18 单测零泄漏、Plugin 25/25 单测 + `pi-roam plugin check` 零告警、macOS 宿主 63/63 测试全绿）。详细四阶段拆解（M1–M4）与验收标准见 **[可用化改造分阶段路线图 (`docs/usability-roadmap.md`)](usability-roadmap.md)**。
 
 ---
 
@@ -41,4 +42,4 @@
 
 ## 后续发版节奏（跟进上游 Release）
 
-由于上游 `earendil-works/pi`（`vendor/pi`）尚未发布正式 Release，当前不单设独立发版阶段；完成 M1–M4 后，每一轮发版均以**跟进上游新 Release** 为触发点，同步推进子模块基线、适配变更并产出对应双端发行包。
+上游 `earendil-works/pi` 已发布 `v1.11.0` 与 macOS 正式版客户端，当前 `vendor/pi` 已同步至 `v1.11.0`。后续按**跟进上游每次正式 Release 滚动适配**：每轮上游更新先同步子模块与插件/宿主依赖、校验零分叉守卫，并在重制版官方 GUI 达成 M1–M4 可用基线后持续演进额外原生 GUI 定制。

@@ -1,6 +1,6 @@
 // Remote contract for minting single-use stream tickets bound to the caller's active sign-in.
 
-import { method, obj, Server, str } from "@earendil-works/p4/v1";
+import { method, obj, Server, str } from "@earendil-works/pi-roam/v1";
 import { odinPlugin } from "./plugin.ts";
 
 /** Stream socket route (`/x/clickpm.odin/stream`). */

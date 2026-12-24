@@ -16,11 +16,11 @@ import {
 	deny,
 	type FacetHost,
 	type FacetSelf,
-	type P4Principal,
-} from "@earendil-works/p4/v1";
-import { type PageStandIns, pageStandIns } from "@earendil-works/p4/v1/testing/page";
-import { componentOf } from "@earendil-works/p4/v1/web";
-import { TitleBarItem } from "@earendil-works/p4/v1/web/chrome";
+	type PiRoamPrincipal,
+} from "@earendil-works/pi-roam/v1";
+import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { componentOf } from "@earendil-works/pi-roam/v1/web";
+import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { waitFor } from "@testing-library/dom";
 import { OdinBridge, STREAM_ROUTE } from "../contract.ts";
 import {
@@ -48,7 +48,7 @@ function restoreGlobalWindow(): void {
 function createRecordingFacetEnv() {
 	const contributions: Array<{ readonly registry: string; readonly value: unknown }> = [];
 	const served: string[] = [];
-	const host: FacetHost<P4Principal> = {
+	const host: FacetHost<PiRoamPrincipal> = {
 		serve: (Type: { readonly name: string }) => {
 			served.push(Type.name);
 		},

@@ -306,10 +306,14 @@ test_protocol_v1_stream_and_control_plane :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_fallback, "incompatible hello must trigger fallback page_send")
 
-	// Valid hello (`v == 1`, `p4` starts with `"1.10."`) -> auto-subscribes `sessions.list` & `inbox.list`
-	good_hello := `{"kind":"hello","v":1,"p4":"1.10.0","piName":"Test Pi","rootWorkspace":"ws_main"}`
+	// Valid hello (`v == 1`, `p4` starts with `"1.11."` or `"1.10."`) -> auto-subscribes `sessions.list` & `inbox.list`
+	testing.expect(t, proto.is_compatible_hello(1, "1.10.0"), "hello v1 + p4 1.10.0 must be compatible")
+	testing.expect(t, proto.is_compatible_hello(1, "1.11.x"), "hello v1 + p4 1.11.x must be compatible")
+	testing.expect(t, !proto.is_compatible_hello(1, "1.12.0"), "hello v1 + p4 1.12.0 must be rejected")
+
+	good_hello := `{"kind":"hello","v":1,"p4":"1.11.x","piName":"Test Pi","rootWorkspace":"ws_main"}`
 	pi_odin_view_transport_recv(view, raw_data(good_hello), c.size_t(len(good_hello)), true)
-	testing.expect(t, view.store.hello_valid, "hello v1 + p4 1.10.0 must validate")
+	testing.expect(t, view.store.hello_valid, "hello v1 + p4 1.11.x must validate")
 
 	sub_sessions, sub_inbox := false, false
 	for frame in mock.transport_sends {

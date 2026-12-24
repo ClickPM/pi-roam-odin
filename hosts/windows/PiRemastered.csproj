@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- Mirrors upstream `vendor/pi/apps/p4-windows/Pi/Pi.csproj` compiler & WinUI 3 settings -->
+    <!-- Mirrors upstream `vendor/pi/apps/roam-windows/Pi/Pi.csproj` compiler & WinUI 3 settings -->
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
@@ -23,8 +23,8 @@
     <Platforms>ARM64;x64</Platforms>
     <RuntimeIdentifiers>win-arm64;win-x64</RuntimeIdentifiers>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <PiWin>$(MSBuildThisFileDirectory)..\..\vendor\pi\apps\p4-windows\</PiWin>
-    <P4Fixture>$(MSBuildThisFileDirectory)..\..\vendor\pi\apps\p4\plugins\host-bridge\spec\fixture\</P4Fixture>
+    <PiWin>$(MSBuildThisFileDirectory)..\..\vendor\pi\apps\roam-windows\</PiWin>
+    <P4Fixture>$(MSBuildThisFileDirectory)..\..\vendor\pi\apps\roam\plugins\host-bridge\spec\fixture\</P4Fixture>
   </PropertyGroup>
 
   <ItemGroup>

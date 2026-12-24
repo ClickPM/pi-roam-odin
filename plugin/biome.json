@@ -1,1 +1,1 @@
-{ "root": true, "extends": ["@earendil-works/p4/biome.plugin.json"] }
+{ "root": true, "extends": ["@earendil-works/pi-roam/biome.plugin.json"] }

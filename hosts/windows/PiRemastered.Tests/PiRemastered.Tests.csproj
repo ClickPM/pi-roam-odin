@@ -12,7 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\vendor\pi\apps\p4-windows\Pi.Core\Pi.Core.csproj" />
+    <ProjectReference Include="..\..\..\vendor\pi\apps\roam-windows\Pi.Core\Pi.Core.csproj" />
     <Compile Include="..\OdinNative.cs" Link="OdinNative.cs" />
     <Compile Include="..\OdinControlPlane.cs" Link="OdinControlPlane.cs" />
   </ItemGroup>

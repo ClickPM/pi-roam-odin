@@ -1,10 +1,10 @@
 // Wire protocol types, validators, and incremental diff builders for the Odin Data Plane v1
 // (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.4.
 
-import { isChordError } from "@earendil-works/p4/v1";
+import { isChordError } from "@earendil-works/pi-roam/v1";
 
 export const PROTOCOL_VERSION = 1;
-export const P4_TARGET_RANGE = "1.10.x";
+export const P4_TARGET_RANGE = "1.11.x";
 
 export type RunKind = "idle" | "busy" | "failed" | "stopped";
 
@@ -983,7 +983,7 @@ export function diffInboxSnapshot(prev: InboxListSnap, next: InboxListSnap): Inb
 const UNIFIED_HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/;
 
 /**
- * Parses one file's unified diff (as returned by `@earendil-works/p4/v1/vcs`'s `Vcs.patch`) into
+ * Parses one file's unified diff (as returned by `@earendil-works/pi-roam/v1/vcs`'s `Vcs.patch`) into
  * structured `GitDiffHunk[]` rows, capped at `maxLines` so frames stay well below Chord's 1 MiB limit.
  */
 export function parseUnifiedDiffHunks(patchText: string, maxLines = 4_000): GitDiffHunk[] {

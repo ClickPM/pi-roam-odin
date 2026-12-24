@@ -19,7 +19,7 @@ The same option is needed for the static-mode proof; without it SwiftPM can reus
 
 ## Debug
 
-`Config/Info.plist` sets `PiCheckout` to `$(SRCROOT)/../../vendor/pi`. Upstream `PiKit` (`P4Command.swift`) automatically launches `apps/p4/src/bin.ts` with `--conditions=source` without modifying `vendor/pi`.
+`Config/Info.plist` sets `PiCheckout` to `$(SRCROOT)/../../vendor/pi`. Upstream `PiKit` (`PiRoamCommand.swift`) automatically launches `apps/roam/src/bin.ts` with `--conditions=source` without modifying `vendor/pi`.
 
 Build and test:
 
@@ -38,4 +38,4 @@ The script writes `.build/out/Products/Debug/PiRemastered.app`, copies the execu
 
 ## Release
 
-Because upstream `apps/p4-mac/scripts/payload.sh` writes into its own directory and checks `git rev-parse HEAD`, Release builds create a temporary detached Git worktree outside `vendor/pi` (`git -C vendor/pi worktree add "$TMP_BUILD/pi" HEAD`), build the Node + `p4` runtime payload and `<sha256> <size> <path>` `Contents/Resources/runtime/MANIFEST` there, bundle `libpi_odin.a`, sign with `com.clickpm.pi-roam-odin`, and remove the temporary worktree—keeping `vendor/pi` 100% clean.
+Because upstream `apps/roam-mac/scripts/payload.sh` writes into its own directory and checks `git rev-parse HEAD`, Release builds create a temporary detached Git worktree outside `vendor/pi` (`git -C vendor/pi worktree add "$TMP_BUILD/pi" HEAD`), build the Node + `pi-roam` runtime payload and `<sha256> <size> <path>` `Contents/Resources/runtime/MANIFEST` there, bundle `libpi_odin.a`, sign with `com.clickpm.pi-roam-odin`, and remove the temporary worktree—keeping `vendor/pi` 100% clean.

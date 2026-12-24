@@ -11,12 +11,12 @@ import {
 	deny,
 	forbidden,
 	isChordError,
-	type P4Principal,
+	type PiRoamPrincipal,
 	untilAborted,
-} from "@earendil-works/p4/v1";
-import { Http, LinkOpened, ServerRuntime, Things } from "@earendil-works/p4/v1/server";
-import { MachineConnections, type MachineKeep } from "@earendil-works/p4/v1/server/environments";
-import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
+} from "@earendil-works/pi-roam/v1";
+import { Http, LinkOpened, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
+import { MachineConnections, type MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
+import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { OdinBridge, STREAM_ROUTE } from "./contract.ts";
 import { odinPlugin } from "./plugin.ts";
 import { createChordStreamBackend, handleOdinStream } from "./stream.ts";
@@ -49,7 +49,7 @@ export default defineFacet((host) => {
 		const linkOpened = part.registry(LinkOpened);
 		const machineKeep = part.registry(MachineConnections);
 
-		let liveServerCtx: Ctx<P4Principal> | undefined;
+		let liveServerCtx: Ctx<PiRoamPrincipal> | undefined;
 		part.onLive(async (ctx) => {
 			liveServerCtx = ctx;
 			try {
@@ -88,7 +88,7 @@ export default defineFacet((host) => {
 					if (onLinkClosed !== undefined) {
 						socket.once("close", onLinkClosed);
 					}
-					const backend = createChordStreamBackend(ctx as Ctx<P4Principal>, {
+					const backend = createChordStreamBackend(ctx as Ctx<PiRoamPrincipal>, {
 						things,
 						serverCtx: () => liveServerCtx,
 						machineKeep: readMachineKeep,

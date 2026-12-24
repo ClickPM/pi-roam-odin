@@ -3,7 +3,7 @@
 // mirror, two-rAF `reveal -> painted` handshake, and queued single-use stream tickets.
 
 import { Button } from "@earendil-works/elanor-react";
-import { defineFacet, Translations } from "@earendil-works/p4/v1";
+import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	type Command,
 	command,
@@ -15,8 +15,8 @@ import {
 	useCommand,
 	useHeld,
 	useMessages,
-} from "@earendil-works/p4/v1/web";
-import { TitleBarItem } from "@earendil-works/p4/v1/web/chrome";
+} from "@earendil-works/pi-roam/v1/web";
+import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { OdinBridge } from "./contract.ts";
 import { messages } from "./messages.ts";

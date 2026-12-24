@@ -23,8 +23,8 @@ import {
 	ManagedThingsList,
 	MyMarks,
 	NAME_MAX,
-	type P4Principal,
 	PI_WORKSPACE,
+	type PiRoamPrincipal,
 	Question,
 	type Reference,
 	Request,
@@ -41,11 +41,11 @@ import {
 	type WorkspaceId,
 	withAbortSignal,
 	withTicks,
-} from "@earendil-works/p4/v1";
-import { CodingApp, Project } from "@earendil-works/p4/v1/coding";
-import { ControlPlugins, type FailingPlugin, type PluginEntry } from "@earendil-works/p4/v1/control";
-import { type MachineId, Machines } from "@earendil-works/p4/v1/environments";
-import { Files, type FolderEntry, FolderListing } from "@earendil-works/p4/v1/files";
+} from "@earendil-works/pi-roam/v1";
+import { CodingApp, Project } from "@earendil-works/pi-roam/v1/coding";
+import { ControlPlugins, type FailingPlugin, type PluginEntry } from "@earendil-works/pi-roam/v1/control";
+import { type MachineId, Machines } from "@earendil-works/pi-roam/v1/environments";
+import { Files, type FolderEntry, FolderListing } from "@earendil-works/pi-roam/v1/files";
 import {
 	type ConversationKey,
 	INPUT_ENTRY,
@@ -53,9 +53,9 @@ import {
 	type Location,
 	type ModelChoice,
 	saidParts,
-} from "@earendil-works/p4/v1/harness";
-import { InstructionsKind } from "@earendil-works/p4/v1/prompt";
-import { ModelProviderV5, SessionModels } from "@earendil-works/p4/v1/providers";
+} from "@earendil-works/pi-roam/v1/harness";
+import { InstructionsKind } from "@earendil-works/pi-roam/v1/prompt";
+import { ModelProvider, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import {
 	type AssistantMessage,
 	callerOfPrincipal,
@@ -63,9 +63,14 @@ import {
 	type LiveState,
 	type Things,
 	type UsageState,
-} from "@earendil-works/p4/v1/server";
-import { checkMachine, type MachineKeep, machineAnswer, reachMachine } from "@earendil-works/p4/v1/server/environments";
-import { nearestDefaults } from "@earendil-works/p4/v1/server/sessions";
+} from "@earendil-works/pi-roam/v1/server";
+import {
+	checkMachine,
+	type MachineKeep,
+	machineAnswer,
+	reachMachine,
+} from "@earendil-works/pi-roam/v1/server/environments";
+import { nearestDefaults } from "@earendil-works/pi-roam/v1/server/sessions";
 import {
 	AgentConversation,
 	AgentKind,
@@ -79,10 +84,10 @@ import {
 	SessionWorkspace,
 	type SubagentRow,
 	type WhenBusy,
-} from "@earendil-works/p4/v1/sessions";
-import { TerminalId } from "@earendil-works/p4/v1/terminals";
-import { Vcs, type VcsRange } from "@earendil-works/p4/v1/vcs";
-import type { ConversationView } from "@earendil-works/p4/v1/web";
+} from "@earendil-works/pi-roam/v1/sessions";
+import { TerminalId } from "@earendil-works/pi-roam/v1/terminals";
+import { Vcs, type VcsRange } from "@earendil-works/pi-roam/v1/vcs";
+import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
 import {
 	type CallMethod,
 	type CallParamsMap,
@@ -337,7 +342,7 @@ function decodeFrameText(data: Buffer | ArrayBuffer | Buffer[] | string): string
 
 export type ChordServerDeps = {
 	readonly things: Reference<typeof Things>;
-	readonly serverCtx: () => Ctx<P4Principal> | undefined;
+	readonly serverCtx: () => Ctx<PiRoamPrincipal> | undefined;
 	readonly machineKeep: () => MachineKeep | undefined;
 	readonly fallbackPiName: () => string;
 	readonly now?: () => number;
@@ -360,7 +365,7 @@ type BackendSharedState = {
  * Creates the production `StreamBackend` bound to the WebSocket upgrade's `ctx` (`ctx.principal`).
  * Every workspace, transcript, inbox, file, VCS, terminal, home, and settings access runs as `ctx.principal`.
  */
-export function createChordStreamBackend(ctx: Ctx<P4Principal>, deps: ChordServerDeps): StreamBackend {
+export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordServerDeps): StreamBackend {
 	let cachedRootId: WorkspaceId | undefined;
 	const shared: BackendSharedState = {
 		now: deps.now ?? Date.now,
@@ -608,7 +613,7 @@ type WatchedContainer = {
 };
 
 async function subscribeSessionsList(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	subId: string,
 	params: TopicParamsMap["sessions.list"],
@@ -840,7 +845,7 @@ function mapChildToSessionRow(
 // ---------------------------------------------------------------------------
 
 async function subscribeTranscriptEntries(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	params: TopicParamsMap["transcript.entries"],
 	emitter: SubscriptionEmitter<"transcript.entries">,
@@ -1173,7 +1178,7 @@ function summarizeToolArgs(args: Record<string, unknown>): string {
 }
 
 async function resolveMainConversation(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	session: SessionId,
 ): Promise<ConversationKey> {
@@ -1201,7 +1206,7 @@ async function resolveMainConversation(
 // ---------------------------------------------------------------------------
 
 async function subscribeInboxList(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	shared: BackendSharedState,
 	emitter: SubscriptionEmitter<"inbox.list">,
@@ -1325,7 +1330,7 @@ function mapRequestViewToInboxHistoryItem(row: RequestView): InboxHistoryItem | 
 // ---------------------------------------------------------------------------
 
 async function resolveSessionLocation(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	session: SessionId,
 ): Promise<Location | null> {
@@ -1365,7 +1370,8 @@ async function resolveSessionLocation(
 	try {
 		machinesRef = await ctx.get(Machines, { workspace: session });
 		const mWatch = await machinesRef.machines.watch(subCtx);
-		const usable = mWatch.value.rows.find((r) => r.usable);
+		const usable =
+			mWatch.value.rows.find((r) => r.access === "use") ?? mWatch.value.rows.find((r) => r.access === "read");
 		void mWatch.stop();
 		if (usable === undefined) return null;
 		const filesRef = await ctx.get(Files, { workspace: session, machine: usable.machine });
@@ -1385,7 +1391,7 @@ async function resolveSessionLocation(
 }
 
 async function subscribeFilesTree(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	subId: string,
 	params: TopicParamsMap["files.tree"],
@@ -1506,7 +1512,7 @@ function sameFileEntries(a: readonly FileTreeEntry[], b: readonly FileTreeEntry[
 // ---------------------------------------------------------------------------
 
 async function subscribeGitStatus(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	params: TopicParamsMap["git.status"],
 	emitter: SubscriptionEmitter<"git.status">,
@@ -1630,7 +1636,7 @@ function sameGitSnap(a: GitStatusSnap, b: GitStatusSnap): boolean {
 // ---------------------------------------------------------------------------
 
 async function subscribeGitDiff(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	params: TopicParamsMap["git.diff"],
 	emitter: SubscriptionEmitter<"git.diff">,
@@ -2093,7 +2099,7 @@ function buildSessionTasks(
 }
 
 async function subscribeSessionInfo(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	params: TopicParamsMap["session.info"],
 	deps: ChordServerDeps,
@@ -2359,7 +2365,7 @@ const BUILTIN_HOME_APPS: readonly HomeAppEntry[] = [
 ];
 
 async function subscribeHomeOverview(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	deps: ChordServerDeps,
 	emitter: SubscriptionEmitter<"home.overview">,
@@ -2506,7 +2512,7 @@ function sameHomeOverviewSnap(a: HomeOverviewSnap, b: HomeOverviewSnap): boolean
 // ---------------------------------------------------------------------------
 
 async function subscribeTerminalsList(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	params: TopicParamsMap["terminals.list"],
 	deps: ChordServerDeps,
@@ -2532,7 +2538,9 @@ async function subscribeTerminalsList(
 		const machinesWatch = await machinesRef.machines.watch(subCtx);
 		bag.addWatch(machinesWatch);
 
-		let usableMachines: MachineId[] = machinesWatch.value.rows.filter((r) => r.usable).map((r) => r.machine);
+		let usableMachines: MachineId[] = machinesWatch.value.rows
+			.filter((r) => r.access !== "none")
+			.map((r) => r.machine);
 
 		const readTerminals = async (): Promise<TerminalsListSnap> => {
 			const keep = deps.machineKeep();
@@ -2600,7 +2608,7 @@ async function subscribeTerminalsList(
 
 		machinesWatch.start(async (call) => {
 			if (bag.closed || call.kind !== "value") return;
-			usableMachines = call.value.rows.filter((r) => r.usable).map((r) => r.machine);
+			usableMachines = call.value.rows.filter((r) => r.access !== "none").map((r) => r.machine);
 			await refresh();
 		});
 
@@ -2643,7 +2651,7 @@ function parseKeptTerminalTag(
 // ---------------------------------------------------------------------------
 
 async function subscribeSettingsOverview(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	deps: ChordServerDeps,
 	emitter: SubscriptionEmitter<"settings.overview">,
@@ -2742,7 +2750,7 @@ async function subscribeSettingsOverview(
 					const enabled = !row.hidden && row.available && row.blocked === null;
 					const title = typeof row.name === "string" && row.name !== "" ? row.name : row.kind;
 					mappedThings.push({ id: row.thing, kind: row.kind, title, enabled });
-					if (row.implements === ModelProviderV5.name || row.kind.startsWith("pi.providers.")) {
+					if (row.implements === ModelProvider.name || row.kind.startsWith("pi.providers.")) {
 						mappedProviders.push({ id: row.thing, name: title, connected: enabled });
 					}
 				}
@@ -2906,7 +2914,7 @@ function asSessionId(raw: string): SessionId {
 }
 
 async function callTranscriptSend(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["transcript.send"],
 ): Promise<CallResultMap["transcript.send"]> {
@@ -2936,7 +2944,7 @@ async function callTranscriptSend(
 }
 
 async function callTranscriptStop(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["transcript.stop"],
 ): Promise<CallResultMap["transcript.stop"]> {
@@ -2956,7 +2964,7 @@ async function callTranscriptStop(
 }
 
 async function callSessionsCreate(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["sessions.create"],
 	deps: ChordServerDeps,
@@ -3027,7 +3035,7 @@ async function callSessionsCreate(
 }
 
 async function resolveWorkspaceAncestry(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	leafId: WorkspaceId,
 	immediateParent: WorkspaceId | null,
 ): Promise<WorkspaceId[]> {
@@ -3084,7 +3092,7 @@ async function pickDefaultOrFirstOfferedModel(
 }
 
 async function callSessionsPin(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["sessions.pin"],
 ): Promise<CallResultMap["sessions.pin"]> {
@@ -3107,7 +3115,7 @@ async function callSessionsPin(
 }
 
 async function callSessionsArchive(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["sessions.archive"],
 ): Promise<CallResultMap["sessions.archive"]> {
@@ -3144,7 +3152,7 @@ async function callSessionsArchive(
 }
 
 async function findArchivedSessionParent(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	sessionWsId: WorkspaceId,
 ): Promise<WorkspaceId | null> {
@@ -3179,7 +3187,7 @@ async function findArchivedSessionParent(
 }
 
 async function callInboxRespond(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["inbox.respond"],
 	shared: BackendSharedState,
@@ -3230,7 +3238,7 @@ type ReversibleRequestExt = {
 };
 
 async function callInboxUndo(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["inbox.undo"],
 	shared: BackendSharedState,
@@ -3284,7 +3292,7 @@ async function callInboxUndo(
 }
 
 async function callFilesRead(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["files.read"],
 ): Promise<CallResultMap["files.read"]> {
@@ -3431,14 +3439,14 @@ export function truncateUtf8(text: string, maxBytes: number): string {
 }
 
 async function resolveUsableMachinesForSession(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	session: SessionId,
 ): Promise<MachineId[]> {
 	const machinesRef = await ctx.get(Machines, { workspace: session });
 	try {
 		const mWatch = await machinesRef.machines.watch(callCtx);
-		const usable = mWatch.value.rows.filter((r) => r.usable).map((r) => r.machine);
+		const usable = mWatch.value.rows.filter((r) => r.access === "use").map((r) => r.machine);
 		void mWatch.stop();
 		return usable;
 	} finally {
@@ -3447,7 +3455,7 @@ async function resolveUsableMachinesForSession(
 }
 
 async function assertPrincipalCanUseMachine(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	deps: ChordServerDeps,
 	session: SessionId,
@@ -3463,7 +3471,7 @@ async function assertPrincipalCanUseMachine(
 }
 
 async function callTerminalsCreate(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["terminals.create"],
 	deps: ChordServerDeps,
@@ -3543,7 +3551,7 @@ async function callTerminalsCreate(
 }
 
 async function callTerminalsClose(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["terminals.close"],
 	deps: ChordServerDeps,
@@ -3584,7 +3592,7 @@ async function callTerminalsClose(
 }
 
 async function callSettingsTogglePlugin(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 	params: CallParamsMap["settings.toggle_plugin"],
 ): Promise<CallResultMap["settings.toggle_plugin"]> {
@@ -3617,7 +3625,7 @@ async function callSettingsTogglePlugin(
 }
 
 async function callSettingsApplyPlugins(
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
 ): Promise<CallResultMap["settings.apply_plugins"]> {
 	if (ctx.principal?.kind !== "person") {

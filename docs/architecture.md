@@ -12,22 +12,22 @@
 ### 1.1 服务端与前端桥接插件 (`plugin/` -> `clickpm.odin`)
 
 - **命名与清单规范**：插件标识符采用带命名空间的点分名称 `clickpm.odin`（NPM 包名 `@clickpm/pi-odin`），规避连字符在工具命名映射中的告警，并通过 `pi-roam plugin check` 的全部校验项（必填 `version`、`title`、`description`、`README.md` 首行 `# <title>`、`"type": "module"`，且不在 `dependencies` 中重复声明任何宿主包）。
-- **内置契约内联机制**：`@earendil-works/p4` 在 `package.json` 的 `exports` 中公开导出了 `./v1/*`、`./v1/server/*` 与 `./v1/web/*`。Chord 插件构建器在打包时直接从**当前运行中 Pi 的源码目录 (`REAL_ROOT`)** 内联对应契约定义。
-- **版本偏移保护**：`peerDependencies` 锁定 `>=1.10.0 <1.11.0`；数据流握手首帧携带服务端版本范围，若检测到不兼容演进，外壳自动锁定在经典模式，绝不静默崩溃。
+- **内置契约内联机制**：`@earendil-works/pi-roam` 在 `package.json` 的 `exports` 中公开导出了 `./v1/*`、`./v1/server/*` 与 `./v1/web/*`。Chord 插件构建器在打包时直接从**当前运行中 Pi 的源码目录 (`REAL_ROOT`)** 内联对应契约定义。
+- **版本偏移保护**：`peerDependencies` 锁定 `>=1.10.0 <1.12.0`（同步兼容 macOS 正式版 `1.10.0` 运行时与 `v1.11.0`）；数据流握手首帧携带服务端版本范围，若检测到不兼容演进，外壳自动锁定在经典模式，绝不静默崩溃。
 - **普通浏览器零副作用**：`web.tsx` 启动时检测 `window.__piOdinHost`。在普通浏览器标签页中直接返回，不注册快捷键、不挂载探针，可安全安装至机器共享插件目录 `~/.config/pi/plugins/`。
 
 ### 1.2 macOS 宿主 (`hosts/macos/`)
 
-- **Swift Package 原样依赖**：上游 `vendor/pi/apps/p4-mac/PiKit/Package.swift` 已将 `PiWindow`、`PiAppDelegate`、`LocalPis`、`PiDirectory`、`Downloads`、`OpenWindows` 及全部菜单栏命令组 (`*Commands`) 声明为 `public`。`hosts/macos` 直接声明本地包依赖 `../../vendor/pi/apps/p4-mac/PiKit`。
+- **Swift Package 原样依赖**：上游 `vendor/pi/apps/roam-mac/PiKit/Package.swift` 已将 `PiWindow`、`PiAppDelegate`、`LocalPis`、`PiDirectory`、`Downloads`、`OpenWindows` 及全部菜单栏命令组 (`*Commands`) 声明为 `public`。`hosts/macos` 直接声明本地包依赖 `../../vendor/pi/apps/roam-mac/PiKit`。
 - **Odin 静态链接**：macOS 端将 Odin 编译为静态库 `libpi_odin.a`（`-build-mode:static`），经 `CPiOdin` 模块头文件桥接，省去动态库路径 (`@rpath`) 与嵌套代码签名负担。
 - **运行时查找与零污染打包**：
-  - 开发态 (`Debug`)：在 `Info.plist` 中配置 `PiCheckout = $(SRCROOT)/../../vendor/pi`，直接驱动 `PiKit` 内置的 `P4Command.swift` 以 `--conditions=source` 启动源码服务。
-  - 发布态 (`Release`)：通过 `git -C vendor/pi worktree add` 在仓库外临时目录构建 Node 与 `p4` 运行时载荷并生成 `<sha256> <size> <path>` 格式的 `Contents/Resources/runtime/MANIFEST`，使用独立包标识 `com.clickpm.pi-roam-odin` 签名，确保 `vendor/pi` 始终干净。
+  - 开发态 (`Debug`)：在 `Info.plist` 中配置 `PiCheckout = $(SRCROOT)/../../vendor/pi`，直接驱动 `PiKit` 内置的 `PiRoamCommand.swift` 以 `--conditions=source` 启动源码服务。
+  - 发布态 (`Release`)：通过 `git -C vendor/pi worktree add` 在仓库外临时目录构建 Node 与 `pi-roam` 运行时载荷并生成 `<sha256> <size> <path>` 格式的 `Contents/Resources/runtime/MANIFEST`，使用独立包标识 `com.clickpm.pi-roam-odin` 签名，确保 `vendor/pi` 始终干净。
 
 ### 1.3 Windows 宿主 (`hosts/windows/`)
 
 - **工程引用与源码级链接**：
-  - `<ProjectReference>` 直接引用 `vendor/pi/apps/p4-windows/Pi.Core/Pi.Core.csproj`。
+  - `<ProjectReference>` 直接引用 `vendor/pi/apps/roam-windows/Pi.Core/Pi.Core.csproj`。
   - 通过构建系统 (MSBuild) `<Compile Include="$(PiWin)Pi\*.cs" Exclude="$(PiWin)Pi\App.xaml.cs" />` 与 `<Page Include="$(PiWin)Pi\PiWindow.xaml" Link="PiWindow.xaml" />` 将上游窗口实现原封不动编入 `PiRemastered` 程序集，同时映射 `Assets\Pi.ico` 与 `StandIn\*` 静态资源。
   - 仓库根目录 `Directory.Build.props` 开启 `UseArtifactsOutput` 并将 `ArtifactsPath` 指向 `.artifacts\dotnet`，确保构建 `Pi.Core` 时绝不在 `vendor/pi` 内产生任何构建副产物。
 - **`App.End` 与分部类 (`partial class`) 扩展**：
@@ -75,7 +75,7 @@ sequenceDiagram
 
 - **隐藏网页为唯一路由权威**：所有地址变更统一由隐藏经典页的浏览器导航接口 (Navigation API) 维护。
   - 读取：探针监听 `window.navigation` 的 `currententrychange` 事件实时同步给宿主与 Odin。
-  - 写入：Odin 内部发生页面跳转时，发消息给探针调用 `@earendil-works/p4/v1/web` 的 `navigate()`（入栈）或 `replaceAddress()`（原地替换）。
+  - 写入：Odin 内部发生页面跳转时，发消息给探针调用 `@earendil-works/pi-roam/v1/web` 的 `navigate()`（入栈）或 `replaceAddress()`（原地替换）。
 - **收益**：系统菜单栏的刷新 (`⌘R`)、历史前进/后退 (`⌘[` / `⌘]`)、鼠标侧键与主页按钮全部原样工作，Odin 视图自动跟随，零历史栈分叉。
 
 ---
