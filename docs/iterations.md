@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）与 S2-B（工作区待提交，含 H1–H6 与 P1–P5）的代码已完成。S1 还差 macOS 的 CI 结果与真机验收；S2-B 提交合并后 S2-C、S2-D 与 SD 可并行。
-> **基线**：代码基于 `fd41535`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）与 S2-B（`ea5f305`）的代码已完成。S1 只差真机验收。接下来按 S2-C、S2-D 的顺序做。
+> **基线**：代码基于 `ea5f305`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -104,7 +104,7 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 30 / 30（19 项服务端/适配器/fixture + 11 项页面，覆盖 7 份跨端共享 fixture，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（链接当日重编的静态库，`runtimeModeIsStatic` 通过） |
 | `visual-review` | 46 / 46 帧通过（en / zh-Hans 各 23 帧，新增 2 帧覆盖侧栏 `sessions.list` 加载失败带重试且保留已有行，均已逐张核验） |
-| CI（`.github/workflows/ci.yml`） | S2-B 的 CI 未验证（尚未提交/推送）。上一次运行 `953c6c6`：零分叉、插件、Windows 通过（Odin 51 / 51、宿主编译 0 警告、`PiRemastered.Tests` 9 / 9）；macOS 的 Odin 单测 51 / 51，Swift 宿主测试编译失败，已改用 `xcode-27`，见 E1 |
+| CI（`.github/workflows/ci.yml`） | `57d6172`（S2-A）四个任务全部通过：Windows 与 macOS（`xcode-27`）Odin 各 60 / 60，macOS 宿主 63 / 63，Windows 宿主编译 0 错误、`PiRemastered.Tests` 9 / 9，插件 27 / 27。S2-B（`ea5f305`）的运行排队中 |
 | Windows、真机界面操作与真实服务端 | 未验证（本机未执行 Windows 构建/测试、真机交互验收与真实 Pi 服务端联调） |
 
 **macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通除 `swift test` 外的全部步骤。环境需要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，要换成 Xcode 27，尚未验证。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
@@ -316,7 +316,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 | :---: | :--- | :--- |
 | **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin`、`panes.odin`、`board_coding.odin`、`board_inbox.odin`、`ci.yml` | 先修 S1-D 遗留问题，再做统一的订阅管理器，任务见下方 E1–E11 |
 | **S2-B 插件与 S2-A 修复**（先合并） | `plugin/protocol.ts`、`stream.ts`、`server.ts`、`test/`、`docs/protocol.md`；`engine.odin`、`subscriptions.odin`、`proto/stream.odin`、`shell.odin`、`panes.odin` | 先修 S2-A 遗留问题 H1–H6，再做协议扩展 P1–P5：改动范围、读取状态、Provider 登录状态、语言偏好 |
-| **S2-C Coding** | `board_coding.odin` | Changes、Files、Terminals 读 store；渲染全部 hunk；`files.read` 处理 `binary` 与 `size`；Tool 与 Thinking 按 `entry.id` 独立折叠；`Uncommitted / Branch` 切换 |
+| **S2-C Coding 与 S2-B 修复** | `board_coding.odin`、`shell.odin`、`subscriptions.odin`、`proto/stream.odin`、`engine.odin`、`ui/` 布局与控件；`plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | 先修 S2-B 遗留问题 J1–J5，再做 K1–K8：Changes、Files、Terminals 读 store，`Uncommitted / Branch` 切换，Tool 与 Thinking 独立折叠，大内容按可见行渲染 |
 | **S2-D 其余画板** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`menu.odin` | Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 恢复，用真实 id 与真实待应用数；Account 的 Preferences 页按 `AccountPreferences` 画板接上主题与语言，字号、详细程度、起始应用在接上后端前不显示 |
 
 ### S2-A 底座与 S1-D 修复
@@ -442,6 +442,67 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 - 路由回报：H2 的两个顺序、A→B→A、只回报最后一次、经典模式里的真实跳转。每个都检查当前会话与草稿归属。
 - H3–H6 每条至少一个先失败后通过的测试。
 - 插件的 mock 只出现上游契约里有的成员；每个新增的持有都断言退订后已释放。
+
+### S2-C Coding 画板与 S2-B 修复
+
+审查 `ea5f305` 时发现下列问题，J1–J5 均已用探针测试复现。先修 J1–J5，再做 K1–K8。
+
+**S2-B 遗留问题**
+
+- [ ] **J1 列表出错会中断正在看的会话**（H5 带来的回归）— `proto/stream.odin`
+  - 现状：当前会话不在 `sessions.list` 里（例如别人分享的会话）时，列表订阅一报错，路由目标就从"会话"退回"未确定"，正常工作的 `transcript.entries` 被退订，发送也被挡住。断线重连时同样要等列表就绪。
+  - 已经按会话打开过的 id（等于 `active_session_id`）继续按会话处理，除非列表确认它是项目。
+- [ ] **J2 目标未确定时聊天区提示错误** — `board_coding.odin`
+  - 现状：路由已指向某个会话，列表还在加载或已经失败，聊天区却显示"选择左侧会话，或在下方开始新对话"。
+  - 加载中显示加载画面；列表失败显示 `rail.load_failed` 与重试，重试的是 `sessions.list`。
+- [ ] **J3 切换窗口后输入框失去焦点** — `engine.odin`、`shell.odin`
+  - 现状：命令面板打开时切到其他应用再回来，关闭面板后输入框没有焦点，Enter 与退格无效。`view_set_focus(false)` 清掉了恢复标记，`view_set_focus(true)` 时输入框还不可见，没有重新记上。
+  - 窗口重新获得焦点而输入框不可见时记下恢复标记，可见后恢复。停在文件窗格、设置页时同理。
+- [ ] **J4 提前输入的草稿会找不到** — `engine.odin`、`shell.odin`
+  - 现状：列表就绪前在项目路由下输入的文字存在 `session:<项目 id>`。用户先离开、列表后就绪，再回到该项目时用的是 `new:<项目 id>`，输入框是空的。
+  - 列表就绪时，把所有 `session:<已知项目 id>` 的草稿并入 `new:<项目 id>`，不要求当前正停在该项目。
+- [ ] **J5 一个 Provider 出错拖垮整个设置页** — `plugin/stream.ts`
+  - 现状：任一 Provider 抛出意外错误时，整个 `settings.overview` 订阅失败；任一 Provider 没有响应时，首个 `snap` 一直不发。`info` 监视报 `failed` 或已终止（例如权限被收回）后，界面仍显示"已登录"。
+  - 首个 `snap` 不等待 Provider 状态，状态到了再推送。单个 Provider 失败只影响它自己：不带 `status`，下次列表变化时重试。
+  - `info` 监视收到 `failed` 或 `closed` 结束后去掉 `status` 并推送。`failed` 之后又收到值时恢复。
+
+**数据面补充**
+
+- [ ] **K1 读不到不等于空** — `docs/protocol.md`、`plugin/protocol.ts`、`plugin/stream.ts`、`proto/stream.odin`
+  - 现状：机器离线、没有权限、读取失败时，`files.tree` 与 `terminals.list` 返回空列表，和真正的空目录分不开。上游 `FolderListing.status`（`reading`、`read`、失败）专门区分了这几种情况，插件没有上报。
+  - `files.tree` 增加 `state?: "unavailable"`、`error?`（上游给出的失败原因，原样显示）与 `total?`（上游 `count`）。`replace_tree` 同步这些字段，首个 `snap` 之后状态变化也要推送。上游每次只列一页，`total` 大于已列出的数量时界面说明还有多少项没有显示。
+  - 上游会缓存目录的读取结果，只在 `refresh` 时重读。新订阅打开时若目录已经读过或读失败，插件调用一次 `refresh`，这样重试与重新进入都能看到新内容。
+  - `terminals.list` 增加 `state?: "unavailable"`：没有可用的机器或一台都连不上时带上。
+  - `files.read` 增加 `truncated?: boolean`，插件按 512 KB 截断时带上。
+
+**Coding 画板**
+
+- [ ] **K2 启用订阅** — `subscriptions.odin`
+  - 启用 `files.tree`、`git.status`、`git.diff`、`terminals.list`。只在对应窗格可见时订阅，隐藏即退订。
+  - 每个窗格统一五种画面：未连接、加载中、失败加重试、确实为空、有内容。不再用经典模式卡片代替空态，仍保留"在经典模式中打开"的入口。`state: "unavailable"` 也给重试，插件只在工作区有活动时才会自己刷新。
+- [ ] **K3 Changes** — `board_coding.odin`、`shell.odin`
+  - `Uncommitted / Branch` 切换，默认 `Uncommitted`，按会话记住（现在的 `sh.git_scope` 是全局的）。切换后旧内容立即清空并显示加载中。
+  - 点文件行切换下方 Diff 的文件（改 `git.diff` 的 `path`）。选中的文件从列表里消失时回到自动选择。
+  - 渲染全部 hunk。新增、删除、重命名、复制、类型变化都有状态标记；二进制文件与没有文本改动的文件显示说明，不显示空白。`folders`、`cut`、`truncated` 都有对应说明。
+  - 不是仓库、机器离线、没有改动是三句不同的话，文案用现有的 `changes.no_repository`、`changes.nowhere`、`changes.no_changes`。
+  - `Unified / Split` 现在点了没有效果，S7 做好并排布局前不显示。
+  - 标签上的数字只在 `git.status` 就绪且属于当前会话时显示。
+- [ ] **K4 Files** — `board_coding.odin`、`proto/stream.odin`
+  - 点目录进入该目录，顶部有返回上级，最高到会话的工作目录。更往上与树形展开留给 S7。
+  - 点文件发 `files.read`。读取中、失败加重试、二进制、过大截断各有说明。答复到达时会话或所选文件已经变了，就丢弃。
+  - 按行首单词猜关键字颜色的代码删掉，S5 之前代码用单一颜色。
+- [ ] **K5 Terminals** — `board_coding.odin`
+  - 列表显示真实的标题与运行状态。屏幕区域是经典模式卡片。列表行没有独立的经典模式地址，点了只会高亮，因此不做成可点的样子。
+- [ ] **K6 Tool 与 Thinking 折叠** — `board_coding.odin`、`shell.odin`
+  - 按 `entry.id` 各自记住展开状态。现状是一个全局开关，点一条会展开全部。
+  - Tool 输出默认收起，运行中与失败的展开；用户手动改过的以用户为准。流式更新与重连后保持不变，换会话时清理。
+- [ ] **K7 大内容不卡** — `ui/`
+  - 文件与 Diff 都可能到 512 KB。只为可见行创建控件，滚动条高度按全部行计算，长行折行后的高度也要正确。
+  - 用 10,000 行的文件与 10,000 行的 Diff 测试：每帧控件数有上限，滚动到底能看到最后一行，静止后不再请求帧。
+- [ ] **K8 测试与截图**
+  - J1–J5 每条先写一个会失败的测试。每个窗格的五种画面都有测试。旧会话、旧文件、旧范围迟到的数据不进入当前界面。
+  - `files.tree`、`terminals.list`、`files.read` 的新字段加进两端共用的 fixture。
+  - 截图补 Changes 两种范围、非仓库、Files 目录与二进制、Terminals 列表，深色浅色、中英文各抽一组。
 
 ### S2 数据语义与完成标准
 
