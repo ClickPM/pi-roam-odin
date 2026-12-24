@@ -52,9 +52,11 @@ jobs:
 
   macos:
     name: macOS (Odin & Swift Host)
-    # Public GitHub-hosted Apple Silicon macOS 26 runner (macOS 26.2+ / Swift 6.2+).
-    # Upstream uses private/larger `xcode-27` images; `macos-26` is the standard public runner.
-    runs-on: macos-26
+    # Same public runner and Xcode as upstream's Mac jobs. PiKit needs the asset symbols that only SwiftPM's
+    # `swiftbuild` generates, the default since Swift 6.4; Xcode 26 on `macos-26` fails to compile it.
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,7 +94,11 @@ jobs:
           odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1 -define:PI_ODIN_ALLOW_SKIP_NO_GPU=true
       - name: Run macOS host Swift tests (linked against freshly built libpi_odin.a)
         working-directory: hosts/macos
-        run: swift test --manifest-cache none
+        # `swift test` can exit 0 with tests left unrun (see upstream's test-pikit.sh), so require the summary line.
+        run: |
+          set -o pipefail
+          swift test --manifest-cache none 2>&1 | tee "${RUNNER_TEMP}/swift-test.log"
+          grep -Eq 'Test run with [0-9]+ tests? .*passed after' "${RUNNER_TEMP}/swift-test.log"
 
   windows:
     name: Windows (Odin & WinUI 3 Host)
