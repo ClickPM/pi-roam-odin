@@ -113,7 +113,7 @@ cd D:\variFlight_work\pi-roam-odin
 ## 文档导航
 
 - **[可用化改造分阶段路线图 (`docs/usability-roadmap.md`)](docs/usability-roadmap.md)**：M1–M4 四阶段任务拆解、去伪存真清单与各阶段验收标准。
-- **[迭代执行计划 (`docs/iterations.md`)](docs/iterations.md)**：S1–S8 的执行顺序、文件分工、完成标准，以及 G1–G10 归属。
+- **[迭代执行计划 (`docs/iterations.md`)](docs/iterations.md)**：S1–S8 与 SD（设计对齐）的执行顺序、文件分工、完成标准，以及 G1–G10 归属、画板与代码对照。
 - **[待办清单与基线 (`docs/todo.md`)](docs/todo.md)**：当前工程进展基线与优先级待办总览。
 - **[系统架构设计规范 (`docs/architecture.md`)](docs/architecture.md)**：三端零分叉导入拓扑、双引擎生命周期、输入法编辑器 (Input Method Editor, IME) 与无障碍桥接、渐进式回退机制。
 - **[双平面通信协议规范 (`docs/protocol.md`)](docs/protocol.md)**：窗口内控制消息与 `/x/clickpm.odin/stream` 数据帧定义。

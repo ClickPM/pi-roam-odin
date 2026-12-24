@@ -3,8 +3,9 @@
 本目录存放 **Pi Roam Remastered (`pi-roam-odin`)** 的交互式桌面端设计稿与需求规格，是 Odin + `vendor:wgpu` 原生 UI 开发的唯一视觉与交互基准真源。
 
 - **基线**：上游正式 Release `v1.11.0`（`968e93846`，`apps/roam`）
-- **定位**：重制官方自带的核心 GUI，完整可用后再叠加额外的原生 GUI 定制；第三方插件的动态视图与 `html-widgets` 由同窗经典 WebView 承接（`F5` / `⌥⌘G` 切换）
+- **定位**：重制官方自带的核心 GUI，完整可用后再叠加额外的原生 GUI 定制；第三方插件的动态视图与 `html-widgets` 由同窗经典 WebView 承接（`F5` 切换，macOS 另有 `⌥⌘G`，Windows 另有 `Ctrl+Alt+G`）
 - **零分叉**：`vendor/pi` 只读，数据流与控制面全部由 `plugin/`（`clickpm.odin`）供给
+- **以稿子为准**：代码与设计稿不一致时改代码（[`iterations.md`](../iterations.md) 的 D5）。布局、控件与度量先看 `canvas/`，画布上是静态画面的交互看 `prototype/`，Windows 外壳只看 `canvas/` 的 `Win*` 画板。画板里的会话、模型、费用等是示例内容，不写进代码
 
 ---
 

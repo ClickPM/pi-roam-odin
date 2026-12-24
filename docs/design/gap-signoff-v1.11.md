@@ -58,6 +58,8 @@
 | `theme.odin` | 可选：读取 `component_metrics_v1_11`；L1 次级文字使用加强色。现有解析只读 `palettes`，新增键不影响它 |
 | `board_inbox.odin`、`menu.odin` | 硬编码示例数据中的会话名仍带 `b525f59`，随 M1 清理假数据时移除 |
 
+> **2026-12-24 增补：Windows 外壳。** 画布新增 33 张 Windows 画板与 `CaptionButtons` 组件，macOS 画板内容不变。G1–G10 的结论同时适用于两套外壳，度量见 [`design-system.md` §7.4](../design-system.md#74-windows-外壳)，现有代码的差异清单与任务见 [`iterations.md` §9](../iterations.md#9-sd设计对齐)。
+
 ## 4. 验收记录
 
 - **零分叉**：`bash scripts/check-zero-fork.sh` 通过，`vendor/pi` 停在 `968e93846`，无改动。

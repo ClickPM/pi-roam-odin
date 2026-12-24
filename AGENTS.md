@@ -10,11 +10,11 @@
 | :--- | :--- |
 | 任何功能开发 | [`docs/iterations.md`](docs/iterations.md)：当前迭代、文件分工、完成标准 |
 | 改协议或数据面 | [`docs/protocol.md`](docs/protocol.md) |
-| 改 Odin 界面 | [`docs/design-system.md`](docs/design-system.md)、[`.agents/skills/odin-ui-craft/SKILL.md`](.agents/skills/odin-ui-craft/SKILL.md)，以及 [`docs/design/`](docs/design/README.md) 里对应的画板 |
+| 改 Odin 界面 | [`docs/design-system.md`](docs/design-system.md)、[`.agents/skills/odin-ui-craft/SKILL.md`](.agents/skills/odin-ui-craft/SKILL.md)，以及 `docs/iterations.md` 附录 D 里对应的[画板](docs/design/canvas/README.md)，macOS 与 `Win*` 两套都看 |
 | 改 Odin 内存、C ABI 或 `vendor:wgpu` | [`.agents/skills/odin-ui-craft/references/odin-idioms.md`](.agents/skills/odin-ui-craft/references/odin-idioms.md) |
 | 改宿主、切换或标题栏 | [`docs/architecture.md`](docs/architecture.md) |
 
-规范冲突时：设计令牌与设计稿优先于 `odin-ui-craft`，`iterations.md` 优先于 `usability-roadmap.md`。
+规范冲突时：最新设计稿优先于现有代码，不一致就改代码；设计稿与设计令牌优先于 `odin-ui-craft`；`iterations.md` 优先于 `usability-roadmap.md`。设计稿里的会话、模型、费用等是示例内容，不受此条约束，按硬性规则第 2 条处理。
 
 ## 硬性规则
 
@@ -70,6 +70,8 @@ Windows 用 `.\scripts\check-zero-fork.ps1` 与 `.\odin\build.ps1 -Test`，宿�
 - **插件发送的时间是毫秒整数。** fixture 必须用真实类型，用 `"2m ago"` 这类字符串会掩盖解析错误。
 - **经典模式的地址有固定语法。** `-` 之后才是应用自己的路径，例如 `/-/~inbox?app=pi.coding.app`；`/~inbox` 是无效地址。完整清单见 `docs/iterations.md` 附录 B。
 - **上游请求作答后不能撤回。** "5 秒撤销"只能用延迟发送实现。
+- **快捷键标注必须真的能用。** 先在 `shell_handle_key` 实现动作，再显示标注。Windows 写作 `Ctrl+Alt+Shift+键`，`AltGr` 等于 `Ctrl+Alt`，不能误触发。
+- **不要改 `docs/design/canvas/`。** 里面的文件与 Claude 设计画布逐字节一致，改稿在画布里做，再导出覆盖。
 - **隐藏页是唯一的路由权威。** 跳转用 `navigate_to_route`，不要直接写 `store.route_kind`。
 
 ## 协议改动顺序

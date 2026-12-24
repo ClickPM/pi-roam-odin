@@ -245,7 +245,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
 ### 4.1 跨平台字体栈与 5 级字号阶梯
 
-- **UI 界面字体栈**：macOS `SF Pro Text`, `PingFang SC`；Windows `Segoe UI Variable Text`, `Segoe UI`, `HarmonyOS Sans SC`；设计稿原型默认内嵌 `HarmonyOS Sans SC`。
+- **UI 界面字体栈**：macOS `SF Pro Text`, `PingFang SC`；Windows `Segoe UI Variable Text`, `Segoe UI`, `HarmonyOS Sans SC`, `Microsoft YaHei UI`；设计稿原型默认内嵌 `HarmonyOS Sans SC`。
+- **等宽字体栈**：macOS `SF Mono`；Windows `Cascadia Mono`, `Cascadia Code`, `JetBrains Mono`, `Consolas`。
 - **代码与等宽字体栈**：`Cascadia Mono`, `SF Mono`, `JetBrains Mono`, `Symbols Nerd Font` 回退。
 - **字号阶梯**（注意：在中文高密度界面中，原生渲染可将 UI 正文微调 `+1~2 dp` 提升汉字清晰度，代码与终端严格保持 `12 dp`）：
   - `8.5 dp`：标签快捷键角标、迷你徽标
@@ -540,7 +541,7 @@ update_menu_safe_triangle :: proc(
 
 ### 7.2 15 类核心 UI 组件度量速查
 
-1. **Titlebar**：`Default/Expanded = 38 dp`，`Compact = 32 dp`；无粗底线，透出 L1 `0.50` 云母背板；预留「重制 / 经典模式」切换控件与平台原生窗控区。
+1. **Titlebar**：macOS `Default/Expanded = 38 dp`、`Compact = 32 dp`，Windows `48 dp`（见 §7.4），实际高度以宿主上报的安全区为准；右侧只放「重制 / 经典」与账户；无粗底线，透出 L1 `0.50` 云母背板；预留平台原生窗控区。
 2. **Tab Bar & Icon Cards**：水平宽 `64..192 dp`（上限对应上游 `12rem`，原为 `80..240 dp`），末标签后紧贴 `+`；侧栏行高 `32 dp`（双行 `44 dp`）；左侧可叠放最多 `3` 枚扇形应用卡（偏移 `+0.4x / -0.25y`、景深缩小 `15%`）；修饰键长按 `700 ms` 显示 `8.5 dp` 快捷键角标。
 3. **Sidebar Rail**：可拖拽调宽并支持收起为极窄图标轨；顶部 `New`、`Search` 两个整行，树节点悬停以 `⋯` 替代时间/状态点；底栏 Home（彩色标志）+ 折叠 + Inbox（`6px` 蓝点）+ Things 三态 + Settings。度量见 §7.3。
 4. **Pane 分屏窗格**：`Comfortable` 间距 `6 dp`、圆角 `6 dp`、内边距 `10 × 6 dp`，非激活窗格支持 `0.35` 柔和压暗；焦点边框支持 `Fade` / `Move` 动画。
@@ -562,7 +563,7 @@ update_menu_safe_triangle :: proc(
 
 | 组件 | 度量 | 行为 |
 | :--- | :--- | :--- |
-| **收起态 Rail** | 宽 `48 dp`；按钮 `32 dp`、圆角 `6 dp`、间距 `4 dp`；底部内边距 `8 dp` | 顶排 `38 dp` 与标签条连成一行。macOS 窗控保持原生尺寸（直径 `12 dp`、间距 `8 dp`、起点 `14 dp`），首个标签右移 `28 dp` 让位；Windows 不右移。上下两组图标之间不放内容 |
+| **收起态 Rail** | 宽 `48 dp`；按钮 `32 dp`、圆角 `6 dp`、间距 `4 dp`；底部内边距 `8 dp` | 顶排与标题栏等高，和标签条连成一行。macOS 窗控保持原生尺寸（直径 `12 dp`、间距 `8 dp`、起点 `14 dp`），首个标签右移 `28 dp` 让位；Windows 不右移。上下两组图标之间不放内容 |
 | **`RailAccess` 标记** | 图标 `12 dp`、间距 `3 dp`、次级色 | 位于标题与时间之间，顺序为 `Bolt`、`Lock` 或 `Group`；`Lock` 优先于 `Group`；悬停时不隐藏 |
 | **`Things` 三态** | 图标 `16 dp`，1 / 2 / 3 层 | `none -> content -> all -> none`；提示文案写按下后的结果；会话内 Things 缩进 `52 dp`，项目配置类缩进 `32 dp` |
 | **`+` 与未打开圆点** | 按钮 `26 dp`，距末标签 `2 dp`；圆点 `6 dp`，距右上角 `3 dp`，`accent_color` | 仅当会话有未打开的 Thing 时显示圆点；菜单一层三段，不带搜索框 |
@@ -586,6 +587,33 @@ update_menu_safe_triangle :: proc(
 真实系统材质随壁纸变化，原生端接入后需要用实际背板复测。
 
 Merino 两套主题的窗格内次级文字也在原型中略有加强（深色 `#a6aeb7` / `#8d949d`，浅色 `#4f5359` / `#63666b`），因为选中行、附件卡片等叠色表面会压低对比度。令牌 `text_muted_color` 保持原值，43 套调色板未改；是否回写由原生端实测后决定。
+
+### 7.4 Windows 外壳
+
+来源是设计画布的 [`WinShell`](./design/canvas/WinShell.dc.html) 与 `CaptionButtons`，每张界面都有对应的 `Win*` 画板。没有列出的部分与 macOS 相同。
+
+| 项目 | macOS | Windows |
+| :--- | :--- | :--- |
+| 标题栏高 | `38 dp` | `48 dp`（上游 `TitleBarHeightOption.Tall`） |
+| 窗控 | 左侧三圆点，直径 `12 dp`、间距 `8 dp`、起点 `14 dp` | 右侧三键，每键 `46 × 48 dp`，共 `138 dp`，由系统绘制 |
+| 窗控旁的留白 | — | 左侧 `8 dp`，因此右侧共让位 `146 dp`（上游 `SafeAreas.Gap`） |
+| 侧栏顶排 | 与标题栏等高，放窗控 | 与标题栏等高，留空，用来拖动窗口 |
+| 标签 | 高 `32 dp`，贴住下方窗格 | 相同；一行放不下时未选中的只留图标 |
+| 侧栏收起时的首个标签 | 右移 `28 dp`，让开窗控 | 不右移；标签与窗格左缘对齐，窗格左上角补成直角 |
+| 完整路径 | `/Users/…` | `C:\Users\…`；两端主目录内都写 `~/…` |
+
+**三键颜色**（已实现，关闭键的红色由系统绘制，其余由宿主设置）：图标深色主题为白、浅色主题为黑，失焦时 `50%`；悬停底色深色 `白 8%`、浅色 `黑 6%`，按下分别为 `13%` 与 `11%`；关闭键悬停为 `#c42b1c` 配白色图标。
+
+**快捷键写法**
+
+| | macOS | Windows |
+| :--- | :--- | :--- |
+| 修饰键顺序 | `⌃⌥⇧⌘`，直接相连 | `Ctrl`、`Alt`、`Shift`，用 `+` 连接 |
+| 示例 | `⇧⌘F`、`⌥⌘Q` | `Ctrl+Shift+F`、`Ctrl+Alt+Q` |
+| 按键名 | `⏎`、`⌫` | `Enter`、`Backspace` |
+| 切换重制与经典 | `F5`、`⌥⌘G` | `F5`、`Ctrl+Alt+G` |
+
+菜单里的快捷键较长时面板按内容加宽，例如 `Split Pane` 子菜单由 `188 dp` 变为 `194.75 dp`。
 
 ---
 

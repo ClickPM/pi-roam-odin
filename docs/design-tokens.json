@@ -203,7 +203,7 @@
     }
   },
   "typography": {
-    "ui_font_family_win": "Segoe UI",
+    "ui_font_family_win": "Segoe UI Variable Text, Segoe UI, HarmonyOS Sans SC, Microsoft YaHei UI",
     "ui_font_family_mac": "SF Pro Text, PingFang SC",
     "ui_font_family_prototype": "HarmonyOS Sans SC, PingFang SC, Segoe UI, sans-serif",
     "mono_font_family": "Cascadia Mono, JetBrains Mono, SF Mono, monospace",
@@ -236,7 +236,13 @@
     "titlebar_height_dp": {
       "compact": 32.0,
       "default": 38.0,
-      "expanded": 38.0
+      "expanded": 38.0,
+      "windows": 48.0
+    },
+    "windows_caption_dp": {
+      "button_width": 46.0,
+      "buttons_total_width": 138.0,
+      "leading_gap": 8.0
     },
     "button_sizes_dp": {
       "Small": {

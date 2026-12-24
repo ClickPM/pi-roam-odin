@@ -1,7 +1,7 @@
-# `pi-roam-odin` 迭代执行计划（S1–S8）
+# `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
 > **状态**：计划已确认（2026-12-24），代码尚未动工。
-> **基线**：HEAD `4f95257`，上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **基线**：代码停在 `6b5bbee`（其后的提交只改文档与设计稿），设计稿为 `cd77e4c`（119 张画板），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -14,8 +14,15 @@
 | **D2** | MVP 只原生支持 `question`。`elevation`、`thing`、MCP `sign-in` 只展示详情，作答走经典模式深链。G4 的 P0 范围相应缩小，提权表单与 `Take back` 移到 S8+ | S4、S8+ |
 | **D3** | Windows 的构建与测试在 S1 进入 CI；IME 与系统材质仍需真机验收 | S1、每个迭代 |
 | **D4** | 放弃 1.10 兼容，`peerDependencies` 收紧到 `>=1.11.0 <1.12.0` | S3 |
+| **D5** | 界面一律以最新设计稿为准，已实现的代码向设计稿对齐。Windows 增加 `Ctrl+Alt+G` 切换重制与经典 | SD，其余画板随各迭代 |
 
 **D4 的影响**：[`todo.md`](todo.md) 与 [`architecture.md`](architecture.md) 记载保留 1.10 是为了兼容 macOS 正式版内置的 `1.10.0` 运行时。收紧后，仍停留在该版本的 Pi 装不上本插件，重制版会停在经典模式。S1、S2 不依赖这项改动，所以放到 S3，动手前先确认正式版客户端内置的运行时版本（见 S3-0）。
+
+**D5 的边界**
+- 对齐的是布局、控件、度量、快捷键与交互。画板里的会话、模型、费用等是示例内容，不能写进代码，仍按 §3 第 2 条处理。
+- 稿子里有、后端还没接的控件先不显示，等对应迭代接上数据后再出现。
+- 依据的先后：[`design/canvas/`](design/canvas/README.md) 的画板，其次[原型](design/prototype/index.html)（画布上是静态画面的交互看原型），再次 [`design-system.md`](design-system.md)。Windows 外壳只看画布，原型的 Windows 模式没有跟进。
+- D2 不变：提权、分享等画板仍是目标，只是排在 S8+。
 
 ---
 
@@ -29,8 +36,9 @@
 | **S4** | 控制面 UI：模型菜单、Inbox 作答、排队气泡 | M2 | S3 | G3、G4、G9（界面） |
 | **S5** | 阅读体验：Markdown、选区、贴底滚动 | M3 | S2 | — |
 | **S6** | 输入体验：多行 Composer、Dock | M3 | S2 | G3（Dock） |
-| **S7** | Files / Changes、标签条 | **M3 = MVP** | S2 | G2、G8（Files 上行） |
-| **S8+** | PTY、真检索、插件闭环、提权与分享 | M4 | S7 | G1、G5、G7，G2、G4、G6、G8、G9 余项 |
+| **S7** | Files / Changes | **M3 = MVP** | S2 | G8（Files 上行） |
+| **SD** | 设计对齐：Windows 外壳、快捷键、标题栏、标签条、侧栏 | **M3 = MVP** | S2-A | G1（结构）、G2（标签条与 `+` 菜单） |
+| **S8+** | PTY、真检索、插件闭环、提权与分享 | M4 | MVP | G1、G5、G7，G2、G4、G6、G8、G9 余项 |
 
 ```mermaid
 flowchart LR
@@ -39,10 +47,12 @@ flowchart LR
     S2 --> S5["S5 阅读体验"]
     S2 --> S6["S6 输入体验"]
     S2 --> S7["S7 Files / Changes"]
+    S2 --> SD["SD 设计对齐"]
     S4 --> MVP(["MVP 验收"])
     S5 --> MVP
     S6 --> MVP
     S7 --> MVP
+    SD --> MVP
     MVP --> S8["S8+ 工程深度"]
 ```
 
@@ -56,6 +66,7 @@ flowchart LR
 4. **UI 改动先读规范**：[`design-system.md`](design-system.md) 与 `.agents/skills/odin-ui-craft/SKILL.md`。设计稿与令牌优先于后者。
 5. **测试不得发明上游能力**：mock 对象上只能出现上游契约里有的方法；Odin 的 fixture 与插件实际发送的类型一致。
 6. **空载零帧**：新增动画、计时与相对时间都不得让静态界面持续请求帧。
+7. **改到哪块画板，就对齐哪块**：按[附录 D](#附录-d画板与代码对照) 打开对应设计稿逐项对照，macOS 与 Windows 两套外壳都要看。暂时对不上的写明原因，不留默认的旧样式。
 
 ### 统一验证命令
 
@@ -145,7 +156,8 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
   - 隐藏没有实现的按钮；聊天的 `Copy` 写入剪贴板，`Quote` 插入 Composer。
 - [ ] **C4 协作与菜单** — `board_collab.odin`、`menu.odin`、`titlebar.odin`、`panes.odin`：
   - Markdown、Canvas、HTML Widget 换成经典模式卡片；Session Info 显示空态；
-  - 删除 `⌘K` 与下拉框里的假模型、项目、消息、文档，以及没有动作的菜单项。
+  - 删除 `⌘K` 与下拉框里的假模型、项目、消息、文档，以及没有动作的菜单项；
+  - 去掉没有实现的快捷键标注。`shell_handle_key` 目前只处理 `⌘K`、`⌘N`、`⌘B`、`⌘,`、`F5`、`Esc` 与输入框编辑键，菜单和快捷键页却另外标了 `⇧⌘F`、`⇧⌘I`、`⌘J`、`⇧⌘M`、`⌘\`、`⌘W` 等十余个。SD-2 实现后再逐个恢复。
 
 ### S1-D CI
 
@@ -279,24 +291,134 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 **完成标准**：中文 IME 在第 1 行、折行处与第 5 行输入，候选框位置正确，**macOS 与 Windows 真机各验一次**；粘贴 200 行文本不丢字符，可一次撤销。
 
-### S7 Files / Changes 与标签条
+### S7 Files / Changes
 
-文件：`board_review.odin`、`panes.odin`、`menu.odin`
+文件：`board_review.odin`
 
-- [ ] 目录懒加载、展开与折叠、面包屑返回、上行到可达边界（G8）。
+- [ ] 目录懒加载、展开与折叠、面包屑返回、上行到可达边界（G8）。路径菜单按平台显示：macOS `/Users/…`，Windows `C:\Users\…`，主目录内仍写 `~/…`。
 - [ ] 二进制与过大文件显示说明；去掉 80 行上限。
 - [ ] `Split` 并排布局；按提交筛选。
-- [ ] 标签上限 `192 dp`、`+` 紧贴末标签、一层三段菜单（G2）。
 
 **完成标准**：对含新增、删除、重命名与二进制文件的真实改动，与经典模式逐项一致。
 
 ### MVP 验收（M3）
 
-S4–S7 全部合并后，在 macOS 与 Windows 真机上各完成一次连续 30 分钟的真实开发会话：多行中英文输入、阅读含代码的回复、复制代码、查看文件与 Diff、切换模型、回答一次提问。除终端与 D2 列出的审批类型外，不需要切回经典模式。
+S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次连续 30 分钟的真实开发会话：多行中英文输入、阅读含代码的回复、复制代码、查看文件与 Diff、切换模型、回答一次提问。除终端与 D2 列出的审批类型外，不需要切回经典模式。同时按[附录 D](#附录-d画板与代码对照) 复查一遍 MVP 范围内的画板。
 
 ---
 
-## 9. S8+：工程深度（M4）
+## 9. SD：设计对齐
+
+**目标**：外壳、标签条、侧栏与快捷键和最新设计稿一致，两个平台都对齐。S2-A 合并后即可开始，与 S3–S7 并行，MVP 验收前必须完成。
+
+这批新稿只新增了 Windows 外壳，macOS 画板的内容没有变化。下面的差异一部分来自新稿，一部分是代码原本就没跟上设计稿。
+
+| 位置 | 设计稿 | 现有代码 |
+| :--- | :--- | :--- |
+| Windows 标题栏高 | `48` | 收到安全区前按 `38`（`titlebar.odin:12`），宿主的兜底值是 `52`（`OdinLayer.cs:255`、`:326`） |
+| Windows 右侧让位 | 三键 `138` 加间隔 `8` | 收到安全区后为 `146`，正确；收到前只留 `138` |
+| Windows 切换键 | `F5`、`Ctrl+Alt+G` | 只有 `F5`（`plugin/web.tsx:50`、`OdinLayer.cs:134`） |
+| Windows 快捷键写法 | `Ctrl+Shift+F`、`Ctrl+Alt+Q`、`Enter`、`Backspace` | `Shift+Ctrl+F`、`Alt+Ctrl+Q`、`⏎`、`Bksp`（`widgets.odin:423`） |
+| Windows 界面字体 | Segoe UI Variable Text，其次 Segoe UI | 只加载 `segoeui.ttf`（`font.odin:154`） |
+| 标题栏右侧 | `重制 / 经典`，然后是账户 | 多出 `+`、插件、主题三个按钮；账户在切换控件左边；文案是 `Classic`（`titlebar.odin:65`） |
+| 页面标题 | `Inbox` 是加粗文字加一句灰色说明，不是标签 | 画成标签，写着 `Inbox · 审批中心`（`shell.odin:354`） |
+| 标签 | 宽 `64–192`，`+` 按钮 `26`、距末标签 `2` | 宽 `40–180`，`+` 按钮 `22`、间距 `3`（`shell.odin:659`、`:732`） |
+| `+` 菜单 | 一层三段 | `Things here` 是二级菜单，内容是假的（`menu.odin:964`） |
+| 侧栏宽 | `252` | `240`（`shell.odin:16`） |
+| 侧栏顶部 | 顶排只用来拖动窗口，下面依次是 `New`、`Search` 整行 | 顶排放了名称、搜索与 Inbox 图标，没有 `Search` 行（`shell.odin:883`） |
+| 侧栏底栏 | Home（彩色标志）、折叠、Inbox、Things、Settings | 缺 Inbox，标志是单色（`shell.odin:1151`） |
+| 收起后的侧栏 | 上：New、Search；下：Inbox、Settings、展开、Home | 上：Search、Inbox、New；标题栏还多一个展开按钮（`shell.odin:640`、`:1141`） |
+| 收起后首个标签 | macOS 右移 `28`，Windows 不右移 | macOS 右移 `30`（`MACOS_TRAFFIC_INSET` 为 `78`）；两端都被展开按钮再推开 |
+
+已经一致、不用改的：Windows 三键的宽度，悬停、按下与失焦颜色（`PiWindow.Remastered.cs:64`）；等宽字体 Cascadia Mono；放不下时未选中的标签只留图标。
+
+### SD-1 Windows 外壳
+
+文件：`odin/src/ui/titlebar.odin`、`hosts/windows/OdinLayer.cs`
+
+- [ ] 平台为 Windows 且没有收到安全区时，标题栏高取 `48`，右侧让位取 `146`。
+- [ ] 宿主兜底高度由 `52.0` 改为 `48.0`，与上游 `TitleBarHeightOption.Tall` 一致。
+- [ ] 全屏时上游上报高度 `0` 且没有窗控，现在仍会退回默认高并留出 `138`（`titlebar.odin:49`）。改为不留窗控位置，切换控件仍可点。
+
+### SD-2 快捷键
+
+文件：`plugin/web.tsx`、`plugin/test/bridge.test.tsx`、`hosts/windows/OdinLayer.cs`、`odin/src/ui/shell.odin`、`widgets.odin`、`menu.odin`
+
+- [ ] **`Ctrl+Alt+G`**
+  - 插件：`ToggleEngine.keys` 改为 `["f5", "alt+mod+g"]`，`mod` 在 Windows 上就是 `Ctrl`；`onKeyDown` 的兜底判断同步放开。
+  - Windows 宿主：`focusHost` 增加第二个 `KeyboardAccelerator`。不用 `RegisterHotKey`，那是为了拦住 `F5` 刷新。
+  - 上线时同步 `README.md` 与 `architecture.md` 的快捷键说明。
+- [ ] **修饰键精确匹配**：现在 `ctrl || meta` 都算主修饰键，也不看 `Alt` 与 `Shift`，所以 Windows 上 `Ctrl+Alt+K` 会打开命令面板，macOS 上 `⌃K`、`⌃N` 会被抢走。改为 macOS 只认 `⌘`，Windows 只认 `Ctrl`，其余修饰键必须完全相符。`AltGr` 等于 `Ctrl+Alt`，不能触发只写了 `Ctrl` 的快捷键。
+- [ ] **写法**：Windows 按 Ctrl、Alt、Shift 的顺序，键名用 `Enter`、`Backspace`，与上游 `key-events.ts` 的 `otherModifiers` 一致。
+- [ ] **补齐下表**。先有动作，再恢复标注。
+
+| 命令 | macOS | Windows | 归属 |
+| :--- | :--- | :--- | :---: |
+| 搜索消息 | `⇧⌘F` | `Ctrl+Shift+F` | SD |
+| 切换会话 | `⌘J` | `Ctrl+J` | SD |
+| 打开 Inbox | `⇧⌘I` | `Ctrl+Shift+I` | SD |
+| 向右、向下分屏 | `⌘\`、`⇧⌘\` | `Ctrl+\`、`Ctrl+Shift+\` | SD |
+| 向左、向上分屏 | `⌥⌘←`、`⌥⌘↑` | `Ctrl+Alt+←`、`Ctrl+Alt+↑` | SD |
+| 放大窗格 | `⌘;` 然后 `Z` | `Ctrl+;` 然后 `Z` | SD |
+| 关闭窗格 | `⌘W` | `Ctrl+W` | SD |
+| 下一个标签 | `⌃Tab` | `Ctrl+Tab` | SD |
+| 切换模型 | `⇧⌘M` | `Ctrl+Shift+M` | S4 |
+| 引用回复 | `⌥⌘Q` | `Ctrl+Alt+Q` | S5 |
+| 评论某行 | `⌘/` | `Ctrl+/` | S8+ |
+
+> 经典模式的默认键位不同：分屏、放大与关闭都在 `⌘;`（`Ctrl+;`）之后按第二个键，侧栏没有默认键位。上表的直达键只在重制版生效，不去改经典模式。自定义与重置快捷键走经典模式。
+>
+> 菜单里的 `Split Down` 目前执行的是向右分屏（`menu.odin:980`），`panes.odin` 也只支持左右两组。向下、向左、向上分屏要先扩展窗格布局，做不完就不显示这几项。
+
+### SD-3 标题栏与标签条
+
+文件：`odin/src/ui/titlebar.odin`、`shell.odin`、`panes.odin`、`menu.odin`
+
+- [ ] 右侧只留 `重制 / 经典` 与账户，顺序和度量按 `WindowActions`。账户名用 S3 的 `userName`，没有时只显示图标。
+- [ ] 主题入口：`⌘K` 的 `Switch theme…`、右键菜单，以及 `Your Settings → Preferences`。插件入口：设置导航底部的 `Plugins`。现有 `Appearance` 分区移到 `Preferences`。
+- [ ] Inbox 的标题按稿子改成文字；Start、Home、Plugins 不显示标题。
+- [ ] 标签宽 `64–192`、高 `32`、贴底；`+` 紧贴末标签；`+` 菜单一层三段，没有数据的段不显示。
+- [ ] 侧栏收起时，去掉标题栏里的展开按钮；macOS 首个标签右移 `28`，Windows 贴住左缘，并把窗格左上角补成直角。
+
+> 背板材质（Mica、Acrylic）在稿子里没有选择入口，只作为画板的显示选项。现有选项随 `Appearance` 一起移到 `Preferences`，不删除。
+
+### SD-4 侧栏
+
+文件：`odin/src/ui/shell.odin`、`icons.odin`
+
+- [ ] 默认宽 `252`，仍可拖动。顶排留空用于拖动窗口，与标题栏等高。
+- [ ] `New`、`Search` 两个整行，`Search` 行尾标 `⌘K`（`Ctrl+K`）。
+- [ ] 底栏依次为 Home（彩色标志）、折叠、Inbox（有等待项时带蓝点）、Settings。Things 三态等 `session.things` 接上后再放。
+- [ ] 收起态：New、Search 在上，Inbox、Settings、展开、Home 在下，中间不放内容。
+- [ ] L1 上的次级文字用 `design-system.md` §7.3 的加强色。
+
+> macOS 真机上官方原生工具栏会占用标题栏一段宽度，安全区以宿主上报为准，画板的 `38` 是没有工具栏时的高度。顶排留空后，现在为避让工具栏而另起一行的代码（`use_second_row`）可以删掉。
+
+### SD-5 Windows 字体
+
+文件：`odin/src/gpu/font.odin`
+
+- [ ] Segoe UI Variable 是可变字体，现在 Windows 用的 `stb_truetype` 不能选字重与光学尺寸。先花一天试 DirectWrite 光栅化，做法对应 macOS 的 `font_darwin.odin`。
+- [ ] 不可行就保留 Segoe UI，它是稿子字体栈的第二项，并在 `design-system.md` 写明原因。
+
+### SD-6 截图与对照
+
+文件：`odin/tools/visual_review/main.odin`
+
+- [ ] 现有的 Windows 截图用的是高 `38`、右侧 `138` 的安全区（`main.odin:401`），与真实值不符。改为高 `48`、右侧 `146`，并增加 `WinMain`、`WinLight`、`WinCodingCompact`、`WinInbox`、`WinMenus` 对应的画面。
+- [ ] macOS 同样补 `Main`、`CodingCompact`、`Inbox`、`Menus` 四张。
+
+**完成标准**
+1. 上面差异表的每一行都已对齐，或写明为什么暂时不对齐。
+2. SD-6 的截图与设计稿并排对照，外壳各区的位置误差不超过 `1 dp`。画布的界面字号比程序内大 `2 px`，不算差异。
+3. Odin 测试覆盖：两个平台的快捷键写法、修饰键精确匹配、`Ctrl+Alt+G` 与 `AltGr`、安全区缺失时的标题栏高。
+4. 真机：Windows 上 `F5` 与 `Ctrl+Alt+G` 在两种模式下都能来回切换；最大化、还原、全屏后标题栏没有错位。
+5. 界面上每个快捷键标注都能触发对应动作。
+6. 统一验证命令全绿。
+
+---
+
+## 10. S8+：工程深度（M4）
 
 按价值排序，每项单独立项，动工前补完整的范围与完成标准。
 
@@ -306,13 +428,13 @@ S4–S7 全部合并后，在 macOS 与 Windows 真机上各完成一次连续 3
 | 2 | **`⌘K` 真检索** | `v1/search` 的 `SessionSearch.search` |
 | 3 | **提权（G4 余项）** | `elevation` 表单、期限选择、`session.elevations`、`Take back`（`SessionElevations`）。批准会授予 Admin，表单必须显示位置与期限 |
 | 4 | **Changes 进阶（G6 余项）** | 提交区间、`Shift` 选择、真实评审评论（`Vcs`） |
-| 5 | **Rail 与 Things（G1、G2 余项）** | `access`（`RowAccess`）、`session.things`、`things.create` |
+| 5 | **Rail 与 Things（G1、G2 余项）** | `access`（`RowAccess`）标记、Things 三态、`session.things`、`things.create`。侧栏结构本身在 SD 完成 |
 | 6 | **设置闭环（G8、G9 余项）** | 枚举设置、插件更新、Radius、引导、`Create…` |
 | 7 | **分享与登录设备（G7、G5）** | 登录链接等同凭据，不得写入日志。在此之前走经典模式 |
 
 ---
 
-## 10. 风险
+## 11. 风险
 
 | 风险 | 应对 |
 | :--- | :--- |
@@ -320,16 +442,18 @@ S4–S7 全部合并后，在 macOS 与 Windows 真机上各完成一次连续 3
 | `elevation`、`thing`、`sign-in` 的审批问题来自读代码，尚未对真实服务器复现 | S1-B 动手前先各触发一次，结果写进测试说明 |
 | 附录 B 的地址由上游路由代码推出，尚未在真机上逐条打开 | S1-A4 逐条验证后更新附录 |
 | Windows 只有 CI、没有真机时，IME 与材质问题会漏过 | S6 与 MVP 验收必须有真机结果，没有就不算完成 |
+| `SD` 与 S4、S7 都会碰 `shell.odin`、`menu.odin` | `SD-3`、`SD-4` 尽早合并；S4 在 `menu.odin` 只改模型与思考深度的下拉框 |
+| Windows 外壳目前没有真机截图，稿子的数值来自代码与上游源码 | SD-6 先在离屏截图里喂真实安全区，再上真机核对 |
 | S1 期间审批都要切到经典模式，操作变多 | 深链直接落到该请求；S4 恢复 `question` |
 
 ---
 
 ## 附录 A：G1–G10 归属
 
-| 编号 | MVP（S1–S7） | S8+ |
+| 编号 | MVP（S1–S7、SD） | S8+ |
 | :---: | :--- | :--- |
-| G1 | 清除假数据（S1） | Rail 新结构、`access` 标记 |
-| G2 | 清除假 Things（S1）、标签条（S7） | `session.things`、`things.create` |
+| G1 | 清除假数据（S1）、Rail 新结构（SD） | `access` 标记 |
+| G2 | 清除假 Things（S1）、标签条与 `+` 菜单（SD） | `session.things`、`things.create`、未打开圆点 |
 | G3 | 排队与撤回（S3、S4）、Dock（S6） | — |
 | G4 | `question` 作答、五种状态、延迟撤销（S1、S3、S4） | 提权表单、`Take back`、`thing` 与 `sign-in` 表单 |
 | G5 | — | 全部 |
@@ -362,3 +486,27 @@ S4–S7 全部合并后，在 macOS 与 Windows 真机上各完成一次连续 3
 `Click`、`Anthropic`、`OpenAI`、`Claude Opus`、`Claude Sonnet`、`Claude Haiku`、`claude-opus`、`GPT-5`、`feat/glass-menu`、`menu.odin`、`glass_blur`、`popup_reveal`、`Lin · `、`CH 91%`、`$0.42`、`$0.06`、`18.4K`、`2 running`、`2 个会话`、`10 things`、`思考了 12`、`Summary #3`、`Turn 7`、`Glass spec`、`Menu flow`、`Frame budget`、`odin test`、`visual_review`、`figma-local`、`sentry`
 
 2026-12-24 的探针结果：8 个路由中有 6 个、10 个 pane 的全部画面命中，只有空的 Inbox 与经典模式回退页干净。Inbox 的假内容要有条目才会出现，所以 A8 还需要用一条真实类型的 `question` 与一条 `elevation` 各渲染一次。
+
+## 附录 D：画板与代码对照
+
+画板都在 [`design/canvas/`](design/canvas/README.md)，下表省略 `.dc.html`。每张都有对应的 `Win` 版本，例如 `Main` 与 `WinMain`。外壳部分统一由 SD 对齐，"迭代"一列指画板内容。
+
+| 代码 | 画板与组件 | 迭代 |
+| :--- | :--- | :---: |
+| `titlebar.odin`、`shell.odin` | `WinShell`、`WindowActions`、`CaptionButtons`、`Rail`、`RailCompact`、`CodingCompact` | SD |
+| `panes.odin` | `CodingAddView`、`AddViewMenu`、`Tab` | SD |
+| `menu.odin`：右键菜单、下拉框 | `Menus`、`ContextMenu`、`Dropdown`、`MenuItem` | SD；模型下拉框 S4 |
+| `menu.odin`：命令面板 | `Palette`、`CommandPalette`；消息搜索 `PaletteMessages`、`MessageSearch` | S2；消息搜索 S8+ |
+| `board_coding.odin`：对话 | `Main`、`Transcript`、`Composer`、`QueuedMessage`、`RequestCard`、`SettledRequest`、`ChatDock` | S4、S5、S6 |
+| `board_coding.odin`：审阅 | `CodingBranch`、`ChangesPane`、`FilesPane`、`PathMenu`；评审线程 `ReviewThread` | S2、S7；评审线程 S8+ |
+| `board_coding.odin`：终端、会话设置 | `CodingTerminals`、`CodingSessionSettings` | S8+，之前是经典模式卡片 |
+| `board_coding.odin`：提权 | `CodingElevated`、`ElevationPopover`、`ElevationRequest` | S8+ |
+| `board_inbox.odin` | `Inbox`、`InboxList`、`InboxHistory`、`InboxConversation` | S4 |
+| `board_home.odin` | `Home`、`Start`、`StartComposer`、`LocationMenu` | S2 |
+| `board_home.odin` | `HomeRadius`、`HomeTour`、`TourCard`、`StartCreateFolder` | S8+ |
+| `board_settings.odin` | `Plugins`、`Settings`（Model Providers）、`SettingsNav`、`AccountNav`、`AccountKeys` | S2；快捷键页 SD |
+| `board_settings.odin` | `SettingsTools`、`SettingsProject`、`AccountDevice`、`DeviceLink`、`Share`、`SharePanel` | S8+，之前是经典模式卡片 |
+| `board_collab.odin` | `SessionInfo` | S2 |
+| `board_collab.odin` | `DocMarkdown`、`DocCanvas`、`DocWidget` | 经典模式卡片 |
+| `widgets.odin`、`theme.odin`、`icons.odin` | `Button` 等 15 张元素画板；`Colors`、`Typography`、`Icons`、`Spacing`、`Glass`、`Motion` | 随用到的迭代 |
+| `theme.odin`、`gpu/`：主题与材质 | `Theme*` 6 张、`WinLight`、`WinAcrylic`、`WinMenusLight`、`Backdrop` | 每个迭代都抽查深色与浅色 |
