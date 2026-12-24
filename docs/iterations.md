@@ -104,10 +104,10 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 34 / 34（23 项服务端/适配器/fixture + 11 项页面，覆盖 19 份跨端共享 fixture，含 L2/L3/L7/M1 协议扩展、Apply 结果未知及引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（13 suites，链接当日重编的静态库） |
 | `visual-review` | 74 / 74 帧通过（en / zh-Hans 各 37 帧，新增 18 帧覆盖 Home 实况、Settings Providers、Plugins 所有者/非所有者、Account Preferences、Session Info 四个标签，深浅色与中英文均已逐张核验） |
-| CI（`.github/workflows/ci.yml`） | `438a358`（S2-D）：Windows、插件、零分叉通过，macOS 没有分到 runner。`5525dc0`（S2-C）同样如此。最近一次四个任务全部通过的是 `ecf5212`（S2-B） |
-| Windows、真机界面操作与真实服务端 | 未验证（本机未执行 Windows 构建/测试、真机交互验收与真实 Pi 服务端联调） |
+| CI（`.github/workflows/ci.yml`） | `a0c239e`（S2 收尾）：Windows（Odin 96 / 96，宿主 `PiRemastered.Tests` 9 / 9）、插件、零分叉通过。macOS 没有分到 runner，任务被取消，所以整次运行显示失败；改在 Devin Cloud 上验证同一提交，6 步全部通过（Odin 96 / 96、`swift test` 63 / 63、`visual-review` 74 / 74，无跳过） |
+| 真机界面操作与真实服务端 | 未验证（Windows 与 macOS 的真机交互、真实 Pi 服务端联调） |
 
-**macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通除 `swift test` 外的全部步骤。环境需要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，要换成 Xcode 27，尚未验证。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
+**macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通全部步骤。每次会话要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，用 `DEVELOPER_DIR` 指向 `/Applications` 里的 Xcode 27。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
 
 ---
 
