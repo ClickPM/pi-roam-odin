@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）与 S2-C（工作区待提交）的代码已完成。S1 只差真机验收。接下来做 S2-D。
-> **基线**：代码基于 `ea5f305`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）与 S2-C（`5525dc0`）的代码已完成。S1 只差真机验收。接下来做 S2-D，它是 S2 的最后一条线。
+> **基线**：代码基于 `5525dc0`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -104,7 +104,7 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 32 / 32（21 项服务端/适配器/fixture + 11 项页面，覆盖 12 份跨端共享 fixture，含 J5 与 K1 协议扩展及引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（链接当日重编的静态库，`runtimeModeIsStatic` 通过） |
 | `visual-review` | 56 / 56 帧通过（en / zh-Hans 各 28 帧，新增 10 帧覆盖 Changes `Branch` 范围与 `noRepository`、Files 子目录与二进制预览、Terminals 列表，深浅色与中英文均已逐张核验） |
-| CI（`.github/workflows/ci.yml`） | `57d6172`（S2-A）四个任务全部通过；S2-C 尚未推送，CI 未运行 |
+| CI（`.github/workflows/ci.yml`） | `ea5f305`（S2-B）四个任务全部通过：Windows 与 macOS 的 Odin 各 68 / 68，macOS 宿主 63 / 63，Windows 宿主 `PiRemastered.Tests` 9 / 9，插件 30 / 30。S2-C（`5525dc0`）的运行排队中 |
 | Windows、真机界面操作与真实服务端 | 未验证（本机未执行 Windows 构建/测试、真机交互验收与真实 Pi 服务端联调） |
 
 **macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通除 `swift test` 外的全部步骤。环境需要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，要换成 Xcode 27，尚未验证。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
@@ -317,7 +317,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 | **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin`、`panes.odin`、`board_coding.odin`、`board_inbox.odin`、`ci.yml` | 先修 S1-D 遗留问题，再做统一的订阅管理器，任务见下方 E1–E11 |
 | **S2-B 插件与 S2-A 修复**（先合并） | `plugin/protocol.ts`、`stream.ts`、`server.ts`、`test/`、`docs/protocol.md`；`engine.odin`、`subscriptions.odin`、`proto/stream.odin`、`shell.odin`、`panes.odin` | 先修 S2-A 遗留问题 H1–H6，再做协议扩展 P1–P5：改动范围、读取状态、Provider 登录状态、语言偏好 |
 | **S2-C Coding 与 S2-B 修复** | `board_coding.odin`、`shell.odin`、`subscriptions.odin`、`proto/stream.odin`、`engine.odin`、`ui/` 布局与控件；`plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | 先修 S2-B 遗留问题 J1–J5，再做 K1–K8：Changes、Files、Terminals 读 store，`Uncommitted / Branch` 切换，Tool 与 Thinking 独立折叠，大内容按可见行渲染 |
-| **S2-D 其余画板** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`menu.odin` | Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 恢复，用真实 id 与真实待应用数；Account 的 Preferences 页按 `AccountPreferences` 画板接上主题与语言，字号、详细程度、起始应用在接上后端前不显示 |
+| **S2-D 其余画板与 S2-C 修复** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`board_coding.odin`、`shell.odin`、`subscriptions.odin`、`proto/stream.odin`、`engine.odin`、`ui/core.odin`、`ui/virtual_lines.odin`；`plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | 先修 S2-C 遗留问题 L1–L7，再做 M1–M7：Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 用真实 id 与真实待应用数；Preferences 页接上主题与语言 |
 
 ### S2-A 底座与 S1-D 修复
 
@@ -503,6 +503,76 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
   - J1–J5 每条先写一个会失败的测试。每个窗格的五种画面都有测试。旧会话、旧文件、旧范围迟到的数据不进入当前界面。
   - `files.tree`、`terminals.list`、`files.read` 的新字段加进两端共用的 fixture。
   - 截图补 Changes 两种范围、非仓库、Files 目录与二进制、Terminals 列表，深色浅色、中英文各抽一组。
+
+### S2-D 其余画板与 S2-C 修复
+
+审查 `5525dc0` 时发现下列问题，L1–L6 均已用探针测试复现。先修 L1–L7，再做 M1–M7。
+
+**S2-C 遗留问题**
+
+- [ ] **L1 单行很长的文件会卡死界面**（最严重）— `ui/core.odin`、`ui/virtual_lines.odin`、`board_coding.odin`
+  - 现状：`ui_wrap_text_lines` 每加一个字符就从行首重新测量，耗时随行长按平方增长，而且可见行每一帧都重新折行。实测单行 8 / 16 / 32 KB 时，稳定后每帧分别是 27 / 94 / 349 ms；压缩过的 JS 或单行 JSON 有几百 KB，界面会停住。Diff 同样受影响。
+  - 折行改为一次遍历：逐字累加宽度，每个字符只测量固定次数。结果与现在的断行位置一致（中英文混排、空格、标点规则不变）。
+  - 按"折行后的行"做虚拟化，而不是按源文件的行：一个 512 KB 的单行折成几千行时，也只为可见的部分创建控件。行号只在源行的第一段显示。
+  - 折行结果缓存在 `Virtual_*_Cache` 里，绘制时不再重复折行。每行带制表符的文件改变宽度时，实测一步要 389 ms，也由此解决。
+- [ ] **L2 大文本文件被说成二进制** — `plugin/stream.ts`、`docs/protocol.md`、`proto/stream.odin`、`board_coding.odin`
+  - 现状：上游对超过 1 MiB 的文件只返回大小（`kind: "download"`），插件一律标成 `binary: true`，1.5 MB 的日志显示"二进制文件：无法预览"。
+  - `files.read` 增加 `tooLarge?: boolean`，大小超过上游上限时带上，不再带 `binary`。界面显示 `files.too_large` 与文件大小，并给经典模式入口。
+- [ ] **L3 慢目录被说成空目录** — `plugin/stream.ts`
+  - 现状：目录 1.5 秒还没读完，插件就发出空列表，界面显示"空文件夹"。重新读取期间，`total` 会短暂丢失。
+  - 首次读取完成（或失败）之前不发 `snap`，界面保持加载中，取消订阅要能随时结束等待。之后重读期间沿用上一次的 `state`、`error`、`total`。
+- [ ] **L4 进了打不开的目录就出不来** — `board_coding.odin`
+  - 现状：子目录没有权限或已被删除时，整个窗格换成错误画面，顶部的"返回上级"也没有了，只能换会话。
+  - `unavailable` 与订阅失败时保留顶栏（路径、返回上级、刷新），错误只占内容区。
+- [ ] **L5 回到会话后不能返回上级** — `proto/stream.odin`、`shell.odin`
+  - 现状：在会话 A 进入 `/repo/src`，去项目页再回到 A，目录停在 `/repo/src`，工作目录却被重新记成 `/repo/src`，"返回上级"消失。
+  - 目录位置与工作目录要么一起保留，要么一起重置。工作目录只能取自不带 `path` 的那次订阅的结果。
+- [ ] **L6 没有会话时说成未连接** — `board_coding.odin`
+  - 现状：已连接、但停在项目路由（没有会话）时，三个窗格都显示"未连接"。
+  - 没有会话时显示"打开一个会话后，这里会显示它的内容"（新增键），不提连接。
+- [ ] **L7 错误原因说错** — `plugin/stream.ts`、`docs/protocol.md`、`board_coding.odin`
+  - 现状：Changes 在机器离线时显示"此对话不在任何文件夹中工作"；Files 在没有权限时标题是"无法连接到此机器"。
+  - `git.status`、`git.diff` 的 `unavailable` 增加 `reason?: "noFolder"`（会话没有工作位置）与 `error?`（上游原文）。只有 `noFolder` 才用 `changes.nowhere`，其余用 `changes.load_failed` 加原文。Files 的标题改用 `files.load_failed` 加原文。
+
+**数据面补充**
+
+- [ ] **M1 没有数据不等于没有内容** — `docs/protocol.md`、`plugin/protocol.ts`、`plugin/stream.ts`、`proto/stream.odin`
+  - `settings.overview`：读不到 Provider 列表时不带 `providers`（现状是空数组）。不是所有者时本来就不带 `plugins`，Odin 要能区分"没带"与"空数组"。
+  - `plugins[]` 增加 `state?`（上游 `PluginEntryState` 的 `kind`）与 `locked?: boolean`（`switch` 为 `null`、`required` 或已锁定，不能切换）。现在的 `pending` 把"内容有更新"与"等待安装"也算在内，不能拿来判断"待启用"。
+  - `settings.toggle_plugin` 被拒绝时，错误信息说明原因：需要一起切换哪些插件（上游 `also`），或被谁挡住（`blocked`）。不自动连带切换。
+  - `settings.apply_plugins`：上游 `apply` 只返回序号，成败记录在 `lastApply`（`ApplyRecord`）里。某一步停止、某个宿主或插件失败时返回错误，不能算成功；需要重启时带 `restartNeeded?: true`。
+  - `home.overview` 增加 `globalThingsState?: "unavailable"`，`session.info` 增加 `state?: "unavailable"`：没有读取权限时带上，不显示成空。
+  - `session.info` 的 `trace[].ms` 为 `0` 表示没有耗时数据，界面不显示"0 ms"。
+
+**其余画板**
+
+- [ ] **M2 启用订阅** — `subscriptions.odin`
+  - 启用 `home.overview`、`settings.overview`、`session.info`。Home 需要前两个，设置中心与 Plugins 页需要 `settings.overview`，`session.info` 只在该窗格可见时订阅。
+  - Account 弹窗盖在页面上时，按弹窗下面的页面推导，打开与关闭弹窗都不引起退订和重订。
+  - 每处都有五种画面：未连接、加载中、失败加重试、确实为空、有内容，另加"没有权限"。
+- [ ] **M3 Home 与 Providers** — `board_home.odin`、`board_settings.odin`
+  - Home 左栏显示全局条目与总数，右栏显示 Provider 列表：名称、登录状态、模型数。没有 `status` 时不显示登录状态，不猜。
+  - 设置中心的 Model Providers 页用同一份数据。添加、登录与其他设置走经典模式。其余设置分类仍是经典模式卡片。
+  - 画板里的导览、选择提供商、缓存选项、模型列表没有数据来源，不显示。
+- [ ] **M4 Plugins** — `board_settings.odin`
+  - 按 `source` 分"你的插件"与"Earendil"两组，显示名称、状态、错误原文、开关。`locked` 的开关不可点并说明原因。不是所有者时说明只有所有者能管理，给经典模式入口。
+  - 开关发送真实 id，等待期间禁用；界面以服务端推送的状态为准，失败时恢复原状并在该行显示原因。`pendingApply` 大于 0 时才显示"应用 N 项更改"。
+  - Apply 期间按钮显示进行中。成功才提示已应用。应用过程可能让本插件重新加载、连接断开，这时结果未知：重连后重新读取列表，不报成功也不报失败。
+  - 停用本插件（`clickpm.odin`）前要求确认：停用并应用后重制版会断开，需要在经典模式重新启用。
+  - 画板里的添加插件、检查更新、丢弃更改、重启没有后端，不显示。
+- [ ] **M5 Preferences** — `board_settings.odin`、`shell.odin`
+  - 按 `AccountPreferences` 画板接上主题与语言。主题沿用设置里已有的主题切换，两处状态一致。
+  - 语言三项：系统语言、简体中文、English，点选后发 `preferences.set_language`。选中项以服务端推送为准，等待期间禁用，失败时说明原因并保持原选项。偏好读不到时禁用并说明。经典模式选了其他语言时显示该语言标签，不改写。
+  - 字号、详细程度、起始应用没有后端，不显示。
+- [ ] **M6 Session Info** — `board_collab.odin`
+  - 四个标签：概览、跟踪、提示词、任务。没有数据来源的"上下文"与"数据"标签不显示。
+  - `tokensUsed` 标为"累计用量"，不与 `tokensLimit` 相除，也不画用量环。没有的字段不占位。
+  - 跟踪显示步骤、耗时、状态，不画时间轴（协议里没有开始时间）。提示词可能有 64 KB，用 L1 的虚拟化渲染。
+- [ ] **M7 测试与截图**
+  - L1–L7 每条先写一个会失败的测试。L1 用"测量次数随长度线性增长"和"每帧控件数上限"断言，不用耗时断言。
+  - M2–M6 每处的各种画面都有测试；开关与 Apply 的成功、拒绝、失败、中途断线；语言切换的成功、失败、外部改动；本插件停用确认。
+  - 新字段加进两端共用的 fixture。`honesty_test` 覆盖新画面，豁免表保持为空。
+  - 截图补 Home、Providers、Plugins（所有者与非所有者）、Preferences、Session Info 四个标签，深色浅色、中英文各抽一组。
 
 ### S2 数据语义与完成标准
 
