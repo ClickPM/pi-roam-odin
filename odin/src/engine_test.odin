@@ -1195,6 +1195,7 @@ test_send_modes_and_new_session_project :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(c_without, `"projectId"`), "sessions.create without project must omit projectId")
 
 	// Route-based project selection on Start_Project (`~new/<workspace>`)
+	store.connected = true
 	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)hello, true)
 	snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"proj_a","name":"Alpha"},{"id":"proj_b","name":"Beta","archived":true}],"rows":[]}}`
@@ -1327,6 +1328,7 @@ test_routes_appendix_b_and_settings_account_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(sh.effects.page_messages[0], `/-/`) && strings.contains(sh.effects.page_messages[0], `~inbox?app=pi.coding.app`), "inbox route must match Appendix B")
 
 	// Open Settings from Inbox -> Close Settings returns to Inbox!
+	store.root_workspace = strings.clone("ws_root")
 	ui.shell_effects_clear(&sh.effects)
 	ui.navigate_to_settings(&sh, &store, 1.0)
 	testing.expect_value(t, store.route_kind, proto.Route_Kind.Settings_Center)
@@ -1650,5 +1652,785 @@ test_delayed_decline_full_lifecycle_and_no_approve_a11y :: proc(t: ^testing.T) {
 
 		_ = pi_odin_view_frame(view, 8.0)
 		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+	}
+}
+
+// ============================================================================
+// 16. S1-B5: Cross-End Shared Stream Fixtures (`plugin/test/fixtures/*.json`)
+// ============================================================================
+
+SHARED_FIXTURE_SESSIONS_LIST :: #load("../../plugin/test/fixtures/sessions.list.json")
+SHARED_FIXTURE_INBOX_LIST :: #load("../../plugin/test/fixtures/inbox.list.json")
+SHARED_FIXTURE_TRANSCRIPT_ENTRIES :: #load("../../plugin/test/fixtures/transcript.entries.json")
+
+@(test)
+test_shared_plugin_fixtures :: proc(t: ^testing.T) {
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	// 1. sessions.list: project + session with project + ungrouped session + archived session
+	ev_s := proto.parse_stream_frame(&store, SHARED_FIXTURE_SESSIONS_LIST, true)
+	testing.expect_value(t, ev_s.kind, proto.Stream_Event_Kind.Sessions_Updated)
+	testing.expect_value(t, len(store.projects), 1)
+	testing.expect_value(t, store.projects[0].id, "proj_alpha")
+	testing.expect_value(t, store.projects[0].name, "Alpha Service")
+
+	testing.expect_value(t, len(store.sessions), 3)
+	testing.expect_value(t, store.sessions[0].id, "ses_alpha_1")
+	testing.expect_value(t, store.sessions[0].project_id, "proj_alpha")
+	testing.expect_value(t, store.sessions[0].project_name, "Alpha Service")
+	testing.expect_value(t, store.sessions[0].pinned, true)
+	testing.expect_value(t, store.sessions[0].run, proto.Run_State.Busy)
+	testing.expect_value(t, store.sessions[0].unread, true)
+	testing.expect_value(t, store.sessions[0].updated_at_ms, i64(1766563200000))
+
+	testing.expect_value(t, store.sessions[1].id, "ses_ungrouped")
+	testing.expect_value(t, store.sessions[1].project_id, "")
+	testing.expect_value(t, store.sessions[1].archived, false)
+	testing.expect_value(t, store.sessions[1].run, proto.Run_State.Idle)
+	testing.expect_value(t, store.sessions[1].updated_at_ms, i64(1766560000000))
+
+	testing.expect_value(t, store.sessions[2].id, "ses_archived_1")
+	testing.expect_value(t, store.sessions[2].archived, true)
+	testing.expect_value(t, store.sessions[2].updated_at_ms, i64(1766470000000))
+
+	// 2. inbox.list: waiting question + elevation, history approved + rejected
+	ev_i := proto.parse_stream_frame(&store, SHARED_FIXTURE_INBOX_LIST, true)
+	testing.expect_value(t, ev_i.kind, proto.Stream_Event_Kind.Inbox_Updated)
+	testing.expect_value(t, store.inbox_unread_count, 2)
+	testing.expect_value(t, len(store.inbox_waiting), 2)
+	testing.expect_value(t, store.inbox_waiting[0].id, "req_question_1")
+	testing.expect_value(t, store.inbox_waiting[0].kind, "pi.things.question")
+	testing.expect_value(t, store.inbox_waiting[0].created_at_ms, i64(1766563500000))
+	testing.expect_value(t, store.inbox_waiting[1].id, "req_elevation_1")
+	testing.expect_value(t, store.inbox_waiting[1].kind, "pi.things.elevation")
+	testing.expect_value(t, store.inbox_waiting[1].created_at_ms, i64(1766563600000))
+
+	testing.expect_value(t, len(store.inbox_history), 2)
+	testing.expect_value(t, store.inbox_history[0].id, "req_hist_approved")
+	testing.expect_value(t, store.inbox_history[0].decision, "approved")
+	testing.expect_value(t, store.inbox_history[0].resolved_at_ms, i64(1766559000000))
+	testing.expect_value(t, store.inbox_history[1].id, "req_hist_rejected")
+	testing.expect_value(t, store.inbox_history[1].decision, "rejected")
+	testing.expect_value(t, store.inbox_history[1].resolved_at_ms, i64(1766558000000))
+
+	// 3. transcript.entries: user + assistant (with thinking) + tool
+	ev_t := proto.parse_stream_frame(&store, SHARED_FIXTURE_TRANSCRIPT_ENTRIES, true)
+	testing.expect_value(t, ev_t.kind, proto.Stream_Event_Kind.Transcript_Updated)
+	testing.expect_value(t, store.transcript_session, "ses_alpha_1")
+	testing.expect_value(t, store.transcript_conv, "1")
+	testing.expect_value(t, store.transcript_run, proto.Run_State.Idle)
+	testing.expect_value(t, len(store.transcript_entries), 3)
+
+	testing.expect_value(t, store.transcript_entries[0].role, "user")
+	testing.expect_value(t, store.transcript_entries[0].created_at_ms, i64(1766563100000))
+
+	testing.expect_value(t, store.transcript_entries[1].role, "assistant")
+	testing.expect(t, len(store.transcript_entries[1].thinking) > 0, "assistant fixture entry must include thinking")
+	testing.expect_value(t, store.transcript_entries[1].created_at_ms, i64(1766563150000))
+
+	testing.expect_value(t, store.transcript_entries[2].role, "tool")
+	testing.expect_value(t, store.transcript_entries[2].tool_name, "run_tests")
+	testing.expect_value(t, store.transcript_entries[2].tool_status, "done")
+	testing.expect_value(t, store.transcript_entries[2].created_at_ms, i64(1766563150000))
+}
+
+// ============================================================================
+// 17. S1-B7: Delayed Decline Timing, Early Wakeup Reschedule & Reactivation
+// ============================================================================
+
+@(test)
+test_b7_decline_timing_early_wakeup_and_reactivation :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := pi_odin_engine_create(&cb)
+	defer pi_odin_engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := pi_odin_view_create(eng, &desc)
+	defer pi_odin_view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"req_1","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.question","title":"Q1","createdAt":1766563500000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+	route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route))
+	_ = pi_odin_view_frame(view, 1.0)
+
+	clear_msgs :: proc(m: ^Mock_Host_State) {
+		for s in m.page_sends do delete(s)
+		clear(&m.page_sends)
+		for s in m.transport_sends do delete(s)
+		clear(&m.transport_sends)
+	}
+	count_wakeups :: proc(msgs: []string) -> int {
+		n := 0
+		for m in msgs {
+			if strings.contains(m, `"type":"wakeup"`) do n += 1
+		}
+		return n
+	}
+	count_rejects :: proc(msgs: []string) -> int {
+		n := 0
+		for m in msgs {
+			if strings.contains(m, `"method":"inbox.respond"`) && strings.contains(m, `"decision":"reject"`) do n += 1
+		}
+		return n
+	}
+
+	// 1. Trigger decline via a11y, then before the first real frame fire resize, areas, host, and language switch.
+	clear_msgs(&mock)
+	pi_odin_view_a11y_action(view, a11y.NODE_INBOX_REJECT_BASE + 0, c.int32_t(a11y.Action_Kind.Press))
+	pi_odin_view_resize(view, 1300, 820, 1.0)
+	areas := `{"type":"areas","insets":[38,0,0,0],"titlebar":[0,0,1300,38],"dpr":1}`
+	pi_odin_view_page_message(view, string_to_str(areas))
+	host := `{"type":"host","platform":"windows","dark":true,"backdrop":"mica"}`
+	pi_odin_view_page_message(view, string_to_str(host))
+	view_set_language_pref(view, .En)
+
+	// Stale-clock relayouts must NOT have armed the deadline or emitted a wakeup or sent the decline.
+	testing.expect_value(t, view.shell.decline.state, ui.Inbox_Decline_State.Pending)
+	testing.expect(t, view.shell.decline.needs_arm, "stale relayouts must not arm decline deadline")
+	testing.expect_value(t, count_rejects(mock.transport_sends[:]), 0)
+	testing.expect_value(t, count_wakeups(mock.page_sends[:]), 0)
+
+	// First real frame at t=61.0 arms full 5.0s deadline (66.0) and emits one 5000ms wakeup.
+	_ = pi_odin_view_frame(view, 61.0)
+	testing.expect(t, math.abs(view.shell.decline.deadline_s - 66.0) < 0.001, "must keep full 5s after stale relayouts")
+	testing.expect_value(t, count_rejects(mock.transport_sends[:]), 0)
+	testing.expect_value(t, count_wakeups(mock.page_sends[:]), 1)
+
+	// Subsequent animation frames must NOT spam wakeup.
+	clear_msgs(&mock)
+	_ = pi_odin_view_frame(view, 61.05)
+	_ = pi_odin_view_frame(view, 61.10)
+	_ = pi_odin_view_frame(view, 61.25)
+	testing.expect_value(t, count_wakeups(mock.page_sends[:]), 0)
+	testing.expect(t, !pi_odin_view_frame(view, 61.25), "must return false once toast reveal settles")
+
+	// 2. Wakeup fires 2ms early (65.998): returns false without sending, but reschedules remaining 2ms wakeup.
+	clear_msgs(&mock)
+	frames_before := view.frames_rendered
+	more := pi_odin_view_frame(view, 65.998)
+	testing.expect(t, !more, "early wakeup must return false")
+	testing.expect_value(t, view.frames_rendered, frames_before)
+	testing.expect_value(t, count_rejects(mock.transport_sends[:]), 0)
+	testing.expect_value(t, count_wakeups(mock.page_sends[:]), 1)
+	saw_2ms := false
+	for m in mock.page_sends {
+		if strings.contains(m, `"delayMs":2`) do saw_2ms = true
+	}
+	testing.expect(t, saw_2ms, "early wakeup 2ms before deadline must reschedule delayMs=2")
+
+	// 3. Real deadline arrives (66.000): dispatches decline exactly once.
+	clear_msgs(&mock)
+	_ = pi_odin_view_frame(view, 66.0)
+	testing.expect_value(t, count_rejects(mock.transport_sends[:]), 1)
+	_ = pi_odin_view_frame(view, 66.2)
+	testing.expect_value(t, count_rejects(mock.transport_sends[:]), 1)
+
+	// Complete decline with result -> "Declined" toast active (2.6s duration).
+	cid := view.shell.decline.call_id
+	res := strings.concatenate({`{"kind":"result","callId":"`, cid, `","data":{"ok":true}}`})
+	defer delete(res)
+	pi_odin_view_transport_recv(view, raw_data(res), c.size_t(len(res)), true)
+	clear_msgs(&mock)
+	_ = pi_odin_view_frame(view, 70.0) // arms toast expiry at 72.6, emits wakeup(2600)
+	testing.expect_value(t, count_wakeups(mock.page_sends[:]), 1)
+
+	// 4. Deactivate and reactivate view: cleared wakeup record must re-emit remaining wakeup on next frame.
+	pi_odin_view_set_active(view, false)
+	clear_msgs(&mock)
+	pi_odin_view_set_active(view, true)
+	_ = pi_odin_view_frame(view, 71.0)
+	testing.expect_value(t, count_wakeups(mock.page_sends[:]), 1)
+	saw_1600 := false
+	for m in mock.page_sends {
+		if strings.contains(m, `"delayMs":1600`) do saw_1600 = true
+	}
+	testing.expect(t, saw_1600, "reactivation must reschedule remaining wakeup (1600ms)")
+
+	// Toast expires cleanly at 72.6 and settles to zero idle frames.
+	_ = pi_odin_view_frame(view, 72.6)
+	testing.expect(t, !pi_odin_view_frame(view, 72.7), "view must settle to zero idle frames")
+}
+
+// ============================================================================
+// 18. S1-B6: Disconnect After Decline Sent -> Reconcile on First inbox.list Snap
+// ============================================================================
+
+@(test)
+test_b6_disconnect_while_sending_decline :: proc(t: ^testing.T) {
+	setup :: proc(mock: ^Mock_Host_State) -> (^Engine, ^View) {
+		cb := make_mock_callbacks(mock)
+		eng := pi_odin_engine_create(&cb)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := pi_odin_view_create(eng, &desc)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"req_1","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.question","title":"Q1","createdAt":1766563500000}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+		route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route))
+		_ = pi_odin_view_frame(view, 1.0)
+		return eng, view
+	}
+
+	count_rejects :: proc(msgs: []string) -> int {
+		n := 0
+		for m in msgs {
+			if strings.contains(m, `"method":"inbox.respond"`) && strings.contains(m, `"decision":"reject"`) do n += 1
+		}
+		return n
+	}
+
+	// Case A: Reconnect snapshot still contains req_1 -> transitions to Not_Sent, never auto-resends, manual retry works.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		_ = pi_odin_view_frame(view, 7.0)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Sending)
+		testing.expect(t, len(view.store.pending_calls) > 0, "in-flight decline must be tracked in pending_calls")
+
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+
+		// Disconnect while Sending: pending_calls cleared, state stays Sending (server outcome unknown).
+		pi_odin_view_transport_closed(view, 1006)
+		testing.expect_value(t, len(view.store.pending_calls), 0)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Sending)
+		testing.expect_value(t, count_rejects(mock.transport_sends[:]), 0)
+
+		// Reconnect & hello: still Sending, still zero auto-resends.
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Sending)
+		testing.expect_value(t, count_rejects(mock.transport_sends[:]), 0)
+
+		// First inbox.list snapshot still has req_1 -> Not_Sent, zero auto-resends, Retry succeeds.
+		snap_still := `{"kind":"snap","subId":"s4","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"req_1","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.question","title":"Q1","createdAt":1766563500000}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap_still), c.size_t(len(snap_still)), true)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Not_Sent)
+		testing.expect_value(t, count_rejects(mock.transport_sends[:]), 0)
+
+		// Manual retry sends once.
+		view_retry_inbox_decline(view)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Sending)
+		testing.expect_value(t, count_rejects(mock.transport_sends[:]), 1)
+
+		// Complete retry and settle to zero idle frames.
+		cid := view.shell.decline.call_id
+		res := strings.concatenate({`{"kind":"result","callId":"`, cid, `","data":{"ok":true}}`})
+		defer delete(res)
+		pi_odin_view_transport_recv(view, raw_data(res), c.size_t(len(res)), true)
+		_ = pi_odin_view_frame(view, 8.0)
+		_ = pi_odin_view_frame(view, 10.7)
+		testing.expect(t, !pi_odin_view_frame(view, 10.8), "must return to zero idle frames")
+	}
+
+	// Case B: Reconnect snapshot no longer contains req_1 -> clears Sending cleanly without resending.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		_ = pi_odin_view_frame(view, 7.0)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Sending)
+
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+
+		pi_odin_view_transport_closed(view, 1006)
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+
+		snap_gone := `{"kind":"snap","subId":"s4","topic":"inbox.list","data":{"unreadCount":0,"waiting":[]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap_gone), c.size_t(len(snap_gone)), true)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.None)
+		testing.expect_value(t, count_rejects(mock.transport_sends[:]), 0)
+
+		_ = pi_odin_view_frame(view, 8.0)
+		testing.expect(t, !pi_odin_view_frame(view, 8.1), "must return to zero idle frames after clearing state")
+	}
+}
+
+// ============================================================================
+// 19. S1-B8: Toast Timing, Approve vs Reject Error Copy, Queued Failures & Not_Sent Auto-Dismiss
+// ============================================================================
+
+@(test)
+test_b8_toasts_error_timing_decision_queue_and_not_sent :: proc(t: ^testing.T) {
+	setup :: proc(mock: ^Mock_Host_State) -> (^Engine, ^View) {
+		cb := make_mock_callbacks(mock)
+		eng := engine_create(cb)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := view_create(eng, desc)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":2,"waiting":[{"id":"req_1","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.question","title":"Q1","createdAt":1766563500000},{"id":"req_2","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.elevation","title":"E2","createdAt":1766563600000}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+		route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route))
+		_ = pi_odin_view_frame(view, 1.0)
+		return eng, view
+	}
+
+	drawn_text_contains :: proc(v: ^View, needle: string) -> bool {
+		for cmd in v.shell.draw_list.cmds {
+			if cmd.kind != .Text do continue
+			if strings.contains(ui.draw_list_text_slice(&v.shell.draw_list, cmd.text), needle) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Generic error arriving 3s after last frame (1.0 -> 4.0) must be visible on first display and last 2.6s.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		// Record a generic pending call, then receive error before frame at t=4.0 (3s after last_now_s=1.0).
+		msg := proto.build_call_sessions_pin(&view.store, "ses_1", true)
+		cid := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(cid)
+		delete(msg)
+
+		err_f := strings.concatenate({`{"kind":"error","callId":"`, cid, `","code":"forbidden","message":"pin denied"}`})
+		defer delete(err_f)
+		pi_odin_view_transport_recv(view, raw_data(err_f), c.size_t(len(err_f)), true)
+
+		_ = pi_odin_view_frame(view, 4.0)  // arms toast_start_s = 4.0
+		_ = pi_odin_view_frame(view, 4.16) // reveal completes -> visible
+		testing.expect(t, drawn_text_contains(view, "Operation failed: pin denied"), "error arriving 3s after last frame must be visible")
+		_ = pi_odin_view_frame(view, 6.0)
+		testing.expect(t, drawn_text_contains(view, "Operation failed: pin denied"), "toast must remain visible for 2.6s from first display")
+		_ = pi_odin_view_frame(view, 6.7)
+		testing.expect(t, !drawn_text_contains(view, "Operation failed: pin denied"), "toast must expire after 2.6s")
+		testing.expect(t, !pi_odin_view_frame(view, 6.8), "must settle to zero idle frames")
+	}
+
+	// 2. Approve error vs reject error copy must differ.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		approve_call := proto.build_call_inbox_respond(&view.store, "req_1", "approve", "Yes")
+		approve_cid := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(approve_cid)
+		delete(approve_call)
+		err_a := strings.concatenate({`{"kind":"error","callId":"`, approve_cid, `","code":"unavailable","message":"use classic"}`})
+		defer delete(err_a)
+		pi_odin_view_transport_recv(view, raw_data(err_a), c.size_t(len(err_a)), true)
+		_ = pi_odin_view_frame(view, 10.0)
+		_ = pi_odin_view_frame(view, 10.16)
+		testing.expect(t, drawn_text_contains(view, "Operation failed: use classic"), "approve failure must use status.operation_failed")
+		testing.expect(t, !drawn_text_contains(view, "Could not decline"), "approve failure must NOT say decline failed")
+
+		reject_call := proto.build_call_inbox_respond(&view.store, "req_2", "reject")
+		reject_cid := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(reject_cid)
+		delete(reject_call)
+		err_r := strings.concatenate({`{"kind":"error","callId":"`, reject_cid, `","code":"forbidden","message":"locked"}`})
+		defer delete(err_r)
+		pi_odin_view_transport_recv(view, raw_data(err_r), c.size_t(len(err_r)), true)
+		_ = pi_odin_view_frame(view, 10.3)
+		_ = pi_odin_view_frame(view, 10.46)
+		testing.expect(t, drawn_text_contains(view, "Could not decline that request. locked"), "reject failure must use inbox.decline_failed")
+		_ = pi_odin_view_frame(view, 13.0)
+		testing.expect(t, !pi_odin_view_frame(view, 13.1), "must settle to zero idle frames")
+	}
+
+	// 3. Consecutive declines: first fails while second is pending -> Undo stays visible, then first's error is shown.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+
+		// Declining req_2 flushes req_1 immediately and arms req_2 pending.
+		view_start_inbox_decline(view, "req_2")
+		req1_cid := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(req1_cid)
+		_ = pi_odin_view_frame(view, 2.5)
+
+		// req_1 fails while req_2 is still in its 5s undo window.
+		err_1 := strings.concatenate({`{"kind":"error","callId":"`, req1_cid, `","code":"forbidden","message":"already closed"}`})
+		defer delete(err_1)
+		pi_odin_view_transport_recv(view, raw_data(err_1), c.size_t(len(err_1)), true)
+
+		// Undo button for req_2 must NOT be displaced.
+		_ = pi_odin_view_frame(view, 3.0)
+		testing.expect(t, drawn_text_contains(view, "Undo"), "req_2 pending Undo button must remain visible")
+
+		// Even if req_2 completes normally, req_1's failure reason must be shown to the user!
+		_ = pi_odin_view_frame(view, 7.6) // req_2 flushes -> Sending
+		req2_cid := strings.clone(view.shell.decline.call_id)
+		defer delete(req2_cid)
+		res_2 := strings.concatenate({`{"kind":"result","callId":"`, req2_cid, `","data":{"ok":true}}`})
+		defer delete(res_2)
+		pi_odin_view_transport_recv(view, raw_data(res_2), c.size_t(len(res_2)), true)
+
+		_ = pi_odin_view_frame(view, 8.0)
+		_ = pi_odin_view_frame(view, 8.16)
+		testing.expect(t, drawn_text_contains(view, "Could not decline that request. already closed"), "first decline failure must be displayed after second decline completes")
+		_ = pi_odin_view_frame(view, 10.7) // first error finishes -> "Declined" shows
+		_ = pi_odin_view_frame(view, 10.86)
+		testing.expect(t, drawn_text_contains(view, "Declined"), "second decline result toast shows after queued error")
+		_ = pi_odin_view_frame(view, 13.5) // all toasts finish
+		testing.expect(t, !pi_odin_view_frame(view, 13.6), "must settle to zero idle frames")
+	}
+
+	// 4. Not_Sent toast auto-dismisses so subsequent toasts can show, state stays Not_Sent, and Decline can be clicked again.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		pi_odin_view_transport_closed(view, 1006)
+		_ = pi_odin_view_frame(view, 7.0) // expires while offline -> Not_Sent
+		_ = pi_odin_view_frame(view, 7.16)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Not_Sent)
+		testing.expect(t, drawn_text_contains(view, "Retry"), "Not_Sent toast should initially show Retry")
+
+		// After Not_Sent toast auto-dismisses (~5s), toast hides, state remains Not_Sent, and subsequent toast is visible!
+		_ = pi_odin_view_frame(view, 12.1)
+		testing.expect(t, !drawn_text_contains(view, "Retry"), "Not_Sent toast must auto-dismiss")
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Not_Sent)
+
+		ui.shell_show_toast(&view.shell, "Subsequent notice", 0)
+		_ = pi_odin_view_frame(view, 12.2)
+		_ = pi_odin_view_frame(view, 12.36)
+		testing.expect(t, drawn_text_contains(view, "Subsequent notice"), "subsequent toast must display after Not_Sent dismisses")
+
+		// Same request can still be declined again after Not_Sent toast dismissed.
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		view_start_inbox_decline(view, "req_1")
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Pending)
+
+		view_undo_inbox_decline(view)
+		_ = pi_odin_view_frame(view, 15.0)
+		testing.expect(t, !pi_odin_view_frame(view, 15.1), "must settle to zero idle frames")
+	}
+}
+
+// ============================================================================
+// 20. S1-B9: Composer Offline Guard & Draft Recovery on Error / Disconnect
+// ============================================================================
+
+@(test)
+test_b9_composer_offline_and_failure_draft_recovery :: proc(t: ^testing.T) {
+	setup :: proc(mock: ^Mock_Host_State) -> (^Engine, ^View) {
+		cb := make_mock_callbacks(mock)
+		eng := engine_create(cb)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := view_create(eng, desc)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		_ = pi_odin_view_frame(view, 1.0)
+		return eng, view
+	}
+
+	clear_sends :: proc(m: ^Mock_Host_State) {
+		for s in m.transport_sends do delete(s)
+		clear(&m.transport_sends)
+	}
+
+	// 1. Offline (!connected and connected-before-hello): keeps composer text, sends 0 requests, shows Not connected.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		view.store.route_kind = .Start_Project
+		clear_sends(&mock)
+		view_insert_text(view, "Draft before connect")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "Draft before connect")
+		testing.expect_value(t, len(mock.transport_sends), 0)
+		testing.expect_value(t, view.shell.toast_msg, "Not connected")
+
+		// Transport open but hello not yet received -> still treated as disconnected.
+		pi_odin_view_transport_open(view)
+		clear_sends(&mock)
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "Draft before connect")
+		testing.expect_value(t, len(mock.transport_sends), 0)
+		testing.expect_value(t, view.shell.toast_msg, "Not connected")
+
+		_ = pi_odin_view_frame(view, 2.0)
+		_ = pi_odin_view_frame(view, 4.7)
+		testing.expect(t, !pi_odin_view_frame(view, 4.8), "must settle to zero idle frames")
+	}
+
+	// 2. Online transcript.send error restores draft when empty, never overwrites new input; result clears draft.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		view.store.route_kind = .Coding_Session
+		view.store.active_session_id = strings.clone("ses_1")
+
+		// Send -> error while composer empty -> draft restored.
+		clear_sends(&mock)
+		view_insert_text(view, "Explain module")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		testing.expect_value(t, len(mock.transport_sends), 1)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
+
+		cid1 := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(cid1)
+		err1 := strings.concatenate({`{"kind":"error","callId":"`, cid1, `","code":"forbidden","message":"read only"}`})
+		defer delete(err1)
+		pi_odin_view_transport_recv(view, raw_data(err1), c.size_t(len(err1)), true)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "Explain module")
+
+		// Send again, then user types new text before error arrives -> must NOT overwrite new text!
+		clear_sends(&mock)
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		cid2 := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(cid2)
+		view_insert_text(view, "New draft")
+		err2 := strings.concatenate({`{"kind":"error","callId":"`, cid2, `","code":"internal","message":"failed"}`})
+		defer delete(err2)
+		pi_odin_view_transport_recv(view, raw_data(err2), c.size_t(len(err2)), true)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "New draft")
+
+		// Send -> result succeeds -> subsequent disconnect must NOT restore already-sent text.
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		cid3 := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(cid3)
+		res3 := strings.concatenate({`{"kind":"result","callId":"`, cid3, `","data":{"ok":true}}`})
+		defer delete(res3)
+		pi_odin_view_transport_recv(view, raw_data(res3), c.size_t(len(res3)), true)
+		pi_odin_view_transport_closed(view, 1006)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
+
+		_ = pi_odin_view_frame(view, 3.0)
+		_ = pi_odin_view_frame(view, 5.7)
+		testing.expect(t, !pi_odin_view_frame(view, 5.8), "must settle to zero idle frames")
+	}
+
+	// 3. Disconnect mid-flight during sessions.create restores draft when empty and NEVER auto-resends on reconnect.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		view.store.route_kind = .Start_Project
+
+		clear_sends(&mock)
+		view_insert_text(view, "Start new task")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		testing.expect_value(t, len(mock.transport_sends), 1)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
+
+		clear_sends(&mock)
+		pi_odin_view_transport_closed(view, 1006)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "Start new task")
+
+		// Reconnect must NOT auto-resend sessions.create.
+		pi_odin_view_transport_open(view)
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		for m in mock.transport_sends {
+			testing.expect(t, !strings.contains(m, `"method":"sessions.create"`), "reconnect must not auto-resend sessions.create")
+		}
+
+		_ = pi_odin_view_frame(view, 4.0)
+		_ = pi_odin_view_frame(view, 6.7)
+		testing.expect(t, !pi_odin_view_frame(view, 6.8), "must settle to zero idle frames")
+	}
+}
+
+// ============================================================================
+// 21. S1-B10 & B11: Unknown Workspace Display, Pre-Hello Routing, Target Dedup & Hidden Things
+// ============================================================================
+
+@(test)
+test_b10_unknown_project_display_matches_request :: proc(t: ^testing.T) {
+	sh: ui.Shell
+	ui.shell_init(&sh, 1280, 800, 1.0)
+	defer ui.shell_destroy(&sh)
+
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	store.connected = true
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)hello, true)
+	snap := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"proj_known","name":"Alpha"}],"rows":[]}}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)snap, true)
+
+	testing.expect_value(t, ui.find_project_name(&store, ""), "")
+	testing.expect_value(t, ui.find_project_name(&store, "proj_known"), "Alpha")
+	testing.expect_value(t, ui.find_project_name(&store, "ws_unknown_42"), "ws_unknown_42")
+
+	ui.navigate_to_route(&sh, &store, proto.route_new_session(store.root_workspace, "ws_unknown_42"))
+	pid := ui.current_start_project_id(&store)
+	testing.expect_value(t, pid, "ws_unknown_42")
+	testing.expect_value(t, ui.find_project_name(&store, pid), "ws_unknown_42")
+
+	ui.shell_effects_clear(&sh.effects)
+	ui.shell_insert_text(&sh, &store, "Task in unknown project")
+	ui.submit_composer(&sh, &store, 2.0)
+	testing.expect_value(t, len(sh.effects.transport_messages), 1)
+	testing.expect(t, strings.contains(sh.effects.transport_messages[0], `"projectId":"ws_unknown_42"`), "request projectId must match displayed workspace id")
+}
+
+@(test)
+test_b11_routing_pre_hello_dedup_and_things_hidden :: proc(t: ^testing.T) {
+	// 1. Before hello (root_workspace unknown): no "root" fallback, no navigation, route_kind unchanged.
+	{
+		sh: ui.Shell
+		ui.shell_init(&sh, 1280, 800, 1.0)
+		defer ui.shell_destroy(&sh)
+
+		store: proto.Stream_Store
+		proto.store_init(&store)
+		defer proto.store_destroy(&store)
+
+		testing.expect_value(t, proto.route_new_session("", ""), "")
+		testing.expect_value(t, proto.route_new_session("", "proj_1"), "")
+		testing.expect_value(t, proto.route_settings(""), "")
+
+		store.route_kind = .Home_Launcher
+		ui.shell_effects_clear(&sh.effects)
+		ui.navigate_to_route(&sh, &store, proto.route_new_session(store.root_workspace, ""))
+		ui.navigate_to_settings(&sh, &store, 1.0)
+		testing.expect_value(t, len(sh.effects.page_messages), 0)
+		testing.expect_value(t, store.route_kind, proto.Route_Kind.Home_Launcher)
+	}
+
+	// 2. Semantic route target matching (no substring collision), expanded-URL dedup, and ~entry distinction.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		cb := make_mock_callbacks(&mock)
+		eng := engine_create(cb)
+		defer engine_destroy(eng)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := view_create(eng, desc)
+		defer view_destroy(view)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		pi_odin_view_transport_open(view)
+
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		snap := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"proj_1","name":"Alpha"}],"rows":[{"id":"ses_1","title":"One","projectId":"proj_1","run":"idle","updatedAt":1766563200000,"mainConversation":"1"},{"id":"ses_10","title":"Ten","projectId":"proj_1","run":"idle","updatedAt":1766563300000,"mainConversation":"1"}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+
+		// Prefix collision: /w/ws_root/proj_1/ses_10 must match ses_10, NOT ses_1!
+		route_10 := `{"type":"route","entry":"/w/ws_root/proj_1/ses_10?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_10))
+		testing.expect_value(t, proto.match_session_from_route(&view.store), "ses_10")
+		testing.expect_value(t, view.store.active_session_id, "ses_10")
+
+		// Settings/Inbox routes containing session id must NOT falsely match a Coding session.
+		route_set := `{"type":"route","entry":"/w/ws_root/proj_1/ses_1/settings"}`
+		pi_odin_view_page_message(view, string_to_str(route_set))
+		testing.expect_value(t, proto.match_session_from_route(&view.store), "")
+
+		// Classic expands /at/w/ses_1 to /w/ws_root/proj_1/ses_1?app=pi.coding.app; clicking ses_1 again must NOT navigate or resubscribe!
+		route_1 := `{"type":"route","entry":"/w/ws_root/proj_1/ses_1?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_1))
+		testing.expect_value(t, view.store.active_session_id, "ses_1")
+
+		for s in mock.page_sends do delete(s)
+		clear(&mock.page_sends)
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+
+		pi_odin_view_a11y_action(view, a11y.NODE_SESSION_BASE + 0, c.int32_t(a11y.Action_Kind.Press))
+		testing.expect_value(t, len(mock.page_sends), 0)
+		testing.expect_value(t, len(mock.transport_sends), 0)
+
+		// Navigating from session home to ~entry on the same session MUST NOT be deduplicated!
+		ui.navigate_to_route(&view.shell, &view.store, proto.route_session_entry("ses_1", "1", 4))
+		testing.expect_value(t, len(view.shell.effects.page_messages), 1)
+		ui.shell_effects_clear(&view.shell.effects)
+
+		// Navigating back from ~entry to session home MUST NOT be deduplicated!
+		ui.navigate_to_route(&view.shell, &view.store, proto.route_session("ses_1"))
+		testing.expect_value(t, len(view.shell.effects.page_messages), 1)
+		ui.shell_effects_clear(&view.shell.effects)
+
+		// Deduplication for expanded ~new/<ws> and /settings routes.
+		_ = proto.parse_page_message(&view.store, `{"type":"route","entry":"/w/ws_root/-/~new/proj_1?app=pi.coding.app"}`)
+		ui.navigate_to_route(&view.shell, &view.store, proto.route_new_session("ws_root", "proj_1"))
+		testing.expect_value(t, len(view.shell.effects.page_messages), 0)
+		ui.navigate_to_route(&view.shell, &view.store, proto.route_new_session("ws_root", "ws_root"))
+		testing.expect_value(t, len(view.shell.effects.page_messages), 1)
+		ui.shell_effects_clear(&view.shell.effects)
+
+		_ = proto.parse_page_message(&view.store, `{"type":"route","entry":"/w/ws_root/proj_1/settings"}`)
+		ui.navigate_to_route(&view.shell, &view.store, proto.route_settings("proj_1"))
+		testing.expect_value(t, len(view.shell.effects.page_messages), 0)
+		ui.navigate_to_route(&view.shell, &view.store, proto.route_settings("ws_root"))
+		testing.expect_value(t, len(view.shell.effects.page_messages), 1)
+		ui.shell_effects_clear(&view.shell.effects)
+
+		// 3. Sidebar Things button must be hidden until real data is wired.
+		_ = proto.parse_page_message(&view.store, `{"type":"route","entry":"/w/ws_root/proj_1/ses_1?app=pi.coding.app"}`)
+		view.shell.rail_collapsed = false
+		_ = pi_odin_view_frame(view, 2.0)
+		for _, b in view.shell.ui.box_cache {
+			if b.last_frame_touched != view.shell.ui.frame_index do continue
+			testing.expect(t, b.aria.label != "Toggle things", "sidebar Things button must be hidden")
+		}
+		testing.expect(t, !pi_odin_view_frame(view, 2.1), "must settle to zero idle frames")
 	}
 }

@@ -1,0 +1,33 @@
+{
+	"kind": "snap",
+	"subId": "s3",
+	"topic": "transcript.entries",
+	"data": {
+		"session": "ses_alpha_1",
+		"conversation": "1",
+		"run": "idle",
+		"entries": [
+			{
+				"id": "entry_1",
+				"role": "user",
+				"text": "Verify the build configuration and run unit tests.",
+				"createdAt": 1766563100000
+			},
+			{
+				"id": "msg_1766563150000",
+				"role": "assistant",
+				"text": "I verified the build settings and ran the unit test suite.",
+				"thinking": "Checking build settings and running the test suite.",
+				"createdAt": 1766563150000
+			},
+			{
+				"id": "tool_tc_1",
+				"role": "tool",
+				"text": "12 passed, 0 failed",
+				"toolName": "run_tests",
+				"toolStatus": "done",
+				"createdAt": 1766563150000
+			}
+		]
+	}
+}

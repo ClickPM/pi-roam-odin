@@ -249,8 +249,10 @@ Pending_Call_Kind :: enum {
 }
 
 Pending_Call :: struct {
-	call_id: string,
-	kind:    Pending_Call_Kind,
+	call_id:  string,
+	kind:     Pending_Call_Kind,
+	decision: string, // "approve" | "reject" for .Inbox_Respond
+	text:     string, // submitted draft for .Send_Message / .Create_Session
 }
 
 Hello_Frame :: struct {
@@ -298,9 +300,12 @@ Stream_Event_Kind :: enum {
 
 Stream_Event :: struct {
 	kind:          Stream_Event_Kind,
+	is_snapshot:   bool,
 	reason:        string,
 	call_id:       string,
 	call_kind:     Pending_Call_Kind,
+	call_decision: string,
+	call_text:     string,
 	created_id:    string,
 	created_route: string,
 	error_code:    string,
@@ -462,9 +467,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	delete(s.settings_plugins)
 	delete(s.settings_providers)
 
-	for &pc in s.pending_calls {
-		free_str(&pc.call_id)
-	}
+	clear_pending_calls(s)
 	delete(s.pending_calls)
 }
 
@@ -483,6 +486,7 @@ store_reset_transport :: proc(s: ^Stream_Store, connected: bool) {
 		free_str(&s.sub_session_info_id)
 		free_str(&s.sub_home_id)
 		free_str(&s.sub_settings_id)
+		clear_pending_calls(s)
 	}
 }
 
@@ -492,10 +496,15 @@ next_sub_id :: proc(s: ^Stream_Store, allocator := context.allocator) -> string 
 	return id
 }
 
-next_call_id :: proc(s: ^Stream_Store, kind: Pending_Call_Kind) -> string {
+next_call_id :: proc(s: ^Stream_Store, kind: Pending_Call_Kind, decision: string = "", text: string = "") -> string {
 	id := fmt.aprintf("c%d", s.next_call_num)
 	s.next_call_num += 1
-	append(&s.pending_calls, Pending_Call{call_id = strings.clone(id), kind = kind})
+	append(&s.pending_calls, Pending_Call{
+		call_id  = strings.clone(id),
+		kind     = kind,
+		decision = len(decision) > 0 ? strings.clone(decision) : "",
+		text     = len(text) > 0 ? strings.clone(text) : "",
+	})
 	return id
 }
 
@@ -529,14 +538,14 @@ route_inbox_request :: proc(request_id: string, allocator := context.temp_alloca
 }
 
 route_new_session :: proc(root_workspace, workspace: string, allocator := context.temp_allocator) -> string {
-	root := len(root_workspace) > 0 ? root_workspace : "root"
-	ws := len(workspace) > 0 ? workspace : root
-	return fmt.aprintf("/at/w/%s/-/~new/%s?app=pi.coding.app", root, ws, allocator = allocator)
+	if len(root_workspace) == 0 do return ""
+	ws := len(workspace) > 0 ? workspace : root_workspace
+	return fmt.aprintf("/at/w/%s/-/~new/%s?app=pi.coding.app", root_workspace, ws, allocator = allocator)
 }
 
 route_settings :: proc(workspace: string, allocator := context.temp_allocator) -> string {
-	ws := len(workspace) > 0 ? workspace : "root"
-	return fmt.aprintf("/at/w/%s/settings", ws, allocator = allocator)
+	if len(workspace) == 0 do return ""
+	return fmt.aprintf("/at/w/%s/settings", workspace, allocator = allocator)
 }
 
 route_home :: proc(allocator := context.temp_allocator) -> string {
@@ -634,7 +643,6 @@ extract_new_session_project_id :: proc(route, root_workspace: string) -> string 
 	}
 	if len(ws) == 0 do return ""
 	if len(root_workspace) > 0 && ws == root_workspace do return ""
-	if len(root_workspace) == 0 && ws == "root" do return ""
 	return ws
 }
 
@@ -785,12 +793,199 @@ classify_route :: proc(entry: string) -> Route_Kind {
 	return .Coding_Session
 }
 
+// Semantic target parsed from an upstream Pi Roam route (`/at/w/<id>`, `/w/<root>/.../<id>`, `/-/<piece>`).
+// Every string field slices directly into `entry` (zero heap allocations).
+Route_Target :: struct {
+	route_kind:  Route_Kind,
+	workspace:   string,
+	sub_kind:    string, // "t" | "p" | "g"
+	sub_id:      string,
+	is_settings: bool,
+	piece:       string, // everything after `/-/` (trimmed of trailing `/`)
+	app:         string,
+	view:        string,
+	modal:       string,
+}
+
+@(private)
+next_path_segment :: proc(rest: ^string) -> (seg: string, ok: bool) {
+	s := rest^
+	for len(s) > 0 && s[0] == '/' {
+		s = s[1:]
+	}
+	if len(s) == 0 {
+		rest^ = ""
+		return "", false
+	}
+	if slash := strings.index_byte(s, '/'); slash >= 0 {
+		seg = s[:slash]
+		rest^ = s[slash + 1:]
+	} else {
+		seg = s
+		rest^ = ""
+	}
+	return seg, true
+}
+
+@(private)
+is_reserved_route_segment :: proc(seg: string) -> bool {
+	return seg == "t" || seg == "p" || seg == "g" || seg == "settings" || seg == "-"
+}
+
+@(private)
+parse_target_suffix :: proc(t: ^Route_Target, first_seg: string, rest_after: string) {
+	seg := first_seg
+	rest := rest_after
+	has_seg := len(seg) > 0
+	for has_seg {
+		if seg == "t" || seg == "p" || seg == "g" {
+			t.sub_kind = seg
+			if id, ok := next_path_segment(&rest); ok {
+				t.sub_id = id
+			}
+			seg, has_seg = next_path_segment(&rest)
+			continue
+		}
+		if seg == "settings" {
+			t.is_settings = true
+			seg, has_seg = next_path_segment(&rest)
+			continue
+		}
+		if seg == "-" {
+			t.piece = strings.trim(rest, "/")
+			return
+		}
+		return
+	}
+}
+
+parse_route_target :: proc(entry: string) -> Route_Target {
+	t := Route_Target{route_kind = classify_route(entry)}
+	if len(entry) == 0 do return t
+
+	before_hash := entry
+	if hi := strings.index_byte(before_hash, '#'); hi >= 0 {
+		before_hash = before_hash[:hi]
+	}
+	path := before_hash
+	query := ""
+	if qi := strings.index_byte(before_hash, '?'); qi >= 0 {
+		path = before_hash[:qi]
+		query = before_hash[qi + 1:]
+	}
+
+	// Parse query keys (`app`, `view`, `modal`).
+	qrest := query
+	for len(qrest) > 0 {
+		part: string
+		if amp := strings.index_byte(qrest, '&'); amp >= 0 {
+			part = qrest[:amp]
+			qrest = qrest[amp + 1:]
+		} else {
+			part = qrest
+			qrest = ""
+		}
+		if eq := strings.index_byte(part, '='); eq > 0 {
+			k := part[:eq]
+			v := part[eq + 1:]
+			switch k {
+			case "app":   t.app = v
+			case "view":  t.view = v
+			case "modal": t.modal = v
+			}
+		}
+	}
+
+	rest := path
+	seg0, ok0 := next_path_segment(&rest)
+	if !ok0 do return t
+
+	if seg0 == "-" {
+		t.piece = strings.trim(rest, "/")
+		return t
+	}
+	if seg0 == "at" {
+		seg1, ok1 := next_path_segment(&rest)
+		if !ok1 || seg1 != "w" do return t
+		ws, ok_ws := next_path_segment(&rest)
+		if !ok_ws || is_reserved_route_segment(ws) do return t
+		t.workspace = ws
+		if nxt, ok_n := next_path_segment(&rest); ok_n {
+			parse_target_suffix(&t, nxt, rest)
+		}
+		return t
+	}
+	if seg0 == "w" {
+		last_ws := ""
+		for {
+			seg, ok := next_path_segment(&rest)
+			if !ok do break
+			if is_reserved_route_segment(seg) {
+				t.workspace = last_ws
+				if len(last_ws) > 0 {
+					parse_target_suffix(&t, seg, rest)
+				}
+				return t
+			}
+			last_ws = seg
+		}
+		t.workspace = last_ws
+	}
+	return t
+}
+
+@(private)
+coding_app_compatible :: proc(a, b: string) -> bool {
+	if a == b do return true
+	a_default := len(a) == 0 || a == "pi.coding.app"
+	b_default := len(b) == 0 || b == "pi.coding.app"
+	return a_default && b_default
+}
+
+// Semantic target comparison: treats `/at/w/<id>` and its Classic-expanded `/w/<root>/…/<id>`
+// as the same target while keeping distinct pieces (such as `~entry/<n>` vs session home) separate.
+routes_same_target :: proc(a, b: string) -> bool {
+	if a == b do return true
+	if len(a) == 0 || len(b) == 0 do return false
+
+	ta := parse_route_target(a)
+	tb := parse_route_target(b)
+	if ta.route_kind != tb.route_kind do return false
+	if ta.modal != tb.modal do return false
+	if ta.is_settings != tb.is_settings do return false
+	if ta.sub_kind != tb.sub_kind || ta.sub_id != tb.sub_id do return false
+	if ta.view != tb.view do return false
+
+	switch ta.route_kind {
+	case .Coding_Session:
+		if len(ta.workspace) == 0 || len(tb.workspace) == 0 do return false
+		return ta.workspace == tb.workspace && ta.piece == tb.piece && coding_app_compatible(ta.app, tb.app)
+	case .Start_Project:
+		if len(ta.workspace) == 0 || len(tb.workspace) == 0 || len(ta.piece) == 0 do return false
+		return ta.workspace == tb.workspace && ta.piece == tb.piece && coding_app_compatible(ta.app, tb.app)
+	case .Settings_Center:
+		if !ta.is_settings || !tb.is_settings || len(ta.workspace) == 0 || len(tb.workspace) == 0 do return false
+		return ta.workspace == tb.workspace && ta.piece == tb.piece
+	case .Inbox:
+		return ta.piece == tb.piece && coding_app_compatible(ta.app, tb.app)
+	case .Home_Launcher, .Plugins_Page:
+		return ta.app == tb.app && ta.piece == tb.piece
+	case .Account_Modal, .Fallback_Classic:
+		return false
+	}
+	return false
+}
+
 match_session_from_route :: proc(s: ^Stream_Store) -> string {
 	if len(s.route) == 0 {
 		return ""
 	}
+	target := parse_route_target(s.route)
+	if target.route_kind != .Coding_Session || target.is_settings || len(target.workspace) == 0 || len(target.sub_kind) > 0 {
+		return ""
+	}
 	for row in s.sessions {
-		if len(row.id) > 0 && strings.contains(s.route, row.id) {
+		if len(row.id) > 0 && row.id == target.workspace {
 			return row.id
 		}
 	}
@@ -844,6 +1039,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		}
 
 	case "snap":
+		ev.is_snapshot = true
 		topic := get_str(obj, "topic")
 		data_v, has_data := obj["data"]
 		if !has_data {
@@ -900,10 +1096,11 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "result":
 		call_id := get_str(obj, "callId")
-		call_kind := pop_pending_call(s, call_id)
+		call_kind, call_decision, _ := pop_pending_call(s, call_id)
 		ev.kind = .Call_Result
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
 		ev.call_kind = call_kind
+		ev.call_decision = call_decision
 		if data_v, has_data := obj["data"]; has_data {
 			if data_obj, is_obj := data_v.(json.Object); is_obj {
 				#partial switch call_kind {
@@ -935,7 +1132,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "error":
 		call_id := get_str(obj, "callId")
-		call_kind := pop_pending_call(s, call_id)
+		call_kind, call_decision, call_text := pop_pending_call(s, call_id)
 		code := get_str(obj, "code")
 		message := get_str(obj, "message")
 		err_str := fmt.tprintf("%s: %s", code, message)
@@ -943,6 +1140,8 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		ev.kind = .Call_Error
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
 		ev.call_kind = call_kind
+		ev.call_decision = call_decision
+		ev.call_text = call_text
 		ev.error_code = strings.clone(code, context.temp_allocator)
 		ev.error_message = strings.clone(message, context.temp_allocator)
 	}
@@ -1592,7 +1791,7 @@ build_unsub :: proc(sub_id: string, allocator := context.allocator) -> string {
 }
 
 build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, mode: Send_Mode, allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Send_Message)
+	call_id := next_call_id(s, .Send_Message, text = text)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -1624,7 +1823,7 @@ build_call_transcript_stop :: proc(s: ^Stream_Store, session_id: string, allocat
 }
 
 build_call_sessions_create :: proc(s: ^Stream_Store, project_id: string = "", title: string = "", text: string = "", allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Create_Session)
+	call_id := next_call_id(s, .Create_Session, text = text)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -1682,7 +1881,7 @@ build_call_sessions_archive :: proc(s: ^Stream_Store, session_id: string, archiv
 }
 
 build_call_inbox_respond :: proc(s: ^Stream_Store, item_id, decision: string, note: string = "", allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Inbox_Respond)
+	call_id := next_call_id(s, .Inbox_Respond, decision)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -2110,16 +2309,34 @@ remove_terminal_row :: proc(s: ^Stream_Store, id: string) {
 }
 
 @(private)
-pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> Pending_Call_Kind {
+clear_pending_calls :: proc(s: ^Stream_Store) {
+	for &pc in s.pending_calls {
+		free_str(&pc.call_id)
+		free_str(&pc.decision)
+		free_str(&pc.text)
+	}
+	clear(&s.pending_calls)
+}
+
+@(private)
+pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (kind: Pending_Call_Kind, decision: string, text: string) {
 	for i := 0; i < len(s.pending_calls); i += 1 {
 		if s.pending_calls[i].call_id == call_id {
-			k := s.pending_calls[i].kind
+			kind = s.pending_calls[i].kind
+			if len(s.pending_calls[i].decision) > 0 {
+				decision = strings.clone(s.pending_calls[i].decision, context.temp_allocator)
+			}
+			if len(s.pending_calls[i].text) > 0 {
+				text = strings.clone(s.pending_calls[i].text, context.temp_allocator)
+			}
 			free_str(&s.pending_calls[i].call_id)
+			free_str(&s.pending_calls[i].decision)
+			free_str(&s.pending_calls[i].text)
 			ordered_remove(&s.pending_calls, i)
-			return k
+			return kind, decision, text
 		}
 	}
-	return .Generic
+	return .Generic, "", ""
 }
 
 @(private)

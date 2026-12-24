@@ -171,8 +171,6 @@ const TERMINALS_POLL_MS = 5_000;
 /** Max UTF-8 bytes returned by `files.read` so JSON frames remain safely under Chord's 1 MiB limit. */
 export const FILES_READ_MAX_BYTES = 512 * 1024;
 const FILES_READ_MAX_JSON_BYTES = 768 * 1024;
-/** Undo window for recent `inbox.respond` settlements (`inbox.undo`). */
-export const INBOX_UNDO_WINDOW_MS = 5_000;
 const GIT_DIFF_MAX_PATCH_BYTES = 512 * 1024;
 const SESSION_PROMPT_MAX_CHARS = 65_536;
 const SESSION_TRACE_MAX = 100;
@@ -345,18 +343,9 @@ export type ChordServerDeps = {
 	readonly serverCtx: () => Ctx<PiRoamPrincipal> | undefined;
 	readonly machineKeep: () => MachineKeep | undefined;
 	readonly fallbackPiName: () => string;
-	readonly now?: () => number;
-};
-
-type RecentInboxResponse = {
-	readonly id: string;
-	readonly decision: "approved" | "rejected";
-	readonly resolvedAt: number;
 };
 
 type BackendSharedState = {
-	readonly now: () => number;
-	readonly recentInboxResponses: Map<string, RecentInboxResponse>;
 	readonly inboxRefreshers: Set<() => void>;
 	readonly terminalRefreshers: Map<string, Set<() => void>>;
 };
@@ -368,8 +357,6 @@ type BackendSharedState = {
 export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordServerDeps): StreamBackend {
 	let cachedRootId: WorkspaceId | undefined;
 	const shared: BackendSharedState = {
-		now: deps.now ?? Date.now,
-		recentInboxResponses: new Map(),
 		inboxRefreshers: new Set(),
 		terminalRefreshers: new Map(),
 	};
@@ -451,7 +438,13 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 						emitter as SubscriptionEmitter<"session.info">,
 					);
 				case "home.overview":
-					return subscribeHomeOverview(ctx, subCtx, deps, emitter as SubscriptionEmitter<"home.overview">);
+					return subscribeHomeOverview(
+						ctx,
+						subCtx,
+						deps,
+						resolveRoot,
+						emitter as SubscriptionEmitter<"home.overview">,
+					);
 				case "terminals.list":
 					return subscribeTerminalsList(
 						ctx,
@@ -513,12 +506,11 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 						shared,
 					)) as CallResultMap[M];
 				case "inbox.undo":
-					return (await callInboxUndo(
-						ctx,
-						callCtx,
-						params as CallParamsMap["inbox.undo"],
-						shared,
-					)) as CallResultMap[M];
+					throw new ChordError({
+						code: "unavailable",
+						message:
+							"inbox.undo is deprecated: upstream request settlement is non-reversible and cannot be undone.",
+					});
 				case "files.read":
 					return (await callFilesRead(ctx, callCtx, params as CallParamsMap["files.read"])) as CallResultMap[M];
 				case "terminals.create":
@@ -2337,49 +2329,54 @@ function sameSessionInfoSnap(a: SessionInfoSnap, b: SessionInfoSnap): boolean {
 // 5d. `home.overview`
 // ---------------------------------------------------------------------------
 
-const BUILTIN_HOME_APPS: readonly HomeAppEntry[] = [
-	{
-		id: CodingApp,
-		title: "Coding",
-		description: "Sessions, files, Git review, and terminals",
-		route: `/?app=${CodingApp}`,
-	},
-	{
-		id: "pi.chrome.inbox",
-		title: "Inbox",
-		description: "Waiting approvals, questions, and history",
-		route: "/inbox",
-	},
-	{
-		id: "pi.chrome.settings",
-		title: "Settings",
-		description: "Model providers, plugins, and Pi configuration",
-		route: "/settings",
-	},
-	{
-		id: "pi.onboarding.app",
-		title: "Show me around",
-		description: "Interactive tour of Pi Roam",
-		route: "/?app=pi.onboarding.app",
-	},
-];
+function buildHomeApps(rootWorkspace: WorkspaceId): readonly HomeAppEntry[] {
+	return [
+		{
+			id: CodingApp,
+			title: "Coding",
+			description: "Sessions, files, Git review, and terminals",
+			route: `/?app=${CodingApp}`,
+		},
+		{
+			id: "pi.chrome.inbox",
+			title: "Inbox",
+			description: "Waiting approvals, questions, and history",
+			route: "/-/~inbox?app=pi.coding.app",
+		},
+		{
+			id: "pi.chrome.settings",
+			title: "Settings",
+			description: "Model providers, plugins, and Pi configuration",
+			route: `/at/w/${rootWorkspace}/settings`,
+		},
+		{
+			id: "pi.onboarding.app",
+			title: "Show me around",
+			description: "Interactive tour of Pi Roam",
+			route: "/?app=pi.onboarding.app",
+		},
+	];
+}
 
 async function subscribeHomeOverview(
 	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	deps: ChordServerDeps,
+	resolveRoot: (subCtx: Context) => Promise<{ piName: string; rootWorkspace: WorkspaceId }>,
 	emitter: SubscriptionEmitter<"home.overview">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
 	try {
-		let piName = deps.fallbackPiName();
+		const resolvedRoot = await resolveRoot(subCtx);
+		const apps = buildHomeApps(resolvedRoot.rootWorkspace);
+		let piName = resolvedRoot.piName;
 		let globalThings: readonly HomeGlobalThing[] = [];
 		let initialEmitted = false;
-		let currentSnap: HomeOverviewSnap = { piName, apps: BUILTIN_HOME_APPS, globalThings };
+		let currentSnap: HomeOverviewSnap = { piName, apps, globalThings };
 
 		const buildCurrent = (): HomeOverviewSnap => ({
 			piName,
-			apps: BUILTIN_HOME_APPS,
+			apps,
 			globalThings,
 		});
 
@@ -2496,6 +2493,13 @@ function sameHomeOverviewSnap(a: HomeOverviewSnap, b: HomeOverviewSnap): boolean
 	return (
 		a.piName === b.piName &&
 		a.apps.length === b.apps.length &&
+		a.apps.every(
+			(app, i) =>
+				app.id === b.apps[i]!.id &&
+				app.title === b.apps[i]!.title &&
+				app.description === b.apps[i]!.description &&
+				app.route === b.apps[i]!.route,
+		) &&
 		a.globalThings.length === b.globalThings.length &&
 		a.globalThings.every(
 			(t, i) =>
@@ -3201,7 +3205,6 @@ async function callInboxRespond(
 		}
 		if (params.decision === "reject") {
 			await responder.decline(params.note !== undefined && params.note !== "" ? { why: params.note } : {}, callCtx);
-			recordRecentInboxResponse(shared, requestId, "rejected");
 			for (const refresh of shared.inboxRefreshers) refresh();
 			return { ok: true };
 		}
@@ -3213,77 +3216,6 @@ async function callInboxRespond(
 		const view = await viewer.read({}, callCtx);
 		const answer = buildApproveAnswer(view, params.note);
 		await responder.answer({ answer }, callCtx);
-		recordRecentInboxResponse(shared, requestId, "approved");
-		for (const refresh of shared.inboxRefreshers) refresh();
-		return { ok: true };
-	} finally {
-		reqRef.release();
-	}
-}
-
-function recordRecentInboxResponse(shared: BackendSharedState, id: string, decision: "approved" | "rejected"): void {
-	const now = shared.now();
-	shared.recentInboxResponses.set(id, { id, decision, resolvedAt: now });
-	// Prune stale records far past the undo window to keep memory bounded.
-	for (const [key, entry] of shared.recentInboxResponses) {
-		if (now - entry.resolvedAt > INBOX_UNDO_WINDOW_MS * 12) {
-			shared.recentInboxResponses.delete(key);
-		}
-	}
-}
-
-type ReversibleRequestExt = {
-	readonly undo?: (args: Record<string, never>, ctx: Context) => Promise<unknown>;
-	readonly reopen?: (args: Record<string, never>, ctx: Context) => Promise<unknown>;
-};
-
-async function callInboxUndo(
-	ctx: Ctx<PiRoamPrincipal>,
-	callCtx: Context,
-	params: CallParamsMap["inbox.undo"],
-	shared: BackendSharedState,
-): Promise<CallResultMap["inbox.undo"]> {
-	const requestId = params.id as RequestId;
-	const reqRef = await ctx.get(Request, { request: requestId });
-	try {
-		const responder = withTicks(reqRef, "respond");
-		if (responder === undefined) {
-			throw forbidden("You do not have permission to undo this inbox request.");
-		}
-
-		const now = shared.now();
-		const recent = shared.recentInboxResponses.get(requestId);
-		let resolvedAt = recent?.resolvedAt;
-
-		if (resolvedAt === undefined) {
-			const viewer = withTicks(reqRef, "view");
-			if (viewer !== undefined) {
-				const view = await viewer.read({}, callCtx);
-				if (view.outcome === null || view.outcome === undefined) {
-					throw invalid("args", `Inbox request ${requestId} has not been resolved.`);
-				}
-				resolvedAt = view.outcome.at;
-			} else {
-				throw invalid("args", `No recent resolution recorded for inbox request ${requestId}.`);
-			}
-		}
-
-		if (now - resolvedAt > INBOX_UNDO_WINDOW_MS) {
-			shared.recentInboxResponses.delete(requestId);
-			throw invalid("args", "Inbox undo window (5 seconds) has expired.");
-		}
-
-		const reversible = reqRef as unknown as ReversibleRequestExt;
-		const undoFn = typeof reversible.undo === "function" ? reversible.undo : reversible.reopen;
-		if (undoFn === undefined) {
-			throw new ChordError({
-				code: "unavailable",
-				message: "Upstream request settlement is non-reversible and cannot be undone.",
-			});
-		}
-
-		await undoFn.call(reqRef, {}, callCtx);
-		shared.recentInboxResponses.delete(requestId);
 		for (const refresh of shared.inboxRefreshers) refresh();
 		return { ok: true };
 	} finally {
@@ -3642,49 +3574,37 @@ async function callSettingsApplyPlugins(
 }
 
 function buildApproveAnswer(view: RequestView, note: string | undefined): JsonObject {
+	if (view.type !== Question.name) {
+		throw new ChordError({
+			code: "unavailable",
+			message: `Approving "${view.type}" requests is not supported here; handle this request in Classic mode.`,
+		});
+	}
+
 	const input =
 		typeof view.input === "object" && view.input !== null && !Array.isArray(view.input)
 			? (view.input as Record<string, unknown>)
 			: {};
 
-	if (view.type === Question.name) {
-		const choices = Array.isArray(input.choices)
-			? input.choices.filter((c): c is string => typeof c === "string")
-			: undefined;
-		if (choices !== undefined && choices.length > 0) {
-			const picked = note !== undefined && choices.includes(note) ? note : choices[0]!;
-			return { text: picked };
+	const choices = Array.isArray(input.choices)
+		? input.choices.filter((c): c is string => typeof c === "string")
+		: undefined;
+
+	if (choices !== undefined && choices.length > 0) {
+		if (note === undefined || !choices.includes(note)) {
+			throw invalid("args", "Question answer must match one of the offered choices.");
 		}
-		return { text: note !== undefined && note.trim() !== "" ? note.trim() : "Approved" };
+		if (note.length < 1 || note.length > 4000) {
+			throw invalid("args", "Question answer length must be between 1 and 4000 characters.");
+		}
+		return { text: note };
 	}
 
-	if (view.type === "pi.things.role") {
-		return {
-			workspace: view.workspace,
-			role: typeof input.role === "string" ? input.role : "participant",
-		};
+	if (note === undefined || note.trim() === "") {
+		throw invalid("args", "Question answer text is required.");
 	}
-
-	if (view.type === "pi.things.make") {
-		const prefill =
-			typeof input.prefill === "object" && input.prefill !== null
-				? (input.prefill as Record<string, unknown>)
-				: undefined;
-		const kind =
-			typeof prefill?.kind === "string"
-				? prefill.kind
-				: typeof input.kind === "string"
-					? input.kind
-					: "pi.things.thing";
-		const name =
-			note !== undefined && note.trim() !== ""
-				? note.trim()
-				: typeof prefill?.name === "string" && prefill.name !== ""
-					? prefill.name
-					: String(kind);
-		return { kind, name };
+	if (note.length > 4000) {
+		throw invalid("args", "Question answer text must be at most 4000 characters.");
 	}
-
-	// Default empty-object acknowledgement (matches `pi.mcp.sign-in` and standard zero-field approval forms).
-	return {};
+	return { text: note };
 }

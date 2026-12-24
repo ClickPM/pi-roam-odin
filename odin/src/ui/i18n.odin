@@ -106,6 +106,7 @@ I18n_Key :: enum u16 {
 	Status_Backdrop_Changed,
 	Status_Model_Changed,
 	Status_Thinking_Changed,
+	Status_Not_Connected,
 }
 
 I18N_KEY_NAMES := [I18n_Key]string{
@@ -173,6 +174,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Status_Backdrop_Changed     = "status.backdrop_changed",
 	.Status_Model_Changed        = "status.model_changed",
 	.Status_Thinking_Changed     = "status.thinking_changed",
+	.Status_Not_Connected        = "status.not_connected",
 }
 
 I18n_State :: struct {

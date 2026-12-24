@@ -25,6 +25,7 @@ View :: struct {
 
 	active:              bool,
 	dirty:               bool,
+	was_animating:       bool,
 	focused:             bool,
 	in_live_resize:      bool,
 	last_close_code:     c.int32_t,
@@ -88,7 +89,7 @@ view_create :: proc(e: ^Engine, desc: Surface_Desc) -> ^View {
 	// Perform initial headless layout so hit-test, titlebar rects, and a11y tree are valid immediately.
 	v.dirty = true
 	if v.surface.width > 0 && v.surface.height > 0 {
-		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, 0)
+		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, 0, advance_clock = false)
 		flush_shell_effects(v)
 	}
 	return v
@@ -125,7 +126,7 @@ view_resize :: proc(v: ^View, width, height, scale: f32) {
 
 	if width > 0 && height > 0 {
 		gpu.gpu_surface_configure(&v.engine.gpu_ctx, &v.gpu_surface, width, height, s)
-		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s, advance_clock = false)
 		flush_shell_effects(v)
 	}
 	view_mark_dirty(v)
@@ -135,6 +136,9 @@ view_set_active :: proc(v: ^View, active: bool) {
 	was_active := v.active
 	v.active = active
 	if active {
+		// Host timers may have been cancelled while inactive (e.g., Windows minimize);
+		// clear the cached wakeup deadline so the next frame re-emits any active timer.
+		v.shell.scheduled_wakeup_at_s = 0
 		if !was_active && v.surface.width > 0 && v.surface.height > 0 {
 			// Ensure titlebar control regions are synchronized immediately upon entering Remastered mode.
 			v.shell.titlebar.last_reported = v.shell.titlebar.last_reported
@@ -145,6 +149,7 @@ view_set_active :: proc(v: ^View, active: bool) {
 			v.engine.host.request_frame(v.engine.host.user_data, v)
 		}
 	} else {
+		v.was_animating = false
 		// Switching to Classic mode or hiding the window immediately flushes any pending delayed decline.
 		ui.shell_flush_pending_decline(&v.shell, &v.store)
 		flush_shell_effects(v)
@@ -164,7 +169,7 @@ view_set_language_pref :: proc(v: ^View, pref: ui.Language_Pref) {
 	context = v.ctx
 	ui.shell_set_language_pref(&v.shell, pref)
 	if v.surface.width > 0 && v.surface.height > 0 {
-		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s, advance_clock = false)
 		flush_shell_effects(v)
 	}
 	view_mark_dirty(v)
@@ -202,11 +207,15 @@ view_render_frame :: proc(v: ^View, now_seconds: f64) -> bool {
 	wakeup_due := ui.shell_is_wakeup_due(&v.shell, now_seconds)
 	animating := ui.shell_needs_next_frame(&v.shell, now_seconds)
 	if !v.dirty && !animating && !wakeup_due {
+		if !v.was_animating && ui.shell_reschedule_early_wakeup(&v.shell, now_seconds) {
+			flush_shell_effects(v)
+		}
+		v.was_animating = false
 		return false
 	}
 
 	v.dirty = false
-	ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, now_seconds)
+	ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, now_seconds, advance_clock = true)
 	flush_shell_effects(v)
 
 	v.frames_rendered += 1
@@ -218,7 +227,9 @@ view_render_frame :: proc(v: ^View, now_seconds: f64) -> bool {
 
 	// Re-check whether an active animation (e.g., 100ms popup reveal, newly opened submenu, toast reveal)
 	// requires another immediate vsync frame. Idle/static views strictly return `false`.
-	return ui.shell_needs_next_frame(&v.shell, now_seconds) || v.dirty
+	more := ui.shell_needs_next_frame(&v.shell, now_seconds) || v.dirty
+	v.was_animating = more
+	return more
 }
 
 // Headless offscreen GPU render-and-readback helper for visual review tooling and tests.
@@ -248,7 +259,7 @@ view_handle_page_message :: proc(v: ^View, msg_json: string) {
 			ui.shell_sync_appearance(&v.shell, v.store.host_ctx.dark)
 		}
 		if v.surface.width > 0 && v.surface.height > 0 {
-			ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+			ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s, advance_clock = false)
 			flush_shell_effects(v)
 		}
 		view_mark_dirty(v)
@@ -266,7 +277,7 @@ view_handle_page_message :: proc(v: ^View, msg_json: string) {
 
 	case .Areas_Changed:
 		if v.surface.width > 0 && v.surface.height > 0 {
-			ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+			ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s, advance_clock = false)
 			flush_shell_effects(v)
 		}
 		view_mark_dirty(v)
@@ -292,6 +303,7 @@ view_handle_transport_open :: proc(v: ^View) {
 
 view_handle_transport_closed :: proc(v: ^View, close_code: c.int32_t) {
 	v.last_close_code = close_code
+	ui.shell_handle_transport_closed(&v.shell, &v.store)
 	proto.store_reset_transport(&v.store, connected = false)
 	host_log(v, 2, fmt.tprintf("Stream transport closed (code=%d)", close_code))
 	view_mark_dirty(v)
@@ -344,7 +356,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Inbox_Updated:
-		ui.shell_cancel_decline_if_gone(&v.shell, &v.store)
+		ui.shell_on_inbox_updated(&v.shell, &v.store, ev.is_snapshot)
 		view_mark_dirty(v)
 
 	case .Transcript_Updated, .Files_Updated, .File_Content_Loaded,
@@ -368,9 +380,12 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 
 	case .Call_Error:
 		host_log(v, 2, fmt.tprintf("Stream call error (%s): %s", ev.error_code, ev.error_message))
-		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.error_message) {
+		if (ev.call_kind == .Send_Message || ev.call_kind == .Create_Session) && len(ev.call_text) > 0 {
+			ui.shell_restore_composer_if_empty(&v.shell, ev.call_text)
+		}
+		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
-			ui.shell_show_toast(&v.shell, msg, v.shell.last_now_s)
+			ui.shell_show_toast(&v.shell, msg)
 		}
 		view_mark_dirty(v)
 	}
@@ -436,7 +451,7 @@ view_hit_test :: proc(v: ^View, x, y: f32) -> Hit_Kind {
 
 view_a11y_snapshot :: proc(v: ^View, buf: [^]u8, cap: c.size_t) -> c.size_t {
 	if len(v.a11y_tree.nodes) == 0 && v.surface.width > 0 && v.surface.height > 0 {
-		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s, advance_clock = false)
 		flush_shell_effects(v)
 	}
 	return a11y.tree_write_snapshot(&v.a11y_tree, buf, cap)

@@ -134,7 +134,7 @@
 - `sessions.create`: `{ projectId?: string, title?: string, text?: string }` -> `{ id: string, route: string }`
 - `sessions.pin`: `{ session: string, pinned: boolean }` -> `{ ok: true }`
 - `sessions.archive`: `{ session: string, archived: boolean }` -> `{ ok: true }`
-- `inbox.respond`: `{ id: string, decision: "approve" | "reject", note?: string }` -> `{ ok: true }`
+- `inbox.respond`: `{ id: string, decision: "approve" | "reject", note?: string }` -> `{ ok: true }`（`approve` 仅支持 `pi.things.question`：有选项时 `note` 必须与某一项完全一致，无选项时 `note.trim()` 非空且长度 1–4000，原样发送 `{ text: note }`；其余请求类型的 `approve` 返回 `unavailable`，需在经典模式处理。`reject` 对所有请求类型可用，`note` 可选）
 
 ### 2.4 Phase 3 全量 7 画板扩展主题与方法 (`v1` 向后兼容扩展)
 
@@ -150,6 +150,6 @@
 - `files.read`: `{ session: string, path: string }` -> `{ path: string, content: string, language?: string, binary?: boolean, size?: number }`
 - `terminals.create`: `{ session: string, title?: string }` -> `{ id: string, title: string }`
 - `terminals.close`: `{ session: string, terminal: string }` -> `{ ok: true }`
-- `inbox.undo`: `{ id: string }` -> `{ ok: true }`
+- `inbox.undo`（**已弃用**）: `{ id: string }` -> 始终返回 `error`（`code: "unavailable"`）。上游 `Request` 结算后不可撤回，保留方法名与参数校验仅用于向旧客户端返回明确错误
 - `settings.toggle_plugin`: `{ id: string, enabled: boolean }` -> `{ ok: true, pendingApply?: number }`
 - `settings.apply_plugins`: `{}` -> `{ ok: true }`

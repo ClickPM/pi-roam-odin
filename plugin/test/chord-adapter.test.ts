@@ -501,7 +501,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		await backend.call("sessions.archive", { session: "ses_arch", archived: false }, abort.signal);
 		assert.equal(archiveWrites.length, 2);
 
-		await backend.call("inbox.respond", { id: "req_1", decision: "approve" }, abort.signal);
+		await backend.call("inbox.respond", { id: "req_1", decision: "approve", note: "Yes" }, abort.signal);
 		assert.deepEqual(requestAnswers[0], { answer: { text: "Yes" } });
 
 		await backend.call("inbox.respond", { id: "req_1", decision: "reject", note: "Not now" }, abort.signal);
@@ -510,7 +510,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		assert.equal(openRefs, 0, "Every RPC call must release all Chord references");
 	});
 
-	it("wires all Phase 3 §2.4 topics & RPC methods with binary/size guards, owner checks, undo window, and zero leaked refs", async () => {
+	it("wires all Phase 3 §2.4 topics & RPC methods with binary/size guards, owner checks, deprecated inbox.undo, and zero leaked refs", async () => {
 		let openRefs = 0;
 		const trackRef = <T extends Record<string, unknown>>(
 			obj: T,
@@ -530,10 +530,8 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			};
 		};
 
-		let currentTime = 100_000;
+		const currentTime = 100_000;
 		let isOwner = true;
-		let reversibleUndo = true;
-		let undoInvocations = 0;
 		let applyCalls = 0;
 		const switchCalls: unknown[] = [];
 
@@ -768,12 +766,6 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 								return null;
 							},
 						};
-						if (reversibleUndo) {
-							base.undo = async () => {
-								undoInvocations++;
-								return null;
-							};
-						}
 						return trackRef(base, ["view", "respond"]);
 					}
 					case ThingsList.name: {
@@ -964,7 +956,6 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			serverCtx: () => mockCtx,
 			machineKeep: () => fakeKeep,
 			fallbackPiName: () => "Fallback Pi",
-			now: () => currentTime,
 		});
 
 		const abort = new AbortController();
@@ -997,24 +988,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			inboxOps.some((op) => op.op === "upsert_history" && op.item.id === "req_1" && op.item.decision === "rejected"),
 		);
 
-		// Undo within 5s succeeds when supported.
-		currentTime += 2_000;
-		const undoRes = await backend.call("inbox.undo", { id: "req_1" }, abort.signal);
-		assert.deepEqual(undoRes, { ok: true });
-		assert.equal(undoInvocations, 1);
-
-		// Undo after 5s fails with structured `invalid` error.
-		await backend.call("inbox.respond", { id: "req_1", decision: "approve" }, abort.signal);
-		currentTime += 6_000;
-		await assert.rejects(
-			backend.call("inbox.undo", { id: "req_1" }, abort.signal),
-			(err: unknown) => (err as { code?: string }).code === "invalid",
-		);
-
-		// Non-reversible upstream Request within 5s fails with structured `unavailable` error.
-		reversibleUndo = false;
-		await backend.call("inbox.respond", { id: "req_1", decision: "reject" }, abort.signal);
-		currentTime += 1_000;
+		// Deprecated `inbox.undo` always returns `unavailable`.
 		await assert.rejects(
 			backend.call("inbox.undo", { id: "req_1" }, abort.signal),
 			(err: unknown) => (err as { code?: string }).code === "unavailable",
@@ -1100,6 +1074,8 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		);
 		assert.equal(homeSnap?.piName, "Mac mini Pi");
 		assert.ok((homeSnap?.apps.length ?? 0) >= 3);
+		assert.equal(homeSnap?.apps.find((a) => a.id === "pi.chrome.inbox")?.route, "/-/~inbox?app=pi.coding.app");
+		assert.equal(homeSnap?.apps.find((a) => a.id === "pi.chrome.settings")?.route, "/at/w/ws_root/settings");
 		assert.equal(homeSnap?.globalThings.length, 1);
 		await rootInfo.update({ present: true, workspace: "ws_root", name: "Renamed Pi", parent: null });
 		assert.ok(homeOps.some((op) => op.op === "replace_home" && op.piName === "Renamed Pi"));
@@ -1396,11 +1372,228 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		assert.deepEqual(infoSnap, { session: "ses_1", overview: {}, trace: [], tasks: [] });
 		unsubInfo();
 
-		// Caller without `"respond"` tick is rejected with `forbidden` on `inbox.undo`.
+		// Deprecated `inbox.undo` always returns `unavailable` without reading `Request`.
 		await assert.rejects(
 			backend.call("inbox.undo", { id: "req_2" }, abort.signal),
-			(err: unknown) => (err as { code?: string }).code === "forbidden",
+			(err: unknown) => (err as { code?: string }).code === "unavailable",
 		);
 		assert.equal(openRefs, 0);
+	});
+
+	it("enforces strict Question answers, rejects non-Question approvals, deprecates inbox.undo, and builds root-scoped Home routes with zero leaks", async () => {
+		let openRefs = 0;
+		let requestGets = 0;
+		const answerCalls: Array<{ id: string; answer: unknown }> = [];
+		const declineCalls: Array<{ id: string; args: unknown }> = [];
+
+		const views: Record<string, Record<string, unknown>> = {
+			req_q_choices: {
+				request: "req_q_choices",
+				type: Question.name,
+				workspace: "ses_1",
+				input: { question: "Target environment?", choices: ["Staging", "Production"] },
+			},
+			req_q_free: {
+				request: "req_q_free",
+				type: Question.name,
+				workspace: "ses_1",
+				input: { question: "Release note?" },
+			},
+			req_elev: {
+				request: "req_elev",
+				type: "pi.things.elevation",
+				workspace: "ses_1",
+				input: { workspace: "ses_1" },
+			},
+			req_signin: {
+				request: "req_signin",
+				type: "pi.mcp.sign-in",
+				workspace: "ses_1",
+				input: { server: "docs" },
+			},
+			req_unknown: {
+				request: "req_unknown",
+				type: "pi.custom.approval",
+				workspace: "ses_1",
+				input: {},
+			},
+		};
+
+		const rootInfo = makeWatchable({
+			present: true,
+			workspace: "ws_custom_root",
+			name: "Custom Pi",
+			parent: null,
+		});
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Operator", signIn: "si_1" },
+			incarnation: "inc_1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params: Record<string, unknown>) => {
+				if (Type.name === Request.name) {
+					requestGets++;
+					const id = params.request as string;
+					const view = views[id];
+					if (view === undefined) throw forbidden(`Unknown request ${id}`);
+					openRefs++;
+					let released = false;
+					return {
+						granted: new Set(["view", "respond"]),
+						read: async () => view,
+						answer: async (args: { answer: unknown }) => {
+							answerCalls.push({ id, answer: args.answer });
+							return null;
+						},
+						decline: async (args: unknown) => {
+							declineCalls.push({ id, args });
+							return null;
+						},
+						release() {
+							if (!released) {
+								released = true;
+								openRefs--;
+							}
+						},
+					};
+				}
+				if (Type.name === Workspace.name) {
+					openRefs++;
+					let released = false;
+					return {
+						granted: new Set(["present"]),
+						info: rootInfo,
+						release() {
+							if (!released) {
+								released = true;
+								openRefs--;
+							}
+						},
+					};
+				}
+				if (Type.name === ThingsList.name || Type.name === ManagedThingsList.name) {
+					openRefs++;
+					let released = false;
+					return {
+						granted: new Set(),
+						list: makeWatchable({ rows: [] }),
+						release() {
+							if (!released) {
+								released = true;
+								openRefs--;
+							}
+						},
+					};
+				}
+				throw forbidden(`Unhandled contract: ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_fallback_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Fallback Pi",
+		});
+
+		const abort = new AbortController();
+
+		// 1. Question with choices: exact match succeeds; mismatch and missing note fail with `invalid` without calling `answer`.
+		await backend.call(
+			"inbox.respond",
+			{ id: "req_q_choices", decision: "approve", note: "Production" },
+			abort.signal,
+		);
+		assert.deepEqual(answerCalls, [{ id: "req_q_choices", answer: { text: "Production" } }]);
+
+		await assert.rejects(
+			backend.call("inbox.respond", { id: "req_q_choices", decision: "approve", note: " Staging " }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "invalid",
+		);
+		await assert.rejects(
+			backend.call("inbox.respond", { id: "req_q_choices", decision: "approve", note: "Other" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "invalid",
+		);
+		await assert.rejects(
+			backend.call("inbox.respond", { id: "req_q_choices", decision: "approve" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "invalid",
+		);
+		assert.equal(answerCalls.length, 1);
+
+		// 2. Question without choices: verbatim text succeeds; blank/whitespace/missing fails with `invalid`.
+		await backend.call(
+			"inbox.respond",
+			{ id: "req_q_free", decision: "approve", note: "  Ship v1.2  " },
+			abort.signal,
+		);
+		assert.deepEqual(answerCalls[1], { id: "req_q_free", answer: { text: "  Ship v1.2  " } });
+
+		for (const badNote of [undefined, "", "   \t\n  "]) {
+			await assert.rejects(
+				backend.call(
+					"inbox.respond",
+					badNote === undefined
+						? { id: "req_q_free", decision: "approve" }
+						: { id: "req_q_free", decision: "approve", note: badNote },
+					abort.signal,
+				),
+				(err: unknown) => (err as { code?: string }).code === "invalid",
+			);
+		}
+		assert.equal(answerCalls.length, 2);
+
+		// 3. Non-Question requests (`elevation`, `sign-in`, unknown): `approve` returns `unavailable` and NEVER calls `answer`.
+		for (const id of ["req_elev", "req_signin", "req_unknown"]) {
+			await assert.rejects(
+				backend.call("inbox.respond", { id, decision: "approve", note: "ok" }, abort.signal),
+				(err: unknown) => (err as { code?: string }).code === "unavailable",
+			);
+		}
+		assert.equal(answerCalls.length, 2);
+
+		// 4. `reject` works on all request types, with or without `note`.
+		await backend.call("inbox.respond", { id: "req_q_choices", decision: "reject" }, abort.signal);
+		await backend.call("inbox.respond", { id: "req_elev", decision: "reject", note: "Not needed" }, abort.signal);
+		await backend.call("inbox.respond", { id: "req_signin", decision: "reject" }, abort.signal);
+		await backend.call("inbox.respond", { id: "req_unknown", decision: "reject", note: "Declined" }, abort.signal);
+		assert.deepEqual(declineCalls, [
+			{ id: "req_q_choices", args: {} },
+			{ id: "req_elev", args: { why: "Not needed" } },
+			{ id: "req_signin", args: {} },
+			{ id: "req_unknown", args: { why: "Declined" } },
+		]);
+
+		// 5. `inbox.undo` always returns `unavailable` without touching `Request`.
+		const getsBeforeUndo = requestGets;
+		await assert.rejects(
+			backend.call("inbox.undo", { id: "req_q_choices" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "unavailable",
+		);
+		assert.equal(requestGets, getsBeforeUndo, "inbox.undo must not read Request");
+
+		// 6. `home.overview` routes use resolved root workspace id and Appendix B Inbox address.
+		let homeSnap: HomeOverviewSnap | undefined;
+		const unsubHome = await backend.subscribe(
+			"s_home_routes",
+			"home.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					homeSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(homeSnap?.apps.find((a) => a.id === "pi.chrome.inbox")?.route, "/-/~inbox?app=pi.coding.app");
+		assert.equal(homeSnap?.apps.find((a) => a.id === "pi.chrome.settings")?.route, "/at/w/ws_custom_root/settings");
+		unsubHome();
+
+		assert.equal(openRefs, 0, "Zero leaked Chord references across all B1-B4 tests");
 	});
 });

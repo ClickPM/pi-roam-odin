@@ -1,0 +1,40 @@
+{
+	"kind": "snap",
+	"subId": "s1",
+	"topic": "sessions.list",
+	"data": {
+		"projects": [
+			{
+				"id": "proj_alpha",
+				"name": "Alpha Service"
+			}
+		],
+		"rows": [
+			{
+				"id": "ses_alpha_1",
+				"title": "Refactor build pipeline",
+				"projectId": "proj_alpha",
+				"projectName": "Alpha Service",
+				"pinned": true,
+				"run": "busy",
+				"unread": true,
+				"updatedAt": 1766563200000,
+				"mainConversation": "1"
+			},
+			{
+				"id": "ses_ungrouped",
+				"title": "Release notes check",
+				"run": "idle",
+				"updatedAt": 1766560000000,
+				"mainConversation": "1"
+			},
+			{
+				"id": "ses_archived_1",
+				"title": "Initial prototype",
+				"archived": true,
+				"run": "idle",
+				"updatedAt": 1766470000000
+			}
+		]
+	}
+}

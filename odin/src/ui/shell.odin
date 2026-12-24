@@ -22,8 +22,9 @@ RAIL_MIN_W_DP       :: f32(180.0)
 RAIL_MAX_W_DP       :: f32(360.0)
 RAIL_COLLAPSED_W_DP :: f32(48.0)
 PANE_MARGIN_DP      :: f32(6.0)
-PANE_RADIUS_DP      :: f32(6.0)
-INBOX_DECLINE_DELAY_S :: f64(5.0)
+PANE_RADIUS_DP                   :: f32(6.0)
+INBOX_DECLINE_DELAY_S            :: f64(5.0)
+INBOX_NOT_SENT_TOAST_DURATION_S  :: f64(5.0)
 
 Inbox_Decline_State :: enum u8 {
 	None = 0,
@@ -33,11 +34,15 @@ Inbox_Decline_State :: enum u8 {
 }
 
 Inbox_Decline_Tracker :: struct {
-	state:      Inbox_Decline_State,
-	item_id:    string,
-	call_id:    string,
-	deadline_s: f64,
-	needs_arm:  bool,
+	state:                      Inbox_Decline_State,
+	item_id:                    string,
+	call_id:                    string,
+	deadline_s:                 f64,
+	needs_arm:                  bool,
+	disconnected_while_sending: bool,
+	toast_visible:              bool,
+	toast_start_s:              f64,
+	toast_needs_arm:            bool,
 }
 
 Ui_Hit_Kind :: enum i32 {
@@ -177,8 +182,10 @@ Shell :: struct {
 	toast_duration_s:      f64,
 	toast_active:          bool,
 	toast_needs_arm:       bool,
+	queued_toasts:         [dynamic]string,
 	decline:               Inbox_Decline_Tracker,
 	scheduled_wakeup_at_s: f64,
+	last_wakeup_sent_s:    f64,
 
 	draw_list:           Draw_List,
 	effects:             Shell_Effects,
@@ -242,6 +249,8 @@ shell_destroy :: proc(sh: ^Shell) {
 	ime.text_buffer_destroy(&sh.composer)
 	ime.composition_destroy(&sh.ime_comp)
 	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
+	for q in sh.queued_toasts do delete(q)
+	delete(sh.queued_toasts)
 	if len(sh.decline.item_id) > 0 do delete(sh.decline.item_id)
 	if len(sh.decline.call_id) > 0 do delete(sh.decline.call_id)
 	if len(sh.settings_return_route) > 0 do delete(sh.settings_return_route)
@@ -324,13 +333,54 @@ shell_format_time :: proc(sh: ^Shell, ts_ms: i64) -> string {
 	return format_timestamp_ms(ts_ms, sh.wall_now_utc, sh.local_tz, context.temp_allocator)
 }
 
-shell_show_toast :: proc(sh: ^Shell, msg: string, now_s: f64) {
+@(private)
+decline_banner_visible :: proc(sh: ^Shell) -> bool {
+	#partial switch sh.decline.state {
+	case .Pending, .Sending:
+		return true
+	case .Not_Sent:
+		return sh.decline.toast_visible
+	}
+	return false
+}
+
+@(private)
+shell_promote_queued_toast :: proc(sh: ^Shell) {
+	if decline_banner_visible(sh) || sh.toast_active || len(sh.queued_toasts) == 0 {
+		return
+	}
+	next_msg := sh.queued_toasts[0]
+	ordered_remove(&sh.queued_toasts, 0)
 	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
-	sh.toast_msg = strings.clone(msg)
-	sh.toast_start_s = now_s
+	sh.toast_msg = next_msg
+	sh.toast_start_s = 0
 	sh.toast_duration_s = 2.6
 	sh.toast_active = true
-	sh.toast_needs_arm = now_s <= 0
+	sh.toast_needs_arm = true
+	sh.effects.dirty = true
+}
+
+shell_show_toast :: proc(sh: ^Shell, msg: string, now_s: f64 = 0) {
+	_ = now_s
+	if len(msg) == 0 do return
+	if decline_banner_visible(sh) || len(sh.queued_toasts) > 0 {
+		if len(sh.queued_toasts) >= 8 {
+			delete(sh.queued_toasts[0])
+			ordered_remove(&sh.queued_toasts, 0)
+		}
+		append(&sh.queued_toasts, strings.clone(msg))
+		if !decline_banner_visible(sh) && !sh.toast_active {
+			shell_promote_queued_toast(sh)
+		}
+		sh.effects.dirty = true
+		return
+	}
+	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
+	sh.toast_msg = strings.clone(msg)
+	sh.toast_start_s = 0
+	sh.toast_duration_s = 2.6
+	sh.toast_active = true
+	sh.toast_needs_arm = true
 	sh.effects.dirty = true
 }
 
@@ -347,6 +397,10 @@ shell_clear_decline :: proc(sh: ^Shell) {
 	}
 	sh.decline.deadline_s = 0
 	sh.decline.needs_arm = false
+	sh.decline.disconnected_while_sending = false
+	sh.decline.toast_visible = false
+	sh.decline.toast_start_s = 0
+	sh.decline.toast_needs_arm = false
 }
 
 @(private)
@@ -384,8 +438,11 @@ shell_start_inbox_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store, item_i
 	sh.decline.item_id = strings.clone(item_id)
 	sh.decline.deadline_s = 0
 	sh.decline.needs_arm = true
+	sh.decline.toast_visible = true
+	sh.decline.toast_start_s = 0
+	sh.decline.toast_needs_arm = true
 	sh.toast_active = false
-	sh.toast_needs_arm = true
+	sh.toast_needs_arm = false
 	sh.effects.dirty = true
 }
 
@@ -394,6 +451,7 @@ shell_undo_inbox_decline :: proc(sh: ^Shell) {
 	shell_clear_decline(sh)
 	sh.toast_active = false
 	sh.toast_needs_arm = false
+	shell_promote_queued_toast(sh)
 	sh.effects.dirty = true
 }
 
@@ -401,9 +459,55 @@ shell_cancel_decline_if_gone :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if sh.decline.state != .Pending && sh.decline.state != .Not_Sent do return
 	if !inbox_item_in_waiting(store, sh.decline.item_id) {
 		shell_clear_decline(sh)
-		sh.toast_needs_arm = false
+		shell_promote_queued_toast(sh)
 		sh.effects.dirty = true
 	}
+}
+
+shell_restore_composer_if_empty :: proc(sh: ^Shell, text: string) {
+	if len(text) == 0 do return
+	if len(ime.text_buffer_string(&sh.composer)) > 0 || len(sh.ime_comp.marked) > 0 {
+		return
+	}
+	ime.text_buffer_insert(&sh.composer, text)
+	sh.effects.dirty = true
+}
+
+shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if sh.decline.state == .Sending {
+		sh.decline.disconnected_while_sending = true
+		if len(sh.decline.call_id) > 0 {
+			delete(sh.decline.call_id)
+			sh.decline.call_id = ""
+		}
+	}
+	for i := len(store.pending_calls) - 1; i >= 0; i -= 1 {
+		pc := store.pending_calls[i]
+		if (pc.kind == .Send_Message || pc.kind == .Create_Session) && len(pc.text) > 0 {
+			shell_restore_composer_if_empty(sh, pc.text)
+			break
+		}
+	}
+}
+
+shell_on_inbox_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_snapshot: bool) {
+	if is_snapshot && sh.decline.state == .Sending && sh.decline.disconnected_while_sending {
+		if inbox_item_in_waiting(store, sh.decline.item_id) {
+			sh.decline.state = .Not_Sent
+			sh.decline.disconnected_while_sending = false
+			sh.decline.toast_visible = true
+			sh.decline.toast_start_s = 0
+			sh.decline.toast_needs_arm = true
+			sh.effects.dirty = true
+		} else {
+			shell_clear_decline(sh)
+			sh.toast_active = false
+			sh.toast_needs_arm = false
+			shell_promote_queued_toast(sh)
+			sh.effects.dirty = true
+		}
+	}
+	shell_cancel_decline_if_gone(sh, store)
 }
 
 // Immediately dispatches a pending delayed decline (called on 5s expiry, second decline, or view deactivation).
@@ -411,6 +515,7 @@ shell_flush_pending_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if sh.decline.state != .Pending do return
 	if !inbox_item_in_waiting(store, sh.decline.item_id) {
 		shell_clear_decline(sh)
+		shell_promote_queued_toast(sh)
 		sh.effects.dirty = true
 		return
 	}
@@ -419,7 +524,9 @@ shell_flush_pending_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		sh.decline.state = .Not_Sent
 		sh.decline.deadline_s = 0
 		sh.decline.needs_arm = false
-		sh.toast_needs_arm = true
+		sh.decline.toast_visible = true
+		sh.decline.toast_start_s = 0
+		sh.decline.toast_needs_arm = true
 		sh.effects.dirty = true
 		return
 	}
@@ -430,7 +537,9 @@ shell_flush_pending_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	sh.decline.state = .Sending
 	sh.decline.deadline_s = 0
 	sh.decline.needs_arm = false
-	sh.toast_needs_arm = true
+	sh.decline.toast_visible = true
+	sh.decline.toast_start_s = 0
+	sh.decline.toast_needs_arm = true
 	sh.effects.dirty = true
 }
 
@@ -438,11 +547,14 @@ shell_retry_inbox_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if sh.decline.state != .Not_Sent do return
 	if !inbox_item_in_waiting(store, sh.decline.item_id) {
 		shell_clear_decline(sh)
+		shell_promote_queued_toast(sh)
 		sh.effects.dirty = true
 		return
 	}
 	if !store.connected || !store.hello_valid {
-		sh.toast_needs_arm = true
+		sh.decline.toast_visible = true
+		sh.decline.toast_start_s = 0
+		sh.decline.toast_needs_arm = true
 		sh.effects.dirty = true
 		return
 	}
@@ -451,7 +563,9 @@ shell_retry_inbox_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if len(sh.decline.call_id) > 0 do delete(sh.decline.call_id)
 	sh.decline.call_id = strings.clone(proto.last_pending_call_id(store))
 	sh.decline.state = .Sending
-	sh.toast_needs_arm = true
+	sh.decline.toast_visible = true
+	sh.decline.toast_start_s = 0
+	sh.decline.toast_needs_arm = true
 	sh.effects.dirty = true
 }
 
@@ -462,12 +576,13 @@ shell_handle_call_result :: proc(sh: ^Shell, call_id: string, call_kind: proto.P
 	}
 }
 
-shell_handle_call_error :: proc(sh: ^Shell, call_id: string, call_kind: proto.Pending_Call_Kind, error_msg: string) -> bool {
-	matched_active := sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && call_kind == .Inbox_Respond))
+shell_handle_call_error :: proc(sh: ^Shell, call_id: string, call_kind: proto.Pending_Call_Kind, call_decision: string, error_msg: string) -> bool {
+	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
+	matched_active := sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && is_reject))
 	if matched_active {
 		shell_clear_decline(sh)
 	}
-	if matched_active || call_kind == .Inbox_Respond {
+	if matched_active || is_reject {
 		base := shell_tr(sh, .Inbox_Decline_Failed)
 		msg := len(error_msg) > 0 ? fmt.tprintf("%s %s", base, error_msg) : base
 		shell_show_toast(sh, msg, 0)
@@ -490,7 +605,10 @@ shell_next_wakeup_deadline :: proc(sh: ^Shell) -> f64 {
 	if sh.decline.state == .Pending && !sh.decline.needs_arm && sh.decline.deadline_s > 0 {
 		consider(&best, sh.decline.deadline_s)
 	}
-	if sh.toast_active && sh.decline.state == .None && !sh.toast_needs_arm && sh.toast_duration_s > 0 {
+	if sh.decline.state == .Not_Sent && sh.decline.toast_visible && !sh.decline.toast_needs_arm && sh.decline.toast_start_s > 0 {
+		consider(&best, sh.decline.toast_start_s + INBOX_NOT_SENT_TOAST_DURATION_S)
+	}
+	if !decline_banner_visible(sh) && sh.toast_active && !sh.toast_needs_arm && sh.toast_duration_s > 0 {
 		consider(&best, sh.toast_start_s + sh.toast_duration_s)
 	}
 	return best
@@ -498,10 +616,8 @@ shell_next_wakeup_deadline :: proc(sh: ^Shell) -> f64 {
 
 shell_is_wakeup_due :: proc(sh: ^Shell, now_s: f64) -> bool {
 	if sh.scheduled_wakeup_at_s > 0 && now_s >= sh.scheduled_wakeup_at_s do return true
-	if sh.menu.open && sh.menu.scheduled_wakeup_at_s > 0 && now_s >= sh.menu.scheduled_wakeup_at_s do return true
-	if sh.decline.state == .Pending && !sh.decline.needs_arm && sh.decline.deadline_s > 0 && now_s >= sh.decline.deadline_s do return true
-	if sh.toast_active && sh.decline.state == .None && !sh.toast_needs_arm && sh.toast_duration_s > 0 && now_s >= sh.toast_start_s + sh.toast_duration_s do return true
-	return false
+	next := shell_next_wakeup_deadline(sh)
+	return next > 0 && now_s >= next
 }
 
 // Emits a single `wakeup` timer message only when the earliest deadline changes (never spams per frame).
@@ -510,13 +626,28 @@ shell_sync_wakeup :: proc(sh: ^Shell, now_s: f64) {
 	next := shell_next_wakeup_deadline(sh)
 	if next <= 0 {
 		sh.scheduled_wakeup_at_s = 0
+		sh.last_wakeup_sent_s = 0
 		return
 	}
 	if sh.scheduled_wakeup_at_s <= 0 || abs(next - sh.scheduled_wakeup_at_s) > 0.005 {
 		delay_ms := max(1, int(math.ceil((next - now_s) * 1000.0 - 1e-6)))
 		sh.scheduled_wakeup_at_s = next
+		sh.last_wakeup_sent_s = now_s
 		emit_page_msg(sh, proto.build_page_wakeup(delay_ms))
 	}
+}
+
+// Re-arms a one-shot host wakeup timer when the OS fires slightly before the scheduled deadline.
+shell_reschedule_early_wakeup :: proc(sh: ^Shell, now_s: f64) -> bool {
+	next := shell_next_wakeup_deadline(sh)
+	if next <= 0 || sh.scheduled_wakeup_at_s <= 0 do return false
+	if now_s >= next || now_s <= sh.last_wakeup_sent_s do return false
+	remaining := next - now_s
+	if remaining > 0.100 do return false
+	delay_ms := max(1, int(math.ceil(remaining * 1000.0 - 1e-6)))
+	sh.last_wakeup_sent_s = now_s
+	emit_page_msg(sh, proto.build_page_wakeup(delay_ms))
+	return true
 }
 
 // Returns `true` ONLY when an active animation or un-armed deadline needs the next vsync frame!
@@ -526,14 +657,14 @@ shell_needs_next_frame :: proc(sh: ^Shell, now_s: f64) -> bool {
 	if palette_is_animating(&sh.palette, now_s) do return true
 	if sh.dropdown.open && (now_s - sh.dropdown.open_time_s) < POPUP_REVEAL_DURATION_S do return true
 	if sh.decline.state == .Pending && sh.decline.needs_arm do return true
-	if sh.decline.state != .None || sh.toast_active {
-		if sh.toast_needs_arm do return true
-		elapsed := now_s - sh.toast_start_s
-		if elapsed < TOAST_REVEAL_DURATION_S {
-			return true
-		}
-		if sh.decline.state == .None && sh.toast_active && sh.toast_duration_s > 0 && elapsed >= sh.toast_duration_s {
-			sh.toast_active = false
+	if decline_banner_visible(sh) {
+		if sh.decline.toast_needs_arm do return true
+		if (now_s - sh.decline.toast_start_s) < TOAST_REVEAL_DURATION_S do return true
+	} else {
+		if !sh.toast_active && len(sh.queued_toasts) > 0 do return true
+		if sh.toast_active {
+			if sh.toast_needs_arm do return true
+			if (now_s - sh.toast_start_s) < TOAST_REVEAL_DURATION_S do return true
 		}
 	}
 	return false
@@ -543,8 +674,10 @@ shell_needs_next_frame :: proc(sh: ^Shell, now_s: f64) -> bool {
 // Immediate-Mode UI Tree Build -> 5-Pass Flex Layout -> Z-Ordered Draw List
 // ============================================================================
 
-shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: ^a11y.Tree, now_s: f64) {
-	sh.last_now_s = now_s
+shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: ^a11y.Tree, now_s: f64, advance_clock: bool = true) {
+	if advance_clock {
+		sh.last_now_s = now_s
+	}
 	sh.wall_now_utc = time.now()
 	sh.ui.measure_fn = sh.measure_fn
 	sh.ui.measure_ud = sh.measure_ud
@@ -559,34 +692,56 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	// Cancel pending/not-sent decline if the request already left the waiting list.
 	shell_cancel_decline_if_gone(sh, store)
 
-	// Arm delayed decline deadline and toast reveal clock on the first frame after triggering.
-	if sh.decline.state == .Pending && sh.decline.needs_arm {
-		sh.decline.deadline_s = now_s + INBOX_DECLINE_DELAY_S
-		sh.decline.needs_arm = false
-		sh.toast_start_s = now_s
-		sh.toast_needs_arm = false
-	}
-	if sh.toast_needs_arm {
-		sh.toast_start_s = now_s
-		sh.toast_needs_arm = false
-	}
-
-	// Dispatch pending delayed decline once its 5s undo window expires.
-	if sh.decline.state == .Pending && !sh.decline.needs_arm && sh.decline.deadline_s > 0 && now_s >= sh.decline.deadline_s {
-		shell_flush_pending_decline(sh, store)
-		if sh.toast_needs_arm {
-			sh.toast_start_s = now_s
-			sh.toast_needs_arm = false
+	if advance_clock {
+		// Arm delayed decline deadline and banner reveal clock on the first real frame after triggering.
+		if sh.decline.state == .Pending && sh.decline.needs_arm {
+			sh.decline.deadline_s = now_s + INBOX_DECLINE_DELAY_S
+			sh.decline.needs_arm = false
+			sh.decline.toast_start_s = now_s
+			sh.decline.toast_needs_arm = false
 		}
-	}
+		if decline_banner_visible(sh) && sh.decline.toast_needs_arm {
+			sh.decline.toast_start_s = now_s
+			sh.decline.toast_needs_arm = false
+		}
 
-	// Expire normal transient toast once its duration elapses.
-	if sh.toast_active && sh.decline.state == .None && !sh.toast_needs_arm && sh.toast_duration_s > 0 && (now_s - sh.toast_start_s) >= sh.toast_duration_s {
-		sh.toast_active = false
-	}
+		// Dispatch pending delayed decline once its 5s undo window expires.
+		if sh.decline.state == .Pending && !sh.decline.needs_arm && sh.decline.deadline_s > 0 && now_s >= sh.decline.deadline_s {
+			shell_flush_pending_decline(sh, store)
+			if decline_banner_visible(sh) && sh.decline.toast_needs_arm {
+				sh.decline.toast_start_s = now_s
+				sh.decline.toast_needs_arm = false
+			}
+		}
 
-	if menu_tick(&sh.menu, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog) {
-		sh.effects.dirty = true
+		// Auto-dismiss the Not_Sent Retry banner after its display window; keep `.Not_Sent` state intact.
+		if sh.decline.state == .Not_Sent && sh.decline.toast_visible && !sh.decline.toast_needs_arm &&
+		   (now_s - sh.decline.toast_start_s) >= INBOX_NOT_SENT_TOAST_DURATION_S {
+			sh.decline.toast_visible = false
+			shell_promote_queued_toast(sh)
+		}
+
+		// Normal / queued toasts only arm and advance once no decline banner occupies the slot.
+		if !decline_banner_visible(sh) {
+			if !sh.toast_active && len(sh.queued_toasts) > 0 {
+				shell_promote_queued_toast(sh)
+			}
+			if sh.toast_active && sh.toast_needs_arm {
+				sh.toast_start_s = now_s
+				sh.toast_needs_arm = false
+			} else if sh.toast_active && !sh.toast_needs_arm && sh.toast_duration_s > 0 && (now_s - sh.toast_start_s) >= sh.toast_duration_s {
+				sh.toast_active = false
+				shell_promote_queued_toast(sh)
+				if sh.toast_active && sh.toast_needs_arm {
+					sh.toast_start_s = now_s
+					sh.toast_needs_arm = false
+				}
+			}
+		}
+
+		if menu_tick(&sh.menu, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog) {
+			sh.effects.dirty = true
+		}
 	}
 
 	// Apply live hover theme preview when browsing themes inside Level 2/3 menus
@@ -691,11 +846,10 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		menu_build_ui(&sh.menu, &sh.ui, &sh.theme, &sh.safe_tri_draw)
 	}
 
-	if sh.decline.state != .None {
+	if decline_banner_visible(sh) {
 		build_toast_overlay(sh, store, now_s)
 	} else if sh.toast_active && len(sh.toast_msg) > 0 {
-		elapsed := now_s - sh.toast_start_s
-		if elapsed < sh.toast_duration_s {
+		if !advance_clock || sh.toast_needs_arm || (now_s - sh.toast_start_s) < sh.toast_duration_s {
 			build_toast_overlay(sh, store, now_s)
 		} else {
 			sh.toast_active = false
@@ -703,7 +857,9 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 
 	// Synchronize single unified host wakeup timer across menu, delayed decline, and toast.
-	shell_sync_wakeup(sh, now_s)
+	if advance_clock {
+		shell_sync_wakeup(sh, now_s)
+	}
 
 	// Notify host when modal scrim state changes (allows macOS host to dim/disable native toolbar, `M-32`)
 	modal_open := sh.palette.open || store.route_kind == .Settings_Center || store.route_kind == .Account_Modal
@@ -1422,12 +1578,6 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		fsp := ui_make_box_s(&sh.ui, "##rail_fsp", {.No_Touchy})
 		fsp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-		th_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_things_btn", .Layers, shell_tr(sh, .Rail_Toggle_Things), 28.0, sh.show_things)
-		if th_sig.clicked {
-			sh.show_things = !sh.show_things
-			sh.effects.dirty = true
-		}
-
 		set_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_settings_btn", .Settings, shell_tr(sh, .Rail_Open_Settings), 28.0, store.route_kind == .Settings_Center)
 		if set_sig.clicked {
 			navigate_to_settings(sh, store, now_s)
@@ -1557,21 +1707,24 @@ build_toast_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) 
 	is_pending := false
 	is_not_sent := false
 
-	switch sh.decline.state {
-	case .Pending:
-		msg = shell_tr(sh, .Inbox_Decline_Pending)
-		btn_label = shell_tr(sh, .Common_Undo)
-		btn_icon = .Undo
-		is_pending = true
-	case .Sending:
-		msg = shell_tr(sh, .Inbox_Declining)
-	case .Not_Sent:
-		msg = shell_tr(sh, .Inbox_Not_Sent)
-		btn_label = shell_tr(sh, .Common_Retry)
-		btn_icon = .Rotate_CCW
-		is_error = true
-		is_not_sent = true
-	case .None:
+	banner := decline_banner_visible(sh)
+	if banner {
+		switch sh.decline.state {
+		case .Pending:
+			msg = shell_tr(sh, .Inbox_Decline_Pending)
+			btn_label = shell_tr(sh, .Common_Undo)
+			btn_icon = .Undo
+			is_pending = true
+		case .Sending:
+			msg = shell_tr(sh, .Inbox_Declining)
+		case .Not_Sent:
+			msg = shell_tr(sh, .Inbox_Not_Sent)
+			btn_label = shell_tr(sh, .Common_Retry)
+			btn_icon = .Rotate_CCW
+			is_error = true
+			is_not_sent = true
+		case .None:
+		}
 	}
 
 	if len(msg) == 0 do return
@@ -1593,7 +1746,7 @@ build_toast_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) 
 	tbox.style.border_color = sh.theme.tooltip_border_color
 	tbox.style.border_width = 1.0
 	tbox.style.shadow = UI_Shadow{offset = {0, 4.0}, blur_radius = 12.0, color = Color{0, 0, 0, 0.25}}
-	tbox.first_time_touched = sh.toast_start_s
+	tbox.first_time_touched = banner ? sh.decline.toast_start_s : sh.toast_start_s
 	_ = ui_popup_reveal(&sh.ui, tbox, Vec2{0.5, 1.0}, is_modal = false, duration_s = TOAST_REVEAL_DURATION_S)
 
 	ui_push_parent(&sh.ui, tbox)
@@ -1685,12 +1838,12 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 			menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, with_search = false)
 		}
 		sh.effects.dirty = true
-		shell_layout_and_build(sh, store, a11y_tree, now_s)
+		shell_layout_and_build(sh, store, a11y_tree, now_s, advance_clock = false)
 		return true
 	}
 
 	prev_hover := sh.ui.hover_key
-	shell_layout_and_build(sh, store, a11y_tree, now_s)
+	shell_layout_and_build(sh, store, a11y_tree, now_s, advance_clock = false)
 	if !ui_key_eq(prev_hover, sh.ui.hover_key) || ev.phase != 0 {
 		sh.effects.dirty = true
 	}
@@ -2166,8 +2319,12 @@ preview_palette_selection :: proc(sh: ^Shell) {
 @(private)
 select_session_by_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id: string) {
 	if len(session_id) == 0 do return
-	navigate_to_route(sh, store, proto.route_session(session_id))
+	target := proto.route_session(session_id)
+	navigate_to_route(sh, store, target)
 
+	if store.active_session_id == session_id && len(store.sub_transcript_id) > 0 {
+		return
+	}
 	if len(store.sub_transcript_id) > 0 {
 		emit_transport_msg(sh, proto.build_unsub(store.sub_transcript_id))
 	}
@@ -2184,7 +2341,7 @@ select_session_by_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id:
 navigate_to_route :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: string) {
 	if len(entry) == 0 do return
 	next_kind := proto.classify_route(entry)
-	if store.route == entry && store.route_kind == next_kind {
+	if proto.routes_same_target(store.route, entry) && store.route_kind == next_kind {
 		return
 	}
 	proto.store_set_route_text(store, entry)
@@ -2214,6 +2371,9 @@ navigate_to_coding :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 }
 
 navigate_to_settings :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	ws := len(store.active_session_id) > 0 ? store.active_session_id : store.root_workspace
+	target := proto.route_settings(ws)
+	if len(target) == 0 do return
 	if store.route_kind != .Settings_Center {
 		if len(sh.settings_return_route) > 0 {
 			delete(sh.settings_return_route)
@@ -2225,8 +2385,7 @@ navigate_to_settings :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64)
 		}
 	}
 	sh.modal_open_time_s = now_s
-	ws := len(store.active_session_id) > 0 ? store.active_session_id : store.root_workspace
-	navigate_to_route(sh, store, proto.route_settings(ws))
+	navigate_to_route(sh, store, target)
 }
 
 close_settings :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
@@ -2292,12 +2451,16 @@ find_project_name :: proc(store: ^proto.Stream_Store, project_id: string) -> str
 			return len(p.name) > 0 ? p.name : p.id
 		}
 	}
-	return ""
+	return project_id
 }
 
 submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	txt := strings.trim_space(ime.text_buffer_string(&sh.composer))
 	if len(txt) == 0 do return
+	if !store.connected || !store.hello_valid {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
+		return
+	}
 	owned := strings.clone(txt, context.temp_allocator)
 	ime.text_buffer_clear(&sh.composer)
 	ime.composition_destroy(&sh.ime_comp)

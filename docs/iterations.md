@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A 已合并（`8f68c2b`，2026-12-24），复查发现的问题并入 S1-B 的 B6–B11。
+> **状态**：S1-A 已合并（`8f68c2b`），S1-B（B1–B11）已完成待确认合并。
 > **基线**：代码为 `8f68c2b`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -97,13 +97,14 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-24） |
+| 检查 | 结果（2026-12-24，S1-B） |
 | :--- | :--- |
 | `check-zero-fork.sh` | 通过 |
-| Odin 单测 | 26 / 26（`8f68c2b`） |
-| 插件 `npm run check` 与 `npm test` | 通过，25 / 25（Node 26.15.1） |
+| Odin 单测 | 33 / 33（含 B5–B11 新增 7 项测试，零泄漏） |
+| 插件 `npm run check` 与 `npm test` | 通过，27 / 27（16 项服务端/适配器/fixture + 11 项页面，Node 26.15.1） |
 | macOS `swift test` | 63 / 63（链接当日重编的静态库） |
-| Windows | 本轮未验证；`todo.md` 记载为 9 / 9 |
+| `visual-review` | 24 / 24 帧通过（en / zh-Hans 各 12 帧） |
+| Windows | 本轮未验证（本机无 `dotnet`）；`todo.md` 记载为 9 / 9 |
 
 ---
 
@@ -149,27 +150,27 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 插件部分：
 
-- [ ] **B1 严格作答**：`buildApproveAnswer` 只处理 `Question`。有选项时 `note` 必须与某一项完全一致，否则返回 `invalid`；无选项时 `note` 去掉首尾空白后不得为空，内容原样发送。
-- [ ] **B2 明确拒绝**：其余请求类型的 `approve` 返回 `unavailable`，消息说明需在经典模式处理。`reject` 对所有类型照常可用。
-- [ ] **B3 弃用 `inbox.undo`**：始终返回 `unavailable`，删除 `undo` / `reopen` 探测与 `recentInboxResponses`，删除测试里伪造的 `undo` 方法，在 `protocol.md` 标为弃用。
-- [ ] **B4 修正 Home 入口地址**：`BUILTIN_HOME_APPS` 的 `/inbox`、`/settings` 换成附录 B 的地址。设置地址需要根工作区 id，所以入口列表改为按根工作区生成。
-- [ ] **B5 跨端 fixture**：新增 `plugin/test/fixtures/*.json`，由插件测试断言与适配器输出一致，Odin 测试用 `#load` 读取同一份文件。先覆盖 `sessions.list`、`inbox.list`、`transcript.entries`。
+- [x] **B1 严格作答**：`buildApproveAnswer` 只处理 `Question`。有选项时 `note` 必须与某一项完全一致，否则返回 `invalid`；无选项时 `note` 去掉首尾空白后不得为空，内容原样发送。
+- [x] **B2 明确拒绝**：其余请求类型的 `approve` 返回 `unavailable`，消息说明需在经典模式处理。`reject` 对所有类型照常可用。
+- [x] **B3 弃用 `inbox.undo`**：始终返回 `unavailable`，删除 `undo` / `reopen` 探测与 `recentInboxResponses`，删除测试里伪造的 `undo` 方法，在 `protocol.md` 标为弃用。
+- [x] **B4 修正 Home 入口地址**：`BUILTIN_HOME_APPS` 的 `/inbox`、`/settings` 换成附录 B 的地址。设置地址需要根工作区 id，所以入口列表改为按根工作区生成。
+- [x] **B5 跨端 fixture**：新增 `plugin/test/fixtures/*.json`，由插件测试断言与适配器输出一致，Odin 测试用 `#load` 读取同一份文件。先覆盖 `sessions.list`、`inbox.list`、`transcript.entries`。
 
 S1-A 复查发现的问题（B6–B10 已用临时测试复现，B11 来自读代码，未在真机上验证）：
 
-- [ ] **B6 拒绝发出后断线**：状态永远停在"正在拒绝…"，重连后该请求既不能再次拒绝，也不会被清掉。断线时清空 `pending_calls`；重连后以第一份 `inbox.list` 快照为准：请求已不在等待列表就清除状态，仍在就标为"未发送"并可重试。
-- [ ] **B7 5 秒撤销不可靠**：
+- [x] **B6 拒绝发出后断线**：状态永远停在"正在拒绝…"，重连后该请求既不能再次拒绝，也不会被清掉。断线时清空 `pending_calls`；重连后以第一份 `inbox.list` 快照为准：请求已不在等待列表就清除状态，仍在就标为"未发送"并可重试。
+- [x] **B7 5 秒撤销不可靠**：
   - `view_resize`、`Host_Changed`、`Areas_Changed`、语言切换与无障碍快照会用过期的 `last_now_s` 重新布局，提前定下截止时间，下一帧就把拒绝发出去。截止时间只能由 `view_render_frame` 的真实时间确定。
   - 唤醒早到几毫秒时不出帧，也不再预约，拒绝会一直压着。早到时要为剩余时间重新发 `wakeup`。
   - 视图重新激活后，宿主的定时器可能已被取消（Windows 最小化时会停掉），需要重新预约。
-- [ ] **B8 提示条**：
+- [x] **B8 提示条**：
   - 通用错误提示用 `last_now_s` 计时，距上一帧超过 2.6 秒时一出现就过期，用户看不到失败。改为从第一次真正显示时开始计时。
   - `approve` 失败也显示"无法拒绝该请求"。未决调用记下 `approve` 或 `reject`，只有 `reject` 用 `inbox.decline_failed`，其余用 `status.operation_failed`。
   - 连续拒绝两条、前一条失败时，失败原因会被后一条的提示盖掉。前一条的失败必须能看到。
   - "未发送"提示没有关闭办法，会一直挡住后面的所有提示。显示一段时间后收起，状态仍可由 `shell_inbox_decline_state` 查到。
-- [ ] **B9 发送失败丢失输入**：断线时在 Composer 按发送，文字被清空，请求被宿主丢弃，新建会话页还显示"正在创建会话…"。未连接时保留文字并提示未连接；`sessions.create` 或 `transcript.send` 返回错误或中途断线时，若 Composer 为空就放回原文。
-- [ ] **B10 新建会话的目标不一致**：`~new/<ws>` 指向不在 `store.projects` 里的工作区时，界面显示"不使用项目"，请求却带着该 id。查不到名称时显示该 id，显示与发送保持一致。
-- [ ] **B11 路由**：
+- [x] **B9 发送失败丢失输入**：断线时在 Composer 按发送，文字被清空，请求被宿主丢弃，新建会话页还显示"正在创建会话…"。未连接时保留文字并提示未连接；`sessions.create` 或 `transcript.send` 返回错误或中途断线时，若 Composer 为空就放回原文。
+- [x] **B10 新建会话的目标不一致**：`~new/<ws>` 指向不在 `store.projects` 里的工作区时，界面显示"不使用项目"，请求却带着该 id。查不到名称时显示该 id，显示与发送保持一致。
+- [x] **B11 路由**：
   - 没收到 `hello` 时，地址里会写入不存在的工作区 `root`。根工作区未知时不发这次导航。
   - 经典模式会把 `/at/w/<id>` 替换成完整地址，按字符串去重因此失效，重复点击同一会话会多出一条历史记录。改为按目标去重：同一会话、同一 `~new` 工作区或同一设置页不重复发送，也不重新订阅。
   - 侧栏的 `Things` 按钮点了没有任何效果，先隐藏，等接上真实数据再恢复。菜单里的同名项由 C4 处理。

@@ -1,0 +1,48 @@
+{
+	"kind": "snap",
+	"subId": "s2",
+	"topic": "inbox.list",
+	"data": {
+		"waiting": [
+			{
+				"id": "req_question_1",
+				"sessionId": "ses_alpha_1",
+				"sessionTitle": "Refactor build pipeline",
+				"kind": "pi.things.question",
+				"title": "Select target environment",
+				"summary": "Choose a deployment target before running verification.",
+				"createdAt": 1766563500000
+			},
+			{
+				"id": "req_elevation_1",
+				"sessionId": "ses_alpha_1",
+				"sessionTitle": "Refactor build pipeline",
+				"kind": "pi.things.elevation",
+				"title": "Grant Admin access to Alpha Service",
+				"summary": "Needs temporary workspace admin access to update runner settings.",
+				"createdAt": 1766563600000
+			}
+		],
+		"unreadCount": 2,
+		"history": [
+			{
+				"id": "req_hist_approved",
+				"sessionId": "ses_alpha_1",
+				"sessionTitle": "Refactor build pipeline",
+				"kind": "pi.things.question",
+				"title": "Run integration tests?",
+				"decision": "approved",
+				"resolvedAt": 1766559000000
+			},
+			{
+				"id": "req_hist_rejected",
+				"sessionId": "ses_ungrouped",
+				"sessionTitle": "Release notes check",
+				"kind": "pi.things.elevation",
+				"title": "Grant Admin access to workspace",
+				"decision": "rejected",
+				"resolvedAt": 1766558000000
+			}
+		]
+	}
+}
