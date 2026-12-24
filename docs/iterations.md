@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）与 S2-A（E1–E11）的代码已完成。S1 还差 macOS 的 CI 结果与真机验收。下一步是 S2-B、S2-C、S2-D 与 SD（可并行）。
-> **基线**：代码基于 `8216132`（S2-A E2–E11 待提交），设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）与 S2-A（`fd41535`）的代码已完成。S1 还差 macOS 的 CI 结果与真机验收。下一步是 S2-B（含 S2-A 修复 H1–H6），合并后 S2-C、S2-D 与 SD 可并行。
+> **基线**：代码基于 `fd41535`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -106,6 +106,8 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | `visual-review` | 44 / 44 帧通过（en / zh-Hans 各 22 帧，新增 4 帧含 Inbox 失败重试与 800 dp 窄窗口单窗格切换，均已逐张核验） |
 | CI（`.github/workflows/ci.yml`） | S2-A 的 CI 未验证（尚未推送）。上一次运行 `953c6c6`：零分叉、插件、Windows 通过（Odin 51 / 51、宿主编译 0 警告、`PiRemastered.Tests` 9 / 9）；macOS 的 Odin 单测 51 / 51，Swift 宿主测试编译失败，已改用 `xcode-27`，见 E1 |
 | Windows 与真机的界面操作 | 未验证（CI 只跑自动化测试，不包括真实窗口里的操作） |
+
+**macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通除 `swift test` 外的全部步骤。环境需要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，要换成 Xcode 27，尚未验证。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
 
 ---
 
@@ -313,7 +315,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 | 线 | 文件 | 工作 |
 | :---: | :--- | :--- |
 | **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin`、`panes.odin`、`board_coding.odin`、`board_inbox.odin`、`ci.yml` | 先修 S1-D 遗留问题，再做统一的订阅管理器，任务见下方 E1–E11 |
-| **S2-B 插件** | `plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | `git.status` 与 `git.diff` 增加 `scope?: "uncommitted" \| "branch"`；`providers` 增加 `status: "signedIn" \| "signInAgain"`，`connected` 改为与它一致；新增 topic `preferences`（`{ language: string \| null }`）与方法 `preferences.set_language`（`zh-Hans`、`en` 或 `null`），来源是 `MyPreferences`，键为 `pi.chrome.language` |
+| **S2-B 插件与 S2-A 修复**（先合并） | `plugin/protocol.ts`、`stream.ts`、`server.ts`、`test/`、`docs/protocol.md`；`engine.odin`、`subscriptions.odin`、`proto/stream.odin`、`shell.odin`、`panes.odin` | 先修 S2-A 遗留问题 H1–H6，再做协议扩展 P1–P5：改动范围、读取状态、Provider 登录状态、语言偏好 |
 | **S2-C Coding** | `board_coding.odin` | Changes、Files、Terminals 读 store；渲染全部 hunk；`files.read` 处理 `binary` 与 `size`；Tool 与 Thinking 按 `entry.id` 独立折叠；`Uncommitted / Branch` 切换 |
 | **S2-D 其余画板** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`menu.odin` | Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 恢复，用真实 id 与真实待应用数；Account 的 Preferences 页按 `AccountPreferences` 画板接上主题与语言，字号、详细程度、起始应用在接上后端前不显示 |
 
@@ -379,6 +381,68 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 留到以后：输入框里的换行现在画不出来，退回的多条文字与引用看起来连在一起，由 S6 多行 Composer 解决。
 
+### S2-B 插件与 S2-A 修复
+
+审查 `fd41535` 时发现下列问题，H1–H5 与 H6 前三条均已用探针测试复现。先修 H1–H6，再做 P1–P5。
+
+**S2-A 遗留问题**
+
+- [ ] **H1 连接被替换后界面冻结**（E7、E10 带来的回归，最严重）— `engine.odin`、`subscriptions.odin`
+  - 现状：隐藏页重新加载后再次报 `live`，宿主会换一条新连接，但两端都不上报旧连接已关闭（macOS `HostTransport.start` 用 `notify: false`，Windows `OdinTransport.Connect` 取消旧连接时提前返回）。Odin 以为订阅还在，新连接上一条 `sub` 都不发，内容停在旧数据，状态却显示就绪。
+  - 新连接的 `hello` 到达之前，用户按 Enter 会直接发送。旧连接上没有答复的请求也不会清理，文字可能丢失。
+  - `view_handle_transport_open` 发现旧连接还没关闭时，先走一遍与 `view_handle_transport_closed` 相同的清理：退回未答复的文字、清空订阅记录、重置握手状态。两处共用一个过程，不改宿主。
+- [ ] **H2 迟到的路由回报仍会把用户拉回去**（E4 没修完）— `engine.odin`、`proto/stream.odin`
+  - 现状：隐藏页对一次 `navigate` 会回报两次，先是到达地址 `/at/w/<id>`，查到位置后再报完整地址 `/w/…/<id>`。现在匹配一次就删掉记录，第二次回报被当成用户在经典模式里跳转。
+  - 复现顺序：依次点 A、B，收到 A 的两次回报；或 A 已确认，点 C，再收到 A 的完整地址。两种情况都会切回 A，之后输入的字进了 A 的草稿。
+  - 记录按发出顺序保留，已确认的最新一条也留着；用一个只向后移动的位置匹配回报。匹配到较早的记录就忽略，匹配到最后一条就接受，都不匹配才算用户自己跳转，接受并清空。隐藏页重新报 `live`、或切到经典模式（`active == false`）时清空记录。
+  - A→B→A 时界面始终停在 A。用户在经典模式里的跳转必须照常跟随。
+- [ ] **H3 看不见的输入框仍在接收输入**（E6 暴露出来的）— `shell.odin`、`panes.odin`
+  - 现状：单窗格显示文件或会话设置时，键入的文字进了隐藏的输入框，按 Enter 会直接发给 Agent。
+  - Chat 不可见时，输入框不获得焦点，不接受键入、粘贴与输入法文字，Enter 不发送。切回 Chat 后恢复。判断用 `panes.odin` 里现有的 `panes_visible`。
+  - 窄窗口里从新建会话页创建成功后，应当显示 Chat。现状是停在上次打开的文件窗格。
+- [ ] **H4 会话列表加载失败时谎称没有会话**（E9 带来的回归）— `shell.odin`、`docs/i18n-tokens.json`
+  - 现状：`sessions.list` 还在加载或已经失败，侧栏都显示"暂无会话，点击 + 新建。"，没有错误，也没有重试。
+  - 侧栏按 `topics[.Sessions_List]` 显示四种状态：未连接、加载中、失败（带重试，走 `shell_request_topic_retry`）、确实为空。失败时保留已有的会话行。
+- [ ] **H5 消息可能发给错误的会话** — `shell.odin`、`proto/stream.odin`
+  - 现状：路由指向的会话不在 `sessions.list` 里时（列表未到，或没有权限），原来选中的会话 `ses_a` 仍是当前会话，文字发给了 `ses_a`；没有选中会话时，草稿存在 `session:ses_b` 下，Enter 却在根工作区新建了会话。
+  - 草稿键、发送目标与 `transcript.entries` 的订阅都只由当前路由决定。列表就绪前不发送，保留文字并说明原因。列表就绪后，路由里的 id 不是已知项目，就按会话处理，能不能用由订阅结果决定。
+- [ ] **H6 小项** — `shell.odin`、`proto/stream.odin`
+  - `hello` 到达时合并草稿会覆盖 `new:` 里已有的文字。两边都有文字时都保留，换行连接。
+  - 停在设置页时，输入法提交的文字进了隐藏的输入框。`shell_ime_commit` 与 `shell_ime_compose` 使用和 `shell_insert_text` 相同的判断。
+  - `extract_new_session_project_id` 在已知根工作区时，不应把 `/w/ws_proj/-/~new/ws_proj` 当成根工作区。按形状猜测只用于根工作区未知时。
+  - 删除没有调用者的 `store_switch_session_offline`。
+
+**插件与协议**
+
+全部是可选字段，写进 `protocol.md` 时注明上游来源。
+
+- [ ] **P1 改动范围** — `git.status`、`git.diff` 的参数增加 `scope?: "uncommitted" | "branch"`
+  - `uncommitted` 只取 `revisions` 里 `kind: "working"` 的一项，`from` 与 `to` 都是它；没有这一项就返回空列表。缺省与 `branch` 保持现有行为。`git.diff` 同时带 `commit` 时以 `commit` 为准；没带 `path` 时，自动选中的文件也按 `scope` 取。
+  - `scope` 是订阅参数，变化时必须重订。
+- [ ] **P2 不再把读不到说成没有改动** — `git.status`、`git.diff`
+  - 现状：不是仓库、机器离线与确实没有改动，返回的都是同一个空列表。增加 `state?: "noRepository" | "unavailable"`，正常时不带。
+  - 上游会把含 100 个以上新文件的目录合并成一项 `folders`，超过上限时 `cut` 为真，插件目前都丢弃了。`git.status` 增加 `folders?: Array<{ path, files }>` 与 `cut?: boolean`。
+  - 补丁被截断时（上游的 `cut` 或插件自己的长度上限），`git.diff` 带 `truncated: true`。
+  - `replace_git` 与 `replace_diff` 同步这些字段，`sameGitSnap` 与 `sameGitDiffSnap` 也要比较它们，否则状态变化推不出去。
+- [ ] **P3 Provider 登录状态** — `settings.overview`
+  - 现状：`connected` 取自"没有隐藏且可用"，登录过期仍显示已连接。
+  - `providers` 增加 `status?: "signedIn" | "signInAgain"`，来源是上游 `ModelProvider` 接口的 `info.status`，用公开的 `thingAs`（`v1/server`）以当前用户身份持有。`connected` 等于 `status == "signedIn"`。没有读取权限或 kind 未安装时不带 `status`，界面不显示登录状态，不猜。
+  - 登录状态变化时推送更新；持有的引用随列表变化与退订一起释放。
+- [ ] **P4 语言偏好** — 新 topic `preferences`、新方法 `preferences.set_language`
+  - 来源是 `@earendil-works/pi-roam/v1/preferences` 的 `MyPreferences`，键 `pi.chrome.language`，以当前用户身份访问。`snap` 为 `{ language: string | null }`，`ops` 为 `replace_preferences`，经典模式里改了语言要能推送过来。
+  - `set_language` 只接受 `zh-Hans`、`en` 与 `null`，其余返回 `invalid_params`。写入时的 `version` 用刚读到的 `current.version`。读到 `0` 表示该偏好没有注册，订阅与写入都返回 `unavailable`，不能当成"跟随系统"。
+- [ ] **P5 Odin 接收端** — `proto/stream.odin`、`subscriptions.odin`、`engine.odin`
+  - 解析 P1–P4 的全部字段并存进 store，与插件共用 `plugin/test/fixtures/` 里新增的 JSON。旧插件不发这些字段时，行为与现在一致。
+  - `git.status`、`git.diff` 的请求构造带上 `scope`，推导默认取 `uncommitted`。这两个 topic 仍不启用，由 S2-C 打开。
+  - `preferences` 不依赖画板，本轮启用：`hello` 之后一直订阅，收到后立即切换界面语言。`null` 跟随系统，`zh-Hans` 与 `en` 照用，其他语言显示英文且不回写。订阅失败时保持当前语言，不弹提示。设置里的语言选项由 S2-D 接上。
+
+**测试**
+
+- 不经过关闭、直接换连接：3 个 topic 各重订一次，`hello` 之前不发任何请求，未答复的文字回到输入框。
+- 路由回报：H2 的两个顺序、A→B→A、只回报最后一次、经典模式里的真实跳转。每个都检查当前会话与草稿归属。
+- H3–H6 每条至少一个先失败后通过的测试。
+- 插件的 mock 只出现上游契约里有的成员；每个新增的持有都断言退订后已释放。
+
 ### S2 数据语义与完成标准
 
 **数据语义**
@@ -401,7 +465,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 **目标**：把 M2 需要的数据面一次定稿。只有 S3-1 合并后，插件与 Odin 两边才能并行。
 
 - [ ] **S3-0 前置核对**
-  - macOS 正式版客户端内置的运行时版本，用于执行 D4；
+  - macOS 正式版客户端内置的运行时版本，用于执行 D4。已知 `v1.10.0` 的包名还是 `@earendil-works/p4`，也没有 `vcs` 插件，而本插件静态导入 `@earendil-works/pi-roam/v1/vcs`，按源码看在 1.10 上已经加载不了；
   - `othersCanSend` 对应的上游契约。尚未找到来源，找不到就不加该字段，`Chat` 入口保持现状。
 - [ ] **S3-1 定稿 `docs/protocol.md`**（下表），同时修正 `hello` 示例里过期的 `1.10.x`。
 - [ ] **S3-2 插件实现** — `plugin/protocol.ts`、`stream.ts`、`package.json`、`test/`。
