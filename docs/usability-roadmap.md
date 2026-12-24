@@ -4,7 +4,9 @@
 >
 > **编制背景（2026-12-20）**：项目前期已完成零分叉双端宿主壳、Odin + WebGPU (`wgpu`) 硬件渲染引擎、`clickpm.odin` 基础桥接插件及 12 帧双端视觉精修；但在首次 Windows 实机安装试用后核查发现，前端业务层仍大量残留视觉走查阶段的硬编码演示数据（假 Provider/API Key/模型、假终端与 Diff、假 Inbox 载荷），且存在发消息默认不触发 Agent 的致命 Bug、7/10 后端主题未订阅、缺少 Markdown/选区/多行输入等基础可用性缺口。
 >
-> 本文档将“从视觉原型走向真正可用的双引擎桌面客户端”拆解为 **4 个独立可验收的阶段（M1–M4）**，作为后续排期与验收的权威依据。由于上游 `earendil-works/pi` 尚未发布正式 Release，**本路线图不单设发版阶段**；完成 M1–M4 后，每一轮发版均以跟进上游新 Release 为触发点。
+> 本文档将“从视觉原型走向真正可用的双引擎桌面客户端”拆解为 **4 个独立可验收的阶段（M1–M4）**，作为后续排期与验收的权威依据。**本路线图不单设发版阶段**；完成 M1–M4 后，每一轮发版均以跟进上游新 Release 为触发点。
+>
+> **执行顺序与具体任务见 [`iterations.md`](iterations.md)（S1–S8，2026-12-24 确认）**。两者的范围或顺序有冲突时以 `iterations.md` 为准。
 
 ---
 
@@ -102,9 +104,9 @@ flowchart LR
 ### 2.1 模型列表与会话模型/思考深度切换
 
 - [ ] **后端插件扩展（`plugin/protocol.ts`、`plugin/stream.ts`）**
-  - 新增 `models.list` 订阅（或扩展 `settings.overview`）通过 `SessionModels` 返回当前工作区真实可用的 Provider 与模型明细：`{ provider, providerName, model, name, contextWindow, thinkingLevels[] }`；
+  - 新增 `models.list` 订阅（或扩展 `settings.overview`）通过 `SessionModels` 返回当前工作区真实可用的 Provider 与模型明细：`{ provider, providerName, model, name, contextWindow, reasoning }`（思考深度是固定的七级，`reasoning` 为 `false` 的模型不提供）；
   - 新增 RPC：
-    - `session.set_model`：`{ session, provider, model, thinking? }`，调用上游 `AgentKind` 契约修改当前会话模型与思考深度；
+    - `session.set_model`：`{ session, provider, model, thinking }`，调用上游 `AgentKind` 契约修改当前会话模型与思考深度；
     - `session.compact`：`{ session }`，触发会话上下文压缩；
     - `sessions.rename`：`{ session, title }`，支持右键重命名会话。
 - [ ] **Odin 协议与 UI 对接（`odin/src/proto/stream.odin`、`odin/src/ui/menu.odin`、`odin/src/ui/board_coding.odin`）**
@@ -114,14 +116,13 @@ flowchart LR
 ### 2.2 结构化 Inbox 审批载荷
 
 - [ ] **后端插件扩展（`plugin/protocol.ts`、`plugin/stream.ts`）**
-  - 扩展 `InboxItem` Schema，从上游 `RequestView` / `Question` 提取真实结构化详情：
-    - 权限类：`command?: string`、`paths?: string[]`、`detail?: string`、`scopes?: ("once" | "session" | "always")[]`；
-    - 问答类：`options?: Array<{ id: string, label: string, description?: string }>`、`allowCustomNote?: boolean`、`multiSelect?: boolean`。
-  - 扩展 `inbox.respond` 参数以精确透传用户选择的选项 ID / 权限作用域 / 自定义补充说明。
+  - 扩展 `InboxItem` Schema，从上游 `RequestView` / `Question` 提取真实结构化详情：请求类型、原因、位置、对话锚点，以及 `question` 的问题与 `choices?: string[]`（2–10 个字符串，只能选其一）。
+  - 上游没有命令 / 路径 / `once`·`session`·`always` 这类权限请求，也没有多选与附加说明，协议不得自行发明。字段见 [`iterations.md` §6](iterations.md#6-s3协议扩展)。
+  - `question` 在原生端作答；`elevation`、`thing`、MCP `sign-in` 只展示详情，作答走经典模式深链。
 - [ ] **Odin Inbox 重构（`odin/src/ui/board_inbox.odin`）**
   - 删除硬编码的 `$ odin run bench/popup_reveal ...` 和两套写死单选框；
-  - 按 `InboxItem` 真实结构动态渲染命令/路径预览或问题选项；
-  - 问答页“补充说明”接入真实 `ime.Text_Buffer` 可编辑输入框（支持中文 IME）。
+  - 按 `InboxItem` 真实结构渲染问题与选项；没有选项的问题接入 `ime.Text_Buffer` 可编辑输入框（支持中文 IME）；
+  - 5 秒撤销改为客户端延迟发送：上游请求一旦作答就不能撤回，`inbox.undo` 弃用。
 
 ### 2.3 用户身份与元数据真实化
 
@@ -131,7 +132,7 @@ flowchart LR
 ### 2.4 M2 验收标准
 
 1. 在重制版切换模型或思考深度后，按 `F5` 切回经典模式确认会话实际模型已同步变更，且后续对话确实由新模型执行。
-2. 触发真实工具权限请求和 Agent 提问时，重制版 Inbox 完整展示真实命令/路径/选项，点击批准、拒绝或 5 秒内撤销均与经典模式状态一致。
+2. Agent 提问时，重制版 Inbox 完整展示真实问题与选项，作答、拒绝或 5 秒内撤销均与经典模式状态一致；其他请求类型可一键跳到经典模式的对应请求。
 
 ---
 
@@ -179,7 +180,7 @@ flowchart LR
 ### 4.1 终端窗格实时交互 PTY 字节流
 
 - [ ] **后端插件（`plugin/`）**
-  - 新增受鉴权的 PTY 通道（独立 WebSocket `/x/clickpm.odin/pty` 或数据流二进制帧，绑定 `ctx.principal`），桥接上游 `@earendil-works/p4/v1/terminals` 的实时输出流、键盘字节写入与 `resize(cols, rows)`。
+  - 新增受鉴权的 PTY 通道（独立 WebSocket `/x/clickpm.odin/pty` 或数据流二进制帧，绑定 `ctx.principal`），经 `@earendil-works/pi-roam/v1/server/environments` 的 `reachMachine(...).terminals.attach` 桥接实时输出流、键盘字节写入与 `resize(cols, rows)`。
 - [ ] **Odin 终端状态机（`odin/src/ui/terminal_emu.odin` & `board_coding.odin`）**
   - 实现轻量 VT100/xterm-256color 网格缓冲与 ANSI 解析（前/背景色、粗体/反显、光标定位、清屏、滚屏回看缓冲）；
   - 接入键盘输入转发（含 `Ctrl+C` / `Ctrl+D` / `Tab` / 方向键 / 粘贴）与窗口缩放时自动上报 `cols×rows`；

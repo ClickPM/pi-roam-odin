@@ -1,0 +1,95 @@
+# Pi Roam Remastered (`pi-roam-odin`)
+
+用 Odin + WebGPU 重制官方 Pi Roam 的内置界面。Odin 原生层与隐藏的官方 WebView 在同一窗口内，用 `F5`（macOS 另有 `⌥⌘G`）切换。数据全部由本仓库的标准插件 `clickpm.odin` 提供。
+
+本文件适用于所有编码 Agent。文档与回复用中文，代码注释与标识符用英文。
+
+## 开工前先读
+
+| 要做的事 | 先读 |
+| :--- | :--- |
+| 任何功能开发 | [`docs/iterations.md`](docs/iterations.md)：当前迭代、文件分工、完成标准 |
+| 改协议或数据面 | [`docs/protocol.md`](docs/protocol.md) |
+| 改 Odin 界面 | [`docs/design-system.md`](docs/design-system.md)、[`.agents/skills/odin-ui-craft/SKILL.md`](.agents/skills/odin-ui-craft/SKILL.md)，以及 [`docs/design/`](docs/design/README.md) 里对应的画板 |
+| 改 Odin 内存、C ABI 或 `vendor:wgpu` | [`.agents/skills/odin-ui-craft/references/odin-idioms.md`](.agents/skills/odin-ui-craft/references/odin-idioms.md) |
+| 改宿主、切换或标题栏 | [`docs/architecture.md`](docs/architecture.md) |
+
+规范冲突时：设计令牌与设计稿优先于 `odin-ui-craft`，`iterations.md` 优先于 `usability-roadmap.md`。
+
+## 硬性规则
+
+1. **零分叉。** `vendor/pi` 是只读子模块，不改、不在里面生成文件。后端能力只走 `plugin/` 和 `@earendil-works/pi-roam/v1/*`。
+2. **不造假。** 不写示例数据当兜底，不显示没有发生的成功提示，不放点了没反应的按钮。没有数据就显示空态，没有接后端的功能显示经典模式卡片并深链过去。
+3. **不替用户作答。** 审批、提问、插件开关等写操作只能来自用户的明确选择。答案与选项对不上时报错，不能挑一个默认值。
+4. **不发明上游能力。** 用到的方法先在 `vendor/pi/apps/roam` 的契约里找到。测试的 mock 只能有契约里存在的方法。
+5. **双端同步。** 改 `odin/abi/pi_odin.h` 或控制面消息时，macOS 与 Windows 宿主在同一次改动里更新。
+6. **空载零帧。** 界面静止后不得继续请求帧。
+
+## 目录
+
+| 路径 | 内容 |
+| :--- | :--- |
+| `plugin/` | 插件。`protocol.ts` 定义帧与校验，`stream.ts` 适配上游契约，`web.tsx` 与 `probe.ts` 是隐藏页探针 |
+| `odin/abi/pi_odin.h` | Swift 与 C# 共用的 C ABI v1 |
+| `odin/src/engine.odin` | 视图生命周期、传输事件、按需出帧 |
+| `odin/src/proto/stream.odin` | 帧解析、`Stream_Store`、请求构造 |
+| `odin/src/ui/` | 布局、控件、菜单与各画板（`board_*.odin`） |
+| `odin/src/{gpu,ime,a11y}/` | 渲染与字体、输入法、无障碍 |
+| `hosts/macos/`、`hosts/windows/` | SwiftUI + Metal、WinUI 3 + DX12 薄宿主 |
+| `odin/tools/visual_review/` | 离屏渲染画板截图，输出到 `.artifacts/visual-review/` |
+
+## 命令
+
+在仓库根目录执行：
+
+```bash
+bash scripts/check-zero-fork.sh
+
+# Odin：先快速检查，再跑全部测试
+odin check odin/src -no-entry-point
+odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1
+odin test odin/src -all-packages -define:ODIN_TEST_NAMES=pi_odin.<test_name>   # 单个测试
+
+# 插件：check 需要 Node >= 26.15.1
+(cd plugin && npm install --ignore-scripts)
+(cd plugin && npm run check && npm test)
+
+# macOS 宿主：先重编静态库
+make -C odin && (cd hosts/macos && swift test --manifest-cache none)
+
+# 画板截图
+make -C odin visual-review
+```
+
+Windows 用 `.\scripts\check-zero-fork.ps1` 与 `.\odin\build.ps1 -Test`，宿主测试是 `hosts/windows/PiRemastered.Tests`（控制台程序）。
+
+## 容易踩的坑
+
+- **`swift test` 全绿不代表测到了当前的 Odin 代码。** 没有 `odin/build/libpi_odin.a` 时会改用 C shim，有旧库时会链接旧库，SwiftPM 还会缓存这个判断。
+- **`odin check -vet` 目前过不了。** `ui`、`proto` 等包有历史遗留的未使用导入与变量遮蔽。不要新增，也不要顺手大范围清理。
+- **插件发送的时间是毫秒整数。** fixture 必须用真实类型，用 `"2m ago"` 这类字符串会掩盖解析错误。
+- **经典模式的地址有固定语法。** `-` 之后才是应用自己的路径，例如 `/-/~inbox?app=pi.coding.app`；`/~inbox` 是无效地址。完整清单见 `docs/iterations.md` 附录 B。
+- **上游请求作答后不能撤回。** "5 秒撤销"只能用延迟发送实现。
+- **隐藏页是唯一的路由权威。** 跳转用 `navigate_to_route`，不要直接写 `store.route_kind`。
+
+## 协议改动顺序
+
+1. 先改 `docs/protocol.md`，写明字段、类型与上游来源。
+2. 同时改 `plugin/protocol.ts`、`plugin/stream.ts` 与 `odin/src/proto/stream.odin`。
+3. 两端都补测试，优先共用同一份 JSON fixture。
+
+`PROTOCOL_VERSION` 保持 `1`，只加可选字段，不改已有字段的含义。
+
+## 代码约定
+
+- **Odin**：Tab 缩进；类型 `Ada_Case`，过程与变量 `snake_case`，常量 `SCREAMING_SNAKE_CASE`。每帧的临时字符串用 `context.temp_allocator`，跨帧保存的必须克隆并在 `*_destroy` 里释放。`odin test` 报告的泄漏一律修掉。
+- **TypeScript**：由 Biome 与 `tsc` 约束，提交前运行 `npm run format`。持有的 Chord 引用必须在 `finally` 或 teardown 里释放。
+- **注释**：解释原因与限制，不复述代码。
+
+## 完成一项改动
+
+1. 达到 `docs/iterations.md` 里该任务的完成标准。
+2. 相关命令全部通过。没跑的要说明原因，尤其是 Windows 与真机项。
+3. 勾选 `docs/iterations.md` 的任务；行为或字段变化同步更新对应文档。
+4. 提交、推送与创建 PR 只在用户要求时进行。提交信息沿用现有格式，例如 `fix(ui): …`、`docs(design): …`。
+5. 这是公开仓库。令牌、登录链接、个人信息与内网地址不得写入代码、文档或日志。

@@ -7,7 +7,9 @@
 
 ---
 
-## P0 — 诚实可用 MVP（M1–M3，详细拆解见 `docs/usability-roadmap.md`）
+> **下一步**：[`iterations.md`](iterations.md) 的 **S1（止损 + 去伪）**。迭代顺序、文件分工与完成标准以该文档为准。
+
+## P0 — 诚实可用 MVP（M1–M3，目标见 `docs/usability-roadmap.md`，执行见 `docs/iterations.md`）
 
 - [ ] **M1：去伪存真与全量接线**
   - [ ] 修复 `transcript.send` 默认 `mode = "chat"` 导致不触发 Agent 的 Bug，并按 Composer 发送模式 (`steer` / `follow-up` / `chat`) 准确传参。
@@ -15,7 +17,7 @@
   - [ ] 在 `odin/src/engine.odin` / `shell.odin` 按路由与窗格按需订阅剩余 7 个已有 topic（`home.overview`、`settings.overview`、`session.info`、`git.status`、`git.diff`、`files.tree`、`terminals.list`），补齐 `Copy`/`Quote`/Tool 折叠/Diff 切文件/Account 切 Tab 等基础交互。
 - [ ] **M2：协议与控制面补齐**
   - [ ] 扩展 `plugin` 与 Odin 协议，补齐真实 `models.list`、`session.set_model`、`session.compact`、`sessions.rename` 与 `hello` 当前用户信息。
-  - [ ] 扩展 `InboxItem` 结构化载荷（真实命令/路径与真实提问选项），彻底替换 `board_inbox.odin` 中的假命令与假单选框。
+  - [ ] 扩展 `InboxItem` 结构化载荷（真实问题、选项与对话锚点），`question` 原生作答，其他请求类型走经典模式深链。
 - [ ] **M3：核心对话与代码体验达标（诚实可用 MVP 里程碑）**
   - [ ] 新增原生流式 Markdown 渲染器（标题、列表、引用、行内代码、链接、围栏代码块 + 一键复制）。
   - [ ] 增加只读文本拖选复制、聊天智能贴底滚动、多行自适应 Composer 编辑器（含多行中文 IME 跟随、撤销重做、`@` 文件引用）以及真实 `Split` Diff / 文件树展开。
