@@ -9,7 +9,12 @@ permissions:
   contents: read
 
 env:
+  # Digests are the ones published on the release pages; bump them together with the versions.
   ODIN_VERSION: dev-2026-12
+  ODIN_MACOS_ARM64_SHA256: bb143e9cfcab34212fe431d40d8b728d75e6d1fd6491d7c0fa91cf97e07ec1fe
+  ODIN_WINDOWS_AMD64_SHA256: d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8
+  WGPU_NATIVE_VERSION: v29.0.1.1
+  WGPU_MACOS_AARCH64_SHA256: a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e
   NODE_VERSION: "26.15.1"
 
 jobs:
@@ -57,17 +62,21 @@ jobs:
           fetch-depth: 1
       - name: Install Odin ${{ env.ODIN_VERSION }}
         run: |
-          arch="$(uname -m)"
-          if [ "$arch" = "arm64" ]; then
-            asset="odin-macos-arm64-${ODIN_VERSION}.tar.gz"
-          else
-            asset="odin-macos-amd64-${ODIN_VERSION}.tar.gz"
-          fi
-          url="https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/${asset}"
+          asset="odin-macos-arm64-${ODIN_VERSION}.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/${asset}" -o "${RUNNER_TEMP}/${asset}"
+          echo "${ODIN_MACOS_ARM64_SHA256}  ${RUNNER_TEMP}/${asset}" | shasum -a 256 -c -
           mkdir -p "${RUNNER_TEMP}/odin"
-          curl -fsSL "$url" -o "${RUNNER_TEMP}/${asset}"
           tar -xzf "${RUNNER_TEMP}/${asset}" -C "${RUNNER_TEMP}/odin" --strip-components=1
           echo "${RUNNER_TEMP}/odin" >> "${GITHUB_PATH}"
+      - name: Install wgpu-native ${{ env.WGPU_NATIVE_VERSION }}
+        # Odin releases only bundle the Windows library; vendor:wgpu expects the macOS one at this path.
+        run: |
+          asset="wgpu-macos-aarch64-release.zip"
+          dest="$(odin root)/vendor/wgpu/lib/wgpu-macos-aarch64-release"
+          curl -fsSL --retry 3 "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_NATIVE_VERSION}/${asset}" -o "${RUNNER_TEMP}/${asset}"
+          echo "${WGPU_MACOS_AARCH64_SHA256}  ${RUNNER_TEMP}/${asset}" | shasum -a 256 -c -
+          mkdir -p "$dest"
+          unzip -q "${RUNNER_TEMP}/${asset}" -d "$dest"
       - name: Verify toolchain versions
         run: |
           sw_vers
@@ -111,6 +120,8 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP $asset
           $dir = Join-Path $env:RUNNER_TEMP "odin"
           Invoke-WebRequest -Uri $url -OutFile $zip
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash
+          if ($hash -ne $env:ODIN_WINDOWS_AMD64_SHA256) { throw "SHA-256 mismatch for ${asset}: $hash" }
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           $odinBin = Get-ChildItem -Path $dir -Filter "odin.exe" -Recurse | Select-Object -First 1 -ExpandProperty DirectoryName
           if (-not $odinBin) { throw "odin.exe not found in extracted archive" }
