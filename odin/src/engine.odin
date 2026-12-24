@@ -343,10 +343,12 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		matched := proto.match_session_from_route(&v.store)
 		if len(matched) > 0 && matched != v.store.active_session_id {
 			subscribe_session_transcript(v, matched)
+			ui.shell_on_route_or_session_changed(&v.shell, &v.store)
 		} else if len(v.store.active_session_id) == 0 && len(v.store.sessions) > 0 {
 			for row in v.store.sessions {
 				if !row.archived && len(row.id) > 0 {
 					subscribe_session_transcript(v, row.id)
+					ui.shell_on_route_or_session_changed(&v.shell, &v.store)
 					break
 				}
 			}
@@ -365,13 +367,23 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Session_Created:
-		if len(ev.created_route) > 0 {
-			nav := proto.build_page_navigate(ev.created_route)
-			defer delete(nav)
-			host_page_send(v, nav)
+		proto.store_ensure_created_session(&v.store, ev.created_id, ev.call_target_id)
+		still_on_origin := (v.store.route_kind == .Start_Project &&
+			proto.extract_new_session_project_id(v.store.route, v.store.root_workspace) == ev.call_target_id) ||
+			(len(ev.call_target_id) == 0 && v.store.route_kind == .Coding_Session && len(v.store.active_session_id) == 0)
+		if still_on_origin {
+			if len(ev.created_route) > 0 {
+				nav := proto.build_page_navigate(ev.created_route)
+				defer delete(nav)
+				host_page_send(v, nav)
+			}
+			if len(ev.created_id) > 0 {
+				subscribe_session_transcript(v, ev.created_id)
+				ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+			}
 		}
-		if len(ev.created_id) > 0 {
-			subscribe_session_transcript(v, ev.created_id)
+		if v.shell.palette.open {
+			ui.palette_rebuild_entries(&v.shell.palette, &v.store, &v.shell.catalog, &v.shell.i18n)
 		}
 		view_mark_dirty(v)
 
@@ -382,7 +394,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 	case .Call_Error:
 		host_log(v, 2, fmt.tprintf("Stream call error (%s): %s", ev.error_code, ev.error_message))
 		if (ev.call_kind == .Send_Message || ev.call_kind == .Create_Session) && len(ev.call_text) > 0 {
-			ui.shell_record_failed_draft(&v.shell, &v.store, ev.call_target_is_new, ev.call_target_id, ev.call_text)
+			ui.shell_record_failed_draft(&v.shell, &v.store, ev.call_target_is_new, ev.call_target_id, ev.call_text, ev.call_send_seq)
 		}
 		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
@@ -543,6 +555,10 @@ report_titlebar_controls :: proc(v: ^View) {
 @(private)
 subscribe_session_transcript :: proc(v: ^View, session_id: string) {
 	if len(session_id) == 0 do return
+	if !v.store.connected || !v.store.hello_valid {
+		proto.store_switch_session_offline(&v.store, session_id)
+		return
+	}
 	if len(v.store.sub_transcript_id) > 0 {
 		unsub := proto.build_unsub(v.store.sub_transcript_id)
 		defer delete(unsub)

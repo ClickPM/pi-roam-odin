@@ -45,10 +45,18 @@ Inbox_Decline_Tracker :: struct {
 	toast_needs_arm:            bool,
 }
 
-Saved_Draft :: struct {
-	is_new:    bool,
-	target_id: string,
-	text:      string,
+Restored_Send :: struct {
+	send_seq: u64,
+	text:     string,
+}
+
+Composer_Draft :: struct {
+	text:          string,
+	cursor:        int,
+	anchor:        int,
+	scroll_x:      f32,
+	restored:      [dynamic]Restored_Send,
+	next_send_seq: u64,
 }
 
 Write_Call_Kind :: enum u8 {
@@ -67,6 +75,7 @@ Write_Call :: struct {
 	text:       string,
 	mode:       proto.Send_Mode,
 	flag:       bool,
+	send_seq:   u64,
 }
 
 Ui_Hit_Kind :: enum i32 {
@@ -156,16 +165,21 @@ Shell :: struct {
 	inbox_selected_id:       string,
 	inbox_selection_cleared: bool,
 
-	// Stable ID-keyed accessibility node maps (C0.7)
-	a11y_session_ids:        map[string]u64,
-	a11y_session_by_node:    map[u64]string,
-	next_a11y_session_node:  u64,
+	// Stable ID-keyed accessibility node maps (C0.7 + D11 recycling without same-frame reuse)
+	a11y_session_ids:              map[string]u64,
+	a11y_session_by_node:          map[u64]string,
+	a11y_session_free_ids:         [dynamic]u64,
+	a11y_session_retiring_ids:     [dynamic]u64,
+	a11y_session_last_sweep_frame: u64,
+	next_a11y_session_node:        u64,
 	a11y_inbox_reject_ids:   map[string]u64,
 	a11y_inbox_by_node:      map[u64]string,
 	next_a11y_inbox_node:    u64,
 
-	// Target-scoped failed draft retention (C0.4)
-	saved_drafts:            [dynamic]Saved_Draft,
+	// Per-target Composer draft store (D2, replaces `saved_drafts`)
+	drafts:                  map[string]Composer_Draft,
+	active_draft_key:        string,
+	composer_scroll_x:       f32,
 
 	// Board 6 Settings / Account state
 	settings_section:      Settings_Section,
@@ -268,15 +282,22 @@ shell_destroy :: proc(sh: ^Shell) {
 	delete(sh.a11y_session_ids)
 	for _, v in sh.a11y_session_by_node do delete(v)
 	delete(sh.a11y_session_by_node)
+	delete(sh.a11y_session_free_ids)
+	delete(sh.a11y_session_retiring_ids)
 	for k in sh.a11y_inbox_reject_ids do delete(k)
 	delete(sh.a11y_inbox_reject_ids)
 	for _, v in sh.a11y_inbox_by_node do delete(v)
 	delete(sh.a11y_inbox_by_node)
-	for d in sh.saved_drafts {
-		if len(d.target_id) > 0 do delete(d.target_id)
+	for k, &d in sh.drafts {
 		if len(d.text) > 0 do delete(d.text)
+		for r in d.restored {
+			if len(r.text) > 0 do delete(r.text)
+		}
+		delete(d.restored)
+		delete(k)
 	}
-	delete(sh.saved_drafts)
+	delete(sh.drafts)
+	if len(sh.active_draft_key) > 0 do delete(sh.active_draft_key)
 	ime.text_buffer_destroy(&sh.composer)
 	ime.composition_destroy(&sh.ime_comp)
 	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
@@ -516,54 +537,252 @@ current_composer_target :: proc(store: ^proto.Stream_Store) -> (valid: bool, is_
 	return false, false, ""
 }
 
-shell_try_restore_draft_for_current_target :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
-	if len(sh.saved_drafts) == 0 do return
-	valid, cur_is_new, cur_id := current_composer_target(store)
-	if !valid do return
-	if len(ime.text_buffer_string(&sh.composer)) > 0 || len(sh.ime_comp.marked) > 0 {
-		return
+@(private)
+draft_key_for_target :: proc(is_new: bool, target_id: string, allocator := context.temp_allocator) -> string {
+	if is_new {
+		return fmt.aprintf("new:%s", target_id, allocator = allocator)
 	}
+	if len(target_id) == 0 do return ""
+	return fmt.aprintf("session:%s", target_id, allocator = allocator)
+}
+
+@(private)
+current_draft_key :: proc(store: ^proto.Stream_Store, allocator := context.temp_allocator) -> string {
+	valid, is_new, target_id := current_composer_target(store)
+	if !valid do return ""
+	return draft_key_for_target(is_new, target_id, allocator)
+}
+
+@(private)
+draft_get_or_create :: proc(sh: ^Shell, key: string) -> ^Composer_Draft {
+	if ptr, ok := &sh.drafts[key]; ok {
+		return ptr
+	}
+	owned_k := strings.clone(key)
+	sh.drafts[owned_k] = Composer_Draft{}
+	return &sh.drafts[owned_k]
+}
+
+@(private)
+draft_clear_restored :: proc(d: ^Composer_Draft) {
+	for r in d.restored {
+		if len(r.text) > 0 do delete(r.text)
+	}
+	clear(&d.restored)
+}
+
+@(private)
+save_live_composer_to_draft :: proc(sh: ^Shell) {
+	if len(sh.active_draft_key) == 0 do return
+	d := draft_get_or_create(sh, sh.active_draft_key)
+	live := ime.text_buffer_string(&sh.composer)
+	if d.text != live {
+		if len(d.text) > 0 {
+			delete(d.text)
+			d.text = ""
+		}
+		if len(live) > 0 {
+			d.text = strings.clone(live)
+		}
+	}
+	d.cursor = clamp(sh.composer.cursor, 0, len(sh.composer.data))
+	d.anchor = clamp(sh.composer.anchor, 0, len(sh.composer.data))
+	d.scroll_x = sh.composer_scroll_x
+}
+
+@(private)
+load_draft_to_live_composer :: proc(sh: ^Shell, d: ^Composer_Draft) {
+	ime.text_buffer_clear(&sh.composer)
+	if d != nil && len(d.text) > 0 {
+		ime.text_buffer_insert(&sh.composer, d.text)
+		sh.composer.cursor = clamp(d.cursor, 0, len(sh.composer.data))
+		sh.composer.anchor = clamp(d.anchor, 0, len(sh.composer.data))
+		sh.composer_scroll_x = d.scroll_x
+	} else {
+		sh.composer_scroll_x = 0
+	}
+}
+
+// Synchronizes live `sh.composer` with the active session or `~new/<workspace>` target.
+// Saves current text + cursor + scroll on switch, cancels any active IME composition,
+// and restores the new target's saved draft.
+shell_sync_composer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	next_key := current_draft_key(store, context.temp_allocator)
+	if next_key == sh.active_draft_key do return
+
+	// Cancel in-progress IME preedit when leaving a target (D2).
+	ime.composition_destroy(&sh.ime_comp)
+
+	// Persist current composer state into its target slot before switching away.
+	save_live_composer_to_draft(sh)
+
+	if len(sh.active_draft_key) > 0 {
+		delete(sh.active_draft_key)
+		sh.active_draft_key = ""
+	}
+	if len(next_key) > 0 {
+		sh.active_draft_key = strings.clone(next_key)
+	}
+
+	if len(sh.active_draft_key) > 0 {
+		if d, ok := &sh.drafts[sh.active_draft_key]; ok {
+			load_draft_to_live_composer(sh, d)
+		} else {
+			load_draft_to_live_composer(sh, nil)
+		}
+	} else {
+		load_draft_to_live_composer(sh, nil)
+	}
+	sh.effects.dirty = true
+}
+
+// Mirrors upstream `plugins/transcript/draft.ts` `afterLines`:
+// Returns the suffix of `value` after `restored` (each on its own line) when still intact.
+@(private)
+after_restored_lines :: proc(value: string, restored: []Restored_Send) -> (rest: string, intact: bool) {
+	if len(restored) == 0 do return value, true
+	pos := 0
+	for each, idx in restored {
+		if idx > 0 {
+			if pos >= len(value) || value[pos] != '\n' do return "", false
+			pos += 1
+		}
+		if pos + len(each.text) > len(value) do return "", false
+		if value[pos : pos + len(each.text)] != each.text do return "", false
+		pos += len(each.text)
+	}
+	if pos == len(value) do return "", true
+	if value[pos] != '\n' do return "", false
+	return value[pos + 1:], true
+}
+
+// Mirrors upstream `plugins/transcript/draft.ts` `putBack`:
+// Prepends a failed send on its own line before the target's existing text, ordered by `send_seq`.
+shell_record_failed_draft :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	is_new: bool,
+	target_id: string,
+	text: string,
+	send_seq: u64 = 0,
+) {
+	if len(text) == 0 do return
+	shell_sync_composer_draft(sh, store)
+
+	key := draft_key_for_target(is_new, target_id, context.temp_allocator)
+	if len(key) == 0 do return
+
+	is_current := key == sh.active_draft_key
+	if is_current {
+		save_live_composer_to_draft(sh)
+	}
+
+	d := draft_get_or_create(sh, key)
+	old_len := len(d.text)
+
+	rest, intact := after_restored_lines(d.text, d.restored[:])
+	rest_copy := len(rest) > 0 ? strings.clone(rest, context.temp_allocator) : ""
+	if !intact {
+		rest_copy = len(d.text) > 0 ? strings.clone(d.text, context.temp_allocator) : ""
+		draft_clear_restored(d)
+	}
+
+	eff_seq := send_seq
+	if eff_seq == 0 {
+		d.next_send_seq += 1
+		eff_seq = d.next_send_seq
+	}
+
+	insert_at := len(d.restored)
+	for existing, i in d.restored {
+		if existing.send_seq > eff_seq {
+			insert_at = i
+			break
+		}
+	}
+	inject_at(&d.restored, insert_at, Restored_Send{
+		send_seq = eff_seq,
+		text     = strings.clone(text),
+	})
 
 	b: strings.Builder
 	strings.builder_init(&b, context.temp_allocator)
-	matched := 0
-	for d in sh.saved_drafts {
-		if d.is_new == cur_is_new && d.target_id == cur_id {
-			if matched > 0 do strings.write_byte(&b, '\n')
-			strings.write_string(&b, d.text)
-			matched += 1
-		}
+	for each, i in d.restored {
+		if i > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, each.text)
 	}
-	if matched == 0 do return
-
-	combined := strings.to_string(b)
-	if shell_restore_composer_if_empty(sh, combined) {
-		i := 0
-		for i < len(sh.saved_drafts) {
-			d := sh.saved_drafts[i]
-			if d.is_new == cur_is_new && d.target_id == cur_id {
-				if len(d.target_id) > 0 do delete(d.target_id)
-				if len(d.text) > 0 do delete(d.text)
-				ordered_remove(&sh.saved_drafts, i)
-			} else {
-				i += 1
-			}
-		}
+	if len(rest_copy) > 0 {
+		if len(d.restored) > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, rest_copy)
 	}
-}
 
-shell_record_failed_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_new: bool, target_id: string, text: string) {
-	if len(text) == 0 do return
-	append(&sh.saved_drafts, Saved_Draft{
-		is_new    = is_new,
-		target_id = len(target_id) > 0 ? strings.clone(target_id) : "",
-		text      = strings.clone(text),
-	})
-	shell_try_restore_draft_for_current_target(sh, store)
+	new_text := strings.to_string(b)
+	if len(d.text) > 0 do delete(d.text)
+	d.text = len(new_text) > 0 ? strings.clone(new_text) : ""
+
+	// Preserve caret position relative to the user's existing text (or place at end when draft was empty).
+	if old_len == 0 {
+		d.cursor = len(d.text)
+		d.anchor = len(d.text)
+	} else {
+		delta := len(d.text) - old_len
+		d.cursor = clamp(d.cursor + delta, 0, len(d.text))
+		d.anchor = clamp(d.anchor + delta, 0, len(d.text))
+	}
+
+	if is_current {
+		load_draft_to_live_composer(sh, d)
+		sh.effects.dirty = true
+	}
 }
 
 shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
-	shell_try_restore_draft_for_current_target(sh, store)
+	shell_sync_composer_draft(sh, store)
+}
+
+// Reclaims accessibility node IDs of sessions that disappeared from `store.sessions`.
+// IDs retired during frame F stay in `a11y_session_retiring_ids` until frame F+1 so a retired
+// ID is NEVER reassigned to a different session within the same frame (D11).
+@(private)
+shell_reclaim_a11y_session_ids :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if sh.a11y_session_last_sweep_frame == sh.ui.frame_index && sh.ui.frame_index > 0 {
+		return
+	}
+	sh.a11y_session_last_sweep_frame = sh.ui.frame_index
+
+	// Promote IDs retired in earlier frames into the reusable pool.
+	for id in sh.a11y_session_retiring_ids {
+		append(&sh.a11y_session_free_ids, id)
+	}
+	clear(&sh.a11y_session_retiring_ids)
+
+	if len(sh.a11y_session_ids) == 0 do return
+
+	live := make(map[string]bool, len(store.sessions) * 2 + 1, context.temp_allocator)
+	for row in store.sessions {
+		if len(row.id) > 0 {
+			live[row.id] = true
+		}
+	}
+
+	stale_keys := make([dynamic]string, context.temp_allocator)
+	for sid in sh.a11y_session_ids {
+		if !live[sid] {
+			append(&stale_keys, sid)
+		}
+	}
+
+	for sid in stale_keys {
+		if _, exists := sh.a11y_session_ids[sid]; exists {
+			k_owned, nid := delete_key(&sh.a11y_session_ids, sid)
+			delete(k_owned)
+			if _, rev_exists := sh.a11y_session_by_node[nid]; rev_exists {
+				_, v_owned := delete_key(&sh.a11y_session_by_node, nid)
+				delete(v_owned)
+			}
+			append(&sh.a11y_session_retiring_ids, nid)
+		}
+	}
 }
 
 // Stable ID-keyed a11y node allocation so list mutations between frame & action never hit the wrong row.
@@ -572,12 +791,16 @@ shell_a11y_id_for_session :: proc(sh: ^Shell, session_id: string) -> u64 {
 	if existing, ok := sh.a11y_session_ids[session_id]; ok {
 		return existing
 	}
-	if sh.next_a11y_session_node >= a11y.NODE_INBOX_REJECT_BASE - 1000 {
-		// Guard against exhausting [1000..1999] (keep [2000..2999] strictly unused).
+	nid: u64 = 0
+	if sh.next_a11y_session_node < a11y.NODE_INBOX_REJECT_BASE - 1000 {
+		nid = sh.next_a11y_session_node
+		sh.next_a11y_session_node += 1
+	} else if len(sh.a11y_session_free_ids) > 0 {
+		nid = pop(&sh.a11y_session_free_ids)
+	} else {
+		// All 1000 slots are either currently active or cooling down in the current frame.
 		return 0
 	}
-	nid := sh.next_a11y_session_node
-	sh.next_a11y_session_node += 1
 	sh.a11y_session_ids[strings.clone(session_id)] = nid
 	sh.a11y_session_by_node[nid] = strings.clone(session_id)
 	return nid
@@ -674,15 +897,8 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	for pc in store.pending_calls {
 		if (pc.kind == .Send_Message || pc.kind == .Create_Session) && len(pc.text) > 0 {
 			had_in_flight_send = true
-			append(&sh.saved_drafts, Saved_Draft{
-				is_new    = pc.target_is_new,
-				target_id = len(pc.target_id) > 0 ? strings.clone(pc.target_id) : "",
-				text      = strings.clone(pc.text),
-			})
+			shell_record_failed_draft(sh, store, pc.target_is_new, pc.target_id, pc.text, pc.send_seq)
 		}
-	}
-	if had_in_flight_send {
-		shell_try_restore_draft_for_current_target(sh, store)
 	}
 
 	creating_msg := shell_tr(sh, .Start_Creating_Session)
@@ -897,6 +1113,15 @@ shell_needs_next_frame :: proc(sh: ^Shell, now_s: f64) -> bool {
 // Immediate-Mode UI Tree Build -> 5-Pass Flex Layout -> Z-Ordered Draw List
 // ============================================================================
 
+@(private)
+sync_menu_context :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	sh.menu.platform = store.host_ctx.platform
+	in_coding := store.route_kind == .Coding_Session
+	sh.menu.in_coding = in_coding
+	sh.menu.can_zoom_pane = in_coding && (sh.panes.split_count > 1 || sh.panes.zoomed)
+	sh.menu.can_close_pane = in_coding && panes_can_close_right(&sh.panes)
+}
+
 shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: ^a11y.Tree, now_s: f64, advance_clock: bool = true) {
 	if advance_clock {
 		sh.last_now_s = now_s
@@ -904,7 +1129,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	sh.wall_now_utc = time.now()
 	sh.ui.measure_fn = sh.measure_fn
 	sh.ui.measure_ud = sh.measure_ud
-	sh.menu.platform = store.host_ctx.platform
+	sync_menu_context(sh, store)
 
 	// Craft: major route/mode transitions snap all continuous animation state 1:1 this frame.
 	if sh.prev_route_kind != i32(store.route_kind) {
@@ -913,6 +1138,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 
 	// Cancel pending/not-sent decline if the request already left the waiting list, and sync selection by id.
+	shell_sync_composer_draft(sh, store)
 	shell_cancel_decline_if_gone(sh, store)
 	shell_sync_inbox_selection(sh, store)
 
@@ -985,6 +1211,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 
 	ui_begin_frame(&sh.ui, sh.win_w, sh.win_h, sh.dpi_scale, now_s)
+	shell_reclaim_a11y_session_ids(sh, store)
 	sh.ui.root.aria.label = len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : ui_frame_string(&sh.ui, shell_tr(sh, .Window_App_Title))
 	// Reset live caret every frame so non-text routes (Inbox, Home) clear stale IME coordinates (`M-14`, `W-04`)!
 	sh.live_caret = {}
@@ -2059,6 +2286,7 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 	}
 
 	if ev.phase == 1 && ev.button == 2 && !sh.palette.open {
+		sync_menu_context(sh, store)
 		hovered_session := false
 		for row in store.sessions {
 			if row.archived do continue
@@ -2370,6 +2598,7 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 		return
 	}
 	if store.route_kind == .Coding_Session || store.route_kind == .Start_Project {
+		shell_sync_composer_draft(sh, store)
 		sh.composer_focused = true
 		ime.text_buffer_insert(&sh.composer, utf8_text)
 		sh.effects.dirty = true
@@ -2392,6 +2621,7 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 		ime.composition_commit(&sh.ime_comp, &sh.palette.query, committed_utf8)
 		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 	} else {
+		shell_sync_composer_draft(sh, store)
 		sh.composer_focused = true
 		ime.composition_commit(&sh.ime_comp, &sh.composer, committed_utf8)
 	}
@@ -2412,6 +2642,7 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 		if sh.menu.open {
 			_ = menu_close(&sh.menu)
 		} else {
+			sync_menu_context(sh, store)
 			menu_open_quick(&sh.menu, Vec2{sh.win_w - 260.0, sh.titlebar.height_dp + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		}
 	case a11y.NODE_BTN_SEARCH_TOP, a11y.NODE_BTN_SIDEBAR_SEARCH:
@@ -2470,6 +2701,7 @@ handle_titlebar_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Titl
 		if sh.menu.open {
 			_ = menu_close(&sh.menu)
 		} else {
+			sync_menu_context(sh, store)
 			anchor := Vec2{sh.win_w - 280.0, sh.titlebar.height_dp + 4.0}
 			if !rect_is_empty(sh.titlebar.quick_btn_rect) {
 				anchor = Vec2{sh.titlebar.quick_btn_rect.x0, sh.titlebar.quick_btn_rect.y1 + 4.0}
@@ -2515,6 +2747,11 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		open_new_session_page(sh, store)
 	case .Open_Settings:
 		navigate_to_settings(sh, store, now_s)
+	case .Open_Session_Settings:
+		sid := len(act.arg_str) > 0 ? act.arg_str : store.active_session_id
+		if len(sid) > 0 {
+			open_session_settings_for_id(sh, store, sid)
+		}
 	case .Open_Account:
 		open_account_modal(sh, store, now_s)
 	case .Open_Plugins:
@@ -2532,7 +2769,13 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 	case .Set_Send_Mode:
 		sh.send_mode = act.send_mode
 	case .Set_Start_Project:
-		navigate_to_route(sh, store, proto.route_new_session(store.root_workspace, act.arg_str))
+		target := proto.route_new_session(store.root_workspace, act.arg_str)
+		if len(target) == 0 {
+			shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+			sh.effects.dirty = true
+		} else {
+			navigate_to_route(sh, store, target)
+		}
 	case .Open_Pane_View:
 		navigate_to_coding(sh, store)
 		panes_open_tab(&sh.panes, act.pane)
@@ -2540,11 +2783,12 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		navigate_to_coding(sh, store)
 		panes_split_right(&sh.panes, .Session_Info)
 	case .Toggle_Zoom_Pane:
-		panes_toggle_zoom(&sh.panes)
+		if store.route_kind == .Coding_Session && (sh.panes.split_count > 1 || sh.panes.zoomed) {
+			panes_toggle_zoom(&sh.panes)
+		}
 	case .Close_Active_Pane:
-		ag := sh.panes.active_group
-		if ag >= 0 && ag < 2 {
-			panes_close_tab(&sh.panes, ag, sh.panes.groups[ag].active_tab)
+		if store.route_kind == .Coding_Session {
+			_ = panes_close_right_pane(&sh.panes)
 		}
 	case .Pin_Session:
 		_ = shell_send_write_call(sh, store, Write_Call{kind = .Sessions_Pin, session_id = act.arg_str, flag = act.arg_bool})
@@ -2577,13 +2821,12 @@ select_session_by_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id:
 	target := proto.route_session(session_id)
 	navigate_to_route(sh, store, target)
 
-	if store.active_session_id == session_id && len(store.sub_transcript_id) > 0 {
+	if store.active_session_id == session_id && len(store.sub_transcript_id) > 0 && len(store.transcript_error) == 0 {
 		shell_on_route_or_session_changed(sh, store)
 		return
 	}
 	if !store.connected || !store.hello_valid {
-		if len(store.active_session_id) > 0 do delete(store.active_session_id)
-		store.active_session_id = strings.clone(session_id)
+		proto.store_switch_session_offline(store, session_id)
 		shell_on_route_or_session_changed(sh, store)
 		return
 	}
@@ -2647,10 +2890,41 @@ navigate_to_coding :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	navigate_to_route(sh, store, "/")
 }
 
+@(private)
+open_session_settings_for_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id: string) {
+	if len(session_id) == 0 do return
+	target := proto.route_session_settings(session_id)
+	navigate_to_route(sh, store, target)
+
+	if store.active_session_id != session_id || len(store.sub_transcript_id) == 0 || len(store.transcript_error) > 0 {
+		if !store.connected || !store.hello_valid {
+			proto.store_switch_session_offline(store, session_id)
+		} else {
+			if len(store.sub_transcript_id) > 0 {
+				emit_transport_msg(sh, proto.build_unsub(store.sub_transcript_id))
+			}
+			conv := ""
+			for row in store.sessions {
+				if row.id == session_id {
+					conv = row.main_conversation
+					break
+				}
+			}
+			emit_transport_msg(sh, proto.build_sub_transcript(store, session_id, conv))
+		}
+		shell_on_route_or_session_changed(sh, store)
+	}
+	panes_open_tab(&sh.panes, .Session_Settings)
+}
+
 navigate_to_settings :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	ws := len(store.active_session_id) > 0 ? store.active_session_id : store.root_workspace
+	ws := store.root_workspace
 	target := proto.route_settings(ws)
-	if len(target) == 0 do return
+	if len(target) == 0 {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+		sh.effects.dirty = true
+		return
+	}
 	if store.route_kind != .Settings_Center {
 		if len(sh.settings_return_route) > 0 {
 			delete(sh.settings_return_route)
@@ -2712,11 +2986,11 @@ shell_send_write_call :: proc(sh: ^Shell, store: ^proto.Stream_Store, call: Writ
 	}
 	switch call.kind {
 	case .Transcript_Send:
-		emit_transport_msg(sh, proto.build_call_transcript_send(store, call.session_id, call.text, call.mode))
+		emit_transport_msg(sh, proto.build_call_transcript_send(store, call.session_id, call.text, call.mode, call.send_seq))
 	case .Transcript_Stop:
 		emit_transport_msg(sh, proto.build_call_transcript_stop(store, call.session_id))
 	case .Sessions_Create:
-		emit_transport_msg(sh, proto.build_call_sessions_create(store, call.project_id, call.title, call.text))
+		emit_transport_msg(sh, proto.build_call_sessions_create(store, call.project_id, call.title, call.text, call.send_seq))
 	case .Sessions_Pin:
 		emit_transport_msg(sh, proto.build_call_sessions_pin(store, call.session_id, call.flag))
 	case .Sessions_Archive:
@@ -2736,7 +3010,13 @@ open_new_session_page :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 			}
 		}
 	}
-	navigate_to_route(sh, store, proto.route_new_session(store.root_workspace, proj_id))
+	target := proto.route_new_session(store.root_workspace, proj_id)
+	if len(target) == 0 {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+		sh.effects.dirty = true
+		return
+	}
+	navigate_to_route(sh, store, target)
 }
 
 send_mode_label :: proc(sh: ^Shell, mode: proto.Send_Mode) -> string {
@@ -2763,24 +3043,37 @@ find_project_name :: proc(store: ^proto.Stream_Store, project_id: string) -> str
 }
 
 submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	shell_sync_composer_draft(sh, store)
 	txt := strings.trim_space(ime.text_buffer_string(&sh.composer))
 	if len(txt) == 0 do return
 	owned := strings.clone(txt, context.temp_allocator)
 
+	is_session_send := len(store.active_session_id) > 0 && store.route_kind == .Coding_Session
+	proj_id := store.route_kind == .Start_Project ? current_start_project_id(store) : ""
+	target_key := draft_key_for_target(!is_session_send, is_session_send ? store.active_session_id : proj_id, context.temp_allocator)
+
+	send_seq: u64 = 0
+	if store.connected && store.hello_valid && len(target_key) > 0 {
+		d := draft_get_or_create(sh, target_key)
+		d.next_send_seq += 1
+		send_seq = d.next_send_seq
+	}
+
 	sent: bool
-	if len(store.active_session_id) > 0 && store.route_kind == .Coding_Session {
+	if is_session_send {
 		sent = shell_send_write_call(sh, store, Write_Call{
 			kind       = .Transcript_Send,
 			session_id = store.active_session_id,
 			text       = owned,
 			mode       = sh.send_mode,
+			send_seq   = send_seq,
 		})
 	} else {
-		proj_id := store.route_kind == .Start_Project ? current_start_project_id(store) : ""
 		sent = shell_send_write_call(sh, store, Write_Call{
 			kind       = .Sessions_Create,
 			project_id = proj_id,
 			text       = owned,
+			send_seq   = send_seq,
 		})
 		if sent {
 			shell_show_toast(sh, shell_tr(sh, .Start_Creating_Session), now_s)
@@ -2789,6 +3082,19 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	if sent {
 		ime.text_buffer_clear(&sh.composer)
 		ime.composition_destroy(&sh.ime_comp)
+		sh.composer_scroll_x = 0
+		if len(target_key) > 0 {
+			if d, ok := &sh.drafts[target_key]; ok {
+				if len(d.text) > 0 {
+					delete(d.text)
+					d.text = ""
+				}
+				d.cursor = 0
+				d.anchor = 0
+				d.scroll_x = 0
+				draft_clear_restored(d)
+			}
+		}
 	}
 }
 

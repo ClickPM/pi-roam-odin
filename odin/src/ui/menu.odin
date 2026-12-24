@@ -105,6 +105,7 @@ Menu_Action_Kind :: enum u8 {
 	Open_Home,
 	Open_Start,
 	Open_Settings,
+	Open_Session_Settings,
 	Open_Account,
 	Open_Plugins,
 	Toggle_Rail,
@@ -183,6 +184,9 @@ Menu_State :: struct {
 	context_is_pinned:         bool,
 	root_sub_id:               Menu_Submenu_Id,
 	platform:                  proto.Platform_Kind,
+	in_coding:                 bool,
+	can_zoom_pane:             bool,
+	can_close_pane:            bool,
 	built_locale:              Locale,
 	built_pseudo:              bool,
 	levels:                    [MENU_MAX_LEVELS]Menu_Level,
@@ -290,7 +294,7 @@ menu_open_quick :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = sub
-	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform)
+	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = with_search)
 }
 
@@ -327,7 +331,7 @@ menu_open_add_view :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = .Root_Add_View
-	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform)
+	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = true)
 }
 
@@ -368,7 +372,7 @@ menu_open_session_context :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = .Root_Session
-	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, i18n, m.platform)
+	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = false)
 }
 
@@ -396,7 +400,7 @@ menu_refresh_locale :: proc(
 	for li in 0 ..< MENU_MAX_LEVELS {
 		lvl := &m.levels[li]
 		if !lvl.open || lvl.sub_id == .None do continue
-		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform)
+		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
 	}
 }
 
@@ -433,7 +437,7 @@ menu_update_search_query :: proc(
 	if len(q) == 0 {
 		sub := m.root_sub_id != .None ? m.root_sub_id : Menu_Submenu_Id.Root_Board2
 		lvl.sub_id = sub
-		populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform)
+		populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
 	} else {
 		lq := strings.to_lower(q, context.temp_allocator)
 		clear_menu_level_items(lvl)
@@ -447,7 +451,8 @@ menu_update_search_query :: proc(
 			delete(tmp.items)
 		}
 		for sid in sub_pool {
-			populate_submenu_items(&tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform)
+			if sid == .Sub_Split && !m.in_coding do continue
+			populate_submenu_items(&tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
 			for it in tmp.items {
 				if it.separator || it.submenu_id != .None do continue
 				ll := strings.to_lower(it.label, context.temp_allocator)
@@ -960,7 +965,7 @@ sync_child_submenu :: proc(
 			clear_menu_level_items(&m.levels[k])
 		}
 		clear_menu_level_items(child)
-		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform)
+		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
 		child.open = true
 		child.items_id = key
 		child.sub_id = sub_id
@@ -1001,6 +1006,9 @@ populate_submenu_items :: proc(
 	catalog: ^Theme_Catalog,
 	i18n: ^I18n_State,
 	platform: proto.Platform_Kind = .Unknown,
+	in_coding: bool = false,
+	can_zoom_pane: bool = false,
+	can_close_pane: bool = false,
 ) {
 	clear_menu_level_items(lvl)
 	tr :: proc(i18n: ^I18n_State, key: I18n_Key) -> string {
@@ -1035,16 +1043,22 @@ populate_submenu_items :: proc(
 		push(lvl, Menu_Item{separator = true})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
-		push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
+		if in_coding {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
+			push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
+		}
 		push(lvl, Menu_Item{separator = true})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Workspace_View), icon = .Panel_Left, submenu_id = .Sub_Workspace})
 		push(lvl, Menu_Item{label = tr(i18n, .Window_Engine_Switch_To_Classic), shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
 
 	case .Root_Board2:
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
+		if in_coding {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
+		}
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
-		push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
+		if in_coding {
+			push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
+		}
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
 		push(lvl, Menu_Item{separator = true})
 		push(lvl, Menu_Item{label = tr(i18n, .Classic_Open), shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
@@ -1057,13 +1071,20 @@ populate_submenu_items :: proc(
 		push(lvl, Menu_Item{label = tr(i18n, .Session_Settings_Title), icon = .Settings, action = {kind = .Open_Pane_View, pane = .Session_Settings}})
 
 	case .Sub_Split:
+		if !in_coding do return
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Right), icon = .Columns_2, action = {kind = .Split_Pane_Right}})
-		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Zoom_Pane), icon = .Maximize, action = {kind = .Toggle_Zoom_Pane}})
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Close_Pane), icon = .X, action = {kind = .Close_Active_Pane}})
+		if can_zoom_pane || can_close_pane {
+			push(lvl, Menu_Item{separator = true})
+		}
+		if can_zoom_pane {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Zoom_Pane), icon = .Maximize, action = {kind = .Toggle_Zoom_Pane}})
+		}
+		if can_close_pane {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Close_Pane), icon = .X, action = {kind = .Close_Active_Pane}})
+		}
 
 	case .Root_Session:
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Open_Session_Settings), icon = .Settings, action = {kind = .Open_Pane_View, pane = .Session_Settings}})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Open_Session_Settings), icon = .Settings, action = {kind = .Open_Session_Settings, arg_str = session_id}})
 		push(lvl, Menu_Item{
 			label   = is_pinned ? tr(i18n, .Menu_Unpin_Session) : tr(i18n, .Menu_Pin_Session),
 			icon    = .Pin,

@@ -36,28 +36,105 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		hero_box.style.gap = 10.0
 		ui_push_parent(&sh.ui, hero_box)
 
-		hic := ui_make_box_s(&sh.ui, "##hero_ic", {.Draw_Background, .Draw_Border, .No_Touchy})
-		hic.icon = .Sparkles
-		hic.icon_size = 20.0
-		hic.icon_color = sh.theme.accent_color
-		hic.style.size = {ui_px(42.0), ui_px(42.0)}
-		hic.style.border_radius = {10.0, 10.0, 10.0, 10.0}
-		hic.style.background_color = color_with_alpha(sh.theme.accent_color, 0.14)
-		hic.style.border_color = color_with_alpha(sh.theme.accent_color, 0.35)
+		if len(store.transcript_error) > 0 {
+			hic := ui_make_box_s(&sh.ui, "##hero_ic_err", {.Draw_Background, .Draw_Border, .No_Touchy})
+			hic.icon = .Alert_Circle
+			hic.icon_size = 20.0
+			hic.icon_color = sh.theme.status_red
+			hic.style.size = {ui_px(42.0), ui_px(42.0)}
+			hic.style.border_radius = {10.0, 10.0, 10.0, 10.0}
+			hic.style.background_color = color_with_alpha(sh.theme.status_red, 0.14)
+			hic.style.border_color = color_with_alpha(sh.theme.status_red, 0.35)
 
-		ht := ui_make_box_s(&sh.ui, "##hero_title", {.Draw_Text, .No_Touchy})
-		ht.text = ui_frame_string(&sh.ui, len(store.pi_name) > 0 ? store.pi_name : shell_tr(sh, .Window_App_Title))
-		ht.style.size = {ui_pct(1.0, 0.0), ui_px(26.0)}
-		ht.style.font = {size_dp = 17.0, weight = 600}
-		ht.style.text_color = sh.theme.text_color
-		ht.style.text_align = .Center
+			ht := ui_make_box_s(&sh.ui, "##hero_err_title", {.Draw_Text, .No_Touchy})
+			ht.text = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Load_Failed))
+			ht.style.size = {ui_pct(1.0, 0.0), ui_px(26.0)}
+			ht.style.font = {size_dp = 15.0, weight = 600}
+			ht.style.text_color = sh.theme.text_color
+			ht.style.text_align = .Center
 
-		hs := ui_make_box_s(&sh.ui, "##hero_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
-		hs.text = ui_frame_string(&sh.ui, shell_tr(sh, .Start_Hero_Empty_Hint))
-		hs.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-		hs.style.font = {size_dp = 12.0}
-		hs.style.text_color = sh.theme.text_muted_color
-		hs.style.text_align = .Center
+			hs := ui_make_box_s(&sh.ui, "##hero_err_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+			hs.text = ui_frame_string(&sh.ui, store.transcript_error)
+			hs.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+			hs.style.font = {size_dp = 11.5}
+			hs.style.text_color = sh.theme.text_muted_color
+			hs.style.text_align = .Center
+
+			if len(store.active_session_id) > 0 {
+				rsig := ui_button(&sh.ui, &sh.theme, "##chat_retry_sub", shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Default)
+				if rsig.clicked {
+					if !store.connected || !store.hello_valid {
+						shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
+					} else {
+						sid := strings.clone(store.active_session_id, context.temp_allocator)
+						select_session_by_id(sh, store, sid)
+					}
+					sh.effects.dirty = true
+				}
+			}
+		} else if !store.connected || !store.hello_valid {
+			hic := ui_make_box_s(&sh.ui, "##hero_ic_off", {.Draw_Background, .Draw_Border, .No_Touchy})
+			hic.icon = .Alert_Circle
+			hic.icon_size = 20.0
+			hic.icon_color = sh.theme.text_muted_color
+			hic.style.size = {ui_px(42.0), ui_px(42.0)}
+			hic.style.border_radius = {10.0, 10.0, 10.0, 10.0}
+			hic.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.08)
+			hic.style.border_color = sh.theme.hairline_color
+
+			ht := ui_make_box_s(&sh.ui, "##hero_off_title", {.Draw_Text, .No_Touchy})
+			ht.text = ui_frame_string(&sh.ui, shell_tr(sh, .Status_Not_Connected))
+			ht.style.size = {ui_pct(1.0, 0.0), ui_px(26.0)}
+			ht.style.font = {size_dp = 15.0, weight = 600}
+			ht.style.text_color = sh.theme.text_color
+			ht.style.text_align = .Center
+
+			hs := ui_make_box_s(&sh.ui, "##hero_off_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+			hs.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Waiting_Connection))
+			hs.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+			hs.style.font = {size_dp = 12.0}
+			hs.style.text_color = sh.theme.text_muted_color
+			hs.style.text_align = .Center
+		} else if len(store.active_session_id) > 0 && !store.transcript_loaded {
+			hic := ui_make_box_s(&sh.ui, "##hero_ic_load", {.Draw_Background, .Draw_Border, .No_Touchy})
+			hic.icon = .Clock
+			hic.icon_size = 20.0
+			hic.icon_color = sh.theme.accent_color
+			hic.style.size = {ui_px(42.0), ui_px(42.0)}
+			hic.style.border_radius = {10.0, 10.0, 10.0, 10.0}
+			hic.style.background_color = color_with_alpha(sh.theme.accent_color, 0.12)
+			hic.style.border_color = color_with_alpha(sh.theme.accent_color, 0.30)
+
+			ht := ui_make_box_s(&sh.ui, "##hero_load_title", {.Draw_Text, .No_Touchy})
+			ht.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Loading))
+			ht.style.size = {ui_pct(1.0, 0.0), ui_px(26.0)}
+			ht.style.font = {size_dp = 14.0, weight = 600}
+			ht.style.text_color = sh.theme.text_muted_color
+			ht.style.text_align = .Center
+		} else {
+			hic := ui_make_box_s(&sh.ui, "##hero_ic", {.Draw_Background, .Draw_Border, .No_Touchy})
+			hic.icon = .Sparkles
+			hic.icon_size = 20.0
+			hic.icon_color = sh.theme.accent_color
+			hic.style.size = {ui_px(42.0), ui_px(42.0)}
+			hic.style.border_radius = {10.0, 10.0, 10.0, 10.0}
+			hic.style.background_color = color_with_alpha(sh.theme.accent_color, 0.14)
+			hic.style.border_color = color_with_alpha(sh.theme.accent_color, 0.35)
+
+			ht := ui_make_box_s(&sh.ui, "##hero_title", {.Draw_Text, .No_Touchy})
+			ht.text = ui_frame_string(&sh.ui, len(store.pi_name) > 0 ? store.pi_name : shell_tr(sh, .Window_App_Title))
+			ht.style.size = {ui_pct(1.0, 0.0), ui_px(26.0)}
+			ht.style.font = {size_dp = 17.0, weight = 600}
+			ht.style.text_color = sh.theme.text_color
+			ht.style.text_align = .Center
+
+			hs := ui_make_box_s(&sh.ui, "##hero_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+			hs.text = ui_frame_string(&sh.ui, shell_tr(sh, .Start_Hero_Empty_Hint))
+			hs.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+			hs.style.font = {size_dp = 12.0}
+			hs.style.text_color = sh.theme.text_muted_color
+			hs.style.text_align = .Center
+		}
 		ui_pop_parent(&sh.ui)
 	} else {
 		for entry, idx in store.transcript_entries {
@@ -140,6 +217,18 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	esig := ui_signal_from_box(&sh.ui, ed)
 	if esig.pressed {
 		sh.composer_focused = true
+		if !rect_is_empty(ed.rect) {
+			local_x := sh.ui.mouse.x - (ed.rect.x0 + ed.style.padding[0]) + sh.composer_scroll_x
+			hit_off := ui_text_input_hit_byte_offset(&sh.ui, ime.text_buffer_string(&sh.composer), UI_Font_Spec{size_dp = 12.0}, local_x)
+			if sh.ui.mouse_pressed[1] {
+				ime.composition_destroy(&sh.ime_comp)
+				sh.composer.cursor = hit_off
+				sh.composer.anchor = hit_off
+			} else if sh.ui.mouse_down[1] {
+				sh.composer.cursor = hit_off
+			}
+			sh.effects.dirty = true
+		}
 	}
 	if comp_active {
 		sh.ui.focus_key = ed.key
@@ -163,6 +252,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		font_size   = 12.0,
 		focused     = comp_active,
 		caret_out   = has_modal ? nil : &sh.live_caret,
+		scroll_x    = &sh.composer_scroll_x,
 	}
 	ed.custom_draw = ui_text_input_custom_draw
 	ed.custom_user = &sh.composer_draw
@@ -315,15 +405,22 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		tn.style.text_color = sh.theme.text_color
 
 		if len(entry.tool_status) > 0 {
+			st_lbl := ""
 			st_tone := Pill_Tone.Neutral
-			if entry.tool_status == "error" || entry.tool_status == "failed" {
-				st_tone = .Red
-			} else if entry.tool_status == "ok" || entry.tool_status == "done" {
-				st_tone = .Green
-			} else if entry.tool_status == "running" {
+			switch entry.tool_status {
+			case "running":
+				st_lbl = shell_tr(sh, .Transcript_Step_Running)
 				st_tone = .Accent
+			case "done", "ok":
+				st_lbl = shell_tr(sh, .Common_Done)
+				st_tone = .Green
+			case "error", "failed":
+				st_lbl = shell_tr(sh, .Transcript_Status_Failed)
+				st_tone = .Red
 			}
-			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d", idx), entry.tool_status, st_tone)
+			if len(st_lbl) > 0 {
+				_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d", idx), st_lbl, st_tone)
+			}
 		}
 		ui_pop_parent(&sh.ui) // thdr
 
@@ -418,9 +515,16 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 
 			qt_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_qt_%d", idx), .Quote, shell_tr(sh, .Common_Quote), 20.0)
 			if qt_sig.clicked {
+				shell_sync_composer_draft(sh, store)
 				quoted := build_quoted_reply(entry.text)
+				cur_txt := ime.text_buffer_string(&sh.composer)
+				lo, _ := ime.text_buffer_selection_range(&sh.composer)
+				to_insert := quoted
+				if lo > 0 && cur_txt[lo - 1] != '\n' {
+					to_insert = strings.concatenate({"\n", quoted}, context.temp_allocator)
+				}
 				sh.composer_focused = true
-				shell_insert_text(sh, store, quoted)
+				shell_insert_text(sh, store, to_insert)
 				sh.effects.dirty = true
 			}
 
@@ -995,12 +1099,13 @@ build_summary_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 }
 
 build_session_settings_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
+	target := len(store.active_session_id) > 0 ? proto.route_session_settings(store.active_session_id) : proto.route_home()
 	build_classic_fallback_card(
 		sh,
 		store,
 		fmt.tprintf("##fb_sset_%d", pane_idx),
 		shell_tr(sh, .Session_Settings_Title),
 		shell_tr(sh, .Classic_Fallback_Body),
-		settings_target_route(store),
+		target,
 	)
 }

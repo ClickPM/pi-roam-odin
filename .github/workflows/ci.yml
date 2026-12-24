@@ -1,12 +1,20 @@
-name: Zero-Fork & ABI Guard
+name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  ODIN_VERSION: dev-2026-12
+  NODE_VERSION: "26.15.1"
+
 jobs:
   guard:
+    name: Zero-Fork & ABI Guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,3 +23,119 @@ jobs:
           fetch-depth: 1
       - name: Run zero-fork and C ABI checks
         run: bash scripts/check-zero-fork.sh
+
+  plugin:
+    name: Plugin (Ubuntu · Node 26.15.1)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install plugin dependencies
+        run: npm install --ignore-scripts
+      - name: Run plugin checks (Biome, tsc, pi-roam plugin check)
+        run: npm run check
+      - name: Run plugin tests
+        run: npm test
+
+  macos:
+    name: macOS (Odin & Swift Host)
+    # Public GitHub-hosted Apple Silicon macOS 26 runner (macOS 26.2+ / Swift 6.2+).
+    # Upstream uses private/larger `xcode-27` images; `macos-26` is the standard public runner.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      - name: Install Odin ${{ env.ODIN_VERSION }}
+        run: |
+          arch="$(uname -m)"
+          if [ "$arch" = "arm64" ]; then
+            asset="odin-macos-arm64-${ODIN_VERSION}.tar.gz"
+          else
+            asset="odin-macos-amd64-${ODIN_VERSION}.tar.gz"
+          fi
+          url="https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/${asset}"
+          mkdir -p "${RUNNER_TEMP}/odin"
+          curl -fsSL "$url" -o "${RUNNER_TEMP}/${asset}"
+          tar -xzf "${RUNNER_TEMP}/${asset}" -C "${RUNNER_TEMP}/odin" --strip-components=1
+          echo "${RUNNER_TEMP}/odin" >> "${GITHUB_PATH}"
+      - name: Verify toolchain versions
+        run: |
+          sw_vers
+          odin version
+          swift --version
+      - name: Check Odin sources
+        run: odin check odin/src -no-entry-point
+      - name: Build libpi_odin.a & verify C/C++ ABI header
+        run: make -C odin
+      - name: Run Odin unit tests
+        run: |
+          echo "Note: if no Metal GPU adapter is exposed in this VM, test_wgpu_shaders_and_glass_pipeline_smoke will emit an explicit [SKIP] line."
+          odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1 -define:PI_ODIN_ALLOW_SKIP_NO_GPU=true
+      - name: Run macOS host Swift tests (linked against freshly built libpi_odin.a)
+        working-directory: hosts/macos
+        run: swift test --manifest-cache none
+
+  windows:
+    name: Windows (Odin & WinUI 3 Host)
+    runs-on: windows-2025
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+      - name: Run Windows zero-fork check
+        shell: pwsh
+        run: .\scripts\check-zero-fork.ps1
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Install Odin ${{ env.ODIN_VERSION }}
+        shell: pwsh
+        run: |
+          $asset = "odin-windows-amd64-$($env:ODIN_VERSION).zip"
+          $url = "https://github.com/odin-lang/Odin/releases/download/$($env:ODIN_VERSION)/$asset"
+          $zip = Join-Path $env:RUNNER_TEMP $asset
+          $dir = Join-Path $env:RUNNER_TEMP "odin"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $odinBin = Get-ChildItem -Path $dir -Filter "odin.exe" -Recurse | Select-Object -First 1 -ExpandProperty DirectoryName
+          if (-not $odinBin) { throw "odin.exe not found in extracted archive" }
+          Add-Content -Path $env:GITHUB_PATH -Value $odinBin
+      - name: Verify toolchain versions
+        shell: pwsh
+        run: |
+          odin version
+          dotnet --version
+      - name: Check Odin sources
+        shell: pwsh
+        run: odin check odin/src -no-entry-point
+      - name: Run Odin unit tests
+        shell: pwsh
+        run: |
+          Write-Host "Note: if no DX12 GPU adapter is exposed on this runner, test_wgpu_shaders_and_glass_pipeline_smoke will emit an explicit [SKIP] line."
+          odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1 -define:PI_ODIN_ALLOW_SKIP_NO_GPU=true
+      - name: Build pi_odin.dll
+        shell: pwsh
+        run: .\odin\build.ps1
+      - name: Build Windows host (WinUI 3 x64)
+        shell: pwsh
+        run: dotnet build hosts\windows\PiRemastered.csproj -c Release -p:Platform=x64 -v:minimal
+      - name: Run Windows host contract & live pi_odin.dll tests
+        shell: pwsh
+        env:
+          PI_ODIN_DLL_DIR: ${{ github.workspace }}\odin\build
+        run: dotnet run --project hosts\windows\PiRemastered.Tests\PiRemastered.Tests.csproj -p:Platform=x64

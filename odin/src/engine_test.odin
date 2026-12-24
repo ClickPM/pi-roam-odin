@@ -592,6 +592,8 @@ test_hit_test_titlebar_ime_and_a11y :: proc(t: ^testing.T) {
 // 8. Real `vendor:wgpu` DX12/Metal Unified `R_Instance` + `R_Backdrop_Part` Smoke Test
 // ============================================================================
 
+PI_ODIN_ALLOW_SKIP_NO_GPU :: #config(PI_ODIN_ALLOW_SKIP_NO_GPU, false)
+
 @(test)
 test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 	// Run DX12/Metal device & pipeline smoke on a worker thread so Windows DX12/DXC
@@ -599,6 +601,7 @@ test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 	// rather than intercepted by Odin's test runner VEH on the test thread.
 	Smoke_Job :: struct {
 		dl:          ^ui.Draw_List,
+		no_adapter:  bool,
 		ok:          bool,
 		readback_ok: bool,
 		non_zero_px: int,
@@ -624,6 +627,12 @@ test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 		ctx: gpu.Gpu_Context
 		gpu.gpu_context_init(&ctx)
 		defer gpu.gpu_context_destroy(&ctx)
+
+		if !gpu.gpu_context_ensure_device(&ctx, nil) {
+			j.no_adapter = true
+			return
+		}
+
 		j.ok = gpu.gpu_smoke_test_offscreen(&ctx, j.dl)
 
 		rgba := make([]u8, 640 * 400 * 4)
@@ -640,6 +649,14 @@ test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 	thread.join(worker)
 	thread.destroy(worker)
 
+	when PI_ODIN_ALLOW_SKIP_NO_GPU {
+		if job.no_adapter {
+			fmt.println("[SKIP] test_wgpu_shaders_and_glass_pipeline_smoke: no DX12/Metal GPU adapter available on this runner")
+			return
+		}
+	}
+
+	testing.expect(t, !job.no_adapter, "DX12/Metal GPU adapter must be available")
 	testing.expect(t, job.ok, "DX12/Metal wgpu shaders (ui_uber.wgsl, glass_blur.wgsl, blit.wgsl), Lucide icons, CJK font atlas, and 3-step glass blur must execute cleanly")
 	testing.expect(t, job.readback_ok && job.non_zero_px > 10000, "gpu_render_offscreen_rgba must read back valid composited RGBA8 pixels")
 }
@@ -1044,7 +1061,7 @@ test_i18n_catalog_integrity :: proc(t: ^testing.T) {
 			other_key := strings.concatenate({key_name[:len(key_name) - 4], ".other"}, context.temp_allocator)
 			_, has_other := tokens_obj[other_key]
 			testing.expectf(t, has_other, "plural token %q missing paired %q", key_name, other_key)
-		} else if strings.has_suffix(key_name, ".other") {
+		} else if strings.has_suffix(key_name, ".other") && strings.contains(en_s, "{count}") {
 			one_key := strings.concatenate({key_name[:len(key_name) - 6], ".one"}, context.temp_allocator)
 			_, has_one := tokens_obj[one_key]
 			testing.expectf(t, has_one, "plural token %q missing paired %q", key_name, one_key)
@@ -1725,6 +1742,12 @@ test_shared_plugin_fixtures :: proc(t: ^testing.T) {
 	testing.expect_value(t, store.inbox_history[1].resolved_at_ms, i64(1766558000000))
 
 	// 3. transcript.entries: user + assistant (with thinking) + tool
+	sub_s := proto.build_sub_sessions(&store)
+	delete(sub_s)
+	sub_i := proto.build_sub_inbox(&store)
+	delete(sub_i)
+	sub_t := proto.build_sub_transcript(&store, "ses_alpha_1", "1")
+	delete(sub_t)
 	ev_t := proto.parse_stream_frame(&store, SHARED_FIXTURE_TRANSCRIPT_ENTRIES, true)
 	testing.expect_value(t, ev_t.kind, proto.Stream_Event_Kind.Transcript_Updated)
 	testing.expect_value(t, store.transcript_session, "ses_alpha_1")
@@ -2242,7 +2265,7 @@ test_b9_composer_offline_and_failure_draft_recovery :: proc(t: ^testing.T) {
 		pi_odin_view_transport_recv(view, raw_data(err1), c.size_t(len(err1)), true)
 		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "Explain module")
 
-		// Send again, then user types new text before error arrives -> must NOT overwrite new text!
+		// Send again, then user types new text before error arrives -> D2 prepends failed send on its own line!
 		clear_sends(&mock)
 		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
 		cid2 := strings.clone(proto.last_pending_call_id(&view.store))
@@ -2251,7 +2274,7 @@ test_b9_composer_offline_and_failure_draft_recovery :: proc(t: ^testing.T) {
 		err2 := strings.concatenate({`{"kind":"error","callId":"`, cid2, `","code":"internal","message":"failed"}`})
 		defer delete(err2)
 		pi_odin_view_transport_recv(view, raw_data(err2), c.size_t(len(err2)), true)
-		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "New draft")
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "Explain module\nNew draft")
 
 		// Send -> result succeeds -> subsequent disconnect must NOT restore already-sent text.
 		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
@@ -2686,7 +2709,8 @@ test_c0_4_failed_draft_scoped_to_target_and_preserves_multiple :: proc(t: ^testi
 		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "draft for ses_1")
 	}
 
-	// Case 2: Composer non-empty when returning -> must NOT overwrite user input; restores once returning with empty composer.
+	// Case 2 (updated for D2): Drafts are isolated per session — typing in ses_2 stays in ses_2,
+	// while ses_1's failed send is placed back into ses_1's own draft (prepended before any text in ses_1).
 	{
 		mock: Mock_Host_State
 		defer mock_host_destroy(&mock)
@@ -2699,6 +2723,8 @@ test_c0_4_failed_draft_scoped_to_target_and_preserves_multiple :: proc(t: ^testi
 		cid := strings.clone(proto.last_pending_call_id(&view.store))
 		defer delete(cid)
 
+		view_insert_text(view, "still typing in ses_1")
+
 		route_2 := `{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`
 		pi_odin_view_page_message(view, string_to_str(route_2))
 		_ = pi_odin_view_frame(view, 1.1)
@@ -2709,19 +2735,15 @@ test_c0_4_failed_draft_scoped_to_target_and_preserves_multiple :: proc(t: ^testi
 		pi_odin_view_transport_recv(view, raw_data(err_f), c.size_t(len(err_f)), true)
 		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "typing elsewhere")
 
-		// Returning while composer is non-empty must NOT overwrite
+		// Returning to ses_1 shows ses_1's failed message prepended before its existing draft, while ses_2 keeps its own.
 		route_1 := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
 		pi_odin_view_page_message(view, string_to_str(route_1))
 		_ = pi_odin_view_frame(view, 1.2)
-		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "typing elsewhere")
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "lost in ses_1\nstill typing in ses_1")
 
-		// Clear composer, leave and return -> retained draft is restored
-		ime.text_buffer_clear(&view.shell.composer)
 		pi_odin_view_page_message(view, string_to_str(route_2))
 		_ = pi_odin_view_frame(view, 1.3)
-		pi_odin_view_page_message(view, string_to_str(route_1))
-		_ = pi_odin_view_frame(view, 1.4)
-		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "lost in ses_1")
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "typing elsewhere")
 	}
 
 	// Case 3: Two messages in flight on disconnect -> BOTH preserved in send order!
@@ -3196,7 +3218,7 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 		{.Files, "/at/w/ses_alpha_1/-/~side/pi.files.pane?app=pi.coding.app"},
 		{.Terminals, "/at/w/ses_alpha_1/-/~side/pi.terminals.pane?app=pi.coding.app"},
 		{.Session_Info, "/at/w/ses_alpha_1/-/~side/pi.debug.session-info?app=pi.coding.app"},
-		{.Session_Settings, "/at/w/ses_alpha_1/settings"},
+		{.Session_Settings, "/at/w/ses_alpha_1/-/~side/pi.coding.session-settings?app=pi.coding.app"},
 		{.Markdown, "/at/w/ses_alpha_1?app=pi.coding.app"},
 		{.Canvas, "/at/w/ses_alpha_1?app=pi.coding.app"},
 		{.Html_Widget, "/at/w/ses_alpha_1?app=pi.coding.app"},
@@ -3280,9 +3302,12 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 		testing.expect(t, false, "Chat dock must render Share button for active session")
 	}
 
-	// 5. Split menu `Close pane` actually closes the active non-Chat tab, and static view settles to zero idle frames.
-	ui.panes_open_tab(&view.shell.panes, .Files, 0)
-	testing.expect_value(t, view.shell.panes.groups[0].active_tab, ui.Pane_Kind.Files)
+	// 5. Split menu `Close pane` closes the entire right pane when split (D6), and static view settles to zero idle frames.
+	ui.panes_split_right(&view.shell.panes, .Files)
+	testing.expect_value(t, view.shell.panes.split_count, 2)
+	view.shell.menu.in_coding = true
+	view.shell.menu.can_zoom_pane = true
+	view.shell.menu.can_close_pane = true
 	ui.menu_open_quick(&view.shell.menu, {200, 120}, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n, false)
 	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split must expand")
 	close_idx := -1
@@ -3297,11 +3322,1073 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 		lvl1 := view.shell.menu.levels[1].rect
 		cy := ui.menu_item_center_y(&view.shell.menu, 1, close_idx)
 		click_at(view, (lvl1.x0 + lvl1.x1) * 0.5, cy, t_now); t_now += 0.2
-		testing.expect_value(t, view.shell.panes.groups[0].active_tab, ui.Pane_Kind.Chat)
+		testing.expect_value(t, view.shell.panes.split_count, 1)
 	}
 
 	// Settle all toasts / animations and confirm zero idle frames.
 	_ = pi_odin_view_frame(view, t_now + 0.1)
 	_ = pi_odin_view_frame(view, t_now + 4.0)
 	testing.expect(t, !pi_odin_view_frame(view, t_now + 4.2), "static view must not request idle frames")
+}
+
+// ============================================================================
+// S1-D1: Session switch clears stale transcript/run/error, filters by subId,
+//        and distinguishes loading / failed / offline / empty states.
+// ============================================================================
+
+@(test)
+test_d1_session_switch_isolation_and_states :: proc(t: ^testing.T) {
+	setup_ab :: proc(mock: ^Mock_Host_State) -> (^Engine, ^View, string) {
+		cb := make_mock_callbacks(mock)
+		eng := engine_create(cb)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := view_create(eng, desc)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		pi_odin_view_transport_open(view)
+
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_a","title":"Session A","run":"busy","updatedAt":1766563200000,"mainConversation":"c_a"},{"id":"ses_b","title":"Session B","run":"idle","updatedAt":1766563100000,"mainConversation":"c_b"}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+		route_a := `{"type":"route","entry":"/at/w/ses_a?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_a))
+		sub_a := strings.clone(view.store.sub_transcript_id)
+		snap_a := strings.concatenate({`{"kind":"snap","subId":"`, sub_a, `","topic":"transcript.entries","data":{"session":"ses_a","conversation":"c_a","run":"busy","entries":[{"id":"ea1","role":"user","text":"Secret from A","createdAt":1766563200000}]}}`})
+		defer delete(snap_a)
+		pi_odin_view_transport_recv(view, raw_data(snap_a), c.size_t(len(snap_a)), true)
+		_ = pi_odin_view_frame(view, 1.0)
+		return eng, view, sub_a
+	}
+
+	has_rendered_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) || strings.contains(b.aria.label, needle) {
+				return true
+			}
+		}
+		return false
+	}
+
+	has_stop_button :: proc(v: ^View) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.a11y_id == a11y.NODE_BTN_STOP do return true
+		}
+		return false
+	}
+
+	// 1. A -> B while B snapshot has not arrived yet: A's message & Stop must be gone, Loading shown (not empty start hint).
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view, sub_a := setup_ab(&mock)
+		defer delete(sub_a)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		testing.expect(t, has_rendered_text(view, "Secret from A"), "precondition: A renders its message")
+		testing.expect(t, has_stop_button(view), "precondition: A renders Stop while busy")
+
+		route_b := `{"type":"route","entry":"/at/w/ses_b?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_b))
+		_ = pi_odin_view_frame(view, 1.1)
+
+		testing.expect_value(t, len(view.store.transcript_entries), 0)
+		testing.expect_value(t, view.store.transcript_run, proto.Run_State.Idle)
+		testing.expect(t, !has_rendered_text(view, "Secret from A"), "B must not show A's message before B's snapshot arrives")
+		testing.expect(t, !has_stop_button(view), "B must not show A's Stop button before B's snapshot arrives")
+		testing.expect(t, !has_rendered_text(view, "Select a session on the left"), "loading state must not show empty start hint")
+
+		// 2. Late snap & ops from A's old subId must be ignored while viewing B.
+		late_snap_a := strings.concatenate({`{"kind":"snap","subId":"`, sub_a, `","topic":"transcript.entries","data":{"session":"ses_a","conversation":"c_a","run":"busy","entries":[{"id":"ea2","role":"assistant","text":"Late reply from A","createdAt":1766563250000}]}}`})
+		defer delete(late_snap_a)
+		pi_odin_view_transport_recv(view, raw_data(late_snap_a), c.size_t(len(late_snap_a)), true)
+		late_ops_a := strings.concatenate({`{"kind":"ops","subId":"`, sub_a, `","ops":[{"op":"upsert_entry","entry":{"id":"ea3","role":"assistant","text":"Late op from A"}},{"op":"set_run","run":"busy"}]}`})
+		defer delete(late_ops_a)
+		pi_odin_view_transport_recv(view, raw_data(late_ops_a), c.size_t(len(late_ops_a)), true)
+		_ = pi_odin_view_frame(view, 1.2)
+
+		testing.expect_value(t, len(view.store.transcript_entries), 0)
+		testing.expect_value(t, view.store.transcript_run, proto.Run_State.Idle)
+		testing.expect(t, !has_rendered_text(view, "Late reply from A"), "late snap from A must not overwrite B")
+		testing.expect(t, !has_rendered_text(view, "Late op from A"), "late ops from A must not overwrite B")
+		testing.expect(t, !has_stop_button(view), "late busy op from A must not show Stop on B")
+
+		// 3. Empty snapshot for B's current subId -> now shows empty start hint.
+		sub_b := strings.clone(view.store.sub_transcript_id)
+		defer delete(sub_b)
+		empty_snap_b := strings.concatenate({`{"kind":"snap","subId":"`, sub_b, `","topic":"transcript.entries","data":{"session":"ses_b","conversation":"c_b","run":"idle","entries":[]}}`})
+		defer delete(empty_snap_b)
+		pi_odin_view_transport_recv(view, raw_data(empty_snap_b), c.size_t(len(empty_snap_b)), true)
+		_ = pi_odin_view_frame(view, 1.3)
+		testing.expect(t, has_rendered_text(view, "Select a session on the left"), "loaded empty session B must show start hint")
+	}
+
+	// 4. A -> B when B subscription fails: B shows error + Retry button (not A's content, not start hint), Retry resubscribes.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view, sub_a := setup_ab(&mock)
+		defer delete(sub_a)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		route_b := `{"type":"route","entry":"/at/w/ses_b?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_b))
+		sub_b := strings.clone(view.store.sub_transcript_id)
+		defer delete(sub_b)
+
+		err_b := strings.concatenate({`{"kind":"error","subId":"`, sub_b, `","code":"internal","message":"session B unavailable"}`})
+		defer delete(err_b)
+		pi_odin_view_transport_recv(view, raw_data(err_b), c.size_t(len(err_b)), true)
+		_ = pi_odin_view_frame(view, 1.2)
+
+		testing.expect_value(t, len(view.store.transcript_entries), 0)
+		testing.expect(t, !has_rendered_text(view, "Secret from A"), "failed B must not show A's messages")
+		testing.expect(t, !has_stop_button(view), "failed B must not show Stop")
+		testing.expect(t, has_rendered_text(view, "session B unavailable"), "failed B must display load failure reason")
+		testing.expect(t, has_rendered_text(view, "Retry"), "failed B must offer a Retry button")
+		testing.expect(t, !has_rendered_text(view, "Select a session on the left"), "failed B must not show empty start hint")
+
+		// Clicking Retry resubscribes to ses_b.
+		retry_rect: ui.Rect
+		found_retry := false
+		for _, b in view.shell.ui.box_cache {
+			if b.last_frame_touched != view.shell.ui.frame_index do continue
+			if b.text == "Retry" {
+				retry_rect = b.rect
+				found_retry = true
+				break
+			}
+		}
+		testing.expect(t, found_retry, "Retry button must exist")
+		if found_retry {
+			for s in mock.transport_sends do delete(s)
+			clear(&mock.transport_sends)
+			click_at(view, (retry_rect.x0 + retry_rect.x1) * 0.5, (retry_rect.y0 + retry_rect.y1) * 0.5, 1.3)
+			resub := false
+			for m in mock.transport_sends {
+				if strings.contains(m, `"topic":"transcript.entries"`) && strings.contains(m, `"session":"ses_b"`) {
+					resub = true
+				}
+			}
+			testing.expect(t, resub, "clicking Retry must resubscribe to ses_b")
+		}
+	}
+
+	// 5. A -> B while offline: clears A's messages & Stop, shows Not connected (not empty start hint).
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view, sub_a := setup_ab(&mock)
+		defer delete(sub_a)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		pi_odin_view_transport_closed(view, 1006)
+		// Switch to ses_b via session list a11y action while offline
+		b_node := ui.shell_a11y_id_for_session(&view.shell, "ses_b")
+		pi_odin_view_a11y_action(view, b_node, c.int32_t(a11y.Action_Kind.Press))
+		_ = pi_odin_view_frame(view, 1.4)
+
+		testing.expect_value(t, view.store.active_session_id, "ses_b")
+		testing.expect_value(t, len(view.store.transcript_entries), 0)
+		testing.expect_value(t, view.store.transcript_run, proto.Run_State.Idle)
+		testing.expect(t, !has_rendered_text(view, "Secret from A"), "offline switch to B must clear A's messages")
+		testing.expect(t, !has_stop_button(view), "offline switch to B must clear A's Stop button")
+		testing.expect(t, has_rendered_text(view, "Not connected"), "offline session view must show Not connected")
+		testing.expect(t, !has_rendered_text(view, "Select a session on the left"), "offline session view must not show empty start hint")
+	}
+}
+
+// ============================================================================
+// S1-D2: Per-target Composer drafts with cursor restoration, IME cancellation,
+//        and ordered put-back before existing text on send failure.
+// ============================================================================
+
+@(test)
+test_d2_per_target_composer_drafts_and_ordered_put_back :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"proj_a","name":"Alpha"}],"rows":[{"id":"ses_a","title":"A","run":"idle","updatedAt":1766563200000},{"id":"ses_b","title":"B","run":"idle","updatedAt":1766563100000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+
+	route_a := `{"type":"route","entry":"/at/w/ses_a?app=pi.coding.app"}`
+	route_b := `{"type":"route","entry":"/at/w/ses_b?app=pi.coding.app"}`
+	route_new_root := `{"type":"route","entry":"/at/w/ws_root/-/~new/ws_root?app=pi.coding.app"}`
+	route_new_proj := `{"type":"route","entry":"/at/w/ws_root/-/~new/proj_a?app=pi.coding.app"}`
+
+	// 1. Write draft in A, move cursor to middle, start IME composition -> switch to B:
+	//    B must be empty and IME composition cancelled; switch back to A -> text & cursor restored!
+	pi_odin_view_page_message(view, string_to_str(route_a))
+	_ = pi_odin_view_frame(view, 1.0)
+	view_insert_text(view, "hello world")
+	ime.text_buffer_move_left(&view.shell.composer, false)
+	ime.text_buffer_move_left(&view.shell.composer, false) // cursor at "hello wor|ld" (byte 9)
+	testing.expect_value(t, view.shell.composer.cursor, 9)
+	view_set_ime_composition(view, "nihao", 5, 0)
+	testing.expect(t, view.shell.ime_comp.active, "precondition: IME composition active")
+
+	pi_odin_view_page_message(view, string_to_str(route_b))
+	_ = pi_odin_view_frame(view, 1.1)
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
+	testing.expect(t, !view.shell.ime_comp.active, "switching sessions must cancel active IME composition")
+
+	// Write a separate draft in B, then switch back to A -> A restores its text and cursor!
+	view_insert_text(view, "draft in B")
+	pi_odin_view_page_message(view, string_to_str(route_a))
+	_ = pi_odin_view_frame(view, 1.2)
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "hello world")
+	testing.expect_value(t, view.shell.composer.cursor, 9)
+
+	// Switch back to B -> B still has its own draft!
+	pi_odin_view_page_message(view, string_to_str(route_b))
+	_ = pi_odin_view_frame(view, 1.3)
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "draft in B")
+
+	// 2. New-session drafts are scoped per workspace (root vs proj_a) and isolated from sessions.
+	pi_odin_view_page_message(view, string_to_str(route_new_root))
+	_ = pi_odin_view_frame(view, 1.4)
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
+	view_insert_text(view, "root start draft")
+
+	pi_odin_view_page_message(view, string_to_str(route_new_proj))
+	_ = pi_odin_view_frame(view, 1.5)
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
+	view_insert_text(view, "proj_a start draft")
+
+	pi_odin_view_page_message(view, string_to_str(route_new_root))
+	_ = pi_odin_view_frame(view, 1.6)
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "root start draft")
+
+	// 3. Send two messages in A, type more text in A, switch to B, fail #2 then #1 (out of order):
+	//    B's draft must stay untouched; A's draft must become "first\nsecond\ncurrent in A"!
+	pi_odin_view_page_message(view, string_to_str(route_a))
+	_ = pi_odin_view_frame(view, 1.7)
+	ime.text_buffer_clear(&view.shell.composer)
+	view_insert_text(view, "first")
+	pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+	cid1 := strings.clone(proto.last_pending_call_id(&view.store))
+	defer delete(cid1)
+
+	view_insert_text(view, "second")
+	pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+	cid2 := strings.clone(proto.last_pending_call_id(&view.store))
+	defer delete(cid2)
+
+	view_insert_text(view, "current in A")
+
+	pi_odin_view_page_message(view, string_to_str(route_b))
+	_ = pi_odin_view_frame(view, 1.8)
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "draft in B")
+
+	// Return errors out of order: cid2 first, then cid1.
+	err2 := strings.concatenate({`{"kind":"error","callId":"`, cid2, `","code":"internal","message":"fail2"}`})
+	defer delete(err2)
+	pi_odin_view_transport_recv(view, raw_data(err2), c.size_t(len(err2)), true)
+	err1 := strings.concatenate({`{"kind":"error","callId":"`, cid1, `","code":"internal","message":"fail1"}`})
+	defer delete(err1)
+	pi_odin_view_transport_recv(view, raw_data(err1), c.size_t(len(err1)), true)
+
+	// B must remain completely untouched!
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "draft in B")
+
+	// Switch back to A -> failed sends prepended on their own lines in send order before "current in A"!
+	pi_odin_view_page_message(view, string_to_str(route_a))
+	_ = pi_odin_view_frame(view, 1.9)
+	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "first\nsecond\ncurrent in A")
+}
+
+// ============================================================================
+// S1-D3: Leaving ~new before sessions.create completes must NOT hijack route,
+//        active session, or transcript subscription.
+// ============================================================================
+
+@(test)
+test_d3_session_created_after_leaving_start_page_does_not_hijack :: proc(t: ^testing.T) {
+	setup_start :: proc(mock: ^Mock_Host_State) -> (^Engine, ^View, string) {
+		cb := make_mock_callbacks(mock)
+		eng := engine_create(cb)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := view_create(eng, desc)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		pi_odin_view_transport_open(view)
+
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"proj_a","name":"Alpha"},{"id":"proj_b","name":"Beta"}],"rows":[{"id":"ses_existing","title":"Existing","run":"idle","updatedAt":1766563200000,"mainConversation":"c_ex"}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+
+		// Open ~new/proj_a and submit first message
+		route_new_a := `{"type":"route","entry":"/at/w/ws_root/-/~new/proj_a?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_new_a))
+		_ = pi_odin_view_frame(view, 1.0)
+		view_insert_text(view, "create me")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		cid := strings.clone(proto.last_pending_call_id(&view.store))
+		return eng, view, cid
+	}
+
+	// Case 1: User switches to an existing session before sessions.create resolves -> route, active session, sub unchanged!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view, cid := setup_start(&mock)
+		defer delete(cid)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		route_ex := `{"type":"route","entry":"/at/w/ses_existing?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_ex))
+		_ = pi_odin_view_frame(view, 1.1)
+
+		orig_route := strings.clone(view.store.route)
+		defer delete(orig_route)
+		orig_sub := strings.clone(view.store.sub_transcript_id)
+		defer delete(orig_sub)
+
+		for s in mock.page_sends do delete(s)
+		clear(&mock.page_sends)
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+
+		res := strings.concatenate({`{"kind":"result","callId":"`, cid, `","data":{"id":"ses_new_1","route":"/at/w/ses_new_1?app=pi.coding.app"}}`})
+		defer delete(res)
+		pi_odin_view_transport_recv(view, raw_data(res), c.size_t(len(res)), true)
+
+		testing.expect_value(t, view.store.route, orig_route)
+		testing.expect_value(t, view.store.active_session_id, "ses_existing")
+		testing.expect_value(t, view.store.sub_transcript_id, orig_sub)
+		testing.expect_value(t, len(mock.page_sends), 0)
+		testing.expect_value(t, len(mock.transport_sends), 0)
+	}
+
+	// Case 2: User switches to a different ~new workspace (~new/proj_b) before result arrives -> no hijack!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view, cid := setup_start(&mock)
+		defer delete(cid)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		route_new_b := `{"type":"route","entry":"/at/w/ws_root/-/~new/proj_b?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_new_b))
+		_ = pi_odin_view_frame(view, 1.1)
+
+		for s in mock.page_sends do delete(s)
+		clear(&mock.page_sends)
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+
+		res := strings.concatenate({`{"kind":"result","callId":"`, cid, `","data":{"id":"ses_new_2","route":"/at/w/ses_new_2?app=pi.coding.app"}}`})
+		defer delete(res)
+		pi_odin_view_transport_recv(view, raw_data(res), c.size_t(len(res)), true)
+
+		testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Start_Project)
+		testing.expect_value(t, proto.extract_new_session_project_id(view.store.route, view.store.root_workspace), "proj_b")
+		testing.expect_value(t, len(mock.page_sends), 0)
+		testing.expect_value(t, len(mock.transport_sends), 0)
+	}
+
+	// Case 3: User stays on ~new/proj_a when result arrives -> navigates and subscribes to the newly created session!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view, cid := setup_start(&mock)
+		defer delete(cid)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		for s in mock.page_sends do delete(s)
+		clear(&mock.page_sends)
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+
+		res := strings.concatenate({`{"kind":"result","callId":"`, cid, `","data":{"id":"ses_new_3","route":"/at/w/ses_new_3?app=pi.coding.app"}}`})
+		defer delete(res)
+		pi_odin_view_transport_recv(view, raw_data(res), c.size_t(len(res)), true)
+
+		testing.expect_value(t, view.store.active_session_id, "ses_new_3")
+		nav_sent := false
+		for m in mock.page_sends {
+			if strings.contains(m, `"type":"navigate"`) && strings.contains(m, "/at/w/ses_new_3") {
+				nav_sent = true
+			}
+		}
+		testing.expect(t, nav_sent, "staying on initiating start page must navigate to newly created session")
+		sub_sent := false
+		for m in mock.transport_sends {
+			if strings.contains(m, `"topic":"transcript.entries"`) && strings.contains(m, `"session":"ses_new_3"`) {
+				sub_sent = true
+			}
+		}
+		testing.expect(t, sub_sent, "staying on initiating start page must subscribe to newly created session")
+	}
+}
+
+// ============================================================================
+// S1-D4: Inbox inline Decline button stays present across pointer move/down/up
+//        inside the row card and triggers delayed decline via real pointer events.
+// ============================================================================
+
+@(test)
+test_d4_inbox_inline_decline_via_pointer_events :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(view, raw_data(SHARED_FIXTURE_INBOX_LIST), c.size_t(len(SHARED_FIXTURE_INBOX_LIST)), true)
+	inbox_route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(inbox_route))
+
+	t_now: f64 = 1.0
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	// Locate the second waiting card (`req_elevation_1`) via box_cache.
+	card_rect: ui.Rect
+	found_card := false
+	for _, b in view.shell.ui.box_cache {
+		if b.last_frame_touched != view.shell.ui.frame_index do continue
+		if b.text == "Grant Admin access to Alpha Service" {
+			// Parent of title is the waiting row card.
+			if b.parent != nil {
+				card_rect = b.parent.rect
+				found_card = true
+				break
+			}
+		}
+	}
+	testing.expect(t, found_card, "must locate second inbox waiting card")
+	if !found_card do return
+
+	// Step 1: Move pointer onto the card -> advance frame -> inline Decline button appears inside the card.
+	mv_card := Pointer_Event{
+		struct_size = size_of(Pointer_Event),
+		phase = 0, button = 0,
+		x = card_rect.x0 + 24.0,
+		y = card_rect.y0 + 18.0,
+		timestamp_sec = t_now,
+	}
+	_ = pi_odin_view_pointer(view, &mv_card)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	find_inline_decline :: proc(v: ^View, card_r: ui.Rect) -> (r: ui.Rect, ok: bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.text == "Decline" &&
+			   b.rect.x0 >= card_r.x0 - 1.0 && b.rect.x1 <= card_r.x1 + 1.0 &&
+			   b.rect.y0 >= card_r.y0 - 1.0 && b.rect.y1 <= card_r.y1 + 1.0 {
+				return b.rect, true
+			}
+		}
+		return {}, false
+	}
+
+	btn_r, found_btn := find_inline_decline(view, card_rect)
+	testing.expect(t, found_btn, "hovering waiting card must reveal inline Decline button")
+	if !found_btn do return
+
+	bx := (btn_r.x0 + btn_r.x1) * 0.5
+	by := (btn_r.y0 + btn_r.y1) * 0.5
+
+	// Step 2: Move pointer directly onto the inline Decline button -> advance frame -> button MUST stay present!
+	mv_btn := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, button = 0, x = bx, y = by, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(view, &mv_btn)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	_, still_there_hover := find_inline_decline(view, card_rect)
+	testing.expect(t, still_there_hover, "moving pointer onto inline Decline button must NOT make it disappear")
+
+	// Step 3: Press primary mouse button on Decline -> advance frame -> button stays present while pressed.
+	down_btn := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 1, x = bx, y = by, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(view, &down_btn)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	_, still_there_down := find_inline_decline(view, card_rect)
+	testing.expect(t, still_there_down, "pressing inline Decline button must keep it alive")
+
+	// Step 4: Release primary mouse button -> advance frame -> triggers pending delayed decline for req_elevation_1!
+	up_btn := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = bx, y = by, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(view, &up_btn)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_elevation_1"), ui.Inbox_Decline_State.Pending)
+}
+
+// ============================================================================
+// S1-D5: Global settings targets root workspace; right-clicking session B
+//        while active session is A opens session B's settings route.
+// ============================================================================
+
+@(test)
+test_d5_global_and_session_settings_targets :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_a","title":"Session A","run":"idle","updatedAt":1766563200000},{"id":"ses_b","title":"Session B","run":"idle","updatedAt":1766563100000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+
+	route_a := `{"type":"route","entry":"/at/w/ses_a?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route_a))
+	t_now: f64 = 1.0
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect_value(t, view.store.active_session_id, "ses_a")
+
+	// 1. Global settings via Cmd+, while in ses_a must open /at/w/ws_root/settings (NOT ses_a).
+	for s in mock.page_sends do delete(s)
+	clear(&mock.page_sends)
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0xBC, modifiers = 8}
+	_ = pi_odin_view_key(view, &cmd_comma)
+	testing.expect_value(t, view.store.route, "/at/w/ws_root/settings")
+
+	// Settings fallback card (e.g. Providers) must also target root workspace /at/w/ws_root/settings.
+	view.shell.settings_section = .Providers
+	view_mark_dirty(view)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	has_root_settings_route := false
+	for _, b in view.shell.ui.box_cache {
+		if b.last_frame_touched != view.shell.ui.frame_index do continue
+		if b.text == "/at/w/ws_root/settings" {
+			has_root_settings_route = true
+			break
+		}
+	}
+	testing.expect(t, has_root_settings_route, "Settings Center fallback card must display root workspace settings URL")
+
+	// Close settings back to ses_a.
+	esc := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x1B}
+	_ = pi_odin_view_key(view, &esc)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect_value(t, view.store.active_session_id, "ses_a")
+
+	// 2. While active session is A, right-click session B -> click "Open session settings":
+	//    must navigate to /at/w/ses_b/-/~side/pi.coding.session-settings?app=pi.coding.app!
+	b_node := ui.shell_a11y_id_for_session(&view.shell, "ses_b")
+	b_rect: ui.Rect
+	found_b := false
+	for _, b in view.shell.ui.box_cache {
+		if b.last_frame_touched != view.shell.ui.frame_index do continue
+		if b.a11y_id == b_node {
+			b_rect = b.rect
+			found_b = true
+			break
+		}
+	}
+	testing.expect(t, found_b, "must find session B row in sidebar")
+	if !found_b do return
+
+	rclick := Pointer_Event{
+		struct_size = size_of(Pointer_Event),
+		phase = 1, button = 2,
+		x = (b_rect.x0 + b_rect.x1) * 0.5,
+		y = (b_rect.y0 + b_rect.y1) * 0.5,
+		timestamp_sec = t_now,
+	}
+	_ = pi_odin_view_pointer(view, &rclick)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, view.shell.menu.open, "right-clicking session B must open session context menu")
+
+	// Find "Open Session Settings" item in level 0 and click it.
+	set_idx := -1
+	for it, idx in view.shell.menu.levels[0].items {
+		if it.label == "Open Session Settings" {
+			set_idx = idx
+			break
+		}
+	}
+	testing.expect(t, set_idx >= 0, "session context menu must include Open session settings")
+	if set_idx < 0 do return
+
+	for s in mock.page_sends do delete(s)
+	clear(&mock.page_sends)
+	lvl0 := view.shell.menu.levels[0].rect
+	cy := ui.menu_item_center_y(&view.shell.menu, 0, set_idx)
+	click_at(view, (lvl0.x0 + lvl0.x1) * 0.5, cy, t_now); t_now += 0.05
+
+	expected_b_settings := "/at/w/ses_b/-/~side/pi.coding.session-settings?app=pi.coding.app"
+	testing.expect_value(t, view.store.route, expected_b_settings)
+	testing.expect_value(t, view.store.active_session_id, "ses_b")
+	nav_b := false
+	for msg in mock.page_sends {
+		if strings.contains(msg, `"type":"navigate"`) && strings.contains(msg, expected_b_settings) {
+			nav_b = true
+		}
+	}
+	testing.expect(t, nav_b, "must emit navigate to session B's session-settings URL")
+}
+
+// ============================================================================
+// S1-D6: Pane menu visibility and Close Pane behavior across Chat, Right Pane,
+//        and Home routes.
+// ============================================================================
+
+@(test)
+test_d6_pane_menu_visibility_and_close_right_pane :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+
+	has_submenu :: proc(m: ^ui.Menu_State, sub: ui.Menu_Submenu_Id) -> bool {
+		return ui.menu_find_submenu_idx(m, 0, sub) >= 0
+	}
+	has_action_in_lvl1 :: proc(m: ^ui.Menu_State, kind: ui.Menu_Action_Kind) -> (idx: int) {
+		if !m.levels[1].open do return -1
+		for it, i in m.levels[1].items {
+			if it.action.kind == kind do return i
+		}
+		return -1
+	}
+
+	t_now: f64 = 1.0
+
+	// 1. Home route: pane menu items (Split pane / Zoom / Close) must NOT appear at all.
+	home_route := `{"type":"route","entry":"/?app=pi.home.app"}`
+	pi_odin_view_page_message(view, string_to_str(home_route))
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	rclick_home := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 500, y = 400, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(view, &rclick_home)
+	testing.expect(t, view.shell.menu.open, "right-click on Home opens quick menu")
+	testing.expect(t, !has_submenu(&view.shell.menu, .Sub_Split), "Split pane submenu must NOT appear on Home")
+	_ = ui.menu_close(&view.shell.menu)
+
+	// 2. Coding route, Right Pane focused with multiple tabs (Changes, Files, Terminals):
+	//    Close the pane closes the ENTIRE right pane (not just active tab).
+	coding_route := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(coding_route))
+	view.shell.panes.split_count = 2
+	view.shell.panes.active_group = 1
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, len(view.shell.panes.groups[1].tabs) >= 2, "precondition: right pane has multiple tabs")
+
+	rclick_right := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 1000, y = 400, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(view, &rclick_right)
+	testing.expect(t, has_submenu(&view.shell.menu, .Sub_Split), "Split pane submenu must appear on Coding")
+	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split must expand on Coding")
+	testing.expect(t, has_action_in_lvl1(&view.shell.menu, .Toggle_Zoom_Pane) >= 0, "Zoom must appear when split")
+	close_idx := has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane)
+	testing.expect(t, close_idx >= 0, "Close pane must appear when right pane exists")
+	if close_idx >= 0 {
+		lvl1 := view.shell.menu.levels[1].rect
+		cy := ui.menu_item_center_y(&view.shell.menu, 1, close_idx)
+		click_at(view, (lvl1.x0 + lvl1.x1) * 0.5, cy, t_now); t_now += 0.05
+		testing.expect_value(t, view.shell.panes.split_count, 1)
+		testing.expect_value(t, view.shell.panes.active_group, 0)
+	}
+
+	// 3. Coding route, Chat only (split_count == 1): Close pane must NOT appear (cannot execute).
+	rclick_chat_single := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 500, y = 400, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(view, &rclick_chat_single)
+	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split still allows Split Right when single pane")
+	testing.expect(t, has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane) < 0, "Close pane must NOT appear when there is no right pane to close")
+	_ = ui.menu_close(&view.shell.menu)
+
+	// 4. Coding route, split again and focused on Chat (active_group == 0): Close pane closes right pane cleanly!
+	ui.panes_split_right(&view.shell.panes, .Files)
+	view.shell.panes.active_group = 0
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	rclick_chat_split := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 420, y = 400, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(view, &rclick_chat_split)
+	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split must expand from Chat")
+	close_idx2 := has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane)
+	testing.expect(t, close_idx2 >= 0, "Close pane must appear from Chat when right pane is open")
+	if close_idx2 >= 0 {
+		lvl1 := view.shell.menu.levels[1].rect
+		cy := ui.menu_item_center_y(&view.shell.menu, 1, close_idx2)
+		click_at(view, (lvl1.x0 + lvl1.x1) * 0.5, cy, t_now); t_now += 0.05
+		testing.expect_value(t, view.shell.panes.split_count, 1)
+	}
+}
+
+// ============================================================================
+// S1-D7: Composer horizontal scroll keeps caret & IME popup inside input box,
+//        click-to-position accounts for scroll_x, and Quote starts on a new line.
+// ============================================================================
+
+@(test)
+test_d7_composer_horizontal_scroll_ime_and_quote_newline :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 960, height = 700, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_focus(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(view, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	pi_odin_view_transport_recv(view, raw_data(SHARED_FIXTURE_TRANSCRIPT_ENTRIES), c.size_t(len(SHARED_FIXTURE_TRANSCRIPT_ENTRIES)), true)
+	route := `{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route))
+
+	t_now: f64 = 1.0
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	// 1. Insert very long text exceeding composer width -> caret & IME rect must stay strictly inside input box!
+	long_txt := strings.repeat("abcdefghij0123456789 ", 12, context.temp_allocator)
+	view_insert_text(view, long_txt)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	ed_r := view.shell.composer_text_rect
+	testing.expect(t, ui.rect_w(ed_r) > 50.0, "composer text rect must have valid width")
+	testing.expect(t, view.shell.live_caret.x >= ed_r.x0 && view.shell.live_caret.x <= ed_r.x1, "caret X for long text must remain inside composer input rect")
+
+	// 2. Active CJK IME preedit at the end of long text -> IME candidate rect must remain inside composer input rect!
+	view_set_ime_composition(view, "中文输入法测试词组", 9, 0)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, view.shell.live_caret.x >= ed_r.x0 && view.shell.live_caret.x <= ed_r.x1, "IME candidate rect X must remain inside composer input rect")
+	view_commit_ime_text(view, "完成")
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	// 3. Click near the left edge of the scrolled input -> cursor must land on an interior character (scroll_x accounted for), NOT byte 0!
+	click_x := ed_r.x0 + 12.0
+	click_y := (ed_r.y0 + ed_r.y1) * 0.5
+	click_at(view, click_x, click_y, t_now); t_now += 0.05
+	testing.expect(t, view.shell.composer.cursor > 10 && view.shell.composer.cursor < len(view.shell.composer.data), "clicking scrolled input must map X + scroll_x to interior cursor offset")
+
+	// 4. Quote button with existing text "abc" must start quote on a new line ("abc\n> ..."), not "abc> ...".
+	ime.text_buffer_clear(&view.shell.composer)
+	view_insert_text(view, "abc")
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	qt_rect: ui.Rect
+	found_qt := false
+	for _, b in view.shell.ui.box_cache {
+		if b.last_frame_touched != view.shell.ui.frame_index do continue
+		if b.aria.label == "Quote" {
+			qt_rect = b.rect
+			found_qt = true
+			break
+		}
+	}
+	testing.expect(t, found_qt, "assistant message must render Quote button")
+	if found_qt {
+		click_at(view, (qt_rect.x0 + qt_rect.x1) * 0.5, (qt_rect.y0 + qt_rect.y1) * 0.5, t_now); t_now += 0.05
+		got := ime.text_buffer_string(&view.shell.composer)
+		testing.expect(t, strings.has_prefix(got, "abc\n> "), "Quote after existing text must start on a new line")
+	}
+
+	// Settle and verify zero idle frames.
+	_ = pi_odin_view_frame(view, t_now + 0.2)
+	_ = pi_odin_view_frame(view, t_now + 4.0)
+	testing.expect(t, !pi_odin_view_frame(view, t_now + 4.2), "scrolled composer must settle to zero idle frames")
+}
+
+// ============================================================================
+// S1-D8 & S1-D9 & S1-D10: Tool status localization, unknown inbox kind,
+//   answered question history, disabled Prev/Next at ends, honest Inbox states,
+//   and Not Connected feedback before hello on Cmd+N / Cmd+,.
+// ============================================================================
+
+@(test)
+test_d8_d9_d10_labels_inbox_states_and_pre_hello_shortcuts :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+
+	has_text :: proc(v: ^View, exact: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.text == exact do return true
+		}
+		return false
+	}
+
+	find_box_by_aria :: proc(v: ^View, label: string) -> ^ui.UI_Box {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.aria.label == label do return b
+		}
+		return nil
+	}
+
+	t_now: f64 = 1.0
+
+	// --- D10: Before hello, Cmd+N and Cmd+, must surface "Not connected" toast ---
+	cmd_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4E, modifiers = 8}
+	_ = pi_odin_view_key(view, &cmd_n)
+	testing.expect_value(t, view.shell.toast_msg, "Not connected")
+
+	view.shell.toast_active = false
+	if len(view.shell.toast_msg) > 0 {
+		delete(view.shell.toast_msg)
+		view.shell.toast_msg = ""
+	}
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0xBC, modifiers = 8}
+	_ = pi_odin_view_key(view, &cmd_comma)
+	testing.expect_value(t, view.shell.toast_msg, "Not connected")
+
+	// --- D9: Inbox states (Not connected -> Loading -> Empty waiting vs Empty history) ---
+	inbox_route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(inbox_route))
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, !has_text(view, "All caught up"), "disconnected Inbox must NOT claim All caught up")
+	testing.expect(t, has_text(view, "Not connected"), "disconnected Inbox must show Not connected")
+
+	// Connect + hello, before inbox.list snapshot arrives -> Loading (NOT All caught up)
+	pi_odin_view_transport_open(view)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, !has_text(view, "All caught up"), "loading Inbox before snapshot must NOT claim All caught up")
+	testing.expect(t, has_text(view, "Loading…"), "loading Inbox must show Loading…")
+
+	// Empty inbox snapshot arrives -> Waiting says "All caught up", History uses its own empty text!
+	empty_inbox := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":0,"waiting":[],"history":[]}}`
+	pi_odin_view_transport_recv(view, raw_data(empty_inbox), c.size_t(len(empty_inbox)), true)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, has_text(view, "All caught up"), "loaded empty waiting Inbox must show All caught up")
+
+	view.shell.inbox_history_tab = true
+	view_mark_dirty(view)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, !has_text(view, "All caught up"), "empty Inbox History must NOT reuse All caught up")
+
+	// --- D8: Unknown request kind, Answered question history, Prev/Next disabled at ends ---
+	custom_inbox := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":2,"waiting":[{"id":"r1","sessionId":"s1","sessionTitle":"S1","kind":"pi.future.custom_thingy","title":"Future request","summary":"Mystery","createdAt":1766563500000},{"id":"r2","sessionId":"s1","sessionTitle":"S1","kind":"pi.things.question","title":"Question 2","summary":"Pick one","createdAt":1766563600000}],"history":[{"id":"h1","sessionId":"s1","sessionTitle":"S1","kind":"pi.things.question","title":"Answered Q","decision":"approved","resolvedAt":1766559000000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(custom_inbox), c.size_t(len(custom_inbox)), true)
+
+	// Check unknown kind uses neutral "Request" (NOT "Permission") and Prev disabled at index 0, Next enabled.
+	view.shell.inbox_history_tab = false
+	ui.shell_set_inbox_selected_id(&view.shell, "r1")
+	view_mark_dirty(view)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, !has_text(view, "Permission"), "unknown request kind must NOT display as Permission")
+	testing.expect(t, has_text(view, "Request"), "unknown request kind must display neutral Request label")
+
+	prev_btn := find_box_by_aria(view, "Previous request")
+	next_btn := find_box_by_aria(view, "Next request")
+	testing.expect(t, prev_btn != nil && (.Disabled in prev_btn.flags), "Previous button must be disabled at first item")
+	testing.expect(t, next_btn != nil && !(.Disabled in next_btn.flags), "Next button must be enabled before last item")
+
+	// Move to last item -> Next disabled, Prev enabled.
+	ui.shell_set_inbox_selected_id(&view.shell, "r2")
+	view_mark_dirty(view)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	prev_btn = find_box_by_aria(view, "Previous request")
+	next_btn = find_box_by_aria(view, "Next request")
+	testing.expect(t, prev_btn != nil && !(.Disabled in prev_btn.flags), "Previous button must be enabled after first item")
+	testing.expect(t, next_btn != nil && (.Disabled in next_btn.flags), "Next button must be disabled at last item")
+
+	// Check History answered question shows "Answered" (NOT "Approved").
+	view.shell.inbox_history_tab = true
+	ui.shell_set_inbox_selected_id(&view.shell, "h1")
+	view_mark_dirty(view)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+	testing.expect(t, has_text(view, "Answered"), "approved question in history must display Answered")
+	testing.expect(t, !has_text(view, "Approved"), "approved question in history must NOT display Approved")
+
+	// --- D8: Tool status uses localized UI text; unknown status hides pill ---
+	snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_t","title":"Tools","run":"idle","updatedAt":1766563200000,"mainConversation":"c1"}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+	route_t := `{"type":"route","entry":"/at/w/ses_t?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route_t))
+	sub_t := strings.clone(view.store.sub_transcript_id)
+	defer delete(sub_t)
+	tr_snap := strings.concatenate({`{"kind":"snap","subId":"`, sub_t, `","topic":"transcript.entries","data":{"session":"ses_t","conversation":"c1","run":"idle","entries":[{"id":"t1","role":"tool","toolName":"tool_a","toolStatus":"running","text":"a"},{"id":"t2","role":"tool","toolName":"tool_b","toolStatus":"done","text":"b"},{"id":"t3","role":"tool","toolName":"tool_c","toolStatus":"error","text":"c"},{"id":"t4","role":"tool","toolName":"tool_d","toolStatus":"mystery_raw_state","text":"d"}]}}`})
+	defer delete(tr_snap)
+	pi_odin_view_transport_recv(view, raw_data(tr_snap), c.size_t(len(tr_snap)), true)
+	view_set_language_pref(view, .Zh_Hans)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+
+	testing.expect(t, !has_text(view, "running"), "raw 'running' tool status must not appear in zh-Hans UI")
+	testing.expect(t, !has_text(view, "done"), "raw 'done' tool status must not appear in zh-Hans UI")
+	testing.expect(t, !has_text(view, "error"), "raw 'error' tool status must not appear in zh-Hans UI")
+	testing.expect(t, !has_text(view, "mystery_raw_state"), "unknown tool status must not render a badge")
+	testing.expect(t, has_text(view, "正在运行"), "running tool status must render localized zh-Hans label")
+	testing.expect(t, has_text(view, "完成"), "done tool status must render localized zh-Hans label")
+	testing.expect(t, has_text(view, "失败"), "error tool status must render localized zh-Hans label")
+
+	// Settle and verify zero idle frames.
+	_ = pi_odin_view_frame(view, t_now + 0.2)
+	_ = pi_odin_view_frame(view, t_now + 4.0)
+	testing.expect(t, !pi_odin_view_frame(view, t_now + 4.2), "D8-D10 states must settle to zero idle frames")
+}
+
+// ============================================================================
+// S1-D11: Palette placeholder honesty + session a11y ID recycling without
+//         same-frame reuse.
+// ============================================================================
+
+@(test)
+test_d11_palette_placeholder_and_a11y_id_recycling :: proc(t: ^testing.T) {
+	// 1. Command palette placeholder must NOT claim it searches documents (both en and zh-Hans).
+	{
+		st: ui.I18n_State
+		ui.i18n_init(&st)
+		defer ui.i18n_destroy(&st)
+
+		ui.i18n_set_pref(&st, .En)
+		en_ph := ui.i18n_tr(&st, .Palette_Search_Placeholder)
+		en_lbl := ui.i18n_tr(&st, .Palette_Search_Label)
+		testing.expect(t, !strings.contains(strings.to_lower(en_ph, context.temp_allocator), "document"), "en palette placeholder must not mention documents")
+		testing.expect(t, !strings.contains(strings.to_lower(en_lbl, context.temp_allocator), "document"), "en palette label must not mention documents")
+
+		ui.i18n_set_pref(&st, .Zh_Hans)
+		zh_ph := ui.i18n_tr(&st, .Palette_Search_Placeholder)
+		zh_lbl := ui.i18n_tr(&st, .Palette_Search_Label)
+		testing.expect(t, !strings.contains(zh_ph, "文档"), "zh-Hans palette placeholder must not mention 文档")
+		testing.expect(t, !strings.contains(zh_lbl, "文档"), "zh-Hans palette label must not mention 文档")
+	}
+
+	// 2. Session a11y ID recycling: after >1000 transient sessions come and go, new sessions still get valid IDs,
+	//    and a retired ID is NEVER reassigned to a different session within the same frame!
+	{
+		sh: ui.Shell
+		ui.shell_init(&sh, 1280, 800, 1.0)
+		defer ui.shell_destroy(&sh)
+
+		store: proto.Stream_Store
+		proto.store_init(&store)
+		defer proto.store_destroy(&store)
+
+		tree: a11y.Tree
+		defer a11y.tree_destroy(&tree)
+
+		// Exhaust the initial 1000 IDs across multiple frames with small batches of transient sessions.
+		t_now: f64 = 1.0
+		for batch in 0 ..< 11 {
+			// Replace store.sessions with 100 fresh sessions each batch
+			for &r in store.sessions {
+				if len(r.id) > 0 do delete(r.id)
+				if len(r.title) > 0 do delete(r.title)
+			}
+			clear(&store.sessions)
+			for i in 0 ..< 100 {
+				sid := fmt.aprintf("ses_b%d_%d", batch, i)
+				append(&store.sessions, proto.Session_Row{
+					id    = sid,
+					title = strings.clone(sid),
+				})
+			}
+			ui.shell_layout_and_build(&sh, &store, &tree, t_now)
+			t_now += 0.05
+		}
+
+		// After 1100 unique sessions have lived across frames, current sessions MUST have non-zero valid IDs!
+		for row in store.sessions {
+			nid := ui.shell_a11y_id_for_session(&sh, row.id)
+			testing.expectf(t, nid >= a11y.NODE_SESSION_BASE && nid < a11y.NODE_INBOX_REJECT_BASE, "recycled session %s must receive valid a11y ID, got %d", row.id, nid)
+			testing.expect_value(t, ui.shell_session_id_for_a11y(&sh, nid), row.id)
+		}
+
+		// Same-frame non-reuse test: record ID of current session `old_id`, swap it out for `new_id` in the SAME frame.
+		old_id := strings.clone(store.sessions[0].id)
+		defer delete(old_id)
+		old_nid := ui.shell_a11y_id_for_session(&sh, old_id)
+		testing.expect(t, old_nid >= a11y.NODE_SESSION_BASE, "precondition: old session has valid ID")
+
+		delete(store.sessions[0].id)
+		delete(store.sessions[0].title)
+		store.sessions[0].id = strings.clone("ses_same_frame_new")
+		store.sessions[0].title = strings.clone("ses_same_frame_new")
+
+		ui.shell_layout_and_build(&sh, &store, &tree, t_now)
+		t_now += 0.05
+		new_nid_same_frame := ui.shell_a11y_id_for_session(&sh, "ses_same_frame_new")
+		testing.expect(t, new_nid_same_frame != old_nid, "retired session a11y ID must NEVER be reassigned to another session in the same frame")
+
+		// Next frame: the new session must definitely have a valid ID (even if pool had been temporarily full).
+		ui.shell_layout_and_build(&sh, &store, &tree, t_now)
+		new_nid_next := ui.shell_a11y_id_for_session(&sh, "ses_same_frame_new")
+		testing.expect(t, new_nid_next >= a11y.NODE_SESSION_BASE && new_nid_next < a11y.NODE_INBOX_REJECT_BASE, "new session must have valid a11y ID by next frame")
+	}
+
+	// 3. Saturated pool (all 1000 slots active): replacing 1 session in the same frame must NOT reuse its ID
+	//    until the NEXT frame!
+	{
+		sh: ui.Shell
+		ui.shell_init(&sh, 1280, 800, 1.0)
+		defer ui.shell_destroy(&sh)
+
+		store: proto.Stream_Store
+		proto.store_init(&store)
+		defer proto.store_destroy(&store)
+
+		tree: a11y.Tree
+		defer a11y.tree_destroy(&tree)
+
+		for i in 0 ..< 1000 {
+			sid := fmt.aprintf("full_%d", i)
+			append(&store.sessions, proto.Session_Row{id = sid, title = strings.clone(sid)})
+		}
+		ui.shell_layout_and_build(&sh, &store, &tree, 1.0)
+		id0 := ui.shell_a11y_id_for_session(&sh, "full_0")
+		testing.expect(t, id0 >= a11y.NODE_SESSION_BASE, "full_0 must have valid ID")
+
+		// Replace full_0 with full_replacement in the same frame: pool is exhausted, id0 is cooling down!
+		delete(store.sessions[0].id)
+		delete(store.sessions[0].title)
+		store.sessions[0].id = strings.clone("full_replacement")
+		store.sessions[0].title = strings.clone("full_replacement")
+		ui.shell_layout_and_build(&sh, &store, &tree, 1.1)
+		same_frame_id := ui.shell_a11y_id_for_session(&sh, "full_replacement")
+		testing.expect(t, same_frame_id != id0, "retired ID must NEVER be reassigned to another session in the same frame even when pool is full")
+
+		// Next frame: id0 finishes cooldown and is safely recycled to full_replacement!
+		ui.shell_layout_and_build(&sh, &store, &tree, 1.2)
+		next_frame_id := ui.shell_a11y_id_for_session(&sh, "full_replacement")
+		testing.expect_value(t, next_frame_id, id0)
+	}
 }

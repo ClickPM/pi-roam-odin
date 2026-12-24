@@ -169,6 +169,8 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 		if len(s) > 0 do m[s] = true
 	}
 	add(out, store.pi_name)
+	add(out, store.transcript_error)
+	add(out, store.inbox_error)
 	for p in store.projects {
 		add(out, p.id)
 		add(out, p.name)
@@ -182,7 +184,6 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 		add(out, e.text)
 		add(out, e.thinking)
 		add(out, e.tool_name)
-		add(out, e.tool_status)
 	}
 	for w in store.inbox_waiting {
 		add(out, w.id)
@@ -510,6 +511,9 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 
 	store.route_kind = .Fallback_Classic
 	// Quick menu + all submenus (Theme -> Dark / Light, Backdrop, Split, Add View, Workspace)
+	sh.menu.in_coding = true
+	sh.menu.can_zoom_pane = true
+	sh.menu.can_close_pane = true
 	ui.menu_open_quick(&sh.menu, {200, 120}, 1440, 900, t_now, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, false)
 	run_screen(t, &sh, &store, &tree, "Menu/Quick", "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 	for sub in ([?]ui.Menu_Submenu_Id{.Sub_Theme, .Sub_Backdrop, .Sub_Split, .Sub_Add_View, .Sub_Workspace}) {
@@ -568,6 +572,12 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"hello","v":1,"p4":"1.11.0","piName":"__test_pi__","rootWorkspace":"ws_root"}`), true)
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_SESSIONS_LIST, true)
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_INBOX_LIST, true)
+	sub_s := proto.build_sub_sessions(&pop_store)
+	delete(sub_s)
+	sub_i := proto.build_sub_inbox(&pop_store)
+	delete(sub_i)
+	sub_t := proto.build_sub_transcript(&pop_store, "ses_alpha_1", "1")
+	delete(sub_t)
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_TRANSCRIPT_ENTRIES, true)
 
 	pop_backend := make(map[string]bool)
@@ -576,7 +586,6 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 
 	// Populated Coding/Chat with real user + assistant(thinking) + tool entries
 	pop_store.route_kind = .Coding_Session
-	pop_store.active_session_id = strings.clone("ses_alpha_1")
 	clear(&sh.panes.groups[0].tabs)
 	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
 	sh.panes.groups[0].active_tab = .Chat

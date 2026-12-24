@@ -459,7 +459,7 @@ run_locale_suite :: proc(
 			sr.has_ime_caret && sr.a11y_node_count >= 5 && len(sr.titlebar_controls) >= 3
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 1/12] %s (%dx%d, %.1fms, a11y=%d, tb=%d, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.a11y_node_count, len(sr.titlebar_controls), sr.assertions_passed)
+		fmt.printf("[%s 1/20] %s (%dx%d, %.1fms, a11y=%d, tb=%d, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.a11y_node_count, len(sr.titlebar_controls), sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -480,7 +480,7 @@ run_locale_suite :: proc(
 			abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && sr.a11y_node_count >= 5
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 2/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		fmt.printf("[%s 2/20] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -519,7 +519,7 @@ run_locale_suite :: proc(
 			wakeup_ms > 0 && wakeup_ms <= 200 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 3/12] %s (%dx%d, %.1fms, wakeup=%dms, lvls=3, ok=%v)\n", lang_tag, sr.name, w, h, ms, wakeup_ms, sr.assertions_passed)
+		fmt.printf("[%s 3/20] %s (%dx%d, %.1fms, wakeup=%dms, lvls=3, ok=%v)\n", lang_tag, sr.name, w, h, ms, wakeup_ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -543,7 +543,7 @@ run_locale_suite :: proc(
 			!view.shell.theme.is_dark && abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 4/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		fmt.printf("[%s 4/20] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -567,7 +567,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.shell.palette.open && len(view.shell.palette.page_stack) == 1 && mid_anim && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 5/12] %s (%dx%d, %.1fms, chips=%d, midAnim=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.shell.palette.page_stack), mid_anim, sr.assertions_passed)
+		fmt.printf("[%s 5/20] %s (%dx%d, %.1fms, chips=%d, midAnim=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.shell.palette.page_stack), mid_anim, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -592,7 +592,7 @@ run_locale_suite :: proc(
 			abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 6/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		fmt.printf("[%s 6/20] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -614,7 +614,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Inbox && len(view.store.inbox_waiting) == 3 && view.shell.decline.state == .Pending && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 7/12] %s (%dx%d, %.1fms, waiting=%d, declinePending=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.store.inbox_waiting), view.shell.decline.state == .Pending, sr.assertions_passed)
+		fmt.printf("[%s 7/20] %s (%dx%d, %.1fms, waiting=%d, declinePending=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.store.inbox_waiting), view.shell.decline.state == .Pending, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -634,7 +634,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Home_Launcher && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 8/12] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 8/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -654,7 +654,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Start_Project && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 9/12] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 9/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -674,7 +674,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Settings_Center && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 10/12] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 10/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -734,7 +734,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && sr.toggle_emitted && sr.navigate_emitted && sr.transport_send_emitted && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 11/12] %s (%dx%d, %.1fms, toggle=%v, nav=%v, send=%v, ok=%v)\n",
+		fmt.printf("[%s 11/20] %s (%dx%d, %.1fms, toggle=%v, nav=%v, send=%v, ok=%v)\n",
 			lang_tag, sr.name, w, h, ms, sr.toggle_emitted, sr.navigate_emitted, sr.transport_send_emitted, sr.assertions_passed)
 	}
 
@@ -772,7 +772,169 @@ run_locale_suite :: proc(
 			!fallback_emitted && !sr.idle_frame_returned && sr.hit_drag_ok && sr.hit_control_ok && sr.a11y_node_count >= 5
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 12/12] %s (%dx%d, %.1fms, theme=%s, scale=%.1f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.id, sr.scale, sr.assertions_passed)
+		fmt.printf("[%s 12/20] %s (%dx%d, %.1fms, theme=%s, scale=%.1f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.id, sr.scale, sr.assertions_passed)
+	}
+
+	// Reset viewport back to 1440x900 1x Windows Dark for D11 additional coverage scenarios (13..20).
+	pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+	send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+	send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+	send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+
+	// =========================================================================
+	// 13. 13-board6-settings-providers-dark (Settings non-Appearance fallback)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ws_clickpm/settings"}`)
+		view.shell.settings_section = .Providers
+		view.shell.modal_open_time_s = 13.0
+		view.dirty = true
+
+		base := "13-board6-settings-providers-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 13.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Settings_Center && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 13/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 14. 14-board6-settings-vault-dark (Settings Vault & Backup fallback)
+	// =========================================================================
+	{
+		view.shell.settings_section = .Vault
+		view.dirty = true
+
+		base := "14-board6-settings-vault-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 14.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Settings_Center && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 14/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 15. 15-board6-account-shortcuts-dark (Account Modal — Keyboard shortcuts)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app&modal=pi.chrome.me"}`)
+		view.shell.account_section = .Shortcuts
+		view.shell.modal_open_time_s = 15.0
+		view.dirty = true
+
+		base := "15-board6-account-shortcuts-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 15.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Account_Modal && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 15/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 16. 16-board6-account-profile-dark (Account Modal — Profile Classic card)
+	// =========================================================================
+	{
+		view.shell.account_section = .Profile
+		view.dirty = true
+
+		base := "16-board6-account-profile-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 16.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Account_Modal && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 16/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 17. 17-board6-plugins-dark (Plugins Page Classic fallback card)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.chrome.plugins"}`)
+		view.dirty = true
+
+		base := "17-board6-plugins-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 17.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Plugins_Page && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 17/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 18. 18-board4-inbox-history-dark (Inbox History tab with Answered/Declined)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = true
+		ui.shell_set_inbox_selected_id(&view.shell, "inb_h1")
+		view.dirty = true
+
+		base := "18-board4-inbox-history-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 18.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Inbox && view.shell.inbox_history_tab && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 18/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 19. 19-board1-coding-loading-dark (Coding session awaiting transcript snap)
+	// =========================================================================
+	{
+		view.shell.inbox_history_tab = false
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		// Switch to a session whose transcript snapshot has NOT arrived yet -> Loading state (D1)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_cjk?app=pi.coding.app"}`)
+		view.dirty = true
+
+		base := "19-board1-coding-loading-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 19.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Coding_Session && !view.store.transcript_loaded && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 19/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 20. 20-board1-coding-offline-dark (Coding session while disconnected)
+	// =========================================================================
+	{
+		pi.pi_odin_view_transport_closed(view, 1006)
+		view.shell.toast_active = false
+		view.dirty = true
+
+		base := "20-board1-coding-offline-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 20.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Coding_Session && !view.store.connected && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 20/20] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

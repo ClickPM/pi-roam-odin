@@ -842,12 +842,12 @@
       "zh-Hans": "命令菜单"
     },
     "palette.search_label": {
-      "en": "Search commands, sessions, and documents",
-      "zh-Hans": "搜索命令、会话和文档"
+      "en": "Search commands and sessions",
+      "zh-Hans": "搜索命令和会话"
     },
     "palette.search_placeholder": {
-      "en": "Search commands, sessions, and documents…",
-      "zh-Hans": "搜索命令、会话和文档…"
+      "en": "Search commands and sessions…",
+      "zh-Hans": "搜索命令和会话…"
     },
     "palette.message_search": {
       "en": "Search messages",
@@ -2740,6 +2740,18 @@
     "menu.theme.light_group_count": {
       "en": "Light themes ({count})",
       "zh-Hans": "浅色主题 ({count})"
+    },
+    "transcript.load_failed": {
+      "en": "Could not load messages.",
+      "zh-Hans": "无法加载消息。"
+    },
+    "inbox.kind.other": {
+      "en": "Request",
+      "zh-Hans": "请求"
+    },
+    "inbox.history_empty": {
+      "en": "No past requests yet",
+      "zh-Hans": "暂无历史请求"
     }
   }
 }

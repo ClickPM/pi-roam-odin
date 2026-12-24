@@ -132,24 +132,31 @@ ui_icon_button :: proc(
 	a11y_id: u64 = 0,
 ) -> UI_Signal {
 	rad: f32 = size_dp <= 24.0 ? 4.0 : 6.0
+	disabled := .Disabled in extra_flags
 	box := ui_make_box_s(ctx, id, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} + extra_flags)
 	box.icon = icon
 	box.icon_size = size_dp <= 24.0 ? 13.0 : 15.0
 	box.role = .Button
 	box.aria.label = ui_frame_string(ctx, aria_label)
 	box.aria.expanded = active
+	box.aria.disabled = disabled
 	box.a11y_id = a11y_id
 	box.style.size = {ui_px(size_dp, 1.0), ui_px(size_dp, 1.0)}
 	box.style.border_radius = {rad, rad, rad, rad}
-	box.style.cursor = .Pointer
+	box.style.cursor = disabled ? .Default : .Pointer
 
 	sig := ui_signal_from_box(ctx, box)
-	a: f32 = active ? 0.14 : 0.0
-	if !active do a = max(a, 0.10 * box.hot_t)
-	a = max(a, 0.18 * box.active_t)
-	box.style.background_color = color_with_alpha(theme.overlay_tint_color, a)
-	active_f: f32 = active ? 1.0 : 0.0
-	box.icon_color = color_lerp(theme.text_muted_color, theme.text_color, max(box.hot_t, active_f))
+	if disabled {
+		box.style.background_color = Color{}
+		box.icon_color = color_lerp(theme.text_muted_color, theme.surface_color, 0.50)
+	} else {
+		a: f32 = active ? 0.14 : 0.0
+		if !active do a = max(a, 0.10 * box.hot_t)
+		a = max(a, 0.18 * box.active_t)
+		box.style.background_color = color_with_alpha(theme.overlay_tint_color, a)
+		active_f: f32 = active ? 1.0 : 0.0
+		box.icon_color = color_lerp(theme.text_muted_color, theme.text_color, max(box.hot_t, active_f))
+	}
 
 	// Hit forgiveness: compact icon buttons (<= 24dp) get a forgiving invisible hit target
 	// so dense toolbars never feel twitchy — the visual rect is strictly unchanged.
@@ -600,6 +607,28 @@ Text_Input_Draw_Data :: struct {
 	font_size:   f32,
 	focused:     bool,
 	caret_out:   ^ime.Caret_Rect,
+	scroll_x:    ^f32,
+}
+
+// Maps an x-coordinate relative to text origin (already adjusted by `scroll_x`) to the nearest UTF-8 rune boundary.
+ui_text_input_hit_byte_offset :: proc(ctx: ^UI_Context, text: string, font: UI_Font_Spec, local_x: f32) -> int {
+	if len(text) == 0 || local_x <= 0 do return 0
+	prev_x: f32 = 0
+	prev_bi := 0
+	for _, bi in text {
+		if bi == 0 do continue
+		x := ui_measure_text(ctx, text[:bi], font)
+		if local_x < (prev_x + x) * 0.5 {
+			return prev_bi
+		}
+		prev_x = x
+		prev_bi = bi
+	}
+	end_x := ui_measure_text(ctx, text, font)
+	if local_x < (prev_x + end_x) * 0.5 {
+		return prev_bi
+	}
+	return len(text)
 }
 
 ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
@@ -609,9 +638,12 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 	r := box.draw_rect
 	pad_l := box.style.padding[0]
 	pad_t := box.style.padding[1]
-	tx := r.x0 + pad_l
+	pad_r := box.style.padding[2]
+	content_x0 := r.x0 + pad_l
+	content_x1 := max(content_x0 + 1.0, r.x1 - pad_r)
+	avail_w := content_x1 - content_x0
 	ty := r.y0 + pad_t
-	clip := rect_intersect(box.scissor_rect, r)
+	clip := rect_intersect(box.scissor_rect, Rect{content_x0, r.y0, content_x1, r.y1})
 	if rect_is_empty(clip) do return
 
 	empty_comp: ime.Composition
@@ -619,13 +651,39 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 	disp := ime.build_display_text(d.buf, comp_ptr, context.temp_allocator)
 	font := UI_Font_Spec{size_dp = d.font_size}
 
+	caret_byte := clamp(disp.caret_byte, 0, len(disp.full_text))
+	caret_rel_x := len(disp.full_text) > 0 ? ui_measure_text(ctx, disp.full_text[:caret_byte], font) : f32(0.0)
+	total_w := len(disp.full_text) > 0 ? ui_measure_text(ctx, disp.full_text, font) : f32(0.0)
+
+	sx: f32 = 0.0
+	if d.scroll_x != nil {
+		caret_pad: f32 = 4.0
+		if total_w <= avail_w - caret_pad {
+			sx = 0.0
+		} else {
+			max_sx := max(0.0, total_w - avail_w + caret_pad + 2.0)
+			sx = clamp(d.scroll_x^, 0.0, max_sx)
+			if d.focused || comp_ptr.active {
+				visible_right := max(2.0, avail_w - caret_pad - 2.0)
+				if caret_rel_x - sx > visible_right {
+					sx = caret_rel_x - visible_right
+				} else if caret_rel_x - sx < 0.0 {
+					sx = max(0.0, caret_rel_x - caret_pad)
+				}
+			}
+			sx = clamp(sx, 0.0, max_sx)
+		}
+		d.scroll_x^ = sx
+	}
+
+	tx := content_x0 - sx
 	preedit_x0 := tx
 	preedit_w: f32 = 2.0
 
 	if len(disp.full_text) == 0 {
 		if len(d.placeholder) > 0 {
 			// Offset placeholder cleanly right of focused caret so the cursor never crowds the first letter!
-			ph_x := d.focused ? (tx + 5.5) : tx
+			ph_x := d.focused ? (content_x0 + 5.5) : content_x0
 			dl_push_text(dl, ph_x, ty, d.placeholder, d.font_size, color_with_alpha(d.theme.text_muted_color, box.draw_opacity), false, clip)
 		}
 	} else {
@@ -649,13 +707,16 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 	}
 
 	if d.focused {
-		prefix := disp.full_text[:clamp(disp.caret_byte, 0, len(disp.full_text))]
-		cx := tx + ui_measure_text(ctx, prefix, font)
+		cx := clamp(tx + caret_rel_x, content_x0, max(content_x0, content_x1 - 1.8))
 		dl_push_rect(dl, Rect{cx, ty - 0.5, cx + 1.8, ty + d.font_size + 2.5}, color_with_alpha(d.theme.accent_color, box.draw_opacity), 1.0, clip)
 		if d.caret_out != nil {
-			// Anchor IME candidate popup at the START of active preedit span so it stays rock-steady while typing!
-			ime_x := (comp_ptr.active && disp.preedit_end > disp.preedit_start) ? preedit_x0 : cx
-			ime_w := (comp_ptr.active && disp.preedit_end > disp.preedit_start) ? preedit_w : 2.0
+			// Anchor IME candidate popup at the START of active preedit span (clamped to visible input box).
+			ime_x := cx
+			ime_w: f32 = 2.0
+			if comp_ptr.active && disp.preedit_end > disp.preedit_start {
+				ime_x = clamp(preedit_x0, content_x0, max(content_x0, content_x1 - 2.0))
+				ime_w = min(preedit_w, max(2.0, content_x1 - ime_x))
+			}
 			d.caret_out^ = ime.Caret_Rect{
 				x = ime_x,
 				y = ty - 0.5,

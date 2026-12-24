@@ -111,6 +111,19 @@ panes_split_right :: proc(pt: ^Pane_Tree, kind: Pane_Kind = .Session_Info) {
 	panes_open_tab(pt, kind, 1)
 }
 
+panes_can_close_right :: proc(pt: ^Pane_Tree) -> bool {
+	return pt.split_count > 1
+}
+
+panes_close_right_pane :: proc(pt: ^Pane_Tree) -> bool {
+	if pt.split_count <= 1 do return false
+	clear(&pt.groups[1].tabs)
+	pt.split_count = 1
+	pt.active_group = 0
+	pt.zoomed = false
+	return true
+}
+
 panes_toggle_zoom :: proc(pt: ^Pane_Tree) {
 	pt.zoomed = !pt.zoomed
 }

@@ -255,6 +255,7 @@ Pending_Call :: struct {
 	text:          string, // submitted draft for .Send_Message / .Create_Session
 	target_is_new: bool,   // true when targeting ~new/<workspace>; false for Coding session
 	target_id:     string, // session_id or project_id ("" = root workspace for ~new)
+	send_seq:      u64,    // per-target monotonic send counter for ordered put-back (D2)
 }
 
 Hello_Frame :: struct {
@@ -311,6 +312,7 @@ Stream_Event :: struct {
 	call_text:          string,
 	call_target_is_new: bool,
 	call_target_id:     string,
+	call_send_seq:      u64,
 	created_id:         string,
 	created_route:      string,
 	error_code:         string,
@@ -360,10 +362,14 @@ Stream_Store :: struct {
 	transcript_session:   string,
 	transcript_conv:      string,
 	transcript_run:       Run_State,
+	transcript_loaded:    bool,
+	transcript_error:     string,
 	transcript_entries:   [dynamic]Transcript_Entry,
 	inbox_waiting:        [dynamic]Inbox_Item,
 	inbox_history:        [dynamic]Inbox_History_Item,
 	inbox_unread_count:   int,
+	inbox_loaded:         bool,
+	inbox_error:          string,
 
 	// Phase 3 §2.4 collections: Files, Git, Terminals, Session Info, Home, Settings
 	files_session:        string,
@@ -432,6 +438,8 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.active_session_id)
 	free_str(&s.transcript_session)
 	free_str(&s.transcript_conv)
+	free_str(&s.transcript_error)
+	free_str(&s.inbox_error)
 	free_str(&s.files_session)
 	free_str(&s.files_path)
 	free_str(&s.open_file_path)
@@ -476,6 +484,46 @@ store_destroy :: proc(s: ^Stream_Store) {
 	delete(s.pending_calls)
 }
 
+store_clear_transcript_state :: proc(s: ^Stream_Store) {
+	clear_transcript(s)
+	s.transcript_run = .Idle
+	s.transcript_loaded = false
+	free_str(&s.transcript_error)
+	free_str(&s.transcript_session)
+	free_str(&s.transcript_conv)
+}
+
+store_switch_session_offline :: proc(s: ^Stream_Store, session_id: string) {
+	if len(session_id) == 0 do return
+	if s.active_session_id != session_id {
+		store_clear_transcript_state(s)
+		free_str(&s.sub_transcript_id)
+		replace_str(&s.active_session_id, session_id)
+	}
+}
+
+store_ensure_created_session :: proc(s: ^Stream_Store, session_id, project_id: string) {
+	if len(session_id) == 0 do return
+	for row in s.sessions {
+		if row.id == session_id do return
+	}
+	proj_name := ""
+	if len(project_id) > 0 {
+		for p in s.projects {
+			if p.id == project_id {
+				proj_name = p.name
+				break
+			}
+		}
+	}
+	append(&s.sessions, Session_Row{
+		id           = strings.clone(session_id),
+		project_id   = len(project_id) > 0 ? strings.clone(project_id) : "",
+		project_name = len(proj_name) > 0 ? strings.clone(proj_name) : "",
+		run          = .Idle,
+	})
+}
+
 store_reset_transport :: proc(s: ^Stream_Store, connected: bool) {
 	s.connected = connected
 	if !connected {
@@ -491,6 +539,8 @@ store_reset_transport :: proc(s: ^Stream_Store, connected: bool) {
 		free_str(&s.sub_session_info_id)
 		free_str(&s.sub_home_id)
 		free_str(&s.sub_settings_id)
+		s.inbox_loaded = false
+		free_str(&s.inbox_error)
 		clear_pending_calls(s)
 	}
 }
@@ -508,6 +558,7 @@ next_call_id :: proc(
 	text: string = "",
 	target_is_new: bool = false,
 	target_id: string = "",
+	send_seq: u64 = 0,
 ) -> string {
 	id := fmt.aprintf("c%d", s.next_call_num)
 	s.next_call_num += 1
@@ -518,6 +569,7 @@ next_call_id :: proc(
 		text          = len(text) > 0 ? strings.clone(text) : "",
 		target_is_new = target_is_new,
 		target_id     = len(target_id) > 0 ? strings.clone(target_id) : "",
+		send_seq      = send_seq,
 	})
 	return id
 }
@@ -593,6 +645,10 @@ route_plugins :: proc(allocator := context.temp_allocator) -> string {
 route_session_side :: proc(session_id, side_id: string, allocator := context.temp_allocator) -> string {
 	if len(session_id) == 0 || len(side_id) == 0 do return ""
 	return fmt.aprintf("/at/w/%s/-/~side/%s?app=pi.coding.app", session_id, side_id, allocator = allocator)
+}
+
+route_session_settings :: proc(session_id: string, allocator := context.temp_allocator) -> string {
+	return route_session_side(session_id, "pi.coding.session-settings", allocator)
 }
 
 // Appends `modal=pi.chrome.me` as the LAST query parameter on `current_route` (before any `#hash`).
@@ -1093,10 +1149,18 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 			apply_sessions_snap(s, data_obj)
 			ev.kind = .Sessions_Updated
 		case "transcript.entries":
+			sub_id := get_str(obj, "subId")
+			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id {
+				return ev
+			}
 			apply_transcript_snap(s, data_obj)
+			s.transcript_loaded = true
+			free_str(&s.transcript_error)
 			ev.kind = .Transcript_Updated
 		case "inbox.list":
 			apply_inbox_snap(s, data_obj)
+			s.inbox_loaded = true
+			free_str(&s.inbox_error)
 			ev.kind = .Inbox_Updated
 		case "files.tree":
 			apply_files_snap(s, data_obj)
@@ -1135,11 +1199,14 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "result":
 		call_id := get_str(obj, "callId")
-		call_kind, call_decision, _, _, _ := pop_pending_call(s, call_id)
+		call_kind, call_decision, _, call_is_new, call_target_id, call_send_seq := pop_pending_call(s, call_id)
 		ev.kind = .Call_Result
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
 		ev.call_kind = call_kind
 		ev.call_decision = call_decision
+		ev.call_target_is_new = call_is_new
+		ev.call_target_id = call_target_id
+		ev.call_send_seq = call_send_seq
 		if data_v, has_data := obj["data"]; has_data {
 			if data_obj, is_obj := data_v.(json.Object); is_obj {
 				#partial switch call_kind {
@@ -1172,12 +1239,19 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 	case "error":
 		call_id := get_str(obj, "callId")
 		sub_id := get_str(obj, "subId")
-		if len(sub_id) > 0 && len(s.sub_transcript_id) > 0 && sub_id == s.sub_transcript_id {
-			free_str(&s.sub_transcript_id)
-		}
-		call_kind, call_decision, call_text, call_is_new, call_target_id := pop_pending_call(s, call_id)
 		code := get_str(obj, "code")
 		message := get_str(obj, "message")
+		if len(sub_id) > 0 && len(s.sub_transcript_id) > 0 && sub_id == s.sub_transcript_id {
+			free_str(&s.sub_transcript_id)
+			s.transcript_loaded = false
+			replace_str(&s.transcript_error, len(message) > 0 ? message : code)
+		}
+		if len(sub_id) > 0 && len(s.sub_inbox_id) > 0 && sub_id == s.sub_inbox_id {
+			free_str(&s.sub_inbox_id)
+			s.inbox_loaded = false
+			replace_str(&s.inbox_error, len(message) > 0 ? message : code)
+		}
+		call_kind, call_decision, call_text, call_is_new, call_target_id, call_send_seq := pop_pending_call(s, call_id)
 		err_str := fmt.tprintf("%s: %s", code, message)
 		replace_str(&s.last_error, err_str)
 		ev.kind = .Call_Error
@@ -1188,6 +1262,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		ev.call_text = call_text
 		ev.call_target_is_new = call_is_new
 		ev.call_target_id = call_target_id
+		ev.call_send_seq = call_send_seq
 		ev.error_code = strings.clone(code, context.temp_allocator)
 		ev.error_message = strings.clone(message, context.temp_allocator)
 	}
@@ -1552,6 +1627,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Sessions_Updated
 
 		case "append_text":
+			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id do continue
 			entry_id := get_str(op_obj, "entryId")
 			if len(entry_id) == 0 do entry_id = get_str(op_obj, "id")
 			delta := get_str(op_obj, "delta")
@@ -1559,6 +1635,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Transcript_Updated
 
 		case "append_thinking":
+			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id do continue
 			entry_id := get_str(op_obj, "entryId")
 			if len(entry_id) == 0 do entry_id = get_str(op_obj, "id")
 			delta := get_str(op_obj, "delta")
@@ -1566,6 +1643,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Transcript_Updated
 
 		case "upsert_entry":
+			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id do continue
 			src := op_obj
 			if nested, has_n := op_obj["entry"]; has_n {
 				if no, ok := nested.(json.Object); ok do src = no
@@ -1575,11 +1653,10 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Transcript_Updated
 
 		case "set_run":
+			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id do continue
 			run_str := get_str(op_obj, "run")
 			rs := parse_run_state(run_str)
-			if len(sub_id) == 0 || sub_id == s.sub_transcript_id || len(s.sub_transcript_id) == 0 {
-				s.transcript_run = rs
-			}
+			s.transcript_run = rs
 			sess_id := get_str(op_obj, "session")
 			if len(sess_id) == 0 do sess_id = s.transcript_session
 			for &row in s.sessions {
@@ -1691,6 +1768,8 @@ build_sub_sessions :: proc(s: ^Stream_Store, allocator := context.allocator) -> 
 }
 
 build_sub_inbox :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
+	s.inbox_loaded = false
+	free_str(&s.inbox_error)
 	free_str(&s.sub_inbox_id)
 	s.sub_inbox_id = next_sub_id(s)
 
@@ -1703,6 +1782,7 @@ build_sub_inbox :: proc(s: ^Stream_Store, allocator := context.allocator) -> str
 }
 
 build_sub_transcript :: proc(s: ^Stream_Store, session_id: string, conversation: string = "", allocator := context.allocator) -> string {
+	store_clear_transcript_state(s)
 	free_str(&s.sub_transcript_id)
 	s.sub_transcript_id = next_sub_id(s)
 	replace_str(&s.active_session_id, session_id)
@@ -1836,8 +1916,8 @@ build_unsub :: proc(sub_id: string, allocator := context.allocator) -> string {
 	return strings.to_string(b)
 }
 
-build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, mode: Send_Mode, allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Send_Message, text = text, target_is_new = false, target_id = session_id)
+build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, mode: Send_Mode, send_seq: u64 = 0, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Send_Message, text = text, target_is_new = false, target_id = session_id, send_seq = send_seq)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -1868,8 +1948,8 @@ build_call_transcript_stop :: proc(s: ^Stream_Store, session_id: string, allocat
 	return strings.to_string(b)
 }
 
-build_call_sessions_create :: proc(s: ^Stream_Store, project_id: string = "", title: string = "", text: string = "", allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Create_Session, text = text, target_is_new = true, target_id = project_id)
+build_call_sessions_create :: proc(s: ^Stream_Store, project_id: string = "", title: string = "", text: string = "", send_seq: u64 = 0, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Create_Session, text = text, target_is_new = true, target_id = project_id, send_seq = send_seq)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -2372,11 +2452,13 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 	text: string,
 	target_is_new: bool,
 	target_id: string,
+	send_seq: u64,
 ) {
 	for i := 0; i < len(s.pending_calls); i += 1 {
 		if s.pending_calls[i].call_id == call_id {
 			kind = s.pending_calls[i].kind
 			target_is_new = s.pending_calls[i].target_is_new
+			send_seq = s.pending_calls[i].send_seq
 			if len(s.pending_calls[i].decision) > 0 {
 				decision = strings.clone(s.pending_calls[i].decision, context.temp_allocator)
 			}
@@ -2391,10 +2473,10 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 			free_str(&s.pending_calls[i].text)
 			free_str(&s.pending_calls[i].target_id)
 			ordered_remove(&s.pending_calls, i)
-			return kind, decision, text, target_is_new, target_id
+			return kind, decision, text, target_is_new, target_id, send_seq
 		}
 	}
-	return .Generic, "", "", false, ""
+	return .Generic, "", "", false, "", 0
 }
 
 @(private)

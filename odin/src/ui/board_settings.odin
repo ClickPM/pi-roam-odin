@@ -27,9 +27,8 @@ Account_Section :: enum u8 {
 
 @(private)
 settings_target_route :: proc(store: ^proto.Stream_Store) -> string {
-	ws := len(store.active_session_id) > 0 ? store.active_session_id : store.root_workspace
-	if len(ws) > 0 {
-		return proto.route_settings(ws)
+	if len(store.root_workspace) > 0 {
+		return proto.route_settings(store.root_workspace)
 	}
 	return proto.route_home()
 }

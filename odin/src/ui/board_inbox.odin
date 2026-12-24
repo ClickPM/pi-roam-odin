@@ -26,10 +26,52 @@ inbox_kind_info :: proc(sh: ^Shell, kind: string) -> (label: string, icon: Icon_
 	if strings.contains(low, "perm") || strings.contains(low, "approv") {
 		return shell_tr(sh, .Inbox_Kind_Permission), .Shield, false
 	}
-	if strings.contains(low, "thing") {
+	if low == "thing" || strings.has_suffix(low, ".thing") || strings.contains(low, "things.make") {
 		return shell_tr(sh, .Inbox_Kind_Thing), .Layers, false
 	}
-	return shell_tr(sh, .Inbox_Kind_Permission), .Shield, false
+	return shell_tr(sh, .Inbox_Kind_Other), .Inbox, false
+}
+
+@(private)
+build_inbox_empty_state :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_history: bool) {
+	id_prefix := is_history ? "##inb_hist_st" : "##inb_wait_st"
+	wrap := ui_make_box_f(&sh.ui, {}, "%s_wrap", id_prefix)
+	wrap.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	wrap.style.direction = .Y
+	wrap.style.align = {.Center, .Center}
+	wrap.style.padding = {12.0, 28.0, 12.0, 24.0}
+	wrap.style.gap = 6.0
+	ui_push_parent(&sh.ui, wrap)
+
+	title_txt := ""
+	sub_txt := ""
+	if len(store.inbox_error) > 0 {
+		title_txt = shell_tr(sh, .Inbox_Load_Failed)
+		sub_txt = store.inbox_error
+	} else if !store.connected || !store.hello_valid {
+		title_txt = shell_tr(sh, .Status_Not_Connected)
+	} else if !store.inbox_loaded {
+		title_txt = shell_tr(sh, .Common_Loading)
+	} else {
+		title_txt = is_history ? shell_tr(sh, .Inbox_History_Empty) : shell_tr(sh, .Inbox_Empty)
+	}
+
+	em := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s_lbl", id_prefix)
+	em.text = ui_frame_string(&sh.ui, title_txt)
+	em.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	em.style.font = {size_dp = 11.5}
+	em.style.text_color = sh.theme.text_muted_color
+	em.style.text_align = .Center
+
+	if len(sub_txt) > 0 {
+		sub := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s_sub", id_prefix)
+		sub.text = ui_frame_string(&sh.ui, sub_txt)
+		sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		sub.style.font = {size_dp = 10.5}
+		sub.style.text_color = sh.theme.text_muted_color
+		sub.style.text_align = .Center
+	}
+	ui_pop_parent(&sh.ui)
 }
 
 build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
@@ -73,12 +115,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	_ = ui_scroll_begin(&sh.ui, "##inbox_list_scroll", {8.0, 8.0, 8.0, 8.0}, 4.0)
 	if !sh.inbox_history_tab {
 		if len(store.inbox_waiting) == 0 {
-			em := ui_make_box_s(&sh.ui, "##inb_empty", {.Draw_Text, .No_Touchy})
-			em.text = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Empty))
-			em.style.size = {ui_pct(1.0, 0.0), ui_px(80.0)}
-			em.style.font = {size_dp = 11.5}
-			em.style.text_color = sh.theme.text_muted_color
-			em.style.text_align = .Center
+			build_inbox_empty_state(sh, store, is_history = false)
 		} else {
 			sel_idx := shell_find_inbox_waiting_idx(store, sh.inbox_selected_id)
 			for item, idx in store.inbox_waiting {
@@ -88,12 +125,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		}
 	} else {
 		if len(store.inbox_history) == 0 {
-			em := ui_make_box_s(&sh.ui, "##inb_hist_empty", {.Draw_Text, .No_Touchy})
-			em.text = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Empty))
-			em.style.size = {ui_pct(1.0, 0.0), ui_px(80.0)}
-			em.style.font = {size_dp = 11.5}
-			em.style.text_color = sh.theme.text_muted_color
-			em.style.text_align = .Center
+			build_inbox_empty_state(sh, store, is_history = true)
 		} else {
 			sel_idx := shell_find_inbox_history_idx(store, sh.inbox_selected_id)
 			for h, hi in store.inbox_history {
@@ -135,8 +167,10 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	dhdr.style.gap = 6.0
 	ui_push_parent(&sh.ui, dhdr)
 
-	prev_sig := ui_icon_button(&sh.ui, &sh.theme, "##inb_prev", .Chevron_Up, shell_tr(sh, .Inbox_Previous_Request), 24.0)
-	if prev_sig.clicked && sel_idx > 0 {
+	can_prev := total_cnt > 0 && sel_idx > 0
+	can_next := total_cnt > 0 && (sel_idx < 0 || sel_idx + 1 < total_cnt)
+	prev_sig := ui_icon_button(&sh.ui, &sh.theme, "##inb_prev", .Chevron_Up, shell_tr(sh, .Inbox_Previous_Request), 24.0, false, false, can_prev ? {} : {.Disabled})
+	if prev_sig.clicked && can_prev {
 		if sh.inbox_history_tab {
 			shell_set_inbox_selected_id(sh, store.inbox_history[sel_idx - 1].id)
 		} else {
@@ -144,8 +178,8 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		}
 		sh.effects.dirty = true
 	}
-	next_sig := ui_icon_button(&sh.ui, &sh.theme, "##inb_next", .Chevron_Down, shell_tr(sh, .Inbox_Next_Request), 24.0)
-	if next_sig.clicked {
+	next_sig := ui_icon_button(&sh.ui, &sh.theme, "##inb_next", .Chevron_Down, shell_tr(sh, .Inbox_Next_Request), 24.0, false, false, can_next ? {} : {.Disabled})
+	if next_sig.clicked && can_next {
 		if sh.inbox_history_tab && len(store.inbox_history) > 0 {
 			next_i := sel_idx < 0 ? 0 : min(sel_idx + 1, len(store.inbox_history) - 1)
 			shell_set_inbox_selected_id(sh, store.inbox_history[next_i].id)
@@ -354,9 +388,9 @@ build_inbox_waiting_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 
 @(private)
 build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_History_Item) {
-	kind_lbl, _, _ := inbox_kind_info(sh, item.kind)
+	kind_lbl, _, is_question := inbox_kind_info(sh, item.kind)
 	is_approved := item.decision == "approved"
-	dec_lbl := is_approved ? shell_tr(sh, .Inbox_Status_Approved) : shell_tr(sh, .Inbox_Declined)
+	dec_lbl := is_approved ? (is_question ? shell_tr(sh, .Inbox_Status_Answered) : shell_tr(sh, .Inbox_Status_Approved)) : shell_tr(sh, .Inbox_Declined)
 
 	// Pill Status Row
 	prow := ui_make_box_s(&sh.ui, "##inb_hpills", {})
@@ -536,14 +570,24 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	ss.style.font = {size_dp = 9.5}
 	ss.style.text_color = sh.theme.text_muted_color
 
+	qrej_id := fmt.tprintf("##inb_qrej_%s", item.id)
+	qrej_key := ui_key_from_string(m.key, qrej_id)
+	blocked_by_overlay := false
+	if hb, ok := sh.ui.box_cache[sh.ui.hover_key]; ok && hb.effective_layer > LAYER_MAIN {
+		blocked_by_overlay = true
+	}
+	card_has_pointer := !blocked_by_overlay && !rect_is_empty(card.rect) && rect_contains(card.rect, sh.ui.mouse)
+	qrej_active := ui_key_eq(sh.ui.active_key, qrej_key)
+	show_inline_decline := sig.hovered || card_has_pointer || qrej_active || ui_key_eq(sh.ui.hover_key, qrej_key)
+
 	if dec_state == .Pending {
 		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Decline_Pending), .Accent)
 	} else if dec_state == .Sending {
 		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Declining), .Accent)
 	} else if dec_state == .Not_Sent {
 		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Not_Sent), .Red)
-	} else if sig.hovered {
-		qrej := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##inb_qrej_%d", idx), shell_tr(sh, .Common_Decline), .X, .Danger, .Small)
+	} else if show_inline_decline {
+		qrej := ui_button(&sh.ui, &sh.theme, qrej_id, shell_tr(sh, .Common_Decline), .X, .Danger, .Small)
 		if qrej.clicked {
 			shell_start_inbox_decline(sh, store, item.id)
 		}
@@ -642,7 +686,7 @@ build_inbox_history_row :: proc(sh: ^Shell, item: proto.Inbox_History_Item, idx:
 	}
 
 	is_approved := item.decision == "approved"
-	dec_lbl := is_approved ? shell_tr(sh, .Inbox_Status_Approved) : shell_tr(sh, .Inbox_Declined)
+	dec_lbl := is_approved ? (is_question ? shell_tr(sh, .Inbox_Status_Answered) : shell_tr(sh, .Inbox_Status_Approved)) : shell_tr(sh, .Inbox_Declined)
 	_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_hp_%d", idx), dec_lbl, is_approved ? .Green : .Neutral)
 	ui_pop_parent(&sh.ui)
 }

@@ -34,6 +34,7 @@ I18n_Arg :: struct {
 I18n_Key :: enum u16 {
 	// common.*
 	Common_Close,
+	Common_Done,
 	Common_Copy,
 	Common_Copied,
 	Common_Quote,
@@ -52,6 +53,7 @@ I18n_Key :: enum u16 {
 	Common_Light,
 	Common_Dark,
 	Common_Details,
+	Common_Loading,
 	Common_Count_Items_One,
 	Common_Count_Items_Other,
 
@@ -174,7 +176,10 @@ I18n_Key :: enum u16 {
 
 	// transcript.*
 	Transcript_Thought,
+	Transcript_Step_Running,
+	Transcript_Status_Failed,
 	Transcript_Compaction_Summary,
+	Transcript_Load_Failed,
 
 	// changes.*
 	Changes_Title,
@@ -228,6 +233,8 @@ I18n_Key :: enum u16 {
 	Inbox_Waiting_For_Me,
 	Inbox_History,
 	Inbox_Empty,
+	Inbox_History_Empty,
+	Inbox_Load_Failed,
 	Inbox_Select_Request,
 	Inbox_Previous_Request,
 	Inbox_Next_Request,
@@ -237,8 +244,10 @@ I18n_Key :: enum u16 {
 	Inbox_Kind_Elevation,
 	Inbox_Kind_Thing,
 	Inbox_Kind_Mcp_Sign_In,
+	Inbox_Kind_Other,
 	Inbox_Status_Waiting_Approval,
 	Inbox_Status_Waiting_Answer,
+	Inbox_Status_Answered,
 	Inbox_Status_Approved,
 	Inbox_Context_Source,
 	Inbox_Decline_Pending,
@@ -259,6 +268,7 @@ I18n_Key :: enum u16 {
 
 I18N_KEY_NAMES := [I18n_Key]string{
 	.Common_Close                = "common.close",
+	.Common_Done                 = "common.done",
 	.Common_Copy                 = "common.copy",
 	.Common_Copied               = "common.copied",
 	.Common_Quote                = "common.quote",
@@ -277,6 +287,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Common_Light                = "common.light",
 	.Common_Dark                 = "common.dark",
 	.Common_Details              = "common.details",
+	.Common_Loading              = "common.loading",
 	.Common_Count_Items_One      = "common.count_items.one",
 	.Common_Count_Items_Other    = "common.count_items.other",
 
@@ -389,7 +400,10 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Composer_Mode_Chat_Desc     = "composer.mode.chat_desc",
 
 	.Transcript_Thought          = "transcript.thought",
+	.Transcript_Step_Running     = "transcript.step.running",
+	.Transcript_Status_Failed    = "transcript.status.failed",
 	.Transcript_Compaction_Summary = "transcript.compaction_summary",
+	.Transcript_Load_Failed      = "transcript.load_failed",
 
 	.Changes_Title               = "changes.title",
 	.Changes_Layout_Unified      = "changes.layout.unified",
@@ -432,6 +446,8 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Inbox_Waiting_For_Me        = "inbox.waiting_for_me",
 	.Inbox_History               = "inbox.history",
 	.Inbox_Empty                 = "inbox.empty",
+	.Inbox_History_Empty         = "inbox.history_empty",
+	.Inbox_Load_Failed           = "inbox.load_failed",
 	.Inbox_Select_Request        = "inbox.select_request",
 	.Inbox_Previous_Request      = "inbox.previous_request",
 	.Inbox_Next_Request          = "inbox.next_request",
@@ -441,8 +457,10 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Inbox_Kind_Elevation        = "inbox.kind.elevation",
 	.Inbox_Kind_Thing            = "inbox.kind.thing",
 	.Inbox_Kind_Mcp_Sign_In      = "inbox.kind.mcp_sign_in",
+	.Inbox_Kind_Other            = "inbox.kind.other",
 	.Inbox_Status_Waiting_Approval = "inbox.status.waiting_approval",
 	.Inbox_Status_Waiting_Answer = "inbox.status.waiting_answer",
+	.Inbox_Status_Answered       = "inbox.status.answered",
 	.Inbox_Status_Approved       = "inbox.status.approved",
 	.Inbox_Context_Source        = "inbox.context_source",
 	.Inbox_Decline_Pending       = "inbox.decline_pending",
