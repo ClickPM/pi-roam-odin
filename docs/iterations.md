@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：计划已确认（2026-12-24），代码尚未动工。
-> **基线**：代码停在 `6b5bbee`（其后的提交只改文档与设计稿），设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A 已合并（`8f68c2b`，2026-12-24），复查发现的问题并入 S1-B 的 B6–B11。
+> **基线**：代码为 `8f68c2b`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -100,7 +100,7 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | 检查 | 结果（2026-12-24） |
 | :--- | :--- |
 | `check-zero-fork.sh` | 通过 |
-| Odin 单测 | 18 / 18 |
+| Odin 单测 | 26 / 26（`8f68c2b`） |
 | 插件 `npm run check` 与 `npm test` | 通过，25 / 25（Node 26.15.1） |
 | macOS `swift test` | 63 / 63（链接当日重编的静态库） |
 | Windows | 本轮未验证；`todo.md` 记载为 9 / 9 |
@@ -141,19 +141,42 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 - [x] **A9 fixture 纠正**：测试与 `visual_review` 的数据改用插件真实的字段类型。
 - [x] **A10 双语底座**：新增 `odin/src/ui/i18n.odin`，编译期嵌入 `i18n-tokens.json`，提供按键取文字与占位符替换（对照表里占位符与中文之间统一留空格，代入的值以汉字相接时去掉该空格）；语言按系统偏好顺序取第一个支持的（`zh*` 用简体中文，`en*` 用英文），都没有时用英文；`shell.odin`、`widgets.odin` 以及 A1–A9 新增或改到的文字全部改用键。S1 只跟随系统语言，切换入口在 S2。
 
-### S1-B 插件
+### S1-B 插件与 S1-A 修复
 
-独占文件：`plugin/stream.ts`、`plugin/protocol.ts`、`plugin/test/**`、`docs/protocol.md`
+独占文件
+- 插件：`plugin/stream.ts`、`plugin/protocol.ts`、`plugin/test/**`、`docs/protocol.md`
+- 修复：`odin/src/engine.odin`、`odin/src/proto/stream.odin`、`odin/src/ui/shell.odin`、`odin/src/ui/i18n.odin`（只追加键）、`odin/src/engine_test.odin`
 
-- [ ] **B1 严格作答**：`buildApproveAnswer` 只处理 `Question`。有选项时 `note` 必须与某一项完全一致，否则返回 `invalid`；无选项时 `note` 不得为空。
+插件部分：
+
+- [ ] **B1 严格作答**：`buildApproveAnswer` 只处理 `Question`。有选项时 `note` 必须与某一项完全一致，否则返回 `invalid`；无选项时 `note` 去掉首尾空白后不得为空，内容原样发送。
 - [ ] **B2 明确拒绝**：其余请求类型的 `approve` 返回 `unavailable`，消息说明需在经典模式处理。`reject` 对所有类型照常可用。
 - [ ] **B3 弃用 `inbox.undo`**：始终返回 `unavailable`，删除 `undo` / `reopen` 探测与 `recentInboxResponses`，删除测试里伪造的 `undo` 方法，在 `protocol.md` 标为弃用。
-- [ ] **B4 修正 Home 入口地址**：`BUILTIN_HOME_APPS` 的 `/inbox`、`/settings` 换成附录 B 的地址。
+- [ ] **B4 修正 Home 入口地址**：`BUILTIN_HOME_APPS` 的 `/inbox`、`/settings` 换成附录 B 的地址。设置地址需要根工作区 id，所以入口列表改为按根工作区生成。
 - [ ] **B5 跨端 fixture**：新增 `plugin/test/fixtures/*.json`，由插件测试断言与适配器输出一致，Odin 测试用 `#load` 读取同一份文件。先覆盖 `sessions.list`、`inbox.list`、`transcript.entries`。
+
+S1-A 复查发现的问题（B6–B10 已用临时测试复现，B11 来自读代码，未在真机上验证）：
+
+- [ ] **B6 拒绝发出后断线**：状态永远停在"正在拒绝…"，重连后该请求既不能再次拒绝，也不会被清掉。断线时清空 `pending_calls`；重连后以第一份 `inbox.list` 快照为准：请求已不在等待列表就清除状态，仍在就标为"未发送"并可重试。
+- [ ] **B7 5 秒撤销不可靠**：
+  - `view_resize`、`Host_Changed`、`Areas_Changed`、语言切换与无障碍快照会用过期的 `last_now_s` 重新布局，提前定下截止时间，下一帧就把拒绝发出去。截止时间只能由 `view_render_frame` 的真实时间确定。
+  - 唤醒早到几毫秒时不出帧，也不再预约，拒绝会一直压着。早到时要为剩余时间重新发 `wakeup`。
+  - 视图重新激活后，宿主的定时器可能已被取消（Windows 最小化时会停掉），需要重新预约。
+- [ ] **B8 提示条**：
+  - 通用错误提示用 `last_now_s` 计时，距上一帧超过 2.6 秒时一出现就过期，用户看不到失败。改为从第一次真正显示时开始计时。
+  - `approve` 失败也显示"无法拒绝该请求"。未决调用记下 `approve` 或 `reject`，只有 `reject` 用 `inbox.decline_failed`，其余用 `status.operation_failed`。
+  - 连续拒绝两条、前一条失败时，失败原因会被后一条的提示盖掉。前一条的失败必须能看到。
+  - "未发送"提示没有关闭办法，会一直挡住后面的所有提示。显示一段时间后收起，状态仍可由 `shell_inbox_decline_state` 查到。
+- [ ] **B9 发送失败丢失输入**：断线时在 Composer 按发送，文字被清空，请求被宿主丢弃，新建会话页还显示"正在创建会话…"。未连接时保留文字并提示未连接；`sessions.create` 或 `transcript.send` 返回错误或中途断线时，若 Composer 为空就放回原文。
+- [ ] **B10 新建会话的目标不一致**：`~new/<ws>` 指向不在 `store.projects` 里的工作区时，界面显示"不使用项目"，请求却带着该 id。查不到名称时显示该 id，显示与发送保持一致。
+- [ ] **B11 路由**：
+  - 没收到 `hello` 时，地址里会写入不存在的工作区 `root`。根工作区未知时不发这次导航。
+  - 经典模式会把 `/at/w/<id>` 替换成完整地址，按字符串去重因此失效，重复点击同一会话会多出一条历史记录。改为按目标去重：同一会话、同一 `~new` 工作区或同一设置页不重复发送，也不重新订阅。
+  - 侧栏的 `Things` 按钮点了没有任何效果，先隐藏，等接上真实数据再恢复。菜单里的同名项由 C4 处理。
 
 ### S1-C 画板清理（C1–C4 可由不同人并行）
 
-每条线同时把自己文件里留下来的界面文字改用 `i18n-tokens.json` 的键，缺的键补在对应区域，并删除 A8 里自己的豁免。
+S1-B 合并后再开始，C1 依赖它修好的延迟拒绝状态。每条线同时把自己文件里留下来的界面文字改用 `i18n-tokens.json` 的键，缺的键补在对应区域，并删除 A8 里自己的豁免。
 
 - [ ] **C1 Inbox** — `board_inbox.odin`：删除假命令框、两套假选项、3 条假历史与假引用文案。详情区只展示真实标题与摘要，操作为 `Decline` 和"在经典模式中处理"。"Open conversation"选中对应会话。
 - [ ] **C2 Home / Settings** — `board_home.odin`、`board_settings.odin`：
@@ -164,11 +187,13 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 - [ ] **C3 Coding** — `board_coding.odin`：
   - 删除 `Subagents · 2 running`、假引用条、强制插入的压缩标记、假 token 与费用、`CH 91%`、假 Diff 与评审线程、假文件树、假终端屏幕、假 Summary 与会话设置；
   - 删除"邀请链接已复制""已创建终端""已回复代码评审"等未发生的成功提示；
-  - 隐藏没有实现的按钮；聊天的 `Copy` 写入剪贴板，`Quote` 插入 Composer。
+  - 隐藏没有实现的按钮；聊天的 `Copy` 写入剪贴板，`Quote` 插入 Composer；
+  - 新建会话没有选项目时，Composer 的占位文字改用 `composer.placeholder`。
 - [ ] **C4 协作与菜单** — `board_collab.odin`、`menu.odin`、`titlebar.odin`、`panes.odin`：
   - Markdown、Canvas、HTML Widget 换成经典模式卡片；Session Info 显示空态；
-  - 删除 `⌘K` 与下拉框里的假模型、项目、消息、文档，以及没有动作的菜单项；
-  - 去掉没有实现的快捷键标注。`shell_handle_key` 目前只处理 `⌘K`、`⌘N`、`⌘B`、`⌘,`、`F5`、`Esc` 与输入框编辑键，菜单和快捷键页却另外标了 `⇧⌘F`、`⇧⌘I`、`⌘J`、`⇧⌘M`、`⌘\`、`⌘W` 等十余个。SD-2 实现后再逐个恢复。
+  - 删除 `⌘K` 与下拉框里的假模型、项目、消息、文档，以及没有动作的菜单项（包括切换 `Things`）；
+  - 去掉没有实现的快捷键标注。`shell_handle_key` 目前只处理 `⌘K`、`⌘N`、`⌘B`、`⌘,`、`F5`、`Esc` 与输入框编辑键，菜单和快捷键页却另外标了 `⇧⌘F`、`⇧⌘I`、`⌘J`、`⇧⌘M`、`⌘\`、`⌘W` 等十余个。SD-2 实现后再逐个恢复；
+  - 发送模式下拉里 `Steer` 旁的 `⏎` 也去掉，回车按当前选中的模式发送，不一定是 `Steer`。
 
 ### S1-D CI
 
