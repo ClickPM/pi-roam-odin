@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）与 S1-D（D1–D12，待提交与 CI 首跑）已完成。下一步是推送并验证三平台 CI 与真机验收，随后进入 S2。
-> **基线**：代码为 `42a6c1a`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）与 S1-D（`5bb8cb7`）的代码已完成。S1 还差三平台 CI 结果与真机验收。下一步是 S2-A：E1（macOS CI）已修，先修其余 S1-D 遗留问题（E2–E6），再做订阅底座（E7–E11）。
+> **基线**：代码为 `5bb8cb7`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -104,7 +104,7 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`；`npm test` 27 / 27（16 项服务端/适配器/fixture + 11 项页面），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（链接当日重编的静态库） |
 | `visual-review` | 40 / 40 帧通过（en / zh-Hans 各 20 帧，新增 16 帧均已逐张核验） |
-| CI（`.github/workflows/ci.yml`） | 工作流已编写并做 YAML 语法校验；未推送，CI 运行结果未验证 |
+| CI（`.github/workflows/ci.yml`） | 在干净克隆里按步骤模拟：插件作业通过；macOS 作业在 E1 修复后全部通过（单测 51 / 51，`swift test` 63 / 63）；Windows 作业无法在本机模拟。GitHub 上的实际结果待首次运行后填写 |
 | Windows 与真机 | 未验证（本机无 `dotnet` 与 Windows 环境，真机交互项待验收） |
 
 ---
@@ -289,7 +289,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 - [x] 现有零分叉检查保持不变。
 - [x] Ubuntu：Node 26.15.1，运行 `npm run check` 与 `npm test`。
-- [x] macOS：Odin `dev-2026-12`，先 `make -C odin` 再跑 Odin 单测与 `swift test`。`Package.swift` 要求 macOS 26.2 以上，上游自己的 Mac 作业用 `xcode-27` 镜像，可用的 runner 标签动手时确认（采用公开可用的 `macos-26`）。
+- [x] macOS：Odin `dev-2026-12`，先 `make -C odin` 再跑 Odin 单测与 `swift test`。`Package.swift` 要求 macOS 26.2 以上，上游自己的 Mac 作业用 `xcode-27` 镜像，可用的 runner 标签动手时确认（采用公开可用的 `macos-26`）。缺少的 wgpu 静态库已由 E1 补上。
 - [x] Windows：Odin 单测、`odin\build.ps1`、宿主编译、`PiRemastered.Tests`。
 - [x] Odin 的 GPU 冒烟测试在没有显卡的 runner 上可能失败。若确需跳过，必须在日志里明确写出，不能静默通过。
 
@@ -312,10 +312,72 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 | 线 | 文件 | 工作 |
 | :---: | :--- | :--- |
-| **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin` | 由当前路由、会话、可见 pane、文件路径、Diff 路径与范围推导"应有订阅"，与已有订阅比对后统一 `sub` / `unsub`，替换 `engine.odin:483` 与 `shell.odin:1885` 的重复逻辑；`snap` 与 `ops` 核对 `subId`，过期的丢弃；带 `subId` 的 `error` 记为该 topic 的错误状态，不再弹成操作失败，并退订出错的订阅。C0.3 与 D1 对 `transcript.entries` 的单独处理由这里统一接管 |
+| **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin`、`panes.odin`、`board_coding.odin`、`board_inbox.odin`、`ci.yml` | 先修 S1-D 遗留问题，再做统一的订阅管理器，任务见下方 E1–E11 |
 | **S2-B 插件** | `plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | `git.status` 与 `git.diff` 增加 `scope?: "uncommitted" \| "branch"`；`providers` 增加 `status: "signedIn" \| "signInAgain"`，`connected` 改为与它一致；新增 topic `preferences`（`{ language: string \| null }`）与方法 `preferences.set_language`（`zh-Hans`、`en` 或 `null`），来源是 `MyPreferences`，键为 `pi.chrome.language` |
 | **S2-C Coding** | `board_coding.odin` | Changes、Files、Terminals 读 store；渲染全部 hunk；`files.read` 处理 `binary` 与 `size`；Tool 与 Thinking 按 `entry.id` 独立折叠；`Uncommitted / Branch` 切换 |
 | **S2-D 其余画板** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`menu.odin` | Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 恢复，用真实 id 与真实待应用数；Account 的 Preferences 页按 `AccountPreferences` 画板接上主题与语言，字号、详细程度、起始应用在接上后端前不显示 |
+
+### S2-A 底座与 S1-D 修复
+
+审查 `5bb8cb7` 时发现下列问题，均已用探针测试或干净克隆复现。E1 已单独修复并先行推送，用来尽早拿到三平台 CI 结果；E2–E6 修完再做 E7–E11。
+
+**S1-D 遗留问题**
+
+- [x] **E1 macOS CI 跑不通** — `.github/workflows/ci.yml`
+  - 现状：Odin 发布包只带 Windows 的 wgpu 库。macOS 作业在 `odin check` 报 `Could not find the compiled WGPU Native library`，后面的步骤都不会执行。
+  - 安装 Odin 后，下载 `wgpu-native` `v29.0.1.1` 的 `wgpu-macos-aarch64-release.zip`，解压到 `$(odin root)/vendor/wgpu/lib/wgpu-macos-aarch64-release/`。已在干净克隆验证：补上后 `odin check`、单测 51 / 51、`make -C odin`、`swift test` 63 / 63 全部通过。
+  - 下载的 Odin 与 wgpu 压缩包都核对发布页公布的 SHA-256。`macos-26` 是 arm64，删掉不存在的 `odin-macos-amd64` 分支。
+- [ ] **E2 输入的文字会消失**（D2 带来的回归）— `shell.odin`、`engine.odin`
+  - 启动后还没连上就开始输入，会话列表一到，界面自动选中第一个会话，文字被清空且没有保存。
+  - 在根工作区的新建会话页输入，`hello` 到达后草稿键从 `new:ws_root` 变成 `new:`，文字从界面上消失。
+  - 账号下还没有会话时，创建失败的文字存进了 `new:`，当前画面的输入框是空的，用户看不到。
+  - 打开设置或账号弹窗时，背后的输入框变空，关闭后才恢复。
+  - 规则：没有当前会话的 Coding 画面与根工作区的新建会话页共用一份草稿，因为两处发送的结果相同；`hello` 前后键保持一致；弹窗不算切换目标；自动选中会话只在输入框为空且没有组字时发生。任何时候都不能丢掉用户输入的文字。
+- [ ] **E3 重连后消息被清空**（D1 带来的回归）— `proto/stream.odin`、`board_coding.odin`
+  - 同一个会话重新订阅时保留已有消息，新快照到达后再替换，断线期间也照常可读。只有换了会话才清空。
+  - 断线时运行状态已经不可信，`Stop` 禁用。
+- [ ] **E4 迟到的路由回报把用户拉回去** — `engine.odin`、`proto/stream.odin`
+  - 现状：快速从 A 点到 B，隐藏页随后才回报 A，界面切回 A，再切到 B。期间输入的字进了 A 的草稿。
+  - 记录已发出、还没回报的 `navigate`。回报的是较早的一条就忽略；是最新一条就清空记录；都不匹配说明用户在经典模式里跳转了，照常接受并清空记录。
+- [ ] **E5 新建会话的两处遗漏**（D3 带来的）— `engine.odin`、`proto/stream.odin`、`widgets.odin`、`menu.odin`、`shell.odin`
+  - 离开后创建成功，侧栏出现一行原始 id（如 `ses_new_abc`）。凡是没有标题的会话，侧栏、命令面板与标题处都改用界面文字，不显示 id。
+  - 在新建会话页上打开了账号弹窗时，创建成功后不会进入新会话。弹窗下面仍是发起创建的那一页，应当进入。
+- [ ] **E6 单窗格时看不到打开的视图** — `shell.odin`、`panes.odin`
+  - 现状：缩放后或窗口窄于 860 dp 时固定显示左侧 Chat。放大右侧窗格，留下的却是 Chat；"添加视图"与"打开会话设置"都没有可见效果。
+  - 单窗格时显示当前窗格，打开视图后切过去。标签条要能回到另一侧，窄窗口下也一样。"哪些窗格可见"只写一个过程，E7 也用它。
+
+**订阅底座**
+
+- [ ] **E7 由状态推导订阅** — 新增 `odin/src/subscriptions.odin`
+  - 一个纯函数从 store 与 shell 算出应有的订阅，另一个过程与现有订阅比对，只发差异，先 `unsub` 再 `sub`。`engine.odin` 与 `shell.odin` 里直接调用 `build_sub_*`、`build_unsub` 的地方全部删除，界面只改路由、会话与窗格。
+  - 选中会话不再由 `build_sub_transcript` 顺带完成，构造请求的过程不改 store 里的当前会话。
+
+| topic | 何时需要 | 参数 |
+| :--- | :--- | :--- |
+| `sessions.list`、`inbox.list` | `hello` 之后一直 | `workspace` 为根工作区；无 |
+| `transcript.entries` | 有当前会话 | 会话、主对话。后来才得知主对话时不重订 |
+| `files.tree` | Coding 且 Files 可见 | 会话、路径 |
+| `git.status`、`git.diff` | Coding 且 Changes 可见 | 会话；`git.diff` 另带路径与提交 |
+| `terminals.list` / `session.info` | Coding 且对应窗格可见 | 会话 |
+| `home.overview` / `settings.overview` | Home / 设置与 Plugins | 无 |
+
+  - 本轮只启用前三个 topic。其余的推导与测试写好，由一个启用集合挡住，S2-C、S2-D 做好画板后各自打开，避免数据先到、画板还是半成品。
+- [ ] **E8 按 `subId` 接收** — `proto/stream.odin`
+  - 所有 topic 的 `snap` 与 `ops` 只接受当前 `subId`，其余丢弃。参数变化时清空该 topic 的旧数据；参数不变的重订保留旧数据（E3 的通用做法）。
+- [ ] **E9 每个 topic 的状态** — `proto/stream.odin`、`board_inbox.odin`、`board_coding.odin`
+  - 统一为未连接、加载中、就绪、失败四种，替换 `transcript_loaded`、`transcript_error`、`inbox_loaded`、`inbox_error`。
+  - 带 `subId` 的 `error` 只改该 topic 的状态，不再弹"操作失败"。出错的订阅先退订，因为插件的 `emitError` 不会自己结束订阅。
+  - 失败时保留已有内容，并提供重试。现状：Inbox 刷新偶尔失败一次，就一直显示加载失败，没有重试，切走再回来也不恢复，直到重连。
+- [ ] **E10 断线与重连**
+  - 断线清空订阅记录，不清空内容。`hello` 之后按当前状态重订一次，每个 topic 只发一条。
+- [ ] **E11 测试**
+  - 把推导函数做成表驱动测试，覆盖上表每一行，包括缩放与窄窗口。
+  - 连续切换 3 个会话、开关窗格、出错重试、断线重连后，模拟服务端一侧的有效订阅与应有订阅完全一致，没有重复，也没有遗漏退订。
+  - 静止后不再请求帧，重复比对不产生任何消息。
+
+留到以后：输入框里的换行现在画不出来，退回的多条文字与引用看起来连在一起，由 S6 多行 Composer 解决。
+
+### S2 数据语义与完成标准
 
 **数据语义**
 - `scope` 缺省时保持现有行为，由 Odin 显式发送 `uncommitted`。上游 `Stack.revisions` 最新在前，未提交改动是 `kind: "working"` 的首项；没有改动时返回空列表，不回退到分支范围。
