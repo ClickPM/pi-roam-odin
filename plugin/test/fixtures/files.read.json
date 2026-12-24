@@ -1,0 +1,11 @@
+{
+	"kind": "result",
+	"callId": "c1",
+	"data": {
+		"path": "/repo/README.md",
+		"content": "# Demo\nLine 2\n",
+		"language": "markdown",
+		"binary": false,
+		"size": 14
+	}
+}

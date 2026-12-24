@@ -1,0 +1,12 @@
+{
+	"kind": "snap",
+	"subId": "s9",
+	"topic": "files.tree",
+	"data": {
+		"session": "ses_alpha_1",
+		"path": "/repo/restricted",
+		"state": "unavailable",
+		"error": "EACCES: permission denied",
+		"entries": []
+	}
+}

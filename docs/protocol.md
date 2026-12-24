@@ -123,9 +123,9 @@
 | `sessions.list` | `{ workspace?: string }` | `{ projects: Array<{ id, name, archived? }>, rows: Array<{ id, title, projectId?, projectName?, pinned?, archived?, run: "idle"\|"busy"\|"failed"\|"stopped", unread?, updatedAt, mainConversation? }> }` | `upsert_session`, `remove_session`, `upsert_project`, `remove_project` |
 | `transcript.entries` | `{ session: string, conversation?: string }` | `{ session, conversation, run, entries: Array<{ id, role: "user"\|"assistant"\|"tool"\|"system", text, thinking?, toolName?, toolStatus?, createdAt }> }` | `append_text`, `append_thinking`, `upsert_entry`, `set_run` |
 | `inbox.list` | `{}` | `{ waiting: Array<{ id, sessionId, sessionTitle, kind, title, summary?, createdAt }>, unreadCount }` | `upsert_inbox`, `remove_inbox` |
-| `files.tree` | `{ session: string, path?: string }` | `{ session, path, entries: Array<{ name, path, kind: "file"\|"dir", size? }> }` | `replace_tree` |
-| `git.status` | `{ session: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", branch?, baseBranch?, changedFiles: Array<{ path, status, additions?, deletions? }>, folders?: Array<{ path, files }>, cut?: boolean }` | `replace_git` |
-| `terminals.list` | `{ session: string }` | `{ session, rows: Array<{ id, title, running }> }` | `upsert_terminal`, `remove_terminal` |
+| `files.tree` | `{ session: string, path?: string }` | `{ session, path, state?: "unavailable", error?, total?, entries: Array<{ name, path, kind: "file"\|"dir", size? }> }` | `replace_tree` |
+| `git.status` | `{ session: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", branch?, baseBranch?, changedFiles: Array<{ path, status, additions?, deletions?, binary? }>, folders?: Array<{ path, files }>, cut?: boolean }` | `replace_git` |
+| `terminals.list` | `{ session: string }` | `{ session, state?: "unavailable", rows: Array<{ id, title, running }> }` | `upsert_terminal`, `remove_terminal`, `replace_terminals` |
 | `settings.overview` | `{}` | `{ pluginsCount?, pendingApply?, things: Array<{ id, kind, title, enabled? }> }` | `replace_settings` |
 
 **动作方法 (`call.method`)**：
@@ -159,9 +159,19 @@
   - `status?: "signedIn" | "signInAgain"`，`connected` 等于 `status === "signedIn"`。无读取权限、kind 未安装或不可读取时省略 `status`（`connected` 为 `false`），不猜测登录状态。
 - **`preferences` 与 `preferences.set_language`**（上游 `@earendil-works/pi-roam/v1/preferences` 的 `MyPreferences`，键 `pi.chrome.language`，以当前用户身份访问）：
   - `snap.data` 与 `replace_preferences` 为 `{ language: string | null }`（`null` 表示跟随系统，其他语言标签原样下发）。若 `current.version === 0`（偏好未注册），订阅与写入均返回 `error`（`code: "unavailable"`），不当成跟随系统。
+- **`files.tree` 的 `state`、`error`、`total` 与目录刷新**（上游 `@earendil-works/pi-roam/v1/files` 的 `FolderListing`、`FolderRead`、`ReadFailure` 与 `FolderListing.refresh`）：
+  - `state?: "unavailable"`：会话无工作位置、无权读取、机器离线或 `FolderListing.status` 为 `failed` 时带上；正常目录省略该字段。
+  - `error?: string`：读取失败时原样附带上游 `ReadFailure.details`（或拒绝错误原文），界面不翻译。
+  - `total?: number`：来自 `FolderRead`（`kind: "read"`）的 `count`；上游默认返回首页条目，当 `total > entries.length` 时界面说明未显示的剩余条目数。
+  - 新订阅打开时若上游 `FolderListing.status` 已处于 `read` 或 `failed`（缓存结果），插件调用一次 `FolderListing.refresh({})` 触发重读；首个 `snap` 之后 `entries` 或 `status` 变化均通过 `replace_tree`（同步 `path`、`state`、`error`、`total`、`entries`）推送。
+- **`terminals.list` 的 `state` 与 `replace_terminals`**（上游 `@earendil-works/pi-roam/v1/environments` 的 `Machines` 与 `@earendil-works/pi-roam/v1/server/environments` 的 `reachMachine`）：
+  - `state?: "unavailable"`：无可用机器或所有可用机器均无法连接时带上；至少一台机器可达且返回空列表时省略该字段。
+  - 当可用状态在订阅期间变化时，通过 `replace_terminals`（携带 `state?` 与 `rows`）同步；状态未变时继续发 `upsert_terminal` / `remove_terminal`。
+- **`files.read` 的 `truncated`**（上游 `@earendil-works/pi-roam/v1/files` 的 `Files.read` → `FileContent`）：
+  - `truncated?: boolean`：文本内容触发插件 `512 KiB`（或 JSON 帧上限）截断时置为 `true`，未截断时省略。
 
 **Phase 3 扩展动作方法 (`call.method`)**：
-- `files.read`: `{ session: string, path: string }` -> `{ path: string, content: string, language?: string, binary?: boolean, size?: number }`
+- `files.read`: `{ session: string, path: string }` -> `{ path: string, content: string, language?: string, binary?: boolean, size?: number, truncated?: boolean }`
 - `terminals.create`: `{ session: string, title?: string }` -> `{ id: string, title: string }`
 - `terminals.close`: `{ session: string, terminal: string }` -> `{ ok: true }`
 - `inbox.undo`（**已弃用**）: `{ id: string }` -> 始终返回 `error`（`code: "unavailable"`）。上游 `Request` 结算后不可撤回，保留方法名与参数校验仅用于向旧客户端返回明确错误

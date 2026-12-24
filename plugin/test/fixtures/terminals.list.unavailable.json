@@ -1,0 +1,10 @@
+{
+	"kind": "snap",
+	"subId": "s11",
+	"topic": "terminals.list",
+	"data": {
+		"session": "ses_alpha_1",
+		"state": "unavailable",
+		"rows": []
+	}
+}

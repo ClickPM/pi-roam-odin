@@ -197,6 +197,26 @@ File_Entry :: struct {
 	size: int,
 }
 
+Files_Read_State :: enum u8 {
+	Normal = 0,
+	Unavailable,
+}
+
+parse_files_read_state :: proc(s: string) -> Files_Read_State {
+	if s == "unavailable" do return .Unavailable
+	return .Normal
+}
+
+Terminals_Read_State :: enum u8 {
+	Normal = 0,
+	Unavailable,
+}
+
+parse_terminals_read_state :: proc(s: string) -> Terminals_Read_State {
+	if s == "unavailable" do return .Unavailable
+	return .Normal
+}
+
 Git_Scope :: enum u8 {
 	Uncommitted = 0,
 	Branch,
@@ -229,6 +249,7 @@ Git_Changed_File :: struct {
 	status:    string,
 	additions: int,
 	deletions: int,
+	binary:    bool,
 }
 
 Git_Changed_Folder :: struct {
@@ -366,6 +387,7 @@ Pending_Call :: struct {
 	kind:          Pending_Call_Kind,
 	decision:      string, // "approve" | "reject" for .Inbox_Respond
 	text:          string, // submitted draft for .Send_Message / .Create_Session
+	file_path:     string, // requested path for .Files_Read
 	target_is_new: bool,   // true when targeting ~new/<workspace>; false for Coding session
 	target_id:     string, // session_id or project_id ("" = root workspace for ~new)
 	send_seq:      u64,    // per-target monotonic send counter for ordered put-back (D2)
@@ -426,6 +448,7 @@ Stream_Event :: struct {
 	call_kind:          Pending_Call_Kind,
 	call_decision:      string,
 	call_text:          string,
+	call_file_path:     string,
 	call_target_is_new: bool,
 	call_target_id:     string,
 	call_send_seq:      u64,
@@ -477,25 +500,44 @@ Stream_Store :: struct {
 	inbox_unread_count:   int,
 
 	// Phase 3 §2.4 collections: Files, Git, Terminals, Session Info, Home, Settings
+	files_state:          Files_Read_State,
+	files_error:          string,
+	files_total:          int,
+	files_has_total:      bool,
 	files_session:        string,
 	files_path:           string,
+	files_root_path:      string, // working folder path returned when browsing root (upper bound for "up")
 	files_entries:        [dynamic]File_Entry,
+	open_file_session:    string,
 	open_file_path:       string,
 	open_file_content:    string,
 	open_file_language:   string,
+	open_file_binary:     bool,
+	open_file_truncated:  bool,
+	open_file_size:       int,
+	open_file_status:     Topic_Status,
+	open_file_error:      string,
+	open_file_req_session: string,
+	open_file_req_path:    string,
+	open_file_rev:        u64,
 
+	git_status_session:   string,
 	git_status_state:     Git_Read_State,
 	git_branch:           string,
 	git_base_branch:      string,
 	git_changed_files:    [dynamic]Git_Changed_File,
 	git_changed_folders:  [dynamic]Git_Changed_Folder,
 	git_status_cut:       bool,
+	git_diff_session:     string,
 	git_diff_state:       Git_Read_State,
 	git_diff_path:        string,
 	git_diff_truncated:   bool,
 	git_commits:          [dynamic]Git_Commit,
 	git_hunks:            [dynamic]Git_Diff_Hunk,
+	git_diff_rev:         u64,
 
+	terminals_session:    string,
+	terminals_state:      Terminals_Read_State,
 	terminals:            [dynamic]Terminal_Row,
 	session_info:         Session_Info_State,
 
@@ -546,14 +588,23 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.active_session_id)
 	free_str(&s.transcript_session)
 	free_str(&s.transcript_conv)
+	free_str(&s.files_error)
 	free_str(&s.files_session)
 	free_str(&s.files_path)
+	free_str(&s.files_root_path)
+	free_str(&s.open_file_session)
 	free_str(&s.open_file_path)
 	free_str(&s.open_file_content)
 	free_str(&s.open_file_language)
+	free_str(&s.open_file_error)
+	free_str(&s.open_file_req_session)
+	free_str(&s.open_file_req_path)
+	free_str(&s.git_status_session)
 	free_str(&s.git_branch)
 	free_str(&s.git_base_branch)
+	free_str(&s.git_diff_session)
 	free_str(&s.git_diff_path)
+	free_str(&s.terminals_session)
 	free_str(&s.home_pi_name)
 	free_str(&s.pref_language)
 
@@ -648,24 +699,33 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		free_str(&s.transcript_conv)
 	case .Files_Tree:
 		clear_files(s)
+		s.files_state = .Normal
+		s.files_total = 0
+		s.files_has_total = false
+		free_str(&s.files_error)
 		free_str(&s.files_session)
 		free_str(&s.files_path)
-		free_str(&s.open_file_path)
-		free_str(&s.open_file_content)
-		free_str(&s.open_file_language)
+		if len(s.open_file_session) > 0 && s.open_file_session != s.active_session_id {
+			store_clear_open_file(s)
+		}
 	case .Git_Status:
 		clear_git_changed(s)
+		free_str(&s.git_status_session)
 		s.git_status_state = .Normal
 		s.git_status_cut = false
 		free_str(&s.git_branch)
 		free_str(&s.git_base_branch)
 	case .Git_Diff:
 		clear_git_diff(s)
+		free_str(&s.git_diff_session)
 		s.git_diff_state = .Normal
 		s.git_diff_truncated = false
 		free_str(&s.git_diff_path)
+		s.git_diff_rev += 1
 	case .Terminals_List:
 		clear_terminals(s)
+		free_str(&s.terminals_session)
+		s.terminals_state = .Normal
 	case .Session_Info:
 		clear_session_info(s)
 	case .Home_Overview:
@@ -690,11 +750,28 @@ store_clear_transcript_state :: proc(s: ^Stream_Store) {
 	}
 }
 
+store_clear_open_file :: proc(s: ^Stream_Store) {
+	free_str(&s.open_file_session)
+	free_str(&s.open_file_path)
+	free_str(&s.open_file_content)
+	free_str(&s.open_file_language)
+	free_str(&s.open_file_error)
+	free_str(&s.open_file_req_session)
+	free_str(&s.open_file_req_path)
+	s.open_file_binary = false
+	s.open_file_truncated = false
+	s.open_file_size = 0
+	s.open_file_status = .Disconnected
+	s.open_file_rev += 1
+}
+
 store_set_active_session :: proc(s: ^Stream_Store, session_id: string) {
 	if s.active_session_id == session_id do return
 	if len(s.active_session_id) > 0 || len(s.transcript_session) > 0 || len(s.transcript_entries) > 0 {
 		store_clear_transcript_state(s)
 	}
+	store_clear_open_file(s)
+	free_str(&s.files_root_path)
 	replace_str(&s.active_session_id, session_id)
 }
 
@@ -728,6 +805,11 @@ store_reset_transport :: proc(s: ^Stream_Store, connected: bool) {
 		for tk in Topic_Kind {
 			store_clear_topic_sub(s, tk, .Disconnected)
 		}
+		// K4: Disconnect must not leave `files.read` stuck spinning in Loading; transition to retryable Failed.
+		if s.open_file_status == .Loading {
+			s.open_file_status = .Failed
+			free_str(&s.open_file_error)
+		}
 		clear_pending_calls(s)
 	}
 }
@@ -746,6 +828,7 @@ next_call_id :: proc(
 	target_is_new: bool = false,
 	target_id: string = "",
 	send_seq: u64 = 0,
+	file_path: string = "",
 ) -> string {
 	id := fmt.aprintf("c%d", s.next_call_num)
 	s.next_call_num += 1
@@ -754,6 +837,7 @@ next_call_id :: proc(
 		kind          = kind,
 		decision      = len(decision) > 0 ? strings.clone(decision) : "",
 		text          = len(text) > 0 ? strings.clone(text) : "",
+		file_path     = len(file_path) > 0 ? strings.clone(file_path) : "",
 		target_is_new = target_is_new,
 		target_id     = len(target_id) > 0 ? strings.clone(target_id) : "",
 		send_seq      = send_seq,
@@ -1400,6 +1484,11 @@ resolve_coding_route_target :: proc(s: ^Stream_Store) -> Coding_Route_Target {
 			// List is ready and route_ws is not a known project: treat as session and let subscription decide access.
 			return {kind = .Session, id = route_ws}
 		}
+		if len(s.active_session_id) > 0 && s.active_session_id == route_ws {
+			// J1: Already opened as a session (e.g. shared session absent from sessions.list):
+			// keep treating it as a session across list errors and silent reconnects unless list confirms it is a project.
+			return {kind = .Session, id = route_ws}
+		}
 		return {kind = .Unresolved_Id, id = route_ws}
 	}
 	if len(s.active_session_id) > 0 {
@@ -1550,11 +1639,12 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "result":
 		call_id := get_str(obj, "callId")
-		call_kind, call_decision, _, call_is_new, call_target_id, call_send_seq := pop_pending_call(s, call_id)
+		call_kind, call_decision, _, call_is_new, call_target_id, call_send_seq, call_file_path := pop_pending_call(s, call_id)
 		ev.kind = .Call_Result
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
 		ev.call_kind = call_kind
 		ev.call_decision = call_decision
+		ev.call_file_path = call_file_path
 		ev.call_target_is_new = call_is_new
 		ev.call_target_id = call_target_id
 		ev.call_send_seq = call_send_seq
@@ -1570,9 +1660,21 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 						ev.created_route = strings.clone(croute, context.temp_allocator)
 					}
 				case .Files_Read:
+					// K4: Only accept a `files.read` reply if it matches the currently requested `(session, path)`.
+					if len(call_target_id) > 0 && len(call_file_path) > 0 &&
+					   (call_target_id != s.open_file_req_session || call_file_path != s.open_file_req_path) {
+						return Stream_Event{kind = .None}
+					}
+					replace_str(&s.open_file_session, call_target_id)
 					replace_str(&s.open_file_path, get_str(data_obj, "path"))
 					replace_str(&s.open_file_content, get_str(data_obj, "content"))
 					replace_str(&s.open_file_language, get_str(data_obj, "language"))
+					s.open_file_binary = get_bool(data_obj, "binary")
+					s.open_file_truncated = get_bool(data_obj, "truncated")
+					s.open_file_size = get_int(data_obj, "size")
+					s.open_file_status = .Ready
+					free_str(&s.open_file_error)
+					s.open_file_rev += 1
 					ev.kind = .File_Content_Loaded
 				case .Settings_Toggle_Plugin:
 					if _, has_pa := data_obj["pendingApply"]; has_pa {
@@ -1612,7 +1714,16 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 			ev.error_message = strings.clone(message, context.temp_allocator)
 			return ev
 		}
-		call_kind, call_decision, call_text, call_is_new, call_target_id, call_send_seq := pop_pending_call(s, call_id)
+		call_kind, call_decision, call_text, call_is_new, call_target_id, call_send_seq, call_file_path := pop_pending_call(s, call_id)
+		if call_kind == .Files_Read {
+			if len(call_target_id) > 0 && len(call_file_path) > 0 &&
+			   (call_target_id != s.open_file_req_session || call_file_path != s.open_file_req_path) {
+				// Stale `files.read` error for an old session/path: ignore.
+				return Stream_Event{kind = .None}
+			}
+			s.open_file_status = .Failed
+			replace_str(&s.open_file_error, len(message) > 0 ? message : code)
+		}
 		err_str := fmt.tprintf("%s: %s", code, message)
 		replace_str(&s.last_error, err_str)
 		ev.kind = .Call_Error
@@ -1621,6 +1732,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		ev.call_kind = call_kind
 		ev.call_decision = call_decision
 		ev.call_text = call_text
+		ev.call_file_path = call_file_path
 		ev.call_target_is_new = call_is_new
 		ev.call_target_id = call_target_id
 		ev.call_send_seq = call_send_seq
@@ -1711,8 +1823,23 @@ apply_inbox_snap :: proc(s: ^Stream_Store, data: json.Object) {
 @(private)
 apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_files(s)
-	replace_str(&s.files_session, get_str(data, "session"))
-	replace_str(&s.files_path, get_str(data, "path"))
+	if sess := get_str(data, "session"); len(sess) > 0 {
+		replace_str(&s.files_session, sess)
+	}
+	path := get_str(data, "path")
+	replace_str(&s.files_path, path)
+	if len(s.files_root_path) == 0 && len(path) > 0 {
+		replace_str(&s.files_root_path, path)
+	}
+	s.files_state = parse_files_read_state(get_str(data, "state"))
+	replace_str(&s.files_error, get_str(data, "error"))
+	if _, has_total := data["total"]; has_total {
+		s.files_has_total = true
+		s.files_total = get_int(data, "total")
+	} else {
+		s.files_has_total = false
+		s.files_total = 0
+	}
 	if ev, has_e := data["entries"]; has_e {
 		if arr, is_arr := ev.(json.Array); is_arr {
 			for item in arr {
@@ -1732,6 +1859,9 @@ apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
 @(private)
 apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_git_changed(s)
+	if sess := get_str(data, "session"); len(sess) > 0 {
+		replace_str(&s.git_status_session, sess)
+	}
 	s.git_status_state = parse_git_read_state(get_str(data, "state"))
 	s.git_status_cut = get_bool(data, "cut")
 	replace_str(&s.git_branch, get_str(data, "branch"))
@@ -1745,6 +1875,7 @@ apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
 						status    = strings.clone(get_str(fo, "status")),
 						additions = get_int(fo, "additions"),
 						deletions = get_int(fo, "deletions"),
+						binary    = get_bool(fo, "binary"),
 					})
 				}
 			}
@@ -1767,8 +1898,12 @@ apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
 @(private)
 apply_git_diff_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_git_diff(s)
+	if sess := get_str(data, "session"); len(sess) > 0 {
+		replace_str(&s.git_diff_session, sess)
+	}
 	s.git_diff_state = parse_git_read_state(get_str(data, "state"))
 	s.git_diff_truncated = get_bool(data, "truncated")
+	s.git_diff_rev += 1
 	if b := get_str(data, "branch"); len(b) > 0 do replace_str(&s.git_branch, b)
 	if bb := get_str(data, "baseBranch"); len(bb) > 0 do replace_str(&s.git_base_branch, bb)
 	replace_str(&s.git_diff_path, get_str(data, "path"))
@@ -1817,6 +1952,10 @@ apply_git_diff_snap :: proc(s: ^Stream_Store, data: json.Object) {
 @(private)
 apply_terminals_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_terminals(s)
+	if sess := get_str(data, "session"); len(sess) > 0 {
+		replace_str(&s.terminals_session, sess)
+	}
+	s.terminals_state = parse_terminals_read_state(get_str(data, "state"))
 	if rv, has_r := data["rows"]; has_r {
 		if arr, is_arr := rv.(json.Array); is_arr {
 			for item in arr {
@@ -2104,6 +2243,11 @@ apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stre
 			apply_git_diff_snap(s, unwrap_data_obj(op_obj))
 			result = .Git_Updated
 
+		case "replace_terminals":
+			if tk != .Terminals_List do continue
+			apply_terminals_snap(s, unwrap_data_obj(op_obj))
+			result = .Terminals_Updated
+
 		case "upsert_terminal":
 			if tk != .Terminals_List do continue
 			src := unwrap_data_obj(op_obj)
@@ -2212,6 +2356,7 @@ build_sub_transcript :: proc(s: ^Stream_Store, session_id: string, conversation:
 build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string = "", allocator := context.allocator) -> string {
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Files_Tree, sub_id)
+	replace_str(&s.files_session, session_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
@@ -2230,6 +2375,7 @@ build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string 
 build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, scope: Git_Scope = .Uncommitted, allocator := context.allocator) -> string {
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Git_Status, sub_id)
+	replace_str(&s.git_status_session, session_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
@@ -2246,6 +2392,7 @@ build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, scope: Git_Sc
 build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = "", commit: string = "", scope: Git_Scope = .Uncommitted, allocator := context.allocator) -> string {
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Git_Diff, sub_id)
+	replace_str(&s.git_diff_session, session_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
@@ -2270,6 +2417,7 @@ build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = 
 build_sub_terminals_list :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Terminals_List, sub_id)
+	replace_str(&s.terminals_session, session_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
@@ -2451,7 +2599,20 @@ build_call_inbox_respond :: proc(s: ^Stream_Store, item_id, decision: string, no
 }
 
 build_call_files_read :: proc(s: ^Stream_Store, session_id, path: string, allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Files_Read)
+	replace_str(&s.open_file_req_session, session_id)
+	replace_str(&s.open_file_req_path, path)
+	replace_str(&s.open_file_session, session_id)
+	replace_str(&s.open_file_path, path)
+	free_str(&s.open_file_content)
+	free_str(&s.open_file_language)
+	free_str(&s.open_file_error)
+	s.open_file_binary = false
+	s.open_file_truncated = false
+	s.open_file_size = 0
+	s.open_file_status = .Loading
+	s.open_file_rev += 1
+
+	call_id := next_call_id(s, .Files_Read, target_id = session_id, file_path = path)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -2882,6 +3043,7 @@ clear_pending_calls :: proc(s: ^Stream_Store) {
 		free_str(&pc.call_id)
 		free_str(&pc.decision)
 		free_str(&pc.text)
+		free_str(&pc.file_path)
 		free_str(&pc.target_id)
 	}
 	clear(&s.pending_calls)
@@ -2895,6 +3057,7 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 	target_is_new: bool,
 	target_id: string,
 	send_seq: u64,
+	file_path: string,
 ) {
 	for i := 0; i < len(s.pending_calls); i += 1 {
 		if s.pending_calls[i].call_id == call_id {
@@ -2910,15 +3073,19 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 			if len(s.pending_calls[i].target_id) > 0 {
 				target_id = strings.clone(s.pending_calls[i].target_id, context.temp_allocator)
 			}
+			if len(s.pending_calls[i].file_path) > 0 {
+				file_path = strings.clone(s.pending_calls[i].file_path, context.temp_allocator)
+			}
 			free_str(&s.pending_calls[i].call_id)
 			free_str(&s.pending_calls[i].decision)
 			free_str(&s.pending_calls[i].text)
+			free_str(&s.pending_calls[i].file_path)
 			free_str(&s.pending_calls[i].target_id)
 			ordered_remove(&s.pending_calls, i)
-			return kind, decision, text, target_is_new, target_id, send_seq
+			return kind, decision, text, target_is_new, target_id, send_seq, file_path
 		}
 	}
-	return .Generic, "", "", false, "", 0
+	return .Generic, "", "", false, "", 0, ""
 }
 
 @(private)

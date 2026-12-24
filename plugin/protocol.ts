@@ -84,9 +84,14 @@ export type FileTreeEntry = {
 	readonly size?: number;
 };
 
+export type FilesReadState = "unavailable";
+
 export type FilesTreeSnap = {
 	readonly session: string;
 	readonly path: string;
+	readonly state?: FilesReadState;
+	readonly error?: string;
+	readonly total?: number;
 	readonly entries: readonly FileTreeEntry[];
 };
 
@@ -104,6 +109,7 @@ export type GitChangedFile = {
 	readonly status: string;
 	readonly additions?: number;
 	readonly deletions?: number;
+	readonly binary?: boolean;
 };
 
 export type GitStatusSnap = {
@@ -203,8 +209,11 @@ export type TerminalListItem = {
 	readonly running: boolean;
 };
 
+export type TerminalsReadState = "unavailable";
+
 export type TerminalsListSnap = {
 	readonly session: string;
+	readonly state?: TerminalsReadState;
 	readonly rows: readonly TerminalListItem[];
 };
 
@@ -315,6 +324,9 @@ export type InboxOp =
 export type FilesTreeOp = {
 	readonly op: "replace_tree";
 	readonly path: string;
+	readonly state?: FilesReadState;
+	readonly error?: string;
+	readonly total?: number;
 	readonly entries: readonly FileTreeEntry[];
 };
 
@@ -356,7 +368,12 @@ export type HomeOverviewOp = {
 
 export type TerminalsOp =
 	| { readonly op: "upsert_terminal"; readonly row: TerminalListItem }
-	| { readonly op: "remove_terminal"; readonly id: string };
+	| { readonly op: "remove_terminal"; readonly id: string }
+	| {
+			readonly op: "replace_terminals";
+			readonly state?: TerminalsReadState;
+			readonly rows: readonly TerminalListItem[];
+	  };
 
 export type SettingsOverviewOp = {
 	readonly op: "replace_settings";
@@ -453,6 +470,7 @@ export type CallResultMap = {
 		readonly language?: string;
 		readonly binary?: boolean;
 		readonly size?: number;
+		readonly truncated?: boolean;
 	};
 	readonly "terminals.create": { readonly id: string; readonly title: string };
 	readonly "terminals.close": { readonly ok: true };
@@ -1133,8 +1151,17 @@ function sameTerminalRow(a: TerminalListItem, b: TerminalListItem): boolean {
 	return a.id === b.id && a.title === b.title && a.running === b.running;
 }
 
-/** Computes incremental `terminals.list` ops (`upsert_terminal`, `remove_terminal`). */
+/** Computes incremental `terminals.list` ops (`upsert_terminal`, `remove_terminal`, `replace_terminals`). */
 export function diffTerminalsSnapshot(prev: TerminalsListSnap, next: TerminalsListSnap): TerminalsOp[] {
+	if (prev.state !== next.state) {
+		return [
+			{
+				op: "replace_terminals",
+				...(next.state !== undefined ? { state: next.state } : {}),
+				rows: next.rows,
+			},
+		];
+	}
 	const ops: TerminalsOp[] = [];
 	const prevMap = new Map(prev.rows.map((r) => [r.id, r]));
 	const nextMap = new Map(next.rows.map((r) => [r.id, r]));

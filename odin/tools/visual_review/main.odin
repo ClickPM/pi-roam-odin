@@ -248,6 +248,50 @@ capture_and_save_png :: proc(
 	return strings.clone(full_path), got_w, got_h, elapsed_ms, true
 }
 
+send_sub_snap :: proc(v: ^pi.View, tk: proto.Topic_Kind, tpl: string) {
+	sid := proto.store_topic_sub_id(&v.store, tk)
+	if len(sid) == 0 do return
+	frame, _ := strings.replace(tpl, "$SUB", sid, 1, context.temp_allocator)
+	send_stream_frame(v, frame)
+}
+
+feed_changes_uncommitted :: proc(v: ^pi.View) {
+	send_sub_snap(v, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"branch":"feat/s2c-coding","baseBranch":"main","changedFiles":[{"path":"odin/src/gpu/font.odin","status":"M","additions":68,"deletions":14},{"path":"odin/src/gpu/shaders/ui_uber.wgsl","status":"M","additions":42,"deletions":8},{"path":"odin/src/ui/virtual_lines.odin","status":"A","additions":254,"deletions":0},{"path":"odin/src/ui/board_coding.odin","status":"M","additions":312,"deletions":96}]}}`)
+	send_sub_snap(v, .Git_Diff, `{"kind":"snap","subId":"$SUB","topic":"git.diff","data":{"branch":"feat/s2c-coding","baseBranch":"main","path":"odin/src/gpu/font.odin","commits":[{"hash":"90363a5","title":"Phase 3: 2x2 oversampled CJK atlas & specular glass","author":"Click","at":"now"}],"hunks":[{"header":"@@ -162,7 +162,14 @@ rasterize_glyph :: proc(atlas: ^Font_Atlas, key: Glyph_Key)","lines":[{"kind":"ctx","oldLine":162,"newLine":162,"text":"    scale := stbtt.ScaleForPixelHeight(&face.info, size_px)"},{"kind":"del","oldLine":163,"newLine":0,"text":"    stbtt.MakeGlyphBitmap(&face.info, dst, w, h, w, scale, scale, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":163,"text":"    if size_px <= 40.0 {"},{"kind":"add","oldLine":0,"newLine":164,"text":"        // 2x2 oversampled rasterization + box filter for print-sharp 9dp-12dp CJK"},{"kind":"add","oldLine":0,"newLine":165,"text":"        stbtt.MakeGlyphBitmap(&face.info, os_buf, ow, oh, ow, scale*2, scale*2, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":166,"text":"        downsample_2x2_box(os_buf, dst, w, h, ow, oh)"},{"kind":"add","oldLine":0,"newLine":167,"text":"    }"},{"kind":"ctx","oldLine":164,"newLine":168,"text":"    atlas_upload_region(atlas, gx, gy, w, h, dst)"}]}]}}`)
+}
+
+feed_changes_branch :: proc(v: ^pi.View) {
+	send_sub_snap(v, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"branch":"feat/s2c-coding","baseBranch":"main","cut":true,"folders":[{"path":"docs/generated-snapshots","files":124}],"changedFiles":[{"path":"odin/src/ui/virtual_lines.odin","status":"A","additions":264,"deletions":0},{"path":"odin/src/ui/board_coding.odin","status":"M","additions":418,"deletions":112},{"path":"odin/src/ui/legacy_pane.odin","status":"D","additions":0,"deletions":88},{"path":"odin/src/proto/stream.odin","status":"R","additions":94,"deletions":18}]}}`)
+	send_sub_snap(v, .Git_Diff, `{"kind":"snap","subId":"$SUB","topic":"git.diff","data":{"branch":"feat/s2c-coding","baseBranch":"main","path":"odin/src/ui/virtual_lines.odin","truncated":true,"hunks":[{"header":"@@ -1,4 +1,6 @@ package pi_odin_ui","lines":[{"kind":"ctx","oldLine":1,"newLine":1,"text":"package pi_odin_ui"},{"kind":"add","oldLine":0,"newLine":2,"text":"// K7: Virtualized Visible-Line Layout Cache"},{"kind":"add","oldLine":0,"newLine":3,"text":"Virtual_File_Cache :: struct {"},{"kind":"ctx","oldLine":2,"newLine":4,"text":"    y_offsets: [dynamic]f32,"}]},{"header":"@@ -190,3 +194,5 @@ virtual_visible_range","lines":[{"kind":"del","oldLine":190,"newLine":0,"text":"    return 0, len(y_offsets) - 1"},{"kind":"add","oldLine":0,"newLine":194,"text":"    lo_y := max(0.0, vis_y0 - overscan)"},{"kind":"add","oldLine":0,"newLine":195,"text":"    hi_y := max(lo_y, vis_y1 + overscan)"}]}]}}`)
+}
+
+feed_files_root_and_text :: proc(v: ^pi.View) {
+	send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_deploy","path":"/work/pi-roam-odin","entries":[{"name":"odin","path":"/work/pi-roam-odin/odin","kind":"dir","size":0},{"name":"plugin","path":"/work/pi-roam-odin/plugin","kind":"dir","size":0},{"name":"docs","path":"/work/pi-roam-odin/docs","kind":"dir","size":0},{"name":"README.md","path":"/work/pi-roam-odin/README.md","kind":"file","size":4820},{"name":"AGENTS.md","path":"/work/pi-roam-odin/AGENTS.md","kind":"file","size":6210}]}}`)
+	req := proto.build_call_files_read(&v.store, v.store.active_session_id, "/work/pi-roam-odin/README.md")
+	defer delete(req)
+	cid := ""
+	if val, err := json.parse_string(req); err == .None {
+		defer json.destroy_value(val)
+		if obj, ok := val.(json.Object); ok {
+			if cstr, cok := obj["callId"].(json.String); cok {
+				cid = strings.clone(cstr, context.temp_allocator)
+			}
+		}
+	}
+	if len(cid) > 0 {
+		res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"path":"/work/pi-roam-odin/README.md","language":"markdown","binary":false,"size":248,"content":"# Pi Roam Remastered\n\nNative Odin + WebGPU UI layer for Pi Roam.\n\n## Features\n- Live Changes, Files, and Terminals panes\n- Virtualized 10,000-line file & diff rendering\n- Strict zero-idle-frame rendering at rest\n"}}`, "$CID", cid, 1, context.temp_allocator)
+		send_stream_frame(v, res)
+	}
+}
+
+feed_deploy_transcript :: proc(v: ^pi.View) {
+	send_sub_snap(v, .Transcript_Entries, `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"m1","role":"user","text":"请核验 Glass-Odin v1.0 的 7 块设计板：L3 浅色毛玻璃、2x 过采样中文字形、多窗格分屏、以及安全三角形 wakeup 定时器。","createdAt":1766536320000},{"id":"m2","role":"assistant","thinking":"正在核对 ui_uber.wgsl 解析圆弧 SDF、2x2 过采样字形图集以及 glass_blur.wgsl 的 .Capture -> Scrim/Shadow -> .Draw 顺序…","text":"已完成 Glass-Odin v1.0 全管线核验：L1 50% 透明壳体透出原生 Mica/Vibrancy，L2 6dp 实心阅读舱提供清晰视觉锚点，L3 悬浮面板叠加 1px 顶部高光棱线并严格先 .Capture 再绘制遮罩与 erf() 阴影。","createdAt":1766536380000},{"id":"m3","role":"tool","toolName":"wgpu.verify_pipeline","toolStatus":"done","text":"DX12 / Metal offscreen readback PASS — 2x oversampled CJK + arc SDF + glass blur (0 leaks)","createdAt":1766536380000},{"id":"m4","role":"user","text":"太棒了，请对比 Git Diff 并检查 2x HiDPI 下暗色与浅色界面的层次感。","createdAt":1766536440000}]}}`)
+}
+
+feed_terminals_list :: proc(v: ^pi.View) {
+	send_sub_snap(v, .Terminals_List, `{"kind":"snap","subId":"$SUB","topic":"terminals.list","data":{"rows":[{"id":"term_1","title":"zsh — odin test","running":true},{"id":"term_2","title":"wgpu-inspect — metal","running":true},{"id":"term_3","title":"git status — worktree","running":false}]}}`)
+}
+
 feed_realistic_pi_data :: proc(v: ^pi.View) {
 	pi.pi_odin_view_transport_open(v)
 
@@ -270,19 +314,8 @@ feed_realistic_pi_data :: proc(v: ^pi.View) {
 	defer delete(tr_ops)
 	send_stream_frame(v, tr_ops)
 
-	// 5. Phase 3 §2.4 topics: git.status, git.diff, files.tree, terminals.list, session.info, settings.overview
-	// Register synthetic subIds for not-yet-enabled S2-C/S2-D topics so visual_review snapshots pass E8 subId checks.
-	proto.store_begin_topic_sub(&v.store, .Git_Status, "vis_gs")
-	send_stream_frame(v, `{"kind":"snap","subId":"vis_gs","topic":"git.status","data":{"branch":"feat/p3-odin-7boards","baseBranch":"main","changedFiles":[{"path":"odin/src/gpu/font.odin","status":"M","additions":68,"deletions":14},{"path":"odin/src/gpu/shaders/ui_uber.wgsl","status":"M","additions":42,"deletions":8},{"path":"odin/src/ui/menu.odin","status":"M","additions":214,"deletions":36},{"path":"odin/src/ui/board_collab.odin","status":"A","additions":390,"deletions":0}]}}`)
-
-	proto.store_begin_topic_sub(&v.store, .Git_Diff, "vis_gd")
-	send_stream_frame(v, `{"kind":"snap","subId":"vis_gd","topic":"git.diff","data":{"branch":"feat/p3-odin-7boards","baseBranch":"main","path":"odin/src/gpu/font.odin","commits":[{"hash":"90363a5","title":"Phase 3: 2x2 oversampled CJK atlas & specular glass","author":"Click","at":"now"}],"hunks":[{"header":"@@ -162,7 +162,14 @@ rasterize_glyph :: proc(atlas: ^Font_Atlas, key: Glyph_Key)","lines":[{"kind":"ctx","oldLine":162,"newLine":162,"text":"    scale := stbtt.ScaleForPixelHeight(&face.info, size_px)"},{"kind":"del","oldLine":163,"newLine":0,"text":"    stbtt.MakeGlyphBitmap(&face.info, dst, w, h, w, scale, scale, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":163,"text":"    if size_px <= 40.0 {"},{"kind":"add","oldLine":0,"newLine":164,"text":"        // 2x2 oversampled rasterization + box filter for print-sharp 9dp-12dp CJK"},{"kind":"add","oldLine":0,"newLine":165,"text":"        stbtt.MakeGlyphBitmap(&face.info, os_buf, ow, oh, ow, scale*2, scale*2, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":166,"text":"        downsample_2x2_box(os_buf, dst, w, h, ow, oh)"},{"kind":"add","oldLine":0,"newLine":167,"text":"    }"},{"kind":"ctx","oldLine":164,"newLine":168,"text":"    atlas_upload_region(atlas, gx, gy, w, h, dst)"}]}]}}`)
-
-	proto.store_begin_topic_sub(&v.store, .Files_Tree, "vis_ft")
-	send_stream_frame(v, `{"kind":"snap","subId":"vis_ft","topic":"files.tree","data":{"session":"ses_deploy","path":"odin/src","entries":[{"name":"gpu","path":"odin/src/gpu","kind":"dir","size":0},{"name":"font.odin","path":"odin/src/gpu/font.odin","kind":"file","size":16420},{"name":"ui_uber.wgsl","path":"odin/src/gpu/shaders/ui_uber.wgsl","kind":"file","size":8920},{"name":"ui","path":"odin/src/ui","kind":"dir","size":0},{"name":"menu.odin","path":"odin/src/ui/menu.odin","kind":"file","size":52400},{"name":"panes.odin","path":"odin/src/ui/panes.odin","kind":"file","size":4680},{"name":"board_coding.odin","path":"odin/src/ui/board_coding.odin","kind":"file","size":31200},{"name":"board_collab.odin","path":"odin/src/ui/board_collab.odin","kind":"file","size":22800}]}}`)
-
-	proto.store_begin_topic_sub(&v.store, .Terminals_List, "vis_tl")
-	send_stream_frame(v, `{"kind":"snap","subId":"vis_tl","topic":"terminals.list","data":{"rows":[{"id":"term_1","title":"pwsh — odin test","running":true},{"id":"term_2","title":"wgpu-inspect — dx12","running":true},{"id":"term_3","title":"git status — worktree","running":false}]}}`)
+	// 5. Phase 3 §2.4 topics: live subIds for enabled S2-C topics + synthetic subIds for S2-D topics
+	feed_changes_uncommitted(v)
 
 	proto.store_begin_topic_sub(&v.store, .Session_Info, "vis_si")
 	send_stream_frame(v, `{"kind":"snap","subId":"vis_si","topic":"session.info","data":{"session":"ses_deploy","overview":{"model":"Claude Opus 5.5","thinking":"High","tokensUsed":64200,"tokensLimit":200000,"costUsd":0.48,"workingDir":"C:/work/pi-roam-odin","branch":"feat/p3-odin-7boards"},"trace":[{"id":"tr1","step":"gpu.font_atlas_oversample","ms":12,"status":"ok"},{"id":"tr2","step":"ui.layout_multipane","ms":4,"status":"ok"},{"id":"tr3","step":"wgpu.glass_blur_2pass","ms":2,"status":"ok"},{"id":"tr4","step":"proto.stream_sync","ms":18,"status":"ok"}],"tasks":[{"id":"tk1","title":"2x2 oversampled CJK & Bold faces","status":"done"},{"id":"tk2","title":"All 7 Glass-Odin boards native UI","status":"done"},{"id":"tk3","title":"12-frame DX12 visual audit","status":"running"}]}}`)
@@ -473,7 +506,7 @@ run_locale_suite :: proc(
 			sr.has_ime_caret && sr.a11y_node_count >= 5 && len(sr.titlebar_controls) >= 3
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 1/23] %s (%dx%d, %.1fms, a11y=%d, tb=%d, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.a11y_node_count, len(sr.titlebar_controls), sr.assertions_passed)
+		fmt.printf("[%s 1/28] %s (%dx%d, %.1fms, a11y=%d, tb=%d, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.a11y_node_count, len(sr.titlebar_controls), sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -483,6 +516,9 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
 		view.shell.panes.groups[1].active_tab = .Files
 		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 1.95)
+		feed_files_root_and_text(view)
 		view.dirty = true
 
 		base := "02-board1-coding-multipane-light"
@@ -494,7 +530,7 @@ run_locale_suite :: proc(
 			abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && sr.a11y_node_count >= 5
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 2/23] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		fmt.printf("[%s 2/28] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -533,7 +569,7 @@ run_locale_suite :: proc(
 			wakeup_ms > 0 && wakeup_ms <= 200 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 3/23] %s (%dx%d, %.1fms, wakeup=%dms, lvls=3, ok=%v)\n", lang_tag, sr.name, w, h, ms, wakeup_ms, sr.assertions_passed)
+		fmt.printf("[%s 3/28] %s (%dx%d, %.1fms, wakeup=%dms, lvls=3, ok=%v)\n", lang_tag, sr.name, w, h, ms, wakeup_ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -557,7 +593,7 @@ run_locale_suite :: proc(
 			!view.shell.theme.is_dark && abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 4/23] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		fmt.printf("[%s 4/28] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -581,7 +617,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.shell.palette.open && len(view.shell.palette.page_stack) == 1 && mid_anim && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 5/23] %s (%dx%d, %.1fms, chips=%d, midAnim=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.shell.palette.page_stack), mid_anim, sr.assertions_passed)
+		fmt.printf("[%s 5/28] %s (%dx%d, %.1fms, chips=%d, midAnim=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.shell.palette.page_stack), mid_anim, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -606,7 +642,7 @@ run_locale_suite :: proc(
 			abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 6/23] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		fmt.printf("[%s 6/28] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -628,7 +664,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Inbox && len(view.store.inbox_waiting) == 3 && view.shell.decline.state == .Pending && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 7/23] %s (%dx%d, %.1fms, waiting=%d, declinePending=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.store.inbox_waiting), view.shell.decline.state == .Pending, sr.assertions_passed)
+		fmt.printf("[%s 7/28] %s (%dx%d, %.1fms, waiting=%d, declinePending=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.store.inbox_waiting), view.shell.decline.state == .Pending, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -648,7 +684,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Home_Launcher && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 8/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 8/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -668,7 +704,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Start_Project && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 9/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 9/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -688,7 +724,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Settings_Center && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 10/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 10/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -748,7 +784,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && sr.toggle_emitted && sr.navigate_emitted && sr.transport_send_emitted && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 11/23] %s (%dx%d, %.1fms, toggle=%v, nav=%v, send=%v, ok=%v)\n",
+		fmt.printf("[%s 11/28] %s (%dx%d, %.1fms, toggle=%v, nav=%v, send=%v, ok=%v)\n",
 			lang_tag, sr.name, w, h, ms, sr.toggle_emitted, sr.navigate_emitted, sr.transport_send_emitted, sr.assertions_passed)
 	}
 
@@ -771,6 +807,10 @@ run_locale_suite :: proc(
 		view.shell.panes.groups[1].active_tab = .Terminals
 		view.shell.panes.active_group = 0
 		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 12.02)
+		feed_deploy_transcript(view)
+		feed_terminals_list(view)
+		view.dirty = true
 		_ = send_pointer(view, 0, 0, 120, 148, 12.05)
 
 		base := "12-macos-hidpi-multipane-dark"
@@ -786,7 +826,7 @@ run_locale_suite :: proc(
 			!fallback_emitted && !sr.idle_frame_returned && sr.hit_drag_ok && sr.hit_control_ok && sr.a11y_node_count >= 5
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 12/23] %s (%dx%d, %.1fms, theme=%s, scale=%.1f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.id, sr.scale, sr.assertions_passed)
+		fmt.printf("[%s 12/28] %s (%dx%d, %.1fms, theme=%s, scale=%.1f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.id, sr.scale, sr.assertions_passed)
 	}
 
 	// Reset viewport back to 1440x900 1x Windows Dark for D11 additional coverage scenarios (13..20).
@@ -812,7 +852,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Settings_Center && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 13/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 13/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -830,7 +870,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Settings_Center && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 14/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 14/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -850,7 +890,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Account_Modal && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 15/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 15/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -868,7 +908,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Account_Modal && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 16/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 16/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -886,7 +926,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Plugins_Page && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 17/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 17/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -906,7 +946,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Inbox && view.shell.inbox_history_tab && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 18/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 18/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -929,7 +969,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Coding_Session && proto.store_topic_status(&view.store, .Transcript_Entries) == .Loading && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 19/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 19/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -948,7 +988,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.store.route_kind == .Coding_Session && !view.store.connected && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 20/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 20/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -977,7 +1017,7 @@ run_locale_suite :: proc(
 			len(view.store.inbox_waiting) > 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 21/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 21/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -991,6 +1031,9 @@ run_locale_suite :: proc(
 		view.shell.panes.zoomed = false
 		ui.panes_open_tab(&view.shell.panes, .Changes, 1)
 		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 22.10)
+		feed_changes_uncommitted(view)
+		view.dirty = true
 
 		base := "22-board1-coding-narrow-800dp-dark"
 		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
@@ -1000,7 +1043,7 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && w == 800 && h == 700 && view.shell.panes.active_group == 1 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 22/23] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 22/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -1023,6 +1066,9 @@ run_locale_suite :: proc(
 		defer delete(sess_err)
 		send_stream_frame(view, sess_err)
 		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 23.10)
+		feed_changes_uncommitted(view)
+		view.dirty = true
 
 		base := "23-board1-rail-sessions-failed-dark"
 		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
@@ -1034,7 +1080,162 @@ run_locale_suite :: proc(
 			len(view.store.sessions) > 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 23/23] %s (%dx%d, %.1fms, rows=%d, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.store.sessions), sr.assertions_passed)
+		fmt.printf("[%s 23/28] %s (%dx%d, %.1fms, rows=%d, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.store.sessions), sr.assertions_passed)
+	}
+
+	// Restore sessions.list Ready state for S2-C K8 Coding pane scenarios (24..28)
+	ui.shell_request_topic_retry(&view.shell, .Sessions_List)
+	view.dirty = true
+	_ = pi.pi_odin_view_frame(view, 23.50)
+	send_sub_snap(view, .Sessions_List, `{"kind":"snap","subId":"$SUB","topic":"sessions.list","data":{"projects":[{"id":"p_glass","name":"pi-roam-odin"},{"id":"p_render","name":"glass-renderer"}],"rows":[{"id":"ses_deploy","title":"Deploy fix & multi-pane audit","projectId":"p_glass","pinned":true,"run":"busy","updatedAt":1766563200000,"mainConversation":"conv_deploy"},{"id":"ses_blur","title":"WebGPU 毛玻璃双通道模糊调优","projectId":"p_render","pinned":true,"run":"idle","unread":true,"updatedAt":1766563080000,"mainConversation":"conv_blur"}]}}`)
+	feed_deploy_transcript(view)
+
+	// =========================================================================
+	// 24. 24-s2c-changes-branch-dark (K8: Changes Branch scope + folders + cut + truncated + multi-hunk)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.462
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.shell_set_git_scope(&view.shell, &view.store, .Branch)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 24.05)
+		feed_changes_branch(view)
+		view.dirty = true
+
+		base := "24-s2c-changes-branch-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 24.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.git_scope == .Branch && len(view.store.git_changed_folders) == 1 && view.store.git_diff_truncated && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 24/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 25. 25-s2c-changes-norepo-light (K8: Changes noRepository state in Light theme)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		ui.shell_set_git_scope(&view.shell, &view.store, .Uncommitted)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 25.05)
+		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"branch":"","baseBranch":"","state":"noRepository","changedFiles":[]}}`)
+		view.dirty = true
+
+		base := "25-s2c-changes-norepo-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 25.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.git_status_state == .No_Repository && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 25/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 26. 26-s2c-files-dir-text-dark (K8: Files subdirectory + Parent folder + hidden count + text)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.groups[1].active_tab = .Files
+		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 26.02)
+		// Establish root path first, then descend into `/work/pi-roam-odin/odin/src`
+		send_sub_snap(view, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_deploy","path":"/work/pi-roam-odin","entries":[{"name":"odin","path":"/work/pi-roam-odin/odin","kind":"dir","size":0}]}}`)
+		ui.shell_set_files_browse_path(&view.shell, &view.store, "/work/pi-roam-odin/odin/src")
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 26.06)
+		send_sub_snap(view, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_deploy","path":"/work/pi-roam-odin/odin/src","total":186,"entries":[{"name":"ui","path":"/work/pi-roam-odin/odin/src/ui","kind":"dir","size":0},{"name":"proto","path":"/work/pi-roam-odin/odin/src/proto","kind":"dir","size":0},{"name":"engine.odin","path":"/work/pi-roam-odin/odin/src/engine.odin","kind":"file","size":24120},{"name":"subscriptions.odin","path":"/work/pi-roam-odin/odin/src/subscriptions.odin","kind":"file","size":11840}]}}`)
+		req := proto.build_call_files_read(&view.store, view.store.active_session_id, "/work/pi-roam-odin/odin/src/subscriptions.odin")
+		defer delete(req)
+		cid := ""
+		if val, err := json.parse_string(req); err == .None {
+			defer json.destroy_value(val)
+			if obj, ok := val.(json.Object); ok {
+				if cstr, cok := obj["callId"].(json.String); cok {
+					cid = strings.clone(cstr, context.temp_allocator)
+				}
+			}
+		}
+		if len(cid) > 0 {
+			res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"path":"/work/pi-roam-odin/odin/src/subscriptions.odin","language":"odin","binary":false,"size":620000,"truncated":true,"content":"package pi_odin\n\n// Unified declarative subscription manager (S2-A / S2-C)\nENABLED_TOPICS :: proto.Topic_Set{\n    .Sessions_List,\n    .Inbox_List,\n    .Transcript_Entries,\n    .Files_Tree,\n    .Git_Status,\n    .Git_Diff,\n    .Terminals_List,\n    .Preferences,\n}\n"}}`, "$CID", cid, 1, context.temp_allocator)
+			send_stream_frame(view, res)
+		}
+		view.dirty = true
+
+		base := "26-s2c-files-dir-text-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 26.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.files_total == 186 && view.store.open_file_truncated && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 26/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 27. 27-s2c-files-binary-light (K8: Files binary preview explanation in Light theme)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		req := proto.build_call_files_read(&view.store, view.store.active_session_id, "/work/pi-roam-odin/assets/app-icon.png")
+		defer delete(req)
+		cid := ""
+		if val, err := json.parse_string(req); err == .None {
+			defer json.destroy_value(val)
+			if obj, ok := val.(json.Object); ok {
+				if cstr, cok := obj["callId"].(json.String); cok {
+					cid = strings.clone(cstr, context.temp_allocator)
+				}
+			}
+		}
+		if len(cid) > 0 {
+			res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"path":"/work/pi-roam-odin/assets/app-icon.png","binary":true,"size":48200,"content":""}}`, "$CID", cid, 1, context.temp_allocator)
+			send_stream_frame(view, res)
+		}
+		view.dirty = true
+
+		base := "27-s2c-files-binary-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 27.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.open_file_binary && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 27/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 28. 28-s2c-terminals-list-light (K8: Terminals real list + Classic screen card in Light theme)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.panes.groups[1].active_tab = .Terminals
+		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 28.05)
+		feed_terminals_list(view)
+		view.dirty = true
+
+		base := "28-s2c-terminals-list-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 28.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && len(view.store.terminals) == 3 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 28/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

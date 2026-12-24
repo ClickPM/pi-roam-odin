@@ -266,9 +266,9 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			expected_topics = {.Sessions_List, .Inbox_List, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
-		// Row 13: S2-B ENABLED_TOPICS gate -> sessions.list, inbox.list, transcript.entries, preferences (git.status/git.diff stay gated)
+		// Row 13: S2-C ENABLED_TOPICS gate -> Coding pane topics enabled; Home / Settings / Session_Info still gated for S2-D
 		{
-			name            = "s2b_enabled_gate_only_first_three_and_preferences",
+			name            = "s2c_enabled_gate_coding_panes_on_s2d_off",
 			connected       = true,
 			hello_valid     = true,
 			root_workspace  = "ws_root",
@@ -279,7 +279,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ENABLED_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Preferences},
 			expected_ws     = "ws_root",
 		},
 	}

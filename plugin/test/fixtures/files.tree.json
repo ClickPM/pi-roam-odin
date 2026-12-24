@@ -1,0 +1,23 @@
+{
+	"kind": "snap",
+	"subId": "s8",
+	"topic": "files.tree",
+	"data": {
+		"session": "ses_alpha_1",
+		"path": "/repo",
+		"total": 245,
+		"entries": [
+			{
+				"name": "src",
+				"path": "/repo/src",
+				"kind": "dir"
+			},
+			{
+				"name": "README.md",
+				"path": "/repo/README.md",
+				"kind": "file",
+				"size": 1280
+			}
+		]
+	}
+}

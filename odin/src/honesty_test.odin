@@ -172,6 +172,48 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 	add(out, proto.store_topic_error(store, .Sessions_List))
 	add(out, proto.store_topic_error(store, .Transcript_Entries))
 	add(out, proto.store_topic_error(store, .Inbox_List))
+	add(out, proto.store_topic_error(store, .Files_Tree))
+	add(out, proto.store_topic_error(store, .Git_Status))
+	add(out, proto.store_topic_error(store, .Git_Diff))
+	add(out, proto.store_topic_error(store, .Terminals_List))
+	add(out, store.files_path)
+	add(out, store.files_root_path)
+	add(out, store.files_error)
+	add(out, store.open_file_path)
+	add(out, store.open_file_language)
+	add(out, store.open_file_error)
+	add(out, store.git_branch)
+	if len(store.git_base_branch) > 0 {
+		add(out, store.git_base_branch)
+		add(out, fmt.tprintf("→ %s", store.git_base_branch))
+	}
+	add(out, store.git_diff_path)
+	for f in store.files_entries {
+		add(out, f.name)
+		add(out, f.path)
+	}
+	for cf in store.git_changed_files {
+		add(out, cf.path)
+	}
+	for fl in store.git_changed_folders {
+		add(out, fl.path)
+	}
+	for h in store.git_hunks {
+		add(out, h.header)
+		for l in h.lines {
+			add(out, l.text)
+		}
+	}
+	for tm in store.terminals {
+		add(out, tm.id)
+		add(out, tm.title)
+	}
+	if len(store.open_file_content) > 0 {
+		iter := store.open_file_content
+		for ln in strings.split_lines_iterator(&iter) {
+			add(out, ln)
+		}
+	}
 	for p in store.projects {
 		add(out, p.id)
 		add(out, p.name)
@@ -592,8 +634,90 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	clear(&sh.panes.groups[0].tabs)
 	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
 	sh.panes.groups[0].active_tab = .Chat
-	sh.thinking_expanded = true
+	ui.shell_set_thinking_expanded(&sh, "2", true)
+	ui.shell_set_tool_expanded(&sh, "3", true)
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Chat_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	// K8: Honesty & pseudo-locale check across Changes, Files, Terminals (populated, empty, loading, failed, unavailable, noRepository, binary, truncated)
+	sub_gs := proto.build_sub_git_status(&pop_store, "ses_alpha_1", .Uncommitted)
+	delete(sub_gs)
+	sub_gd := proto.build_sub_git_diff(&pop_store, "ses_alpha_1", "", "", .Uncommitted)
+	delete(sub_gd)
+	sub_ft := proto.build_sub_files_tree(&pop_store, "ses_alpha_1", "")
+	delete(sub_ft)
+	sub_tm := proto.build_sub_terminals_list(&pop_store, "ses_alpha_1")
+	delete(sub_tm)
+
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_GIT_STATUS, true)
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_GIT_DIFF, true)
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_FILES_TREE, true)
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_TERMINALS_LIST, true)
+	fr_call := proto.build_call_files_read(&pop_store, "ses_alpha_1", "/repo/README.md")
+	delete(fr_call)
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_FILES_READ, true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+
+	clear(&sh.panes.groups[0].tabs)
+	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Changes)
+	sh.panes.groups[0].active_tab = .Changes
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Changes_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	// Changes: noRepository, unavailable, empty, loading, failed
+	pop_store.git_status_state = .No_Repository
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Changes_NoRepo", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.git_status_state = .Unavailable
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Changes_Unavailable", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.git_status_state = .Normal
+	proto.store_clear_topic_data(&pop_store, .Git_Status)
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Changes_Empty", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Git_Status].status = .Loading
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Changes_Loading", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Git_Status].status = .Failed
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Changes_Failed", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Git_Status].status = .Ready
+
+	// Files: populated, binary, truncated, failed read, unavailable folder, empty folder, loading
+	clear(&sh.panes.groups[0].tabs)
+	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Files)
+	sh.panes.groups[0].active_tab = .Files
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.open_file_truncated = true
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Truncated", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.open_file_truncated = false
+	pop_store.open_file_binary = true
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Binary", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.open_file_binary = false
+	pop_store.open_file_status = .Failed
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_ReadFailed", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.open_file_status = .Ready
+	pop_store.files_state = .Unavailable
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Unavailable", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.files_state = .Normal
+	proto.store_clear_topic_data(&pop_store, .Files_Tree)
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Empty", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Files_Tree].status = .Loading
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Loading", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Files_Tree].status = .Failed
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Failed", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	// Terminals: populated, empty, unavailable, loading, failed
+	clear(&sh.panes.groups[0].tabs)
+	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Terminals)
+	sh.panes.groups[0].active_tab = .Terminals
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Terminals_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.terminals_state = .Unavailable
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Terminals_Unavailable", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.terminals_state = .Normal
+	proto.store_clear_topic_data(&pop_store, .Terminals_List)
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Terminals_Empty", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Terminals_List].status = .Loading
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Terminals_Loading", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Terminals_List].status = .Failed
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Terminals_Failed", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	clear(&sh.panes.groups[0].tabs)
+	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
+	sh.panes.groups[0].active_tab = .Chat
 
 	// Populated Inbox Waiting & History from fixture
 	pop_store.route_kind = .Inbox

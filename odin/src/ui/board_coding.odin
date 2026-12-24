@@ -29,6 +29,9 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 
 	tr_status := proto.store_topic_status(store, .Transcript_Entries)
 	tr_error := proto.store_topic_error(store, .Transcript_Entries)
+	sess_status := proto.store_topic_status(store, .Sessions_List)
+	sess_error := proto.store_topic_error(store, .Sessions_List)
+	rt := proto.resolve_coding_route_target(store)
 
 	if len(store.transcript_entries) == 0 {
 		hero_box := ui_make_box_s(&sh.ui, "##start_hero", {})
@@ -99,7 +102,42 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			hs.style.font = {size_dp = 12.0}
 			hs.style.text_color = sh.theme.text_muted_color
 			hs.style.text_align = .Center
-		} else if len(store.active_session_id) > 0 && tr_status != .Ready {
+		} else if rt.kind == .Unresolved_Id && sess_status == .Failed {
+			hic := ui_make_box_s(&sh.ui, "##hero_ic_sess_err", {.Draw_Background, .Draw_Border, .No_Touchy})
+			hic.icon = .Alert_Circle
+			hic.icon_size = 20.0
+			hic.icon_color = sh.theme.status_red
+			hic.style.size = {ui_px(42.0), ui_px(42.0)}
+			hic.style.border_radius = {10.0, 10.0, 10.0, 10.0}
+			hic.style.background_color = color_with_alpha(sh.theme.status_red, 0.14)
+			hic.style.border_color = color_with_alpha(sh.theme.status_red, 0.35)
+
+			ht := ui_make_box_s(&sh.ui, "##hero_sess_err_title", {.Draw_Text, .No_Touchy})
+			ht.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Load_Failed))
+			ht.style.size = {ui_pct(1.0, 0.0), ui_px(26.0)}
+			ht.style.font = {size_dp = 15.0, weight = 600}
+			ht.style.text_color = sh.theme.text_color
+			ht.style.text_align = .Center
+
+			if len(sess_error) > 0 {
+				hs := ui_make_box_s(&sh.ui, "##hero_sess_err_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+				hs.text = ui_frame_string(&sh.ui, sess_error)
+				hs.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+				hs.style.font = {size_dp = 11.5}
+				hs.style.text_color = sh.theme.text_muted_color
+				hs.style.text_align = .Center
+			}
+
+			rsig := ui_button(&sh.ui, &sh.theme, "##chat_retry_sessions", shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Default)
+			if rsig.clicked {
+				if !store.connected || !store.hello_valid {
+					shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
+				} else {
+					shell_request_topic_retry(sh, .Sessions_List)
+				}
+				sh.effects.dirty = true
+			}
+		} else if (len(store.active_session_id) > 0 && tr_status != .Ready) || rt.kind == .Unresolved_Id {
 			hic := ui_make_box_s(&sh.ui, "##hero_ic_load", {.Draw_Background, .Draw_Border, .No_Touchy})
 			hic.icon = .Clock
 			hic.icon_size = 20.0
@@ -417,6 +455,10 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		ui_pop_parent(&sh.ui)
 
 	case "tool":
+		entry_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__tool_%d", idx)
+		has_output := len(entry.text) > 0
+		tool_open := has_output && shell_is_tool_expanded(sh, entry_key, entry.tool_status)
+
 		card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##msg_t_%d", idx)
 		card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		card.style.direction = .Y
@@ -426,12 +468,25 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		card.style.border_width = 1.0
 		ui_push_parent(&sh.ui, card)
 
-		thdr := ui_make_box_f(&sh.ui, {}, "##msg_th_%d", idx)
-		thdr.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
+		thdr_flags := has_output ? UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} : UI_Box_Flags{}
+		thdr := ui_make_box_f(&sh.ui, thdr_flags, "##msg_th_%d", idx)
+		thdr.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
 		thdr.style.direction = .X
 		thdr.style.align = {.Start, .Center}
 		thdr.style.padding = {10.0, 0, 10.0, 0}
 		thdr.style.gap = 8.0
+		if has_output {
+			thdr.role = .Button
+			thdr.aria.label = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Transcript_Output))
+			thdr.aria.expanded = tool_open
+			thdr.style.cursor = .Pointer
+			tsig := ui_signal_from_box(&sh.ui, thdr)
+			thdr.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * thdr.hot_t)
+			if tsig.clicked {
+				shell_set_tool_expanded(sh, entry_key, !tool_open)
+				sh.effects.dirty = true
+			}
+		}
 		ui_push_parent(&sh.ui, thdr)
 
 		tic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tic_%d", idx)
@@ -464,9 +519,17 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 				_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d", idx), st_lbl, st_tone)
 			}
 		}
+
+		if has_output {
+			tchev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tchev_%d", idx)
+			tchev.icon = tool_open ? .Chevron_Down : .Chevron_Right
+			tchev.icon_size = 12.0
+			tchev.icon_color = sh.theme.text_muted_color
+			tchev.style.size = {ui_px(13.0), ui_px(13.0)}
+		}
 		ui_pop_parent(&sh.ui) // thdr
 
-		if len(entry.text) > 0 {
+		if tool_open {
 			_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##msg_td_%d", idx), true, true)
 			tb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##msg_tb_%d", idx)
 			tb.text = ui_frame_string(&sh.ui, entry.text)
@@ -478,6 +541,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		ui_pop_parent(&sh.ui)
 
 	case:
+		entry_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__asst_%d", idx)
 		grp := ui_make_box_f(&sh.ui, {}, "##msg_a_%d", idx)
 		grp.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		grp.style.direction = .Y
@@ -485,20 +549,24 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		ui_push_parent(&sh.ui, grp)
 
 		if len(entry.thinking) > 0 {
+			thk_open := shell_is_thinking_expanded(sh, entry_key)
 			th_hdr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable}, "##msg_thk_hdr_%d", idx)
-			th_hdr.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
+			th_hdr.role = .Button
+			th_hdr.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
+			th_hdr.aria.expanded = thk_open
+			th_hdr.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
 			th_hdr.style.direction = .X
 			th_hdr.style.align = {.Start, .Center}
 			th_hdr.style.gap = 5.0
 			th_hdr.style.cursor = .Pointer
 			tsig := ui_signal_from_box(&sh.ui, th_hdr)
 			if tsig.clicked {
-				sh.thinking_expanded = !sh.thinking_expanded
+				shell_set_thinking_expanded(sh, entry_key, !thk_open)
 				sh.effects.dirty = true
 			}
 			ui_push_parent(&sh.ui, th_hdr)
 			chev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_thk_c_%d", idx)
-			chev.icon = sh.thinking_expanded ? .Chevron_Down : .Chevron_Right
+			chev.icon = thk_open ? .Chevron_Down : .Chevron_Right
 			chev.icon_size = 12.0
 			chev.icon_color = sh.theme.text_muted_color
 			chev.style.size = {ui_px(13.0), ui_px(13.0)}
@@ -509,7 +577,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 			tl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, th_hdr.hot_t)
 			ui_pop_parent(&sh.ui)
 
-			if sh.thinking_expanded {
+			if thk_open {
 				th_row := ui_make_box_f(&sh.ui, {}, "##msg_thk_row_%d", idx)
 				th_row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 				th_row.style.direction = .X
@@ -585,29 +653,279 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 }
 
 // ============================================================================
-// ChangesPane (Store-reading renderer for S2; Classic fallback until subscribed)
+// Shared Coding Pane State View & Path Helpers (K2, K3, K4, K5)
+// ============================================================================
+
+@(private)
+build_pane_state_view :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	id_prefix: string,
+	icon: Icon_Kind,
+	icon_color: Color,
+	title: string,
+	subtitle: string = "",
+	detail: string = "",
+	retry_topics: proto.Topic_Set = {},
+	retry_file_read: bool = false,
+	classic_route: string = "",
+	fill_height: bool = true,
+) {
+	wrap := ui_make_box_f(&sh.ui, {}, "%s_wrap", id_prefix)
+	wrap.style.size = {ui_pct(1.0, 0.0), fill_height ? ui_grow(1.0, 0.0) : ui_children_sum(1.0)}
+	wrap.style.direction = .Y
+	wrap.style.align = {.Center, .Center}
+	wrap.style.padding = {24.0, 32.0, 24.0, 32.0}
+	wrap.style.gap = 10.0
+	ui_push_parent(&sh.ui, wrap)
+
+	ic := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .No_Touchy}, "%s_ic", id_prefix)
+	ic.icon = icon
+	ic.icon_size = 18.0
+	ic.icon_color = icon_color
+	ic.style.size = {ui_px(38.0), ui_px(38.0)}
+	ic.style.border_radius = {10.0, 10.0, 10.0, 10.0}
+	ic.style.background_color = color_with_alpha(icon_color, 0.13)
+	ic.style.border_color = color_with_alpha(icon_color, 0.30)
+
+	ht := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .Text_Balance, .No_Touchy}, "%s_title", id_prefix)
+	ht.text = ui_frame_string(&sh.ui, title)
+	ht.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	ht.style.max_size = {420.0, 0}
+	ht.style.font = {size_dp = 13.5, weight = 600}
+	ht.style.text_color = sh.theme.text_color
+	ht.style.text_align = .Center
+
+	if len(subtitle) > 0 {
+		sub := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .Text_Balance, .No_Touchy}, "%s_sub", id_prefix)
+		sub.text = ui_frame_string(&sh.ui, subtitle)
+		sub.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		sub.style.max_size = {420.0, 0}
+		sub.style.font = {size_dp = 11.5}
+		sub.style.text_color = sh.theme.text_muted_color
+		sub.style.text_align = .Center
+	}
+
+	if len(detail) > 0 {
+		dt := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s_detail", id_prefix)
+		dt.text = ui_frame_string(&sh.ui, detail)
+		dt.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		dt.style.max_size = {440.0, 0}
+		dt.style.font = {size_dp = 10.5, is_mono = true}
+		dt.style.text_color = sh.theme.text_muted_color
+		dt.style.text_align = .Center
+	}
+
+	has_retry := retry_topics != {} || retry_file_read
+	has_classic := len(classic_route) > 0
+	if has_retry || has_classic {
+		acts := ui_make_box_f(&sh.ui, {}, "%s_acts", id_prefix)
+		acts.style.size = {ui_children_sum(1.0), ui_px(30.0, 1.0)}
+		acts.style.direction = .X
+		acts.style.align = {.Center, .Center}
+		acts.style.gap = 8.0
+		ui_push_parent(&sh.ui, acts)
+
+		if has_retry {
+			rsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("%s_retry", id_prefix), shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Default)
+			if rsig.clicked {
+				if !store.connected || !store.hello_valid {
+					shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+				} else if retry_file_read {
+					_ = shell_request_file_read(sh, store, store.open_file_req_path)
+				} else {
+					for tk in proto.Topic_Kind {
+						if tk in retry_topics {
+							shell_request_topic_retry(sh, tk)
+						}
+					}
+				}
+				sh.effects.dirty = true
+			}
+		}
+
+		if has_classic {
+			csig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("%s_classic", id_prefix), shell_tr(sh, .Classic_Open), .Sparkles, .Ghost, .Default)
+			if csig.clicked {
+				open_in_classic(sh, store, classic_route)
+				sh.effects.dirty = true
+			}
+		}
+		ui_pop_parent(&sh.ui)
+	}
+
+	ui_pop_parent(&sh.ui)
+}
+
+@(private)
+build_pane_notice_banner :: proc(sh: ^Shell, id: string, text: string, accent_color: Color) {
+	bar := ui_make_box_s(&sh.ui, id, {.Draw_Background, .Draw_Border})
+	bar.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	bar.style.direction = .X
+	bar.style.align = {.Start, .Center}
+	bar.style.padding = {12.0, 6.0, 12.0, 6.0}
+	bar.style.gap = 8.0
+	bar.style.background_color = color_with_alpha(accent_color, 0.10)
+	bar.style.border_color = color_with_alpha(accent_color, 0.28)
+	bar.style.border_width = 1.0
+	ui_push_parent(&sh.ui, bar)
+
+	ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "%s_ic", id)
+	ic.icon = .Alert_Circle
+	ic.icon_size = 13.0
+	ic.icon_color = accent_color
+	ic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+	lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s_lbl", id)
+	lbl.text = ui_frame_string(&sh.ui, text)
+	lbl.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
+	lbl.style.font = {size_dp = 11.0}
+	lbl.style.text_color = sh.theme.text_color
+	ui_pop_parent(&sh.ui)
+
+	gap := ui_make_box_f(&sh.ui, {.No_Touchy}, "%s_gap", id)
+	gap.style.size = {ui_pct(1.0, 0.0), ui_px(4.0, 1.0)}
+}
+
+@(private)
+changes_status_badge :: proc(sh: ^Shell, status: string) -> (label: string, tone: Pill_Tone, ok: bool) {
+	switch status {
+	case "A", "added", "??":
+		return shell_tr(sh, .Changes_Status_Added), .Green, true
+	case "M", "modified":
+		return shell_tr(sh, .Changes_Status_Modified), .Accent, true
+	case "D", "deleted":
+		return shell_tr(sh, .Changes_Status_Deleted), .Red, true
+	case "R", "renamed":
+		return shell_tr(sh, .Changes_Status_Renamed), .Yellow, true
+	case "C", "copied":
+		return shell_tr(sh, .Changes_Status_Copied), .Accent, true
+	case "T", "typechange":
+		return shell_tr(sh, .Changes_Status_Typechange), .Neutral, true
+	}
+	return "", .Neutral, false
+}
+
+@(private)
+strip_trailing_sep :: proc(p: string) -> string {
+	s := p
+	for len(s) > 1 && (s[len(s) - 1] == '/' || s[len(s) - 1] == '\\') {
+		// Preserve Windows drive roots such as `C:\`.
+		if len(s) == 3 && s[1] == ':' do break
+		s = s[:len(s) - 1]
+	}
+	return s
+}
+
+// K4: Returns true ONLY when `cur` is strictly inside `root` (never allows navigating above session working directory).
+files_can_go_up :: proc(cur, root: string) -> bool {
+	if len(cur) == 0 || len(root) == 0 do return false
+	c := strip_trailing_sep(cur)
+	r := strip_trailing_sep(root)
+	if len(c) <= len(r) || c == r do return false
+	if !strings.has_prefix(c, r) do return false
+	// Root might end with `/` (e.g. `/` or `C:\`) or require separator right after `r`.
+	if r[len(r) - 1] == '/' || r[len(r) - 1] == '\\' {
+		return true
+	}
+	sep := c[len(r)]
+	return sep == '/' || sep == '\\'
+}
+
+// K4: Computes parent folder of `cur` clamped at `root`; returns "" when reaching `root` so `files.tree` subscribes root.
+files_parent_path :: proc(cur, root: string) -> string {
+	if !files_can_go_up(cur, root) do return ""
+	c := strip_trailing_sep(cur)
+	r := strip_trailing_sep(root)
+	last_sep := -1
+	for i := len(c) - 1; i >= 0; i -= 1 {
+		if c[i] == '/' || c[i] == '\\' {
+			last_sep = i
+			break
+		}
+	}
+	if last_sep < 0 do return ""
+	parent := c[:last_sep]
+	if len(parent) == 0 && c[0] == '/' do parent = "/"
+	if len(parent) == 2 && parent[1] == ':' do parent = c[:3]
+	if strip_trailing_sep(parent) == r || len(strip_trailing_sep(parent)) <= len(r) {
+		return ""
+	}
+	return parent
+}
+
+// ============================================================================
+// ChangesPane (K2, K3, K7: Live git.status + git.diff, per-session scope, virtualized hunks)
 // ============================================================================
 
 build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
-	if len(store.git_changed_files) == 0 && len(store.git_hunks) == 0 {
-		target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.vcs.changes") : proto.route_home()
-		build_classic_fallback_card(
-			sh,
-			store,
-			fmt.tprintf("##fb_changes_%d", pane_idx),
-			shell_tr(sh, .Changes_Title),
-			shell_tr(sh, .Classic_Fallback_Body),
-			target,
+	classic_target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.vcs.changes") : proto.route_home()
+	gs_status := proto.store_topic_status(store, .Git_Status)
+	gs_error := proto.store_topic_error(store, .Git_Status)
+	gd_status := proto.store_topic_status(store, .Git_Diff)
+	gd_error := proto.store_topic_error(store, .Git_Diff)
+
+	// State 1: Disconnected
+	if !store.connected || !store.hello_valid || gs_status == .Disconnected {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##changes_off_%d", pane_idx),
+			.Alert_Circle, sh.theme.text_muted_color,
+			shell_tr(sh, .Status_Not_Connected),
+			shell_tr(sh, .Rail_Waiting_Connection),
+			classic_route = classic_target,
 		)
 		return
 	}
 
-	// 1. Branch & Diff Mode Header (`36dp`)
+	// State 3: Subscription failure
+	if gs_status == .Failed {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##changes_err_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_red,
+			shell_tr(sh, .Changes_Load_Failed),
+			detail = gs_error,
+			retry_topics = {.Git_Status, .Git_Diff},
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// Non-repository state (`changes.no_repository`)
+	if gs_status == .Ready && store.git_status_state == .No_Repository {
+		folder_lbl := len(store.files_root_path) > 0 ? store.files_root_path : shell_tr(sh, .Files_Working_Folder)
+		msg := shell_tr_fmt(sh, .Changes_No_Repository, {{key = "folder", value = folder_lbl}})
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##changes_norepo_%d", pane_idx),
+			.Git_Branch, sh.theme.text_muted_color,
+			msg,
+			retry_topics = {.Git_Status, .Git_Diff},
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// Unavailable / offline / no folder (`changes.nowhere`) with Retry
+	if gs_status == .Ready && store.git_status_state == .Unavailable {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##changes_unavail_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_yellow,
+			shell_tr(sh, .Changes_Nowhere),
+			retry_topics = {.Git_Status, .Git_Diff},
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// 1. Branch Header (`36dp`, no Unified/Split until S7)
 	hdr := ui_make_box_f(&sh.ui, {}, "##diff_hdr_%d", pane_idx)
 	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
 	hdr.style.direction = .X
 	hdr.style.align = {.Start, .Center}
-	hdr.style.padding = {12.0, 0, 10.0, 0}
+	hdr.style.padding = {12.0, 0, 8.0, 0}
 	hdr.style.gap = 8.0
 	ui_push_parent(&sh.ui, hdr)
 
@@ -618,11 +936,18 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	bic.style.size = {ui_px(14.0), ui_px(14.0)}
 
 	if len(store.git_branch) > 0 {
-		br_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_br_%d", pane_idx)
+		br_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##diff_br_%d", pane_idx)
 		br_lbl.text = ui_frame_string(&sh.ui, store.git_branch)
-		br_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(22.0)}
+		br_lbl.style.size = {ui_text_sz(0, 0.5), ui_px(22.0)}
+		br_lbl.style.max_size = {260.0, 22.0}
 		br_lbl.style.font = {size_dp = 11.5, is_mono = true, weight = 600}
 		br_lbl.style.text_color = sh.theme.text_color
+	} else {
+		tl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_title_%d", pane_idx)
+		tl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Changes_Title))
+		tl.style.size = {ui_text_sz(0, 1.0), ui_px(22.0)}
+		tl.style.font = {size_dp = 11.5, weight = 600}
+		tl.style.text_color = sh.theme.text_color
 	}
 
 	if len(store.git_base_branch) > 0 {
@@ -636,8 +961,32 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_sp_%d", pane_idx)
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-	// Unified / Split segmented toggle
-	seg := ui_make_box_f(&sh.ui, {.Draw_Background}, "##diff_seg_%d", pane_idx)
+	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##diff_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 26.0)
+	if ref_sig.clicked {
+		shell_request_topic_retry(sh, .Git_Status)
+		shell_request_topic_retry(sh, .Git_Diff)
+		sh.effects.dirty = true
+	}
+
+	cls_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##diff_classic_%d", pane_idx), .Sparkles, shell_tr(sh, .Classic_Open), 26.0)
+	if cls_sig.clicked {
+		open_in_classic(sh, store, classic_target)
+		sh.effects.dirty = true
+	}
+	ui_pop_parent(&sh.ui)
+
+	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##diff_div1_%d", pane_idx), true, true)
+
+	// 2. Scope & Stats Sub-bar (`36dp`, per-session `Uncommitted / Branch`)
+	sub := ui_make_box_f(&sh.ui, {}, "##diff_sub_%d", pane_idx)
+	sub.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
+	sub.style.direction = .X
+	sub.style.align = {.Start, .Center}
+	sub.style.padding = {12.0, 0, 10.0, 0}
+	sub.style.gap = 8.0
+	ui_push_parent(&sh.ui, sub)
+
+	seg := ui_make_box_f(&sh.ui, {.Draw_Background}, "##diff_scope_seg_%d", pane_idx)
 	seg.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
 	seg.style.direction = .X
 	seg.style.align = {.Start, .Center}
@@ -646,17 +995,26 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	seg.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 	seg.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06)
 	ui_push_parent(&sh.ui, seg)
-	mode_keys := [2]I18n_Key{.Changes_Layout_Unified, .Changes_Layout_Split}
-	for mk, si in mode_keys {
-		on := (si == 1) == sh.diff_split_mode
+
+	scope_items := [2]struct {
+		scope: proto.Git_Scope,
+		key:   I18n_Key,
+	}{
+		{.Uncommitted, .Changes_Scope_Uncommitted},
+		{.Branch, .Common_Branch},
+	}
+	for sc, si in scope_items {
+		on := sh.git_scope == sc.scope
 		bflags := UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Text}
 		if on && !sh.theme.is_dark do bflags += {.Draw_Border}
-		b := ui_make_box_f(&sh.ui, bflags, "##diff_m_%d_%d", pane_idx, si)
-		b.text = ui_frame_string(&sh.ui, shell_tr(sh, mk))
+		b := ui_make_box_f(&sh.ui, bflags, "##diff_scope_%d_%d", pane_idx, si)
+		b.role = .Button
+		b.aria.selected = on
+		b.text = ui_frame_string(&sh.ui, shell_tr(sh, sc.key))
 		b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
-		b.style.padding = {8.0, 0, 8.0, 0}
+		b.style.padding = {9.0, 0, 9.0, 0}
 		b.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-		b.style.font = {size_dp = 10.0, weight = on ? 600 : 400}
+		b.style.font = {size_dp = 10.5, weight = on ? 600 : 400}
 		b.style.text_align = .Center
 		b.style.cursor = .Pointer
 		s := ui_signal_from_box(&sh.ui, b)
@@ -668,74 +1026,77 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 			b.style.background_color = Color{}
 		}
 		b.style.text_color = (on || s.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
-		if s.clicked {
-			sh.diff_split_mode = si == 1
-			sh.effects.dirty = true
+		if s.clicked && !on {
+			shell_set_git_scope(sh, store, sc.scope)
 		}
 	}
-	ui_pop_parent(&sh.ui)
-	ui_pop_parent(&sh.ui)
-
-	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##diff_div1_%d", pane_idx), true, true)
-
-	tot_add := 0
-	tot_del := 0
-	for cf in store.git_changed_files {
-		tot_add += cf.additions
-		tot_del += cf.deletions
-	}
-
-	// 2. Stats Sub-bar (`32dp`)
-	sub := ui_make_box_f(&sh.ui, {}, "##diff_sub_%d", pane_idx)
-	sub.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
-	sub.style.direction = .X
-	sub.style.align = {.Start, .Center}
-	sub.style.padding = {12.0, 0, 10.0, 0}
-	sub.style.gap = 8.0
-	ui_push_parent(&sh.ui, sub)
-
-	if len(store.git_commits) > 0 {
-		cic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_cic_%d", pane_idx)
-		cic.icon = .Git_Commit
-		cic.icon_size = 13.0
-		cic.icon_color = sh.theme.text_muted_color
-		cic.style.size = {ui_px(14.0), ui_px(14.0)}
-
-		cl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_cl_%d", pane_idx)
-		cl.text = ui_frame_string(&sh.ui, shell_tr_count(sh, .Changes_Commits_Count_One, .Changes_Commits_Count_Other, len(store.git_commits)))
-		cl.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
-		cl.style.font = {size_dp = 10.5}
-		cl.style.text_color = sh.theme.text_muted_color
-	}
+	ui_pop_parent(&sh.ui) // seg
 
 	sp2 := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_sp2_%d", pane_idx)
 	sp2.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-	fc := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_fc_%d", pane_idx)
-	fc.text = ui_frame_string(&sh.ui, shell_tr_count(sh, .Changes_Files_Count_One, .Changes_Files_Count_Other, len(store.git_changed_files)))
-	fc.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
-	fc.style.font = {size_dp = 10.5}
-	fc.style.text_color = sh.theme.text_muted_color
+	if gs_status == .Ready && (len(store.git_changed_files) > 0 || len(store.git_changed_folders) > 0) {
+		tot_add := 0
+		tot_del := 0
+		for cf in store.git_changed_files {
+			tot_add += cf.additions
+			tot_del += cf.deletions
+		}
+		fc := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_fc_%d", pane_idx)
+		fc.text = ui_frame_string(&sh.ui, shell_tr_count(sh, .Changes_Files_Changed_One, .Changes_Files_Changed_Other, len(store.git_changed_files)))
+		fc.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
+		fc.style.font = {size_dp = 10.5}
+		fc.style.text_color = sh.theme.text_muted_color
 
-	add_b := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_add_tot_%d", pane_idx)
-	add_b.text = ui_frame_string(&sh.ui, fmt.tprintf("+%d", tot_add))
-	add_b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
-	add_b.style.font = {size_dp = 10.5, is_mono = true, weight = 600}
-	add_b.style.text_color = sh.theme.status_green
+		add_b := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_add_tot_%d", pane_idx)
+		add_b.text = ui_frame_string(&sh.ui, fmt.tprintf("+%d", tot_add))
+		add_b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
+		add_b.style.font = {size_dp = 10.5, is_mono = true, weight = 600}
+		add_b.style.text_color = sh.theme.status_green
 
-	del_b := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_del_tot_%d", pane_idx)
-	del_b.text = ui_frame_string(&sh.ui, fmt.tprintf("−%d", tot_del))
-	del_b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
-	del_b.style.font = {size_dp = 10.5, is_mono = true, weight = 600}
-	del_b.style.text_color = sh.theme.status_red
+		del_b := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##diff_del_tot_%d", pane_idx)
+		del_b.text = ui_frame_string(&sh.ui, fmt.tprintf("−%d", tot_del))
+		del_b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
+		del_b.style.font = {size_dp = 10.5, is_mono = true, weight = 600}
+		del_b.style.text_color = sh.theme.status_red
+	}
 	ui_pop_parent(&sh.ui)
 
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##diff_div2_%d", pane_idx), true, true)
 
-	// 3. Scrollable Changed File List + Real Diff Hunks
-	_ = ui_scroll_begin(&sh.ui, fmt.tprintf("##diff_scroll_%d", pane_idx), {0, 0, 0, 12.0}, 0)
+	// State 2: Loading
+	if gs_status == .Loading {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##changes_load_%d", pane_idx),
+			.Clock, sh.theme.accent_color,
+			shell_tr(sh, .Common_Loading),
+		)
+		return
+	}
 
-	if len(store.git_changed_files) > 0 {
+	// State 4: Genuinely empty (`changes.no_changes`)
+	if len(store.git_changed_files) == 0 && len(store.git_changed_folders) == 0 {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##changes_empty_%d", pane_idx),
+			.Git_Compare, sh.theme.text_muted_color,
+			shell_tr(sh, .Changes_No_Changes),
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// State 5: Content — Scrollable Changed File List + Collapsed New Folders + Virtualized Diff Hunks
+	scroll_box := ui_scroll_begin(&sh.ui, fmt.tprintf("##diff_scroll_%d", pane_idx), {0, 0, 0, 12.0}, 0)
+
+	if store.git_status_cut {
+		build_pane_notice_banner(sh, fmt.tprintf("##diff_cut_%d", pane_idx), shell_tr(sh, .Changes_List_Cut), sh.theme.status_yellow)
+	}
+
+	sel_path := len(sh.git_diff_path) > 0 ? sh.git_diff_path : store.git_diff_path
+
+	if len(store.git_changed_files) > 0 || len(store.git_changed_folders) > 0 {
 		flist := ui_make_box_f(&sh.ui, {}, "##diff_flist_%d", pane_idx)
 		flist.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		flist.style.direction = .Y
@@ -744,35 +1105,48 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 		ui_push_parent(&sh.ui, flist)
 
 		for cf, fi in store.git_changed_files {
-			is_new := cf.status == "A" || cf.status == "added" || cf.status == "??"
-			fr := ui_make_box_f(&sh.ui, {.Hoverable, .Draw_Background}, "##df_row_%d_%d", pane_idx, fi)
-			fr.style.size = {ui_pct(1.0, 0.0), ui_px(24.0, 1.0)}
+			is_sel := len(sel_path) > 0 && cf.path == sel_path
+			fr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##df_row_%d_%d", pane_idx, fi)
+			fr.role = .Button
+			fr.aria.label = ui_frame_string(&sh.ui, cf.path)
+			fr.aria.selected = is_sel
+			fr.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
 			fr.style.direction = .X
 			fr.style.align = {.Start, .Center}
 			fr.style.padding = {8.0, 0, 8.0, 0}
 			fr.style.gap = 7.0
-			fr.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+			fr.style.border_radius = {5.0, 5.0, 5.0, 5.0}
+			fr.style.cursor = .Pointer
 			fs := ui_signal_from_box(&sh.ui, fr)
-			fr.style.background_color = fs.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.06) : Color{}
+			fr.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, is_sel ? 0.12 : 0.06 * fr.hot_t)
+			if fs.clicked && cf.path != sh.git_diff_path {
+				shell_select_git_diff_path(sh, store, cf.path)
+			}
 			ui_push_parent(&sh.ui, fr)
+
 			fic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##df_ic_%d_%d", pane_idx, fi)
 			fic.icon = .File_Code
 			fic.icon_size = 13.0
-			fic.icon_color = sh.theme.text_muted_color
+			fic.icon_color = is_sel ? sh.theme.accent_color : sh.theme.text_muted_color
 			fic.style.size = {ui_px(14.0), ui_px(14.0)}
+
 			fp := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##df_p_%d_%d", pane_idx, fi)
 			fp.text = ui_frame_string(&sh.ui, cf.path)
 			fp.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-			fp.style.font = {size_dp = 11.0, is_mono = true}
-			fp.style.text_color = sh.theme.text_color
-			if is_new {
-				_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##df_new_%d_%d", pane_idx, fi), shell_tr(sh, .Changes_Status_Added), .Green)
+			fp.style.font = {size_dp = 11.0, is_mono = true, weight = is_sel ? 600 : 400}
+			fp.style.text_color = (is_sel || fs.hovered) ? sh.theme.text_color : sh.theme.foreground
+
+			if st_lbl, st_tone, has_st := changes_status_badge(sh, cf.status); has_st {
+				_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##df_st_%d_%d", pane_idx, fi), st_lbl, st_tone)
 			}
-			fa := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##df_a_%d_%d", pane_idx, fi)
-			fa.text = ui_frame_string(&sh.ui, fmt.tprintf("+%d", cf.additions))
-			fa.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
-			fa.style.font = {size_dp = 10.0, is_mono = true}
-			fa.style.text_color = sh.theme.status_green
+
+			if cf.additions > 0 || cf.deletions == 0 {
+				fa := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##df_a_%d_%d", pane_idx, fi)
+				fa.text = ui_frame_string(&sh.ui, fmt.tprintf("+%d", cf.additions))
+				fa.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+				fa.style.font = {size_dp = 10.0, is_mono = true}
+				fa.style.text_color = sh.theme.status_green
+			}
 			if cf.deletions > 0 {
 				fd := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##df_d_%d_%d", pane_idx, fi)
 				fd.text = ui_frame_string(&sh.ui, fmt.tprintf("−%d", cf.deletions))
@@ -782,12 +1156,74 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 			}
 			ui_pop_parent(&sh.ui)
 		}
+
+		// Collapsed new folders (`folders: Array<{ path, files }>`)
+		for fl, fli in store.git_changed_folders {
+			flr := ui_make_box_f(&sh.ui, {}, "##df_fld_%d_%d", pane_idx, fli)
+			flr.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+			flr.style.direction = .X
+			flr.style.align = {.Start, .Center}
+			flr.style.padding = {8.0, 0, 8.0, 0}
+			flr.style.gap = 7.0
+			ui_push_parent(&sh.ui, flr)
+
+			flic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##df_flic_%d_%d", pane_idx, fli)
+			flic.icon = .Folder
+			flic.icon_size = 13.0
+			flic.icon_color = sh.theme.status_green
+			flic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+			flp := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##df_flp_%d_%d", pane_idx, fli)
+			flp.text = ui_frame_string(&sh.ui, fl.path)
+			flp.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+			flp.style.font = {size_dp = 11.0, is_mono = true}
+			flp.style.text_color = sh.theme.text_color
+
+			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##df_flb_%d_%d", pane_idx, fli), shell_tr(sh, .Changes_New_Folder), .Green)
+
+			flc := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##df_flc_%d_%d", pane_idx, fli)
+			flc.text = ui_frame_string(&sh.ui, shell_tr_count(sh, .Changes_Files_Count_One, .Changes_Files_Count_Other, fl.files))
+			flc.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+			flc.style.font = {size_dp = 10.0}
+			flc.style.text_color = sh.theme.text_muted_color
+			ui_pop_parent(&sh.ui)
+		}
 		ui_pop_parent(&sh.ui) // flist
 	}
 
-	if len(store.git_hunks) > 0 {
-		_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##diff_div3_%d", pane_idx), true, true)
-		if len(store.git_diff_path) > 0 {
+	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##diff_div3_%d", pane_idx), true, true)
+
+	// Diff Body Area
+	if gd_status == .Loading {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##diff_load_%d", pane_idx),
+			.Clock, sh.theme.accent_color,
+			shell_tr(sh, .Common_Loading),
+			fill_height = false,
+		)
+	} else if gd_status == .Failed {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##diff_err_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_red,
+			shell_tr(sh, .Changes_Diff_Load_Failed),
+			detail = gd_error,
+			retry_topics = {.Git_Diff},
+			fill_height = false,
+		)
+	} else if store.git_diff_state == .Unavailable {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##diff_unavail_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_yellow,
+			shell_tr(sh, .Changes_Nowhere),
+			retry_topics = {.Git_Diff},
+			fill_height = false,
+		)
+	} else {
+		shown_path := len(store.git_diff_path) > 0 ? store.git_diff_path : sel_path
+		if len(shown_path) > 0 {
 			fh := ui_make_box_f(&sh.ui, {.Draw_Background}, "##diff_fh0_%d", pane_idx)
 			fh.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
 			fh.style.direction = .X
@@ -796,78 +1232,144 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 			fh.style.gap = 7.0
 			fh.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.03)
 			ui_push_parent(&sh.ui, fh)
-			fn := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##df_fn0_%d", pane_idx)
-			fn.text = ui_frame_string(&sh.ui, store.git_diff_path)
+			fn := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##df_fn0_%d", pane_idx)
+			fn.text = ui_frame_string(&sh.ui, shown_path)
 			fn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
 			fn.style.font = {size_dp = 11.5, is_mono = true, weight = 600}
 			fn.style.text_color = sh.theme.text_color
 			ui_pop_parent(&sh.ui)
 		}
 
-		add_bg := color_with_alpha(sh.theme.status_green, sh.theme.is_dark ? 0.13 : 0.11)
-		del_bg := color_with_alpha(sh.theme.status_red, sh.theme.is_dark ? 0.13 : 0.10)
+		if len(store.git_hunks) > 0 {
+			// K7: Virtualized multi-hunk Diff rendering (only creates UI_Boxes for visible rows)
+			slot := clamp(pane_idx, 0, 1)
+			dcache := &sh.virtual_diff[slot]
+			vlist := ui_make_box_f(&sh.ui, {}, "##diff_vlist_%d", pane_idx)
+			vlist.style.direction = .Y
+			code_font := UI_Font_Spec{size_dp = 11.0, is_mono = true}
+			row_w := !rect_is_empty(vlist.rect) ? rect_w(vlist.rect) : max(sh.win_w * 0.5 - 32.0, 240.0)
+			code_avail_w := max(48.0, row_w - 2.5 - 32.0 - 32.0 - 14.0 - 12.0)
 
-		for hunk, hi in store.git_hunks {
-			if len(hunk.header) > 0 {
-				hk := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Text, .Text_Truncate, .No_Touchy}, "##diff_hunk_%d_%d", pane_idx, hi)
-				hk.text = ui_frame_string(&sh.ui, hunk.header)
-				hk.style.size = {ui_pct(1.0, 0.0), ui_px(22.0, 1.0)}
-				hk.style.padding = {12.0, 0, 10.0, 0}
-				hk.style.background_color = color_with_alpha(sh.theme.accent_color, 0.08)
-				hk.style.font = {size_dp = 10.5, is_mono = true}
-				hk.style.text_color = sh.theme.text_muted_color
+			virtual_diff_cache_sync(dcache, &sh.ui, store.git_hunks[:], store.git_diff_rev, code_avail_w, code_font)
+			cur_lsig := Virtual_Layout_Sig{
+				win_w       = sh.win_w,
+				rail_w      = sh.rail_width,
+				split_ratio = sh.panes.divider.ratio,
+				split_count = sh.panes.split_count,
+				zoomed      = sh.panes.zoomed,
+			}
+			if (rect_is_empty(vlist.rect) || dcache.layout_sig != cur_lsig) && len(dcache.rows) > 0 {
+				dcache.layout_sig = cur_lsig
+				sh.effects.dirty = true
 			}
 
-			for dl_item, ri in hunk.lines {
-				k: u8 = ' '
-				if dl_item.kind == "add" || dl_item.kind == "+" do k = '+'
-				else if dl_item.kind == "del" || dl_item.kind == "-" do k = '-'
+			total_h := len(dcache.y_offsets) > 0 ? dcache.y_offsets[len(dcache.y_offsets) - 1] : 0.0
+			vlist.style.size = {ui_pct(1.0, 0.0), ui_px(total_h, 1.0)}
+			vis_y0, vis_y1 := virtual_compute_viewport_y(scroll_box, vlist, &dcache.prev_scroll_y, sh.win_h)
+			first_row, last_row := virtual_visible_range(dcache.y_offsets[:], vis_y0, vis_y1)
 
-				ln := ui_make_box_f(&sh.ui, {.Draw_Background}, "##dln_%d_%d_%d", pane_idx, hi, ri)
-				ln.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-				ln.style.min_size = {0, 20.0}
-				ln.style.direction = .X
-				ln.style.align = {.Start, .Start}
-				ln.style.background_color = k == '+' ? add_bg : (k == '-' ? del_bg : Color{})
-				ui_push_parent(&sh.ui, ln)
-
-				st := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##dlns_%d_%d_%d", pane_idx, hi, ri)
-				st.style.size = {ui_px(2.5), ui_pct(1.0, 0.0)}
-				st.style.min_size = {2.5, 20.0}
-				st.style.background_color = k == '+' ? sh.theme.status_green : (k == '-' ? sh.theme.status_red : Color{})
-
-				lo := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlno_%d_%d_%d", pane_idx, hi, ri)
-				lo.text = dl_item.old_line > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.old_line)) : ""
-				lo.style.size = {ui_px(32.0), ui_px(20.0)}
-				lo.style.padding = {0, 2.0, 6.0, 0}
-				lo.style.font = {size_dp = 10.0, is_mono = true}
-				lo.style.text_color = sh.theme.line_number_color
-				lo.style.text_align = .Top_Right
-
-				lnew := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnn_%d_%d_%d", pane_idx, hi, ri)
-				lnew.text = dl_item.new_line > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.new_line)) : ""
-				lnew.style.size = {ui_px(32.0), ui_px(20.0)}
-				lnew.style.padding = {0, 2.0, 6.0, 0}
-				lnew.style.font = {size_dp = 10.0, is_mono = true}
-				lnew.style.text_color = sh.theme.line_number_color
-				lnew.style.text_align = .Top_Right
-
-				pm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnpm_%d_%d_%d", pane_idx, hi, ri)
-				pm.text = k == '+' ? "+" : (k == '-' ? "−" : " ")
-				pm.style.size = {ui_px(14.0), ui_px(20.0)}
-				pm.style.padding = {0, 2.0, 0, 0}
-				pm.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
-				pm.style.text_color = k == '+' ? sh.theme.status_green : (k == '-' ? sh.theme.status_red : sh.theme.text_muted_color)
-				pm.style.text_align = .Top_Center
-
-				cd := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##dlnc_%d_%d_%d", pane_idx, hi, ri)
-				cd.text = ui_frame_string(&sh.ui, dl_item.text)
-				cd.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
-				cd.style.padding = {0, 2.0, 8.0, 2.0}
-				cd.style.font = {size_dp = 11.0, is_mono = true}
-				cd.style.text_color = sh.theme.foreground
-				ui_pop_parent(&sh.ui)
+			ui_push_parent(&sh.ui, vlist)
+			top_h := first_row > 0 ? dcache.y_offsets[first_row] : 0.0
+			if top_h > 0.5 {
+				tsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_vsp_top_%d", pane_idx)
+				tsp.style.size = {ui_pct(1.0, 0.0), ui_px(top_h, 1.0)}
 			}
+
+			add_bg := color_with_alpha(sh.theme.status_green, sh.theme.is_dark ? 0.13 : 0.11)
+			del_bg := color_with_alpha(sh.theme.status_red, sh.theme.is_dark ? 0.13 : 0.10)
+
+			for row_idx := first_row; row_idx < last_row; row_idx += 1 {
+				vr := dcache.rows[row_idx]
+				row_h := dcache.y_offsets[row_idx + 1] - dcache.y_offsets[row_idx]
+				switch vr.kind {
+				case .Hunk_Header:
+					hunk := store.git_hunks[vr.hunk_idx]
+					hk := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Text, .Text_Truncate, .No_Touchy}, "##diff_hunk_%d_%d", pane_idx, vr.hunk_idx)
+					hk.text = ui_frame_string(&sh.ui, hunk.header)
+					hk.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
+					hk.style.padding = {12.0, 0, 10.0, 0}
+					hk.style.background_color = color_with_alpha(sh.theme.accent_color, 0.08)
+					hk.style.font = {size_dp = 10.5, is_mono = true}
+					hk.style.text_color = sh.theme.text_muted_color
+
+				case .Diff_Line:
+					dl_item := store.git_hunks[vr.hunk_idx].lines[vr.line_idx]
+					k: u8 = ' '
+					if dl_item.kind == "add" || dl_item.kind == "+" do k = '+'
+					else if dl_item.kind == "del" || dl_item.kind == "-" do k = '-'
+
+					ln := ui_make_box_f(&sh.ui, {.Draw_Background}, "##dln_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
+					ln.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
+					ln.style.direction = .X
+					ln.style.align = {.Start, .Start}
+					ln.style.background_color = k == '+' ? add_bg : (k == '-' ? del_bg : Color{})
+					ui_push_parent(&sh.ui, ln)
+
+					st := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##dlns_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
+					st.style.size = {ui_px(2.5), ui_px(row_h, 1.0)}
+					st.style.background_color = k == '+' ? sh.theme.status_green : (k == '-' ? sh.theme.status_red : Color{})
+
+					lo := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlno_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
+					lo.text = dl_item.old_line > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.old_line)) : ""
+					lo.style.size = {ui_px(32.0), ui_px(20.0)}
+					lo.style.padding = {0, 2.0, 6.0, 0}
+					lo.style.font = {size_dp = 10.0, is_mono = true}
+					lo.style.text_color = sh.theme.line_number_color
+					lo.style.text_align = .Top_Right
+
+					lnew := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnn_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
+					lnew.text = dl_item.new_line > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.new_line)) : ""
+					lnew.style.size = {ui_px(32.0), ui_px(20.0)}
+					lnew.style.padding = {0, 2.0, 6.0, 0}
+					lnew.style.font = {size_dp = 10.0, is_mono = true}
+					lnew.style.text_color = sh.theme.line_number_color
+					lnew.style.text_align = .Top_Right
+
+					pm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnpm_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
+					pm.text = k == '+' ? "+" : (k == '-' ? "−" : " ")
+					pm.style.size = {ui_px(14.0), ui_px(20.0)}
+					pm.style.padding = {0, 2.0, 0, 0}
+					pm.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
+					pm.style.text_color = k == '+' ? sh.theme.status_green : (k == '-' ? sh.theme.status_red : sh.theme.text_muted_color)
+					pm.style.text_align = .Top_Center
+
+					cd := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##dlnc_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
+					cd.text = ui_frame_string(&sh.ui, dl_item.text)
+					cd.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
+					cd.style.padding = {4.0, 2.0, 8.0, 2.0}
+					cd.style.font = code_font
+					cd.style.text_color = sh.theme.foreground
+					ui_pop_parent(&sh.ui)
+				}
+			}
+
+			bot_h := total_h - dcache.y_offsets[last_row]
+			if bot_h > 0.5 {
+				bsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_vsp_bot_%d", pane_idx)
+				bsp.style.size = {ui_pct(1.0, 0.0), ui_px(bot_h, 1.0)}
+			}
+			ui_pop_parent(&sh.ui) // vlist
+
+			if store.git_diff_truncated {
+				build_pane_notice_banner(sh, fmt.tprintf("##diff_trunc_%d", pane_idx), shell_tr(sh, .Changes_Patch_Cut), sh.theme.status_yellow)
+			}
+		} else if len(shown_path) > 0 {
+			// Binary or no-text-change explanation (never blank!)
+			is_bin := false
+			for cf in store.git_changed_files {
+				if cf.path == shown_path {
+					is_bin = cf.binary
+					break
+				}
+			}
+			msg_key: I18n_Key = is_bin ? .Changes_Binary : .Changes_No_Text_Change
+			build_pane_state_view(
+				sh, store,
+				fmt.tprintf("##diff_notext_%d", pane_idx),
+				.File_Text, sh.theme.text_muted_color,
+				shell_tr(sh, msg_key),
+				fill_height = false,
+			)
 		}
 	}
 
@@ -875,131 +1377,330 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 }
 
 // ============================================================================
-// FilesPane (Store-reading renderer for S2; Classic fallback until subscribed)
+// FilesPane (K2, K4, K7: Live files.tree + files.read, directory nav, virtualized viewer)
 // ============================================================================
 
 build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
-	if len(store.files_entries) == 0 && len(store.open_file_content) == 0 {
-		target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.files.pane") : proto.route_home()
-		build_classic_fallback_card(
-			sh,
-			store,
-			fmt.tprintf("##fb_files_%d", pane_idx),
-			shell_tr(sh, .Files_Title),
-			shell_tr(sh, .Classic_Fallback_Body),
-			target,
+	classic_target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.files.pane") : proto.route_home()
+	ft_status := proto.store_topic_status(store, .Files_Tree)
+	ft_error := proto.store_topic_error(store, .Files_Tree)
+
+	// State 1: Disconnected
+	if !store.connected || !store.hello_valid || ft_status == .Disconnected {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_off_%d", pane_idx),
+			.Alert_Circle, sh.theme.text_muted_color,
+			shell_tr(sh, .Status_Not_Connected),
+			shell_tr(sh, .Rail_Waiting_Connection),
+			classic_route = classic_target,
 		)
 		return
 	}
 
-	// Breadcrumb Bar (`36dp`)
-	if len(store.files_path) > 0 {
-		hdr := ui_make_box_f(&sh.ui, {}, "##files_hdr_%d", pane_idx)
-		hdr.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
-		hdr.style.direction = .X
-		hdr.style.align = {.Start, .Center}
-		hdr.style.padding = {12.0, 0, 10.0, 0}
-		hdr.style.gap = 6.0
-		ui_push_parent(&sh.ui, hdr)
-
-		fic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_hic_%d", pane_idx)
-		fic.icon = .Folder_Open
-		fic.icon_size = 14.0
-		fic.icon_color = sh.theme.accent_color
-		fic.style.size = {ui_px(15.0), ui_px(15.0)}
-
-		bc := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_bc_%d", pane_idx)
-		bc.text = ui_frame_string(&sh.ui, store.files_path)
-		bc.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
-		bc.style.font = {size_dp = 11.0}
-		bc.style.text_color = sh.theme.text_color
-		ui_pop_parent(&sh.ui)
-		_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##files_div_%d", pane_idx), true, true)
+	// State 3: Subscription failure
+	if ft_status == .Failed {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_err_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_red,
+			shell_tr(sh, .Files_Load_Failed),
+			detail = ft_error,
+			retry_topics = {.Files_Tree},
+			classic_route = classic_target,
+		)
+		return
 	}
 
+	// Unavailable (offline / permission denied / folder read failed) with raw error + Retry
+	if ft_status == .Ready && store.files_state == .Unavailable {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_unavail_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_yellow,
+			shell_tr(sh, .Files_Unreachable),
+			detail = store.files_error,
+			retry_topics = {.Files_Tree},
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// Header Bar (`36dp`): Parent folder button (bounded by working directory) + Path + Refresh + Classic
+	cur_path := len(store.files_path) > 0 ? store.files_path : sh.files_browse_path
+	can_up := files_can_go_up(cur_path, store.files_root_path)
+
+	hdr := ui_make_box_f(&sh.ui, {}, "##files_hdr_%d", pane_idx)
+	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
+	hdr.style.direction = .X
+	hdr.style.align = {.Start, .Center}
+	hdr.style.padding = {8.0, 0, 8.0, 0}
+	hdr.style.gap = 6.0
+	ui_push_parent(&sh.ui, hdr)
+
+	if can_up {
+		up_sig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##files_up_%d", pane_idx), shell_tr(sh, .Files_Up_Folder), .Chevron_Left, .Ghost, .Small)
+		if up_sig.clicked {
+			parent := files_parent_path(cur_path, store.files_root_path)
+			shell_set_files_browse_path(sh, store, parent)
+		}
+	}
+
+	fic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_hic_%d", pane_idx)
+	fic.icon = .Folder_Open
+	fic.icon_size = 14.0
+	fic.icon_color = sh.theme.accent_color
+	fic.style.size = {ui_px(15.0), ui_px(15.0)}
+
+	bc := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_bc_%d", pane_idx)
+	bc.text = ui_frame_string(&sh.ui, len(cur_path) > 0 ? cur_path : shell_tr(sh, .Files_Working_Folder))
+	bc.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
+	bc.style.font = {size_dp = 11.0, is_mono = len(cur_path) > 0}
+	bc.style.text_color = sh.theme.text_color
+
+	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##files_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 26.0)
+	if ref_sig.clicked {
+		shell_request_topic_retry(sh, .Files_Tree)
+		sh.effects.dirty = true
+	}
+
+	cls_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##files_classic_%d", pane_idx), .Sparkles, shell_tr(sh, .Classic_Open), 26.0)
+	if cls_sig.clicked {
+		open_in_classic(sh, store, classic_target)
+		sh.effects.dirty = true
+	}
+	ui_pop_parent(&sh.ui)
+	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##files_div_%d", pane_idx), true, true)
+
+	// State 2: Initial loading
+	if ft_status == .Loading && len(store.files_entries) == 0 {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_load_%d", pane_idx),
+			.Clock, sh.theme.accent_color,
+			shell_tr(sh, .Common_Loading),
+		)
+		return
+	}
+
+	// Body: Left directory listing + Right file viewer
 	body := ui_make_box_f(&sh.ui, {}, "##files_body_%d", pane_idx)
 	body.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
 	body.style.direction = .X
 	ui_push_parent(&sh.ui, body)
 
-	// Left File Tree from `store.files_entries`
+	// Left Directory Listing (`196dp`)
 	tree := ui_make_box_f(&sh.ui, {.Clip, .Scroll_Y}, "##files_tree_%d", pane_idx)
-	tree.style.size = {ui_px(192.0, 1.0), ui_pct(1.0, 0.0)}
+	tree.style.size = {ui_px(196.0, 1.0), ui_pct(1.0, 0.0)}
 	tree.style.direction = .Y
 	tree.style.padding = {6.0, 6.0, 6.0, 6.0}
 	tree.style.gap = 1.0
+	tree.style.edge_fade = {0.0, 14.0, 0.0, 14.0}
+	_ = ui_signal_from_box(&sh.ui, tree)
 	ui_push_parent(&sh.ui, tree)
 
-	for fe, ni in store.files_entries {
-		is_dir := fe.kind == "dir" || fe.kind == "directory"
-		is_sel := !is_dir && (sh.selected_file_name == fe.name || store.open_file_path == fe.path)
-		r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ft_nd_%d_%d", pane_idx, ni)
-		r.style.size = {ui_pct(1.0, 0.0), ui_px(25.0, 1.0)}
-		r.style.direction = .X
-		r.style.align = {.Start, .Center}
-		r.style.padding = {6.0, 0, 6.0, 0}
-		r.style.gap = 5.0
-		r.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-		r.style.cursor = .Pointer
-		sig := ui_signal_from_box(&sh.ui, r)
-		r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, is_sel ? 0.12 : 0.06 * r.hot_t)
-		if sig.clicked && !is_dir {
-			sh.selected_file_name = fe.name
-			sh.effects.dirty = true
+	if len(store.files_entries) == 0 {
+		// State 4: Genuinely empty folder
+		emp := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##files_empty_%d", pane_idx)
+		emp.text = ui_frame_string(&sh.ui, shell_tr(sh, .Files_Empty_Folder))
+		emp.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		emp.style.padding = {8.0, 12.0, 8.0, 8.0}
+		emp.style.font = {size_dp = 11.0}
+		emp.style.text_color = sh.theme.text_muted_color
+	} else {
+		for fe, ni in store.files_entries {
+			is_dir := fe.kind == "dir" || fe.kind == "directory"
+			is_sel := !is_dir && len(store.open_file_path) > 0 && store.open_file_path == fe.path
+			r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ft_nd_%d_%d", pane_idx, ni)
+			r.role = .Button
+			r.aria.label = ui_frame_string(&sh.ui, fe.name)
+			r.aria.selected = is_sel
+			r.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+			r.style.direction = .X
+			r.style.align = {.Start, .Center}
+			r.style.padding = {6.0, 0, 6.0, 0}
+			r.style.gap = 6.0
+			r.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+			r.style.cursor = .Pointer
+			sig := ui_signal_from_box(&sh.ui, r)
+			r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, is_sel ? 0.12 : 0.06 * r.hot_t)
+			if sig.clicked {
+				if is_dir {
+					shell_set_files_browse_path(sh, store, fe.path)
+				} else {
+					shell_set_selected_file_name(sh, fe.name)
+					_ = shell_request_file_read(sh, store, fe.path)
+				}
+			}
+
+			ui_push_parent(&sh.ui, r)
+			ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ft_ic_%d_%d", pane_idx, ni)
+			ic.icon = is_dir ? .Folder : (strings.has_suffix(fe.name, ".md") ? .File_Text : .File_Code)
+			ic.icon_size = 13.0
+			ic.icon_color = is_sel ? sh.theme.accent_color : sh.theme.text_muted_color
+			ic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+			lb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_lb_%d_%d", pane_idx, ni)
+			lb.text = ui_frame_string(&sh.ui, fe.name)
+			lb.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+			lb.style.font = {size_dp = 11.0, weight = is_sel ? 600 : 400}
+			lb.style.text_color = (is_sel || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
+			ui_pop_parent(&sh.ui)
 		}
 
-		ui_push_parent(&sh.ui, r)
-		ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ft_ic_%d_%d", pane_idx, ni)
-		ic.icon = is_dir ? .Folder : (strings.has_suffix(fe.name, ".md") ? .File_Text : .File_Code)
-		ic.icon_size = 13.0
-		ic.icon_color = is_sel ? sh.theme.accent_color : sh.theme.text_muted_color
-		ic.style.size = {ui_px(14.0), ui_px(14.0)}
-
-		lb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_lb_%d_%d", pane_idx, ni)
-		lb.text = ui_frame_string(&sh.ui, fe.name)
-		lb.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-		lb.style.font = {size_dp = 11.0, weight = is_sel ? 600 : 400}
-		lb.style.text_color = (is_sel || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
-		ui_pop_parent(&sh.ui)
+		// K1: Show remaining hidden count when upstream `total` exceeds listed page size.
+		if store.files_has_total && store.files_total > len(store.files_entries) {
+			rem := store.files_total - len(store.files_entries)
+			more_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##ft_more_%d", pane_idx)
+			more_lbl.text = ui_frame_string(&sh.ui, shell_tr_count(sh, .Files_More_Hidden_One, .Files_More_Hidden_Other, rem))
+			more_lbl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+			more_lbl.style.padding = {6.0, 8.0, 6.0, 6.0}
+			more_lbl.style.font = {size_dp = 10.5}
+			more_lbl.style.text_color = sh.theme.text_muted_color
+		}
 	}
 	ui_pop_parent(&sh.ui) // tree
 
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##files_vdiv_%d", pane_idx), false, true)
 
-	// Right Code Viewer from `store.open_file_content`
+	// Right File Viewer (`files.read` + K7 virtualized lines)
 	viewer := ui_make_box_f(&sh.ui, {.Clip, .Scroll_Y}, "##files_viewer_%d", pane_idx)
 	viewer.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	viewer.style.direction = .Y
 	viewer.style.padding = {0, 6.0, 0, 12.0}
+	viewer.style.edge_fade = {0.0, 14.0, 0.0, 14.0}
+	_ = ui_signal_from_box(&sh.ui, viewer)
 	ui_push_parent(&sh.ui, viewer)
 
-	if len(store.open_file_path) > 0 || len(store.open_file_language) > 0 {
-		fbar := ui_make_box_f(&sh.ui, {}, "##files_fbar_%d", pane_idx)
-		fbar.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
-		fbar.style.direction = .X
-		fbar.style.align = {.Start, .Center}
-		fbar.style.padding = {12.0, 0, 12.0, 0}
-		fbar.style.gap = 8.0
-		ui_push_parent(&sh.ui, fbar)
+	switch store.open_file_status {
+	case .Disconnected:
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_nofile_%d", pane_idx),
+			.File_Text, sh.theme.text_muted_color,
+			shell_tr(sh, .Files_No_File),
+		)
+
+	case .Loading:
 		if len(store.open_file_path) > 0 {
-			fn_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_cur_name_%d", pane_idx)
+			fbar := ui_make_box_f(&sh.ui, {}, "##files_fbar_l_%d", pane_idx)
+			fbar.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+			fbar.style.direction = .X
+			fbar.style.align = {.Start, .Center}
+			fbar.style.padding = {12.0, 0, 12.0, 0}
+			ui_push_parent(&sh.ui, fbar)
+			fn_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_l_name_%d", pane_idx)
 			fn_lbl.text = ui_frame_string(&sh.ui, store.open_file_path)
-			fn_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
+			fn_lbl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
 			fn_lbl.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
 			fn_lbl.style.text_color = sh.theme.text_color
+			ui_pop_parent(&sh.ui)
 		}
-		if len(store.open_file_language) > 0 {
-			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##files_lang_%d", pane_idx), store.open_file_language, .Neutral)
-		}
-		ui_pop_parent(&sh.ui)
-	}
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_read_load_%d", pane_idx),
+			.Clock, sh.theme.accent_color,
+			shell_tr(sh, .Common_Loading),
+		)
 
-	if len(store.open_file_content) > 0 {
-		iter := store.open_file_content
-		ln_no := 1
-		for line in strings.split_lines_iterator(&iter) {
-			build_code_line(&sh.ui, &sh.theme, pane_idx, ln_no, line)
-			ln_no += 1
+	case .Failed:
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_read_err_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_red,
+			shell_tr(sh, .Files_Read_Failed),
+			detail = store.open_file_error,
+			retry_file_read = len(store.open_file_req_path) > 0,
+			classic_route = classic_target,
+		)
+
+	case .Ready:
+		if len(store.open_file_path) > 0 || len(store.open_file_language) > 0 {
+			fbar := ui_make_box_f(&sh.ui, {}, "##files_fbar_%d", pane_idx)
+			fbar.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+			fbar.style.direction = .X
+			fbar.style.align = {.Start, .Center}
+			fbar.style.padding = {12.0, 0, 12.0, 0}
+			fbar.style.gap = 8.0
+			ui_push_parent(&sh.ui, fbar)
+			if len(store.open_file_path) > 0 {
+				fn_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_cur_name_%d", pane_idx)
+				fn_lbl.text = ui_frame_string(&sh.ui, store.open_file_path)
+				fn_lbl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+				fn_lbl.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
+				fn_lbl.style.text_color = sh.theme.text_color
+			}
+			if len(store.open_file_language) > 0 {
+				_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##files_lang_%d", pane_idx), store.open_file_language, .Neutral)
+			}
+			ui_pop_parent(&sh.ui)
+		}
+
+		if store.open_file_binary {
+			build_pane_state_view(
+				sh, store,
+				fmt.tprintf("##files_bin_%d", pane_idx),
+				.File_Text, sh.theme.text_muted_color,
+				shell_tr(sh, .Files_Binary),
+				classic_route = classic_target,
+			)
+		} else {
+			if store.open_file_truncated {
+				build_pane_notice_banner(sh, fmt.tprintf("##files_trunc_%d", pane_idx), shell_tr(sh, .Files_Truncated), sh.theme.status_yellow)
+			}
+
+			// K7: Virtualized File Code Viewer — uniform foreground color (no keyword guessing before S5)
+			slot := clamp(pane_idx, 0, 1)
+			fcache := &sh.virtual_file[slot]
+			vlist := ui_make_box_f(&sh.ui, {}, "##files_vlist_%d", pane_idx)
+			vlist.style.direction = .Y
+			code_font := UI_Font_Spec{size_dp = 11.5, is_mono = true}
+			row_w := !rect_is_empty(vlist.rect) ? rect_w(vlist.rect) : max(sh.win_w * 0.5 - 220.0, 220.0)
+			code_avail_w := max(48.0, row_w - 38.0 - 12.0)
+
+			if fcache.rev != store.open_file_rev {
+				viewer.scroll.y = 0
+				viewer.scroll_target.y = 0
+				fcache.prev_scroll_y = 0
+			}
+			virtual_file_cache_sync(fcache, &sh.ui, store.open_file_content, store.open_file_rev, code_avail_w, code_font)
+			cur_lsig := Virtual_Layout_Sig{
+				win_w       = sh.win_w,
+				rail_w      = sh.rail_width,
+				split_ratio = sh.panes.divider.ratio,
+				split_count = sh.panes.split_count,
+				zoomed      = sh.panes.zoomed,
+			}
+			if (rect_is_empty(vlist.rect) || fcache.layout_sig != cur_lsig) && len(fcache.lines) > 0 {
+				fcache.layout_sig = cur_lsig
+				sh.effects.dirty = true
+			}
+
+			total_h := len(fcache.y_offsets) > 0 ? fcache.y_offsets[len(fcache.y_offsets) - 1] : 0.0
+			vlist.style.size = {ui_pct(1.0, 0.0), ui_px(total_h, 1.0)}
+			vis_y0, vis_y1 := virtual_compute_viewport_y(viewer, vlist, &fcache.prev_scroll_y, sh.win_h)
+			first_ln, last_ln := virtual_visible_range(fcache.y_offsets[:], vis_y0, vis_y1)
+
+			ui_push_parent(&sh.ui, vlist)
+			top_h := first_ln > 0 ? fcache.y_offsets[first_ln] : 0.0
+			if top_h > 0.5 {
+				tsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_vsp_top_%d", pane_idx)
+				tsp.style.size = {ui_pct(1.0, 0.0), ui_px(top_h, 1.0)}
+			}
+
+			for li := first_ln; li < last_ln; li += 1 {
+				span := fcache.lines[li]
+				row_h := fcache.y_offsets[li + 1] - fcache.y_offsets[li]
+				line_txt := store.open_file_content[span.start:span.end]
+				build_code_line(&sh.ui, &sh.theme, pane_idx, li + 1, line_txt, row_h, code_font)
+			}
+
+			bot_h := total_h - fcache.y_offsets[last_ln]
+			if bot_h > 0.5 {
+				bsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_vsp_bot_%d", pane_idx)
+				bsp.style.size = {ui_pct(1.0, 0.0), ui_px(bot_h, 1.0)}
+			}
+			ui_pop_parent(&sh.ui) // vlist
 		}
 	}
 
@@ -1008,10 +1709,9 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 }
 
 @(private)
-build_code_line :: proc(ctx: ^UI_Context, theme: ^Theme, pane_idx, num: int, text: string) {
+build_code_line :: proc(ctx: ^UI_Context, theme: ^Theme, pane_idx, num: int, text: string, row_h: f32, code_font: UI_Font_Spec) {
 	row := ui_make_box_f(ctx, {}, "##cln_%d_%d", pane_idx, num)
-	row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-	row.style.min_size = {0, 20.0}
+	row.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
 	row.style.direction = .X
 	row.style.align = {.Start, .Start}
 	ui_push_parent(ctx, row)
@@ -1026,98 +1726,165 @@ build_code_line :: proc(ctx: ^UI_Context, theme: ^Theme, pane_idx, num: int, tex
 
 	cbox := ui_make_box_f(ctx, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##clnc_%d_%d", pane_idx, num)
 	cbox.text = ui_frame_string(ctx, text)
-	cbox.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
+	cbox.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
 	cbox.style.padding = {0, 2.0, 12.0, 2.0}
-	cbox.style.font = {size_dp = 11.5, is_mono = true}
-	trimmed := strings.trim_left_space(text)
-	col := theme.foreground
-	if strings.has_prefix(trimmed, "//") {
-		col = theme.text_muted_color
-	} else if strings.has_prefix(trimmed, "package ") || strings.has_prefix(trimmed, "if ") || strings.has_prefix(trimmed, "return ") {
-		col = theme.ansi[5].a > 0.1 ? theme.ansi[5] : theme.accent_color
-	} else if strings.contains(trimmed, ":: proc") {
-		col = theme.accent_color
-	}
-	cbox.style.text_color = col
+	cbox.style.font = code_font
+	cbox.style.text_color = theme.foreground
 	ui_pop_parent(ctx)
 }
 
 // ============================================================================
-// TerminalsPane (Real terminal list for S2; interactive screen always Classic)
+// TerminalsPane (K2, K5: Five states + unavailable; non-clickable real list + Classic screen card)
 // ============================================================================
 
 build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
-	target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.terminals.pane") : proto.route_home()
-	if len(store.terminals) == 0 {
-		build_classic_fallback_card(
-			sh,
-			store,
-			fmt.tprintf("##fb_term_%d", pane_idx),
-			shell_tr(sh, .Terminals_Title),
-			shell_tr(sh, .Classic_Terminal_Screen_Note),
-			target,
+	classic_target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.terminals.pane") : proto.route_home()
+	tm_status := proto.store_topic_status(store, .Terminals_List)
+	tm_error := proto.store_topic_error(store, .Terminals_List)
+
+	// State 1: Disconnected
+	if !store.connected || !store.hello_valid || tm_status == .Disconnected {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##term_off_%d", pane_idx),
+			.Alert_Circle, sh.theme.text_muted_color,
+			shell_tr(sh, .Status_Not_Connected),
+			shell_tr(sh, .Rail_Waiting_Connection),
+			classic_route = classic_target,
 		)
 		return
 	}
 
+	// State 2: Loading
+	if tm_status == .Loading && len(store.terminals) == 0 {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##term_load_%d", pane_idx),
+			.Clock, sh.theme.accent_color,
+			shell_tr(sh, .Common_Loading),
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// State 3: Subscription failure
+	if tm_status == .Failed {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##term_err_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_red,
+			shell_tr(sh, .Terminals_Load_Failed),
+			detail = tm_error,
+			retry_topics = {.Terminals_List},
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// Unavailable (no usable machines or unreachable) with Retry
+	if tm_status == .Ready && store.terminals_state == .Unavailable {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##term_unavail_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_yellow,
+			shell_tr(sh, .Terminals_Nowhere),
+			retry_topics = {.Terminals_List},
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// State 4: Genuinely empty (at least one reachable machine returned 0 terminals)
+	if len(store.terminals) == 0 {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##term_empty_%d", pane_idx),
+			.Terminal, sh.theme.text_muted_color,
+			shell_tr(sh, .Terminals_Empty),
+			retry_topics = {.Terminals_List},
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// State 5: Content — Classic screen card + Right non-clickable terminal list
 	body := ui_make_box_f(&sh.ui, {}, "##term_body_%d", pane_idx)
 	body.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
 	body.style.direction = .X
 	ui_push_parent(&sh.ui, body)
 
-	// Interactive terminal screen opens in Classic until S8+ PTY support
 	build_classic_fallback_card(
 		sh,
 		store,
 		fmt.tprintf("##fb_term_scr_%d", pane_idx),
 		shell_tr(sh, .Terminals_Title),
 		shell_tr(sh, .Classic_Terminal_Screen_Note),
-		target,
+		classic_target,
 	)
 
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##term_vdiv_%d", pane_idx), false, true)
 
-	// Right Terminal List Sidebar (`152dp`) reading real `store.terminals`
+	// Right Terminal List Sidebar (`176dp`): rows are informational only (NOT clickable/hoverable)
 	tlist := ui_make_box_f(&sh.ui, {.Clip, .Scroll_Y}, "##term_list_%d", pane_idx)
-	tlist.style.size = {ui_px(152.0, 1.0), ui_pct(1.0, 0.0)}
+	tlist.style.size = {ui_px(176.0, 1.0), ui_pct(1.0, 0.0)}
 	tlist.style.direction = .Y
-	tlist.style.padding = {6.0, 6.0, 6.0, 6.0}
-	tlist.style.gap = 3.0
+	tlist.style.padding = {8.0, 8.0, 8.0, 8.0}
+	tlist.style.gap = 4.0
+	tlist.style.edge_fade = {0.0, 14.0, 0.0, 14.0}
+	_ = ui_signal_from_box(&sh.ui, tlist)
 	ui_push_parent(&sh.ui, tlist)
 
 	for tm, ti in store.terminals {
-		on := ti == sh.active_terminal_idx
-		r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##tm_r_%d_%d", pane_idx, ti)
-		r.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
-		r.style.direction = .X
-		r.style.align = {.Start, .Center}
-		r.style.padding = {8.0, 0, 6.0, 0}
-		r.style.gap = 6.0
+		r := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .No_Touchy}, "##tm_r_%d_%d", pane_idx, ti)
+		r.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		r.style.direction = .Y
+		r.style.padding = {8.0, 6.0, 8.0, 6.0}
+		r.style.gap = 3.0
 		r.style.border_radius = {5.0, 5.0, 5.0, 5.0}
-		r.style.cursor = .Pointer
-		sig := ui_signal_from_box(&sh.ui, r)
-		r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, on ? 0.12 : 0.06 * r.hot_t)
-		if sig.clicked {
-			sh.active_terminal_idx = ti
-			sh.effects.dirty = true
-		}
+		r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.04)
+		r.style.border_color = sh.theme.hairline_color
+		r.style.border_width = 1.0
 		ui_push_parent(&sh.ui, r)
+
+		top := ui_make_box_f(&sh.ui, {.No_Touchy}, "##tm_top_%d_%d", pane_idx, ti)
+		top.style.size = {ui_pct(1.0, 0.0), ui_px(18.0, 1.0)}
+		top.style.direction = .X
+		top.style.align = {.Start, .Center}
+		top.style.gap = 6.0
+		ui_push_parent(&sh.ui, top)
+
 		tic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##tm_ic_%d_%d", pane_idx, ti)
 		tic.icon = .Terminal
 		tic.icon_size = 13.0
-		tic.icon_color = on ? sh.theme.text_color : sh.theme.text_muted_color
+		tic.icon_color = tm.running ? sh.theme.text_color : sh.theme.text_muted_color
 		tic.style.size = {ui_px(14.0), ui_px(14.0)}
+
 		tl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##tm_l_%d_%d", pane_idx, ti)
 		tl.text = ui_frame_string(&sh.ui, len(tm.title) > 0 ? tm.title : tm.id)
-		tl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-		tl.style.font = {size_dp = 11.0}
-		tl.style.text_color = on ? sh.theme.text_color : sh.theme.text_muted_color
-		if tm.running {
-			rd := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##tm_d_%d_%d", pane_idx, ti)
-			rd.style.size = {ui_px(6.0), ui_px(6.0)}
-			rd.style.border_radius = {3.0, 3.0, 3.0, 3.0}
-			rd.style.background_color = sh.theme.accent_color
-		}
+		tl.style.size = {ui_grow(1.0, 0.0), ui_px(18.0)}
+		tl.style.font = {size_dp = 11.0, weight = 600}
+		tl.style.text_color = sh.theme.text_color
+		ui_pop_parent(&sh.ui)
+
+		st_row := ui_make_box_f(&sh.ui, {.No_Touchy}, "##tm_sr_%d_%d", pane_idx, ti)
+		st_row.style.size = {ui_pct(1.0, 0.0), ui_px(16.0, 1.0)}
+		st_row.style.direction = .X
+		st_row.style.align = {.Start, .Center}
+		st_row.style.gap = 5.0
+		ui_push_parent(&sh.ui, st_row)
+
+		rd := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##tm_d_%d_%d", pane_idx, ti)
+		rd.style.size = {ui_px(6.0), ui_px(6.0)}
+		rd.style.border_radius = {3.0, 3.0, 3.0, 3.0}
+		rd.style.background_color = tm.running ? sh.theme.status_green : sh.theme.text_muted_color
+
+		sl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##tm_sl_%d_%d", pane_idx, ti)
+		sl.text = ui_frame_string(&sh.ui, shell_tr(sh, tm.running ? .Terminals_Running : .Terminals_Exited))
+		sl.style.size = {ui_grow(1.0, 0.0), ui_px(16.0)}
+		sl.style.font = {size_dp = 10.0}
+		sl.style.text_color = sh.theme.text_muted_color
+		ui_pop_parent(&sh.ui)
+
 		ui_pop_parent(&sh.ui)
 	}
 	ui_pop_parent(&sh.ui) // tlist

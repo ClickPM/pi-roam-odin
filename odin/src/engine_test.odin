@@ -3296,6 +3296,7 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 		clear(&view.shell.panes.groups[0].tabs)
 		append(&view.shell.panes.groups[0].tabs, pc.kind)
 		view.shell.panes.groups[0].active_tab = pc.kind
+		sync_subscriptions(view)
 		view_mark_dirty(view)
 		_ = pi_odin_view_frame(view, t_now); t_now += 0.1
 
@@ -6071,4 +6072,1391 @@ test_p5_preferences_live_language_switch_and_zero_idle :: proc(t: ^testing.T) {
 	req_before := mock.request_frame_count
 	testing.expect(t, !pi_odin_view_frame(v, 6.0), "view must stop requesting frames after language switch settles")
 	testing.expect_value(t, mock.request_frame_count, req_before)
+}
+
+// ============================================================================
+// S2-C J1: Active session absent from `sessions.list` (e.g., shared session)
+//          stays subscribed and sendable across `sessions.list` errors and
+//          silent reconnects, while project routes are still never treated as sessions.
+// ============================================================================
+
+@(test)
+test_j1_shared_session_survives_list_error_and_silent_reconnect :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	eng := engine_create(make_mock_callbacks(&mock))
+	defer engine_destroy(eng)
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+
+	// Open a shared session route that is NOT in sessions.list.
+	route_shared := `{"type":"route","entry":"/at/w/ses_shared?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(route_shared))
+
+	// List arrives with only proj_1 and ses_other (ses_shared absent).
+	sess_sub1 := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List))
+	defer delete(sess_sub1)
+	snap_sessions := strings.concatenate({`{"kind":"snap","subId":"`, sess_sub1, `","topic":"sessions.list","data":{"projects":[{"id":"proj_1","name":"Alpha"}],"rows":[{"id":"ses_other","title":"Other","run":"idle","updatedAt":1766563200000}]}}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(snap_sessions), c.size_t(len(snap_sessions)), true)
+
+	testing.expect_value(t, v.store.active_session_id, "ses_shared")
+	tr_sub1 := strings.clone(proto.store_topic_sub_id(&v.store, .Transcript_Entries))
+	defer delete(tr_sub1)
+	testing.expect(t, len(tr_sub1) > 0, "shared session must subscribe transcript.entries once sessions.list is ready")
+
+	// Clear recorded sends, then fail sessions.list.
+	for s in mock.transport_sends do delete(s)
+	clear(&mock.transport_sends)
+	err_sessions := strings.concatenate({`{"kind":"error","subId":"`, sess_sub1, `","code":"unavailable","message":"list down"}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(err_sessions), c.size_t(len(err_sessions)), true)
+
+	// Transcript subscription MUST stay intact (not unsubscribed!) and target must remain .Session.
+	rt_after_err := proto.resolve_coding_route_target(&v.store)
+	testing.expect_value(t, rt_after_err.kind, proto.Coding_Route_Target_Kind.Session)
+	testing.expect_value(t, rt_after_err.id, "ses_shared")
+	testing.expect_value(t, proto.store_topic_sub_id(&v.store, .Transcript_Entries), tr_sub1)
+	unsub_tr := strings.concatenate({`"subId":"`, tr_sub1, `"`}, context.temp_allocator)
+	for s in mock.transport_sends {
+		testing.expect(t, !(strings.contains(s, `"kind":"unsub"`) && strings.contains(s, unsub_tr)), "sessions.list error must NOT unsubscribe active shared transcript")
+	}
+
+	// Sending a message while sessions.list is Failed MUST still send to ses_shared!
+	for s in mock.transport_sends do delete(s)
+	clear(&mock.transport_sends)
+	pi_odin_view_text(v, string_to_str("still works during list error"))
+	enter_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+	_ = pi_odin_view_key(v, &enter_ev)
+	sent_shared := false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"method":"transcript.send"`) && strings.contains(s, `"session":"ses_shared"`) {
+			sent_shared = true
+		}
+	}
+	testing.expect(t, sent_shared, "must still send to already-opened shared session when sessions.list fails")
+
+	// Silent reconnect (transport_open without closed + hello) BEFORE sessions.list arrives:
+	// ses_shared must immediately resubscribe transcript.entries and stay sendable!
+	for s in mock.transport_sends do delete(s)
+	clear(&mock.transport_sends)
+	pi_odin_view_transport_open(v)
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+
+	resub_tr := false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"topic":"transcript.entries"`) && strings.contains(s, `"session":"ses_shared"`) {
+			resub_tr = true
+		}
+	}
+	testing.expect(t, resub_tr, "silent reconnect must immediately resubscribe already-opened shared session without waiting for sessions.list")
+
+	for s in mock.transport_sends do delete(s)
+	clear(&mock.transport_sends)
+	pi_odin_view_text(v, string_to_str("works right after reconnect"))
+	_ = pi_odin_view_key(v, &enter_ev)
+	sent_after_reconn := false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"method":"transcript.send"`) && strings.contains(s, `"session":"ses_shared"`) {
+			sent_after_reconn = true
+		}
+	}
+	testing.expect(t, sent_after_reconn, "must still send to already-opened shared session right after silent reconnect")
+
+	// H5 non-regression: navigating to a project route (proj_1) while list is NOT ready or once ready
+	// must NEVER treat it as a session!
+	route_proj := `{"type":"route","entry":"/at/w/proj_1?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(route_proj))
+	rt_proj := proto.resolve_coding_route_target(&v.store)
+	testing.expect_value(t, rt_proj.kind, proto.Coding_Route_Target_Kind.Project_Workspace)
+	testing.expect_value(t, v.store.active_session_id, "")
+
+	// Unseen ID while sessions.list is Loading must remain Unresolved_Id and block sending.
+	route_unknown := `{"type":"route","entry":"/at/w/id_not_loaded_yet?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(route_unknown))
+	rt_unknown := proto.resolve_coding_route_target(&v.store)
+	testing.expect_value(t, rt_unknown.kind, proto.Coding_Route_Target_Kind.Unresolved_Id)
+	for s in mock.transport_sends do delete(s)
+	clear(&mock.transport_sends)
+	pi_odin_view_text(v, string_to_str("hold until list ready"))
+	_ = pi_odin_view_key(v, &enter_ev)
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "hold until list ready")
+}
+
+// ============================================================================
+// S2-C J2: While route points to an unresolved Coding ID, chat pane shows
+//          Loading (while sessions.list loads) or rail.load_failed + Retry
+//          (retrying sessions.list) instead of "Select a session" empty hero.
+// ============================================================================
+
+@(test)
+test_j2_unresolved_coding_route_shows_loading_or_list_retry :: proc(t: ^testing.T) {
+	drawn_has :: proc(v: ^View, needle: string) -> bool {
+		for cmd in v.shell.draw_list.cmds {
+			if cmd.kind != .Text do continue
+			if strings.contains(ui.draw_list_text_slice(&v.shell.draw_list, cmd.text), needle) do return true
+		}
+		return false
+	}
+
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	eng := engine_create(make_mock_callbacks(&mock))
+	defer engine_destroy(eng)
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+
+	// Navigate to a session URL while sessions.list is still Loading.
+	route_msg := `{"type":"route","entry":"/at/w/ses_pending?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(route_msg))
+	_ = pi_odin_view_frame(v, 1.0)
+
+	testing.expect(t, drawn_has(v, "Loading"), "unresolved route while sessions.list loads must show Loading")
+	testing.expect(t, !drawn_has(v, "Select a session"), "unresolved route must NOT show start hero hint")
+
+	// Fail sessions.list -> chat area must show rail.load_failed and Retry button that retries sessions.list!
+	sess_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List))
+	defer delete(sess_sub)
+	err_msg := strings.concatenate({`{"kind":"error","subId":"`, sess_sub, `","code":"unavailable","message":"sessions backend offline"}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(err_msg), c.size_t(len(err_msg)), true)
+	_ = pi_odin_view_frame(v, 1.5)
+
+	testing.expect(t, drawn_has(v, "Could not load sessions."), "failed sessions.list must show rail.load_failed in chat pane")
+	testing.expect(t, !drawn_has(v, "Select a session"), "failed sessions.list must NOT show start hero hint")
+
+	// Find and click the chat pane's sessions retry button (`##chat_retry_sessions`).
+	retry_box: ^ui.UI_Box = nil
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched == v.shell.ui.frame_index && b.text == "Retry" && b.rect.x0 > 260.0 {
+			retry_box = b
+			break
+		}
+	}
+	testing.expect(t, retry_box != nil, "chat pane must render a Retry button for failed sessions.list")
+	if retry_box != nil {
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+		cx := (retry_box.rect.x0 + retry_box.rect.x1) * 0.5
+		cy := (retry_box.rect.y0 + retry_box.rect.y1) * 0.5
+		click_at(v, cx, cy, 2.0)
+		retried_sessions := false
+		for s in mock.transport_sends {
+			if strings.contains(s, `"topic":"sessions.list"`) {
+				retried_sessions = true
+			}
+		}
+		testing.expect(t, retried_sessions, "clicking chat pane Retry must resubscribe sessions.list")
+	}
+}
+
+// ============================================================================
+// S2-C J3: Switching apps (window blur + refocus) while Composer is hidden
+//          (Command Palette, Files pane in narrow mode, or Settings) preserves
+//          composer focus restoration once Composer becomes visible again.
+// ============================================================================
+
+@(test)
+test_j3_window_refocus_while_composer_hidden_restores_focus :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	eng := engine_create(make_mock_callbacks(&mock))
+	defer engine_destroy(eng)
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	pi_odin_view_set_active(v, true)
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	route_coding := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(route_coding))
+	sess_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List))
+	defer delete(sess_sub)
+	snap_sessions := strings.concatenate({`{"kind":"snap","subId":"`, sess_sub, `","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"One","run":"idle","updatedAt":1766563200000}]}}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(snap_sessions), c.size_t(len(snap_sessions)), true)
+
+	// 1. Open Command Palette (hides Composer), blur window, refocus window, close palette with Esc.
+	cmd_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4B, modifiers = 8}
+	_ = pi_odin_view_key(v, &cmd_k)
+	testing.expect(t, v.shell.palette.open, "Cmd+K must open palette")
+
+	view_set_focus(v, false)
+	view_set_focus(v, true)
+
+	esc := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x1B}
+	_ = pi_odin_view_key(v, &esc)
+	testing.expect(t, !v.shell.palette.open, "Esc must close palette")
+	_ = pi_odin_view_frame(v, 1.0)
+	testing.expect(t, v.shell.composer_focused, "Composer focus must restore after closing palette following app switch")
+
+	// Verify Backspace & Enter actually operate on Composer right away.
+	pi_odin_view_text(v, string_to_str("ab"))
+	bs := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x08}
+	_ = pi_odin_view_key(v, &bs)
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "a")
+
+	// 2. Narrow window showing Files pane (Composer hidden), blur + refocus, switch back to Chat.
+	pi_odin_view_resize(v, 760, 800, 1.0)
+	ui.panes_open_tab(&v.shell.panes, .Files)
+	_ = pi_odin_view_frame(v, 1.5)
+	testing.expect(t, !ui.shell_composer_visible(&v.shell, &v.store), "Composer must be hidden on Files pane in narrow window")
+
+	view_set_focus(v, false)
+	view_set_focus(v, true)
+
+	ui.panes_open_tab(&v.shell.panes, .Chat, 0)
+	_ = pi_odin_view_frame(v, 2.0)
+	testing.expect(t, v.shell.composer_focused, "Composer focus must restore when returning from Files pane after app switch")
+
+	// 3. Settings page (Composer hidden), blur + refocus, close Settings with Esc.
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0xBC, modifiers = 8}
+	_ = pi_odin_view_key(v, &cmd_comma)
+	testing.expect_value(t, v.store.route_kind, proto.Route_Kind.Settings_Center)
+	view_set_focus(v, false)
+	view_set_focus(v, true)
+	_ = pi_odin_view_key(v, &esc)
+	_ = pi_odin_view_frame(v, 2.5)
+	testing.expect(t, v.shell.composer_focused, "Composer focus must restore when returning from Settings after app switch")
+}
+
+// ============================================================================
+// S2-C J4: Draft typed on a project route BEFORE sessions.list arrives is
+//          migrated from `session:<proj>` to `new:<proj>` even if the user
+//          navigated away before sessions.list became ready.
+// ============================================================================
+
+@(test)
+test_j4_early_project_draft_migrated_after_leaving_route :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	eng := engine_create(make_mock_callbacks(&mock))
+	defer engine_destroy(eng)
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	pi_odin_view_set_active(v, true)
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+
+	// 1. Navigate to proj_alpha BEFORE sessions.list arrives and type a draft.
+	route_proj := `{"type":"route","entry":"/at/w/proj_alpha?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(route_proj))
+	pi_odin_view_text(v, string_to_str("early project draft"))
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "early project draft")
+
+	// 2. Leave proj_alpha (go to Inbox) BEFORE sessions.list arrives.
+	route_inbox := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(route_inbox))
+
+	// 3. sessions.list arrives confirming proj_alpha is a project.
+	sess_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List))
+	defer delete(sess_sub)
+	snap_sessions := strings.concatenate({`{"kind":"snap","subId":"`, sess_sub, `","topic":"sessions.list","data":{"projects":[{"id":"proj_alpha","name":"Alpha"}],"rows":[]}}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(snap_sessions), c.size_t(len(snap_sessions)), true)
+
+	// 4. Return to proj_alpha -> early draft MUST be visible in the Composer!
+	pi_odin_view_page_message(v, string_to_str(route_proj))
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "early project draft")
+}
+
+// ============================================================================
+// S2-C K1: Cross-end shared fixtures for `files.tree`, `terminals.list`,
+//          and `files.read` (including unavailable, error, total, truncated).
+// ============================================================================
+
+SHARED_FIXTURE_FILES_TREE             :: #load("../../plugin/test/fixtures/files.tree.json")
+SHARED_FIXTURE_FILES_TREE_UNAVAILABLE :: #load("../../plugin/test/fixtures/files.tree.unavailable.json")
+SHARED_FIXTURE_TERMINALS_LIST         :: #load("../../plugin/test/fixtures/terminals.list.json")
+SHARED_FIXTURE_TERMINALS_UNAVAILABLE  :: #load("../../plugin/test/fixtures/terminals.list.unavailable.json")
+SHARED_FIXTURE_FILES_READ             :: #load("../../plugin/test/fixtures/files.read.json")
+
+@(test)
+test_k1_shared_fixtures_and_protocol_parsing :: proc(t: ^testing.T) {
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	// 1. files.tree fixture with `total` > len(entries)
+	proto.store_begin_topic_sub(&store, .Files_Tree, "s8")
+	ev_ft := proto.parse_stream_frame(&store, SHARED_FIXTURE_FILES_TREE, true)
+	testing.expect_value(t, ev_ft.kind, proto.Stream_Event_Kind.Files_Updated)
+	testing.expect_value(t, store.files_state, proto.Files_Read_State.Normal)
+	testing.expect_value(t, store.files_path, "/repo")
+	testing.expect_value(t, store.files_has_total, true)
+	testing.expect_value(t, store.files_total, 245)
+	testing.expect_value(t, len(store.files_entries), 2)
+
+	// 2. files.tree unavailable fixture with raw upstream error
+	proto.store_begin_topic_sub(&store, .Files_Tree, "s9")
+	ev_ftu := proto.parse_stream_frame(&store, SHARED_FIXTURE_FILES_TREE_UNAVAILABLE, true)
+	testing.expect_value(t, ev_ftu.kind, proto.Stream_Event_Kind.Files_Updated)
+	testing.expect_value(t, store.files_state, proto.Files_Read_State.Unavailable)
+	testing.expect_value(t, store.files_error, "EACCES: permission denied")
+	testing.expect_value(t, store.files_has_total, false)
+
+	// replace_tree op transitions back to normal with total
+	op_rt := `{"kind":"ops","subId":"s9","ops":[{"op":"replace_tree","path":"/repo","total":12,"entries":[{"name":"main.odin","path":"/repo/main.odin","kind":"file","size":42}]}]}`
+	ev_rt := proto.parse_stream_frame(&store, transmute([]u8)op_rt, true)
+	testing.expect_value(t, ev_rt.kind, proto.Stream_Event_Kind.Files_Updated)
+	testing.expect_value(t, store.files_state, proto.Files_Read_State.Normal)
+	testing.expect_value(t, store.files_error, "")
+	testing.expect_value(t, store.files_total, 12)
+
+	// 3. terminals.list normal & unavailable fixtures + replace_terminals op
+	proto.store_begin_topic_sub(&store, .Terminals_List, "s10")
+	ev_tl := proto.parse_stream_frame(&store, SHARED_FIXTURE_TERMINALS_LIST, true)
+	testing.expect_value(t, ev_tl.kind, proto.Stream_Event_Kind.Terminals_Updated)
+	testing.expect_value(t, store.terminals_state, proto.Terminals_Read_State.Normal)
+	testing.expect_value(t, len(store.terminals), 2)
+	testing.expect_value(t, store.terminals[0].title, "zsh")
+	testing.expect_value(t, store.terminals[0].running, true)
+	testing.expect_value(t, store.terminals[1].running, false)
+
+	proto.store_begin_topic_sub(&store, .Terminals_List, "s11")
+	ev_tlu := proto.parse_stream_frame(&store, SHARED_FIXTURE_TERMINALS_UNAVAILABLE, true)
+	testing.expect_value(t, ev_tlu.kind, proto.Stream_Event_Kind.Terminals_Updated)
+	testing.expect_value(t, store.terminals_state, proto.Terminals_Read_State.Unavailable)
+	testing.expect_value(t, len(store.terminals), 0)
+
+	op_term := `{"kind":"ops","subId":"s11","ops":[{"op":"replace_terminals","rows":[]}]}`
+	ev_top := proto.parse_stream_frame(&store, transmute([]u8)op_term, true)
+	testing.expect_value(t, ev_top.kind, proto.Stream_Event_Kind.Terminals_Updated)
+	testing.expect_value(t, store.terminals_state, proto.Terminals_Read_State.Normal)
+
+	// 4. files.read fixture + truncated + stale-reply rejection
+	call_req := proto.build_call_files_read(&store, "ses_alpha_1", "/repo/README.md")
+	defer delete(call_req)
+	testing.expect_value(t, store.open_file_status, proto.Topic_Status.Loading)
+	ev_fr := proto.parse_stream_frame(&store, SHARED_FIXTURE_FILES_READ, true)
+	testing.expect_value(t, ev_fr.kind, proto.Stream_Event_Kind.File_Content_Loaded)
+	testing.expect_value(t, store.open_file_status, proto.Topic_Status.Ready)
+	testing.expect_value(t, store.open_file_content, "# Demo\nLine 2\n")
+	testing.expect_value(t, store.open_file_binary, false)
+	testing.expect_value(t, store.open_file_truncated, false)
+	testing.expect_value(t, store.open_file_size, 14)
+
+	// Truncated files.read
+	call_req2 := proto.build_call_files_read(&store, "ses_alpha_1", "/repo/big.log")
+	defer delete(call_req2)
+	trunc_res := `{"kind":"result","callId":"c2","data":{"path":"/repo/big.log","content":"abc","binary":false,"size":600000,"truncated":true}}`
+	ev_fr2 := proto.parse_stream_frame(&store, transmute([]u8)trunc_res, true)
+	testing.expect_value(t, ev_fr2.kind, proto.Stream_Event_Kind.File_Content_Loaded)
+	testing.expect_value(t, store.open_file_truncated, true)
+	testing.expect_value(t, store.open_file_size, 600000)
+}
+
+tjson_id :: proc(tpl, id: string) -> string {
+	out, _ := strings.replace(tpl, "%s", id, 1, context.temp_allocator)
+	return out
+}
+
+// ============================================================================
+// S2-C K2: Coding Panes (Changes, Files, Terminals) — 5 states + unavailable
+// ============================================================================
+
+@(test)
+test_k2_coding_pane_five_states_and_unavailable :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) || strings.contains(b.aria.label, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	find_button :: proc(v: ^View, label: string) -> (ui.Rect, bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if (.Clickable in b.flags) && (b.text == label || b.aria.label == label) {
+				return b.rect, true
+			}
+		}
+		return {}, false
+	}
+	clear_sends :: proc(m: ^Mock_Host_State) {
+		for s in m.transport_sends do delete(s)
+		clear(&m.transport_sends)
+	}
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	t_now: f64 = 1.0
+
+	// 1. Disconnected state for all three panes
+	for kind in ([3]ui.Pane_Kind{.Changes, .Files, .Terminals}) {
+		v.shell.panes.groups[1].active_tab = kind
+		view_mark_dirty(v)
+		_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+		testing.expectf(t, has_text(v, "Not connected"), "pane %v disconnected must show Not connected", kind)
+	}
+
+	// Connect + hello + sessions.list + open ses_alpha_1
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	route_s1 := `{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(route_s1))
+
+	// ---- A. Changes: Loading, Failed+Retry, noRepository, Unavailable+Retry, Empty, Content ----
+	v.shell.panes.groups[1].active_tab = .Changes
+	sync_subscriptions(v)
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Loading"), "Changes loading state must show Loading")
+
+	// Failed + Retry
+	gs_err := tjson_id(`{"kind":"error","subId":"%s","code":"unavailable","message":"git daemon unreachable"}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	pi_odin_view_transport_recv(v, raw_data(gs_err), c.size_t(len(gs_err)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Could not load changes."), "Changes failed state must show error title")
+	testing.expect(t, has_text(v, "git daemon unreachable"), "Changes failed state must show raw error")
+	clear_sends(&mock)
+	rbtn, rok := find_button(v, "Retry")
+	testing.expect(t, rok, "Changes failed state must render Retry button")
+	if rok {
+		click_at(v, (rbtn.x0 + rbtn.x1) * 0.5, (rbtn.y0 + rbtn.y1) * 0.5, t_now); t_now += 0.1
+	}
+	resub_gs := false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"topic":"git.status"`) && strings.contains(s, `"kind":"sub"`) do resub_gs = true
+	}
+	testing.expect(t, resub_gs, "Changes Retry must re-subscribe git.status")
+
+	// noRepository
+	gs_norepo := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"","baseBranch":"","state":"noRepository","changedFiles":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	pi_odin_view_transport_recv(v, raw_data(gs_norepo), c.size_t(len(gs_norepo)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "is not in a repository"), "Changes noRepository must show no_repository copy")
+
+	// unavailable + Retry
+	gs_unavail := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"","baseBranch":"","state":"unavailable","changedFiles":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	pi_odin_view_transport_recv(v, raw_data(gs_unavail), c.size_t(len(gs_unavail)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "does not work in a folder"), "Changes unavailable must show nowhere copy")
+	clear_sends(&mock)
+	ubtn, uok := find_button(v, "Retry")
+	testing.expect(t, uok, "Changes unavailable must render Retry button")
+	if uok {
+		click_at(v, (ubtn.x0 + ubtn.x1) * 0.5, (ubtn.y0 + ubtn.y1) * 0.5, t_now); t_now += 0.1
+	}
+	resub_gs = false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"topic":"git.status"`) && strings.contains(s, `"kind":"sub"`) do resub_gs = true
+	}
+	testing.expect(t, resub_gs, "Changes unavailable Retry must re-subscribe git.status")
+
+	// Empty
+	gs_empty := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"main","baseBranch":"main","changedFiles":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	pi_odin_view_transport_recv(v, raw_data(gs_empty), c.size_t(len(gs_empty)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "No changes"), "Changes empty must show No changes")
+
+	// Content
+	gs_data := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/s2c","baseBranch":"main","changedFiles":[{"path":"src/app.odin","status":"M","additions":3,"deletions":1}]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	pi_odin_view_transport_recv(v, raw_data(gs_data), c.size_t(len(gs_data)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "src/app.odin"), "Changes content must render changed file path")
+
+	// ---- B. Files: Loading, Failed+Retry, Unavailable+Retry, Empty, Content ----
+	v.shell.panes.groups[1].active_tab = .Files
+	sync_subscriptions(v)
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Loading"), "Files loading state must show Loading")
+
+	ft_err := tjson_id(`{"kind":"error","subId":"%s","code":"unavailable","message":"folder watch failed"}`, proto.store_topic_sub_id(&v.store, .Files_Tree))
+	pi_odin_view_transport_recv(v, raw_data(ft_err), c.size_t(len(ft_err)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Could not load folder."), "Files failed state must show error title")
+	testing.expect(t, has_text(v, "folder watch failed"), "Files failed state must show raw error")
+	clear_sends(&mock)
+	if fb, fok := find_button(v, "Retry"); fok {
+		click_at(v, (fb.x0 + fb.x1) * 0.5, (fb.y0 + fb.y1) * 0.5, t_now); t_now += 0.1
+	}
+	resub_ft := false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"topic":"files.tree"`) && strings.contains(s, `"kind":"sub"`) do resub_ft = true
+	}
+	testing.expect(t, resub_ft, "Files failed Retry must re-subscribe files.tree")
+
+	ft_unavail := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","state":"unavailable","error":"EACCES: denied","entries":[]}}`, proto.store_topic_sub_id(&v.store, .Files_Tree))
+	pi_odin_view_transport_recv(v, raw_data(ft_unavail), c.size_t(len(ft_unavail)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Cannot reach this machine"), "Files unavailable must show unreachable copy")
+	testing.expect(t, has_text(v, "EACCES: denied"), "Files unavailable must show raw upstream error")
+	clear_sends(&mock)
+	if fb, fok := find_button(v, "Retry"); fok {
+		click_at(v, (fb.x0 + fb.x1) * 0.5, (fb.y0 + fb.y1) * 0.5, t_now); t_now += 0.1
+	}
+	resub_ft = false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"topic":"files.tree"`) && strings.contains(s, `"kind":"sub"`) do resub_ft = true
+	}
+	testing.expect(t, resub_ft, "Files unavailable Retry must re-subscribe files.tree")
+
+	ft_empty := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","entries":[]}}`, proto.store_topic_sub_id(&v.store, .Files_Tree))
+	pi_odin_view_transport_recv(v, raw_data(ft_empty), c.size_t(len(ft_empty)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "This folder is empty"), "Files empty must show empty folder copy")
+
+	ft_ok := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","entries":[{"name":"main.odin","path":"/repo/main.odin","kind":"file","size":120}]}}`, proto.store_topic_sub_id(&v.store, .Files_Tree))
+	pi_odin_view_transport_recv(v, raw_data(ft_ok), c.size_t(len(ft_ok)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "main.odin"), "Files content must render file entry")
+
+	// ---- C. Terminals: Loading, Failed+Retry, Unavailable+Retry, Empty, Content (non-clickable rows + Classic card) ----
+	v.shell.panes.groups[1].active_tab = .Terminals
+	sync_subscriptions(v)
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Loading"), "Terminals loading state must show Loading")
+
+	tm_err := tjson_id(`{"kind":"error","subId":"%s","code":"unavailable","message":"terminal hub offline"}`, proto.store_topic_sub_id(&v.store, .Terminals_List))
+	pi_odin_view_transport_recv(v, raw_data(tm_err), c.size_t(len(tm_err)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Could not load terminals."), "Terminals failed state must show error title")
+	testing.expect(t, has_text(v, "terminal hub offline"), "Terminals failed state must show raw error")
+	clear_sends(&mock)
+	if tb, tok := find_button(v, "Retry"); tok {
+		click_at(v, (tb.x0 + tb.x1) * 0.5, (tb.y0 + tb.y1) * 0.5, t_now); t_now += 0.1
+	}
+	resub_tm := false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"topic":"terminals.list"`) && strings.contains(s, `"kind":"sub"`) do resub_tm = true
+	}
+	testing.expect(t, resub_tm, "Terminals failed Retry must re-subscribe terminals.list")
+
+	tm_unavail := tjson_id(`{"kind":"snap","subId":"%s","topic":"terminals.list","data":{"state":"unavailable","rows":[]}}`, proto.store_topic_sub_id(&v.store, .Terminals_List))
+	pi_odin_view_transport_recv(v, raw_data(tm_unavail), c.size_t(len(tm_unavail)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "no working location"), "Terminals unavailable must show nowhere copy")
+	clear_sends(&mock)
+	if tb, tok := find_button(v, "Retry"); tok {
+		click_at(v, (tb.x0 + tb.x1) * 0.5, (tb.y0 + tb.y1) * 0.5, t_now); t_now += 0.1
+	}
+	resub_tm = false
+	for s in mock.transport_sends {
+		if strings.contains(s, `"topic":"terminals.list"`) && strings.contains(s, `"kind":"sub"`) do resub_tm = true
+	}
+	testing.expect(t, resub_tm, "Terminals unavailable Retry must re-subscribe terminals.list")
+
+	tm_empty := tjson_id(`{"kind":"snap","subId":"%s","topic":"terminals.list","data":{"rows":[]}}`, proto.store_topic_sub_id(&v.store, .Terminals_List))
+	pi_odin_view_transport_recv(v, raw_data(tm_empty), c.size_t(len(tm_empty)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "No terminals in this session"), "Terminals empty must show empty copy")
+
+	tm_ok := tjson_id(`{"kind":"snap","subId":"%s","topic":"terminals.list","data":{"rows":[{"id":"t1","title":"zsh — build","running":true},{"id":"t2","title":"test-runner","running":false}]}}`, proto.store_topic_sub_id(&v.store, .Terminals_List))
+	pi_odin_view_transport_recv(v, raw_data(tm_ok), c.size_t(len(tm_ok)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "zsh — build"), "Terminals content must show real title")
+	testing.expect(t, has_text(v, "Running"), "Terminals content must show Running status")
+	testing.expect(t, has_text(v, "Exited"), "Terminals content must show Exited status")
+	testing.expect(t, has_text(v, "Open in Classic"), "Terminals content must include Classic screen card")
+	// K5: Terminal list rows must NOT be clickable/hoverable.
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched != v.shell.ui.frame_index do continue
+		if b.text == "zsh — build" || b.text == "test-runner" {
+			testing.expect(t, !(.Clickable in b.flags) && !(.Hoverable in b.flags), "Terminal list row text must not be clickable/hoverable")
+			if b.parent != nil && b.parent.parent != nil {
+				row := b.parent.parent
+				testing.expect(t, !(.Clickable in row.flags) && !(.Hoverable in row.flags), "Terminal list row card must not be clickable/hoverable")
+			}
+		}
+	}
+}
+
+// ============================================================================
+// S2-C K2: Pane visibility unsub/resub, 3-session switch sub count, stale subId
+// ============================================================================
+
+@(test)
+test_k2_coding_pane_subscription_lifecycle_and_stale_subid :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	// Simulated server tracking active subId -> topic
+	server_subs := make(map[string]string)
+	defer {
+		for k, val in server_subs {
+			delete(k)
+			delete(val)
+		}
+		delete(server_subs)
+	}
+	processed := 0
+	apply_server_frames :: proc(m: ^Mock_Host_State, processed: ^int, subs: ^map[string]string) {
+		for processed^ < len(m.transport_sends) {
+			raw := m.transport_sends[processed^]
+			processed^ += 1
+			val, err := json.parse_string(raw)
+			if err != .None do continue
+			defer json.destroy_value(val)
+			obj, ok := val.(json.Object)
+			if !ok do continue
+			kind, _ := obj["kind"].(json.String)
+			sid, _ := obj["subId"].(json.String)
+			if kind == "sub" && len(sid) > 0 {
+				topic, _ := obj["topic"].(json.String)
+				if prev, exists := subs^[sid]; exists {
+					delete(prev)
+					subs^[sid] = strings.clone(topic)
+				} else {
+					subs^[strings.clone(sid)] = strings.clone(topic)
+				}
+			} else if kind == "unsub" && len(sid) > 0 {
+				if prev_k, prev_v := delete_key(subs, sid); len(prev_k) > 0 {
+					delete(prev_k)
+					delete(prev_v)
+				}
+			}
+		}
+	}
+	count_topic :: proc(subs: ^map[string]string, topic: string) -> int {
+		n := 0
+		for _, v in subs {
+			if v == topic do n += 1
+		}
+		return n
+	}
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+
+	s_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List), context.temp_allocator)
+	three_sess := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"One","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Two","run":"idle","updatedAt":1766563100000},{"id":"ses_3","title":"Three","run":"idle","updatedAt":1766563000000}]}}`, s_sub)
+	pi_odin_view_transport_recv(v, raw_data(three_sess), c.size_t(len(three_sess)), true)
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Changes
+
+	// Open ses_1 with Changes visible -> sessions.list + inbox.list + preferences + transcript + git.status + git.diff = 6
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`))
+	apply_server_frames(&mock, &processed, &server_subs)
+	testing.expect_value(t, len(server_subs), 6)
+	testing.expect_value(t, count_topic(&server_subs, "git.status"), 1)
+	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 1)
+
+	old_gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
+	defer delete(old_gs_sub)
+
+	// Hide Changes by switching right pane to Files -> git.status & git.diff unsub, files.tree sub (total = 5)
+	v.shell.panes.groups[1].active_tab = .Files
+	sync_subscriptions(v)
+	apply_server_frames(&mock, &processed, &server_subs)
+	testing.expect_value(t, len(server_subs), 5)
+	testing.expect_value(t, count_topic(&server_subs, "git.status"), 0)
+	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 0)
+	testing.expect_value(t, count_topic(&server_subs, "files.tree"), 1)
+
+	// Switch to Terminals -> files.tree unsub, terminals.list sub (total = 5)
+	v.shell.panes.groups[1].active_tab = .Terminals
+	sync_subscriptions(v)
+	apply_server_frames(&mock, &processed, &server_subs)
+	testing.expect_value(t, len(server_subs), 5)
+	testing.expect_value(t, count_topic(&server_subs, "files.tree"), 0)
+	testing.expect_value(t, count_topic(&server_subs, "terminals.list"), 1)
+
+	// Collapse to single pane (Chat only) -> terminals.list unsub (total = 4)
+	v.shell.panes.split_count = 1
+	v.shell.panes.active_group = 0
+	sync_subscriptions(v)
+	apply_server_frames(&mock, &processed, &server_subs)
+	testing.expect_value(t, len(server_subs), 4)
+	testing.expect_value(t, count_topic(&server_subs, "terminals.list"), 0)
+
+	// Restore split with Changes and switch across 3 sessions: ses_1 -> ses_2 -> ses_3
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[1].active_tab = .Changes
+	sync_subscriptions(v)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`))
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_3?app=pi.coding.app"}`))
+	apply_server_frames(&mock, &processed, &server_subs)
+	testing.expect_value(t, len(server_subs), 6)
+	testing.expect_value(t, count_topic(&server_subs, "transcript.entries"), 1)
+	testing.expect_value(t, count_topic(&server_subs, "git.status"), 1)
+	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 1)
+
+	// Late snap with old ses_1 subId must be completely discarded!
+	stale_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"stale-branch","baseBranch":"main","changedFiles":[{"path":"stale.odin","status":"M","additions":9,"deletions":0}]}}`, old_gs_sub)
+	pi_odin_view_transport_recv(v, raw_data(stale_snap), c.size_t(len(stale_snap)), true)
+	testing.expect_value(t, len(v.store.git_changed_files), 0)
+	testing.expect_value(t, v.store.git_branch, "")
+	testing.expect_value(t, proto.store_topic_status(&v.store, .Git_Status), proto.Topic_Status.Loading)
+}
+
+// ============================================================================
+// S2-C K3: Changes scope per-session, file select, multi-hunk, statuses,
+//          folders/cut/truncated, binary/no-text-change, tab badge, no Unified/Split
+// ============================================================================
+
+@(test)
+test_k3_changes_scope_persistence_hunks_statuses_and_edge_cases :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) || strings.contains(b.aria.label, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	find_box :: proc(v: ^View, exact: string) -> (ui.Rect, bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if (.Clickable in b.flags) && (b.text == exact || b.aria.label == exact) {
+				return b.rect, true
+			}
+		}
+		return {}, false
+	}
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	s_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List), context.temp_allocator)
+	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_a","title":"A","run":"idle","updatedAt":1766563200000},{"id":"ses_b","title":"B","run":"idle","updatedAt":1766563100000}]}}`, s_sub)
+	pi_odin_view_transport_recv(v, raw_data(sess_snap), c.size_t(len(sess_snap)), true)
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Changes
+	t_now: f64 = 1.0
+
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_a?app=pi.coding.app"}`))
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+
+	// Before git.status ready, Changes tab must NOT display a badge count; no Unified/Split controls.
+	testing.expect(t, !has_text(v, "Unified"), "Changes must not show dead Unified control")
+	testing.expect(t, !has_text(v, "Split"), "Changes must not show dead Split control")
+	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Uncommitted)
+
+	// Feed git.status with all 6 status kinds + folders + cut + binary file, and multi-hunk truncated diff
+	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/k3","baseBranch":"main","cut":true,"folders":[{"path":"assets/generated","files":140}],"changedFiles":[{"path":"a.odin","status":"A","additions":10,"deletions":0},{"path":"m.odin","status":"M","additions":4,"deletions":2},{"path":"d.odin","status":"D","additions":0,"deletions":5},{"path":"r.odin","status":"R","additions":1,"deletions":1},{"path":"c.odin","status":"C","additions":2,"deletions":0},{"path":"t.odin","status":"T","additions":0,"deletions":0},{"path":"icon.png","status":"M","additions":0,"deletions":0,"binary":true},{"path":"mode.sh","status":"M","additions":0,"deletions":0}]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	pi_odin_view_transport_recv(v, raw_data(gs_snap), c.size_t(len(gs_snap)), true)
+	gd_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.diff","data":{"branch":"feat/k3","baseBranch":"main","path":"a.odin","truncated":true,"hunks":[{"header":"@@ -1,2 +1,3 @@","lines":[{"kind":"ctx","oldLine":1,"newLine":1,"text":"package demo"},{"kind":"add","oldLine":0,"newLine":2,"text":"x := 1"}]},{"header":"@@ -20,2 +21,2 @@","lines":[{"kind":"del","oldLine":20,"newLine":0,"text":"old_fn()"},{"kind":"add","oldLine":0,"newLine":21,"text":"new_fn()"}]}]}}`, proto.store_topic_sub_id(&v.store, .Git_Diff))
+	pi_odin_view_transport_recv(v, raw_data(gd_snap), c.size_t(len(gd_snap)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+
+	// Verify tab badge shows 8, statuses, folders, cut, multi-hunks, truncated notice
+	testing.expect(t, has_text(v, "8"), "Changes tab badge should show 8 changed files when ready for current session")
+	testing.expect(t, has_text(v, "Added"), "Added status badge")
+	testing.expect(t, has_text(v, "Modified"), "Modified status badge")
+	testing.expect(t, has_text(v, "Deleted"), "Deleted status badge")
+	testing.expect(t, has_text(v, "Renamed"), "Renamed status badge")
+	testing.expect(t, has_text(v, "Copied"), "Copied status badge")
+	testing.expect(t, has_text(v, "Type changed"), "Typechange status badge")
+	testing.expect(t, has_text(v, "assets/generated"), "Collapsed folder path")
+	testing.expect(t, has_text(v, "140 files"), "Collapsed folder count")
+	testing.expect(t, has_text(v, "File list is truncated"), "Cut banner")
+	testing.expect(t, has_text(v, "@@ -1,2 +1,3 @@"), "First hunk header")
+	testing.expect(t, has_text(v, "@@ -20,2 +21,2 @@"), "Second hunk header")
+	testing.expect(t, has_text(v, "This diff is too large"), "Truncated diff banner")
+
+	// Click binary file `icon.png` -> resubscribes git.diff with path=icon.png; empty hunks shows binary copy
+	if br, ok := find_box(v, "icon.png"); ok {
+		click_at(v, (br.x0 + br.x1) * 0.5, (br.y0 + br.y1) * 0.5, t_now); t_now += 0.1
+	} else {
+		testing.fail_now(t, "icon.png row not found")
+	}
+	testing.expect_value(t, v.shell.git_diff_path, "icon.png")
+	gd_bin := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.diff","data":{"branch":"feat/k3","baseBranch":"main","path":"icon.png","hunks":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Diff))
+	pi_odin_view_transport_recv(v, raw_data(gd_bin), c.size_t(len(gd_bin)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Binary file"), "Binary diff must show binary explanation")
+
+	// Click non-binary file with no text changes `mode.sh` -> shows no-text-change copy
+	if mr, ok := find_box(v, "mode.sh"); ok {
+		click_at(v, (mr.x0 + mr.x1) * 0.5, (mr.y0 + mr.y1) * 0.5, t_now); t_now += 0.1
+	} else {
+		testing.fail_now(t, "mode.sh row not found")
+	}
+	gd_notext := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.diff","data":{"branch":"feat/k3","baseBranch":"main","path":"mode.sh","hunks":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Diff))
+	pi_odin_view_transport_recv(v, raw_data(gd_notext), c.size_t(len(gd_notext)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "No text changed"), "Non-binary empty diff must show no-text-change explanation")
+
+	// Disappearing selected file (`mode.sh` removed from git.status) falls back to auto-select ("")
+	gs_less := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/k3","baseBranch":"main","changedFiles":[{"path":"a.odin","status":"A","additions":10,"deletions":0}]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	pi_odin_view_transport_recv(v, raw_data(gs_less), c.size_t(len(gs_less)), true)
+	testing.expect_value(t, v.shell.git_diff_path, "")
+
+	// Switch scope to Branch -> clears old content immediately, enters Loading, resubscribes with scope="branch"
+	old_gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
+	defer delete(old_gs_sub)
+	prev_sends := len(mock.transport_sends)
+	if bbtn, ok := find_box(v, "Branch"); ok {
+		click_at(v, (bbtn.x0 + bbtn.x1) * 0.5, (bbtn.y0 + bbtn.y1) * 0.5, t_now); t_now += 0.1
+	} else {
+		testing.fail_now(t, "Branch scope button not found")
+	}
+	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Branch)
+	testing.expect_value(t, len(v.store.git_changed_files), 0)
+	testing.expect_value(t, proto.store_topic_status(&v.store, .Git_Status), proto.Topic_Status.Loading)
+	saw_branch_sub := false
+	for i := prev_sends; i < len(mock.transport_sends); i += 1 {
+		if strings.contains(mock.transport_sends[i], `"topic":"git.status"`) && strings.contains(mock.transport_sends[i], `"scope":"branch"`) {
+			saw_branch_sub = true
+		}
+	}
+	testing.expect(t, saw_branch_sub, "Switching to Branch must re-subscribe git.status with scope=branch")
+
+	// Late snap for old Uncommitted subId must be discarded
+	late_uncomm := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/k3","baseBranch":"main","changedFiles":[{"path":"late.odin","status":"M","additions":1,"deletions":0}]}}`, old_gs_sub)
+	pi_odin_view_transport_recv(v, raw_data(late_uncomm), c.size_t(len(late_uncomm)), true)
+	testing.expect_value(t, len(v.store.git_changed_files), 0)
+
+	// Switch to ses_b -> defaults to Uncommitted; switch back to ses_a -> remembers Branch!
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_b?app=pi.coding.app"}`))
+	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Uncommitted)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_a?app=pi.coding.app"}`))
+	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Branch)
+}
+
+// ============================================================================
+// S2-C K4: Files directory nav bounds, hidden count, files.read states & stale reply
+// ============================================================================
+
+@(test)
+test_k4_files_navigation_bounds_and_read_states :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) || strings.contains(b.aria.label, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	find_btn :: proc(v: ^View, exact: string) -> (ui.Rect, bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if (.Clickable in b.flags) && (b.text == exact || b.aria.label == exact) {
+				return b.rect, true
+			}
+		}
+		return {}, false
+	}
+	last_call_id :: proc(m: ^Mock_Host_State) -> string {
+		for i := len(m.transport_sends) - 1; i >= 0; i -= 1 {
+			if !strings.contains(m.transport_sends[i], `"method":"files.read"`) do continue
+			val, err := json.parse_string(m.transport_sends[i])
+			if err != .None do continue
+			defer json.destroy_value(val)
+			if obj, ok := val.(json.Object); ok {
+				if cid, cok := obj["callId"].(json.String); cok {
+					return strings.clone(cid, context.temp_allocator)
+				}
+			}
+		}
+		return ""
+	}
+
+	// Unit boundary check on files_can_go_up / files_parent_path
+	testing.expect(t, !ui.files_can_go_up("/repo", "/repo"), "cannot go up at root")
+	testing.expect(t, !ui.files_can_go_up("/repo2", "/repo"), "prefix sibling is not a child")
+	testing.expect(t, ui.files_can_go_up("/repo/src", "/repo"), "can go up from child")
+	testing.expect_value(t, ui.files_parent_path("/repo/src", "/repo"), "")
+	testing.expect_value(t, ui.files_parent_path("/repo/src/ui", "/repo"), "/repo/src")
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	s_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List), context.temp_allocator)
+	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"One","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Two","run":"idle","updatedAt":1766563100000}]}}`, s_sub)
+	pi_odin_view_transport_recv(v, raw_data(sess_snap), c.size_t(len(sess_snap)), true)
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Files
+	t_now: f64 = 1.0
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`))
+
+	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	root_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_1","path":"/repo","total":205,"entries":[{"name":"src","path":"/repo/src","kind":"dir","size":0},{"name":"main.odin","path":"/repo/main.odin","kind":"file","size":80},{"name":"logo.png","path":"/repo/logo.png","kind":"file","size":512}]}}`, ft_sub)
+	pi_odin_view_transport_recv(v, raw_data(root_snap), c.size_t(len(root_snap)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+
+	// At working folder root: NO Parent folder button; hidden count notice shown (205 - 3 = 202)
+	_, has_up := find_btn(v, "Parent folder")
+	testing.expect(t, !has_up, "Parent folder button must NOT appear at session working directory root")
+	testing.expect(t, has_text(v, "202 more items not shown"), "Hidden items count notice must appear when total > len(entries)")
+
+	// Enter directory `src`
+	if dr, ok := find_btn(v, "src"); ok {
+		click_at(v, (dr.x0 + dr.x1) * 0.5, (dr.y0 + dr.y1) * 0.5, t_now); t_now += 0.1
+	} else {
+		testing.fail_now(t, "src folder row not found")
+	}
+	testing.expect_value(t, v.shell.files_browse_path, "/repo/src")
+	ft_sub = strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	sub_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_1","path":"/repo/src","entries":[{"name":"app.odin","path":"/repo/src/app.odin","kind":"file","size":50}]}}`, ft_sub)
+	pi_odin_view_transport_recv(v, raw_data(sub_snap), c.size_t(len(sub_snap)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+
+	// Now Parent folder button appears and returns to root ("")
+	if ubr, ok := find_btn(v, "Parent folder"); ok {
+		click_at(v, (ubr.x0 + ubr.x1) * 0.5, (ubr.y0 + ubr.y1) * 0.5, t_now); t_now += 0.1
+	} else {
+		testing.fail_now(t, "Parent folder button must appear inside subdirectory")
+	}
+	testing.expect_value(t, v.shell.files_browse_path, "")
+	ft_sub = strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	root_snap2 := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_1","path":"/repo","entries":[{"name":"main.odin","path":"/repo/main.odin","kind":"file","size":80},{"name":"logo.png","path":"/repo/logo.png","kind":"file","size":512}]}}`, ft_sub)
+	pi_odin_view_transport_recv(v, raw_data(root_snap2), c.size_t(len(root_snap2)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+
+	// Click main.odin -> files.read Loading -> test stale reply discarded when switching to logo.png
+	if fr, ok := find_btn(v, "main.odin"); ok {
+		click_at(v, (fr.x0 + fr.x1) * 0.5, (fr.y0 + fr.y1) * 0.5, t_now); t_now += 0.1
+	}
+	cid_main := strings.clone(last_call_id(&mock))
+	defer delete(cid_main)
+	testing.expect_value(t, v.store.open_file_status, proto.Topic_Status.Loading)
+
+	// Immediately click logo.png before main.odin replies
+	if lr, ok := find_btn(v, "logo.png"); ok {
+		click_at(v, (lr.x0 + lr.x1) * 0.5, (lr.y0 + lr.y1) * 0.5, t_now); t_now += 0.1
+	}
+	cid_logo := strings.clone(last_call_id(&mock))
+	defer delete(cid_logo)
+
+	// Late reply for main.odin must be discarded!
+	late_main := tjson_id(`{"kind":"result","callId":"%s","data":{"path":"/repo/main.odin","content":"package stale\n","binary":false,"size":14}}`, cid_main)
+	pi_odin_view_transport_recv(v, raw_data(late_main), c.size_t(len(late_main)), true)
+	testing.expect_value(t, v.store.open_file_status, proto.Topic_Status.Loading)
+	testing.expect_value(t, v.store.open_file_content, "")
+
+	// Reply for logo.png (binary)
+	res_bin := tjson_id(`{"kind":"result","callId":"%s","data":{"path":"/repo/logo.png","content":"","binary":true,"size":512}}`, cid_logo)
+	pi_odin_view_transport_recv(v, raw_data(res_bin), c.size_t(len(res_bin)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Binary file"), "Binary files.read must show binary explanation")
+
+	// Click main.odin again -> truncated text + uniform foreground color (no keyword color guessing)
+	if fr, ok := find_btn(v, "main.odin"); ok {
+		click_at(v, (fr.x0 + fr.x1) * 0.5, (fr.y0 + fr.y1) * 0.5, t_now); t_now += 0.1
+	}
+	cid_trunc := strings.clone(last_call_id(&mock))
+	defer delete(cid_trunc)
+	res_trunc := tjson_id(`{"kind":"result","callId":"%s","data":{"path":"/repo/main.odin","content":"package main\n// comment\nimport \"core:fmt\"\n","binary":false,"size":600000,"truncated":true}}`, cid_trunc)
+	pi_odin_view_transport_recv(v, raw_data(res_trunc), c.size_t(len(res_trunc)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "512 KB"), "Truncated file must show 512 KB banner")
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched != v.shell.ui.frame_index do continue
+		if b.text == "package main" || b.text == "// comment" || b.text == `import "core:fmt"` {
+			testing.expect_value(t, b.style.text_color, v.shell.theme.foreground)
+		}
+	}
+
+	// Failed files.read + Retry
+	if fr, ok := find_btn(v, "main.odin"); ok {
+		click_at(v, (fr.x0 + fr.x1) * 0.5, (fr.y0 + fr.y1) * 0.5, t_now); t_now += 0.1
+	}
+	cid_err := strings.clone(last_call_id(&mock))
+	defer delete(cid_err)
+	err_res := tjson_id(`{"kind":"error","callId":"%s","code":"unavailable","message":"ENOENT: missing"}`, cid_err)
+	pi_odin_view_transport_recv(v, raw_data(err_res), c.size_t(len(err_res)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Could not read file."), "Failed files.read must show read_failed copy")
+	testing.expect(t, has_text(v, "ENOENT: missing"), "Failed files.read must show raw error")
+	prev_sends := len(mock.transport_sends)
+	if rbtn, ok := find_btn(v, "Retry"); ok {
+		click_at(v, (rbtn.x0 + rbtn.x1) * 0.5, (rbtn.y0 + rbtn.y1) * 0.5, t_now); t_now += 0.1
+	}
+	testing.expect(t, len(mock.transport_sends) > prev_sends && strings.contains(mock.transport_sends[len(mock.transport_sends) - 1], `"method":"files.read"`), "Files read Retry must resend files.read")
+
+	// Disconnect while files.read is Loading -> must transition to Failed (retryable, never stuck Loading)
+	testing.expect_value(t, v.store.open_file_status, proto.Topic_Status.Loading)
+	pi_odin_view_transport_closed(v, 1006)
+	testing.expect_value(t, v.store.open_file_status, proto.Topic_Status.Failed)
+
+	// Reconnect, request files.read in ses_1, then switch to ses_2 -> late reply from ses_1 must be discarded!
+	pi_odin_view_transport_open(v)
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	sess_snap2 := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"One","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Two","run":"idle","updatedAt":1766563100000}]}}`, proto.store_topic_sub_id(&v.store, .Sessions_List))
+	pi_odin_view_transport_recv(v, raw_data(sess_snap2), c.size_t(len(sess_snap2)), true)
+	req_s1 := proto.build_call_files_read(&v.store, "ses_1", "/repo/main.odin")
+	defer delete(req_s1)
+	s1_cid := ""
+	defer delete(s1_cid)
+	if val, err := json.parse_string(req_s1); err == .None {
+		defer json.destroy_value(val)
+		if obj, ok := val.(json.Object); ok {
+			if cid, cok := obj["callId"].(json.String); cok {
+				s1_cid = strings.clone(cid)
+			}
+		}
+	}
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`))
+	late_s1 := tjson_id(`{"kind":"result","callId":"%s","data":{"path":"/repo/main.odin","content":"stale from ses_1","binary":false,"size":16}}`, s1_cid)
+	pi_odin_view_transport_recv(v, raw_data(late_s1), c.size_t(len(late_s1)), true)
+	testing.expect_value(t, v.store.open_file_content, "")
+	testing.expect_value(t, v.store.open_file_status, proto.Topic_Status.Disconnected)
+}
+
+// ============================================================================
+// S2-C K6: Tool & Thinking independent folding, defaults, streaming & reconnect
+// ============================================================================
+
+@(test)
+test_k6_tool_and_thinking_independent_folding :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	find_nth_clickable_by_label :: proc(v: ^View, label: string, nth: int) -> (ui.Rect, bool) {
+		matches := make([dynamic]ui.Rect, context.temp_allocator)
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if (.Clickable in b.flags) && b.aria.label == label {
+				append(&matches, b.rect)
+			}
+		}
+		// Sort top-to-bottom by y0
+		for i := 0; i < len(matches); i += 1 {
+			for j := i + 1; j < len(matches); j += 1 {
+				if matches[j].y0 < matches[i].y0 {
+					matches[i], matches[j] = matches[j], matches[i]
+				}
+			}
+		}
+		if nth >= 0 && nth < len(matches) {
+			return matches[nth], true
+		}
+		return {}, false
+	}
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	s_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List), context.temp_allocator)
+	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"One","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Two","run":"idle","updatedAt":1766563100000}]}}`, s_sub)
+	pi_odin_view_transport_recv(v, raw_data(sess_snap), c.size_t(len(sess_snap)), true)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`))
+
+	tr_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Transcript_Entries), context.temp_allocator)
+	tr_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"transcript.entries","data":{"session":"ses_1","conversation":"c1","run":"busy","entries":[{"id":"a1","role":"assistant","thinking":"THK_ONE","text":"Answer 1"},{"id":"a2","role":"assistant","thinking":"THK_TWO","text":"Answer 2"},{"id":"t_done","role":"tool","toolName":"grep","toolStatus":"done","text":"OUT_DONE"},{"id":"t_run","role":"tool","toolName":"build","toolStatus":"running","text":"OUT_RUN"},{"id":"t_err","role":"tool","toolName":"deploy","toolStatus":"error","text":"OUT_ERR"}]}}`, tr_sub)
+	pi_odin_view_transport_recv(v, raw_data(tr_snap), c.size_t(len(tr_snap)), true)
+
+	t_now: f64 = 1.0
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+
+	// Defaults: both Thinking collapsed; done tool collapsed; running & error tools expanded
+	testing.expect(t, !has_text(v, "THK_ONE"), "Thinking a1 must be collapsed by default")
+	testing.expect(t, !has_text(v, "THK_TWO"), "Thinking a2 must be collapsed by default")
+	testing.expect(t, !has_text(v, "OUT_DONE"), "Done tool output must be collapsed by default")
+	testing.expect(t, has_text(v, "OUT_RUN"), "Running tool output must be expanded by default")
+	testing.expect(t, has_text(v, "OUT_ERR"), "Error tool output must be expanded by default")
+
+	// Expand a1 Thinking -> ONLY a1 expands, a2 stays collapsed
+	if r, ok := find_nth_clickable_by_label(v, "Thought", 0); ok {
+		click_at(v, (r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5, t_now); t_now += 0.1
+	} else {
+		testing.fail_now(t, "a1 thinking header not found")
+	}
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "THK_ONE"), "a1 thinking must expand after click")
+	testing.expect(t, !has_text(v, "THK_TWO"), "a2 thinking must remain collapsed")
+
+	// Expand t_done (`grep`) and collapse t_run (`build`) independently
+	if r, ok := find_nth_clickable_by_label(v, "grep", 0); ok {
+		click_at(v, (r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5, t_now); t_now += 0.1
+	} else {
+		testing.fail_now(t, "grep tool header not found")
+	}
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	if r, ok := find_nth_clickable_by_label(v, "build", 0); ok {
+		click_at(v, (r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5, t_now); t_now += 0.1
+	} else {
+		testing.fail_now(t, "build tool header not found")
+	}
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "OUT_DONE"), "t_done must expand after click")
+	testing.expect(t, !has_text(v, "OUT_RUN"), "t_run must collapse after click")
+	testing.expect(t, has_text(v, "OUT_ERR"), "t_err must remain expanded")
+
+	// Streaming ops (append_thinking + upsert_entry changing t_run status to done) must preserve user overrides
+	tr_ops := tjson_id(`{"kind":"ops","subId":"%s","ops":[{"op":"append_thinking","entryId":"a1","delta":"_MORE"},{"op":"upsert_entry","entry":{"id":"t_run","role":"tool","toolName":"build","toolStatus":"done","text":"OUT_RUN_FINAL"}}]}`, proto.store_topic_sub_id(&v.store, .Transcript_Entries))
+	pi_odin_view_transport_recv(v, raw_data(tr_ops), c.size_t(len(tr_ops)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "THK_ONE_MORE"), "a1 thinking must stay expanded across streaming append")
+	testing.expect(t, has_text(v, "OUT_DONE"), "t_done must stay expanded across streaming ops")
+	testing.expect(t, !has_text(v, "OUT_RUN_FINAL"), "t_run must stay collapsed across upsert_entry")
+
+	// Disconnect + reconnect on same session preserves user overrides
+	pi_odin_view_transport_closed(v, 1006)
+	pi_odin_view_transport_open(v)
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	tr_sub2 := strings.clone(proto.store_topic_sub_id(&v.store, .Transcript_Entries), context.temp_allocator)
+	tr_snap2 := tjson_id(`{"kind":"snap","subId":"%s","topic":"transcript.entries","data":{"session":"ses_1","conversation":"c1","run":"idle","entries":[{"id":"a1","role":"assistant","thinking":"THK_ONE_MORE","text":"Answer 1"},{"id":"t_done","role":"tool","toolName":"grep","toolStatus":"done","text":"OUT_DONE"}]}}`, tr_sub2)
+	pi_odin_view_transport_recv(v, raw_data(tr_snap2), c.size_t(len(tr_snap2)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "THK_ONE_MORE"), "a1 thinking must remain expanded after reconnect")
+	testing.expect(t, has_text(v, "OUT_DONE"), "t_done must remain expanded after reconnect")
+
+	// Switching to ses_2 clears per-entry overrides
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`))
+	testing.expect_value(t, len(v.shell.thinking_fold_overrides), 0)
+	testing.expect_value(t, len(v.shell.tool_fold_overrides), 0)
+}
+
+// ============================================================================
+// S2-C K7: 10,000-line File & 10,000-line Diff virtualization, pre-wrap resize,
+//          scroll-to-bottom visibility, and zero idle frames
+// ============================================================================
+
+@(test)
+test_k7_virtualized_10000_lines_file_and_diff :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	settle_frames :: proc(v: ^View, t_now: ^f64) {
+		for _ in 0 ..< 10 {
+			if !pi_odin_view_frame(v, t_now^) do break
+			t_now^ += 0.1
+		}
+	}
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
+
+	// ---- Part A: 10,000-line File with long pre-wrap lines ----
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Files
+	sync_subscriptions(v)
+
+	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	ft_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","entries":[{"name":"huge.txt","path":"/repo/huge.txt","kind":"file","size":300000}]}}`, ft_sub)
+	pi_odin_view_transport_recv(v, raw_data(ft_snap), c.size_t(len(ft_snap)), true)
+
+	// Build a 10,000-line file where every 50th line is a long line that wraps when narrow
+	fb: strings.Builder
+	strings.builder_init(&fb)
+	defer strings.builder_destroy(&fb)
+	for i in 1 ..= 10000 {
+		if i % 50 == 0 {
+			fmt.sbprintf(&fb, "line_%d long wrapped segment alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega\n", i)
+		} else {
+			fmt.sbprintf(&fb, "line_%d content\n", i)
+		}
+	}
+	v.store.open_file_status = .Ready
+	delete(v.store.open_file_session); v.store.open_file_session = strings.clone("ses_alpha_1")
+	delete(v.store.open_file_path); v.store.open_file_path = strings.clone("/repo/huge.txt")
+	delete(v.store.open_file_content); v.store.open_file_content = strings.clone(strings.to_string(fb))
+	v.store.open_file_rev += 1
+
+	t_now: f64 = 1.0
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+
+	// 1. Box count strictly capped (< 450 boxes vs 10,000 lines * 3 boxes = 30,000!)
+	box_count_top := len(v.shell.ui.box_cache)
+	testing.expectf(t, box_count_top < 450, "10,000-line file must cap UI boxes per frame, got %d", box_count_top)
+	testing.expect(t, has_text(v, "line_1 content"), "Top of 10,000-line file must show line_1")
+	testing.expect(t, !has_text(v, "line_10000 content"), "Line 10000 must not be materialized when scrolled to top")
+
+	find_largest_scroll_box :: proc(v: ^View) -> (^ui.UI_Box, bool) {
+		best: ^ui.UI_Box = nil
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if .Scroll_Y in b.flags {
+				if best == nil || b.view_bounds.y > best.view_bounds.y {
+					best = b
+				}
+			}
+		}
+		return best, best != nil
+	}
+
+	// 2. Measure total height at 1440dp, resize narrower to 920dp, verify height increases due to pre-wrap!
+	viewer_box, vok := find_largest_scroll_box(v)
+	testing.expect(t, vok, "files viewer scroll box must exist")
+	h_wide := viewer_box.view_bounds.y
+	testing.expect(t, h_wide > 180000.0, "10,000-line file total scroll height must reflect all lines")
+
+	pi_odin_view_resize(v, 920, 900, 1.0)
+	settle_frames(v, &t_now)
+	viewer_box, _ = find_largest_scroll_box(v)
+	h_narrow := viewer_box.view_bounds.y
+	testing.expectf(t, h_narrow > h_wide + 100.0, "Narrower window must increase wrapped height (wide=%.1f, narrow=%.1f)", h_wide, h_narrow)
+
+	// Restore width, scroll to bottom, verify last line `line_10000` is visible & box count still capped
+	pi_odin_view_resize(v, 1440, 900, 1.0)
+	settle_frames(v, &t_now)
+	viewer_box, _ = find_largest_scroll_box(v)
+	max_scroll := max(0.0, viewer_box.view_bounds.y - ui.rect_h(viewer_box.rect))
+	viewer_box.scroll.y = max_scroll
+	viewer_box.scroll_target.y = max_scroll
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+
+	box_count_bot := len(v.shell.ui.box_cache)
+	testing.expectf(t, box_count_bot < 450, "10,000-line file scrolled to bottom must still cap UI boxes, got %d", box_count_bot)
+	testing.expect(t, has_text(v, "line_10000"), "Scrolling to bottom of 10,000-line file must show line 10000")
+
+	// Zero idle frames after settling
+	rf_before := mock.request_frame_count
+	testing.expect(t, !pi_odin_view_frame(v, t_now + 0.016), "Settled 10,000-line file must not render idle frames")
+	testing.expect_value(t, mock.request_frame_count, rf_before)
+
+	// ---- Part B: 10,000-line Multi-Hunk Diff ----
+	v.shell.panes.groups[1].active_tab = .Changes
+	sync_subscriptions(v)
+	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status), context.temp_allocator)
+	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/big","baseBranch":"main","changedFiles":[{"path":"big.odin","status":"M","additions":10000,"deletions":0}]}}`, gs_sub)
+	pi_odin_view_transport_recv(v, raw_data(gs_snap), c.size_t(len(gs_snap)), true)
+
+	// Populate 10 hunks x 1,000 lines = 10,000 diff lines directly in store (matches parsed Git_Diff_Hunk layout)
+	proto.store_clear_topic_data(&v.store, .Git_Diff)
+	v.store.topics[.Git_Diff].status = .Ready
+	v.store.git_diff_session = strings.clone("ses_alpha_1")
+	v.store.git_diff_path = strings.clone("big.odin")
+	for hi in 0 ..< 10 {
+		h: proto.Git_Diff_Hunk
+		h.header = fmt.aprintf("@@ -%d,1 +%d,1000 @@", hi * 1000 + 1, hi * 1000 + 1)
+		for li in 0 ..< 1000 {
+			num := hi * 1000 + li + 1
+			dl: proto.Git_Diff_Line
+			dl.kind = strings.clone("add")
+			dl.new_line = num
+			if num % 100 == 0 {
+				dl.text = fmt.aprintf("diff_line_%d very long wrapped code expression alpha_beta_gamma delta_epsilon_zeta eta_theta_iota kappa_lambda_mu nu_xi_omicron", num)
+			} else {
+				dl.text = fmt.aprintf("diff_line_%d", num)
+			}
+			append(&h.lines, dl)
+		}
+		append(&v.store.git_hunks, h)
+	}
+	v.store.git_diff_rev += 1
+
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+
+	dbox_top := len(v.shell.ui.box_cache)
+	testing.expectf(t, dbox_top < 500, "10,000-line diff must cap UI boxes per frame, got %d", dbox_top)
+	testing.expect(t, has_text(v, "diff_line_1"), "Top of 10,000-line diff must show diff_line_1")
+	testing.expect(t, !has_text(v, "diff_line_10000"), "diff_line_10000 must not be materialized when scrolled to top")
+
+	diff_scroll, dok := find_largest_scroll_box(v)
+	testing.expect(t, dok, "diff scroll box must exist")
+	dmax := max(0.0, diff_scroll.view_bounds.y - ui.rect_h(diff_scroll.rect))
+	diff_scroll.scroll.y = dmax
+	diff_scroll.scroll_target.y = dmax
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+
+	dbox_bot := len(v.shell.ui.box_cache)
+	testing.expectf(t, dbox_bot < 500, "10,000-line diff at bottom must still cap UI boxes, got %d", dbox_bot)
+	testing.expect(t, has_text(v, "diff_line_10000"), "Scrolling to bottom of 10,000-line diff must show diff_line_10000")
+
+	rf_before = mock.request_frame_count
+	testing.expect(t, !pi_odin_view_frame(v, t_now + 0.016), "Settled 10,000-line diff must not render idle frames")
+	testing.expect_value(t, mock.request_frame_count, rf_before)
 }

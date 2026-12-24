@@ -2760,6 +2760,50 @@
     "status.sessions_loading": {
       "en": "Loading sessions… Try again in a moment.",
       "zh-Hans": "正在加载会话列表，请稍候再试。"
+    },
+    "changes.load_failed": {
+      "en": "Could not load changes.",
+      "zh-Hans": "无法加载更改。"
+    },
+    "changes.diff_load_failed": {
+      "en": "Could not load diff.",
+      "zh-Hans": "无法加载差异。"
+    },
+    "changes.new_folder": {
+      "en": "New folder",
+      "zh-Hans": "新建文件夹"
+    },
+    "changes.list_cut": {
+      "en": "File list is truncated because there are too many changes.",
+      "zh-Hans": "更改过多，文件列表已截断。"
+    },
+    "files.load_failed": {
+      "en": "Could not load folder.",
+      "zh-Hans": "无法加载文件夹。"
+    },
+    "files.read_failed": {
+      "en": "Could not read file.",
+      "zh-Hans": "无法读取文件。"
+    },
+    "files.truncated": {
+      "en": "File is truncated at 512 KB.",
+      "zh-Hans": "文件过大，已截断至 512 KB。"
+    },
+    "files.more_hidden.one": {
+      "en": "{count} more item not shown",
+      "zh-Hans": "还有 {count} 项未显示"
+    },
+    "files.more_hidden.other": {
+      "en": "{count} more items not shown",
+      "zh-Hans": "还有 {count} 项未显示"
+    },
+    "files.up_folder": {
+      "en": "Parent folder",
+      "zh-Hans": "返回上级"
+    },
+    "terminals.load_failed": {
+      "en": "Could not load terminals.",
+      "zh-Hans": "无法加载终端。"
     }
   }
 }

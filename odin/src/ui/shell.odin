@@ -152,15 +152,18 @@ Shell :: struct {
 	collapsed_projects:  map[string]bool,
 
 	// Multi-pane Split Engine (Board 1 & Board 7)
-	panes:               Pane_Tree,
-	diff_split_mode:     bool,
-	thinking_expanded:   bool,
-	selected_file_name:  string,
-	files_browse_path:   string,
-	git_scope:           proto.Git_Scope,
-	git_diff_path:       string,
-	git_diff_commit:     string,
-	active_terminal_idx: int,
+	panes:                   Pane_Tree,
+	last_coding_session_id:  string,
+	session_git_scopes:      map[string]proto.Git_Scope,
+	thinking_fold_overrides: map[string]bool,
+	tool_fold_overrides:     map[string]bool,
+	virtual_file:            [2]Virtual_File_Cache,
+	virtual_diff:            [2]Virtual_Diff_Cache,
+	selected_file_name:      string,
+	files_browse_path:       string,
+	git_scope:               proto.Git_Scope,
+	git_diff_path:           string,
+	git_diff_commit:         string,
 
 	// Composer & Dropdown state
 	send_mode:           proto.Send_Mode,
@@ -257,7 +260,6 @@ shell_init :: proc(sh: ^Shell, w, h, scale: f32) {
 	sh.composer_focused = true
 
 	panes_init(&sh.panes)
-	sh.thinking_expanded = true
 	sh.selected_file_name = ""
 	sh.send_mode = .Steer
 	sh.settings_section = .Appearance
@@ -285,6 +287,15 @@ shell_destroy :: proc(sh: ^Shell) {
 		delete(k)
 	}
 	delete(sh.collapsed_projects)
+	if len(sh.last_coding_session_id) > 0 do delete(sh.last_coding_session_id)
+	for k in sh.session_git_scopes do delete(k)
+	delete(sh.session_git_scopes)
+	shell_clear_entry_folds(sh)
+	delete(sh.thinking_fold_overrides)
+	delete(sh.tool_fold_overrides)
+	for &vc in sh.virtual_file do virtual_file_cache_destroy(&vc)
+	for &dc in sh.virtual_diff do virtual_diff_cache_destroy(&dc)
+	if len(sh.selected_file_name) > 0 do delete(sh.selected_file_name)
 	if len(sh.files_browse_path) > 0 do delete(sh.files_browse_path)
 	if len(sh.git_diff_path) > 0 do delete(sh.git_diff_path)
 	if len(sh.git_diff_commit) > 0 do delete(sh.git_diff_commit)
@@ -662,6 +673,17 @@ migrate_draft_key_to_root :: proc(sh: ^Shell, old_key: string) {
 	shell_migrate_draft_key(sh, old_key, "new:")
 }
 
+// J4: Migrates all pre-list drafts stored under `session:<project>` into `new:<project>`,
+// regardless of which route the user is currently viewing.
+shell_migrate_project_drafts :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	for p in store.projects {
+		if len(p.id) == 0 do continue
+		old_key := fmt.tprintf("session:%s", p.id)
+		new_key := fmt.tprintf("new:%s", p.id)
+		shell_migrate_draft_key(sh, old_key, new_key)
+	}
+}
+
 // Normalizes pre-hello draft keys that referenced `root_workspace` explicitly (e.g. `/-/~new/ws_root`)
 // onto the canonical root draft key `"new:"` without disturbing the live composer buffer or cursor.
 shell_on_hello_received :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
@@ -886,7 +908,177 @@ shell_sync_composer_visibility :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	}
 }
 
+shell_clear_entry_folds :: proc(sh: ^Shell) {
+	for k in sh.thinking_fold_overrides do delete(k)
+	clear(&sh.thinking_fold_overrides)
+	for k in sh.tool_fold_overrides do delete(k)
+	clear(&sh.tool_fold_overrides)
+}
+
+shell_is_thinking_expanded :: proc(sh: ^Shell, entry_id: string) -> bool {
+	if val, ok := sh.thinking_fold_overrides[entry_id]; ok {
+		return val
+	}
+	return false
+}
+
+shell_set_thinking_expanded :: proc(sh: ^Shell, entry_id: string, expanded: bool) {
+	if len(entry_id) == 0 do return
+	if _, exists := sh.thinking_fold_overrides[entry_id]; exists {
+		sh.thinking_fold_overrides[entry_id] = expanded
+	} else {
+		sh.thinking_fold_overrides[strings.clone(entry_id)] = expanded
+	}
+}
+
+shell_is_tool_expanded :: proc(sh: ^Shell, entry_id, tool_status: string) -> bool {
+	if val, ok := sh.tool_fold_overrides[entry_id]; ok {
+		return val
+	}
+	return tool_status == "running" || tool_status == "error" || tool_status == "failed"
+}
+
+shell_set_tool_expanded :: proc(sh: ^Shell, entry_id: string, expanded: bool) {
+	if len(entry_id) == 0 do return
+	if _, exists := sh.tool_fold_overrides[entry_id]; exists {
+		sh.tool_fold_overrides[entry_id] = expanded
+	} else {
+		sh.tool_fold_overrides[strings.clone(entry_id)] = expanded
+	}
+}
+
+shell_set_git_scope :: proc(sh: ^Shell, store: ^proto.Stream_Store, scope: proto.Git_Scope) {
+	changed := sh.git_scope != scope
+	sh.git_scope = scope
+	if len(store.active_session_id) > 0 {
+		if _, exists := sh.session_git_scopes[store.active_session_id]; exists {
+			sh.session_git_scopes[store.active_session_id] = scope
+		} else {
+			sh.session_git_scopes[strings.clone(store.active_session_id)] = scope
+		}
+	}
+	if changed {
+		if len(sh.git_diff_path) > 0 {
+			delete(sh.git_diff_path)
+			sh.git_diff_path = ""
+		}
+		if len(sh.git_diff_commit) > 0 {
+			delete(sh.git_diff_commit)
+			sh.git_diff_commit = ""
+		}
+		proto.store_clear_topic_data(store, .Git_Status)
+		proto.store_clear_topic_data(store, .Git_Diff)
+		if store.connected && store.hello_valid {
+			store.topics[.Git_Status].status = .Loading
+			store.topics[.Git_Diff].status = .Loading
+		}
+		sh.effects.dirty = true
+	}
+}
+
+shell_select_git_diff_path :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) {
+	if sh.git_diff_path == path do return
+	if len(sh.git_diff_path) > 0 {
+		delete(sh.git_diff_path)
+		sh.git_diff_path = ""
+	}
+	if len(path) > 0 {
+		sh.git_diff_path = strings.clone(path)
+	}
+	proto.store_clear_topic_data(store, .Git_Diff)
+	if store.connected && store.hello_valid {
+		store.topics[.Git_Diff].status = .Loading
+	}
+	sh.effects.dirty = true
+}
+
+shell_set_files_browse_path :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) {
+	if sh.files_browse_path == path do return
+	if len(sh.files_browse_path) > 0 {
+		delete(sh.files_browse_path)
+		sh.files_browse_path = ""
+	}
+	if len(path) > 0 {
+		sh.files_browse_path = strings.clone(path)
+	}
+	proto.store_clear_topic_data(store, .Files_Tree)
+	if store.connected && store.hello_valid {
+		store.topics[.Files_Tree].status = .Loading
+	}
+	sh.effects.dirty = true
+}
+
+shell_set_selected_file_name :: proc(sh: ^Shell, name: string) {
+	if sh.selected_file_name == name do return
+	if len(sh.selected_file_name) > 0 {
+		delete(sh.selected_file_name)
+		sh.selected_file_name = ""
+	}
+	if len(name) > 0 {
+		sh.selected_file_name = strings.clone(name)
+	}
+}
+
+shell_request_file_read :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) -> bool {
+	if !store.connected || !store.hello_valid {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+		sh.effects.dirty = true
+		return false
+	}
+	if len(store.active_session_id) == 0 || len(path) == 0 do return false
+	emit_transport_msg(sh, proto.build_call_files_read(store, store.active_session_id, path))
+	sh.effects.dirty = true
+	return true
+}
+
+@(private)
+shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if store == nil do return
+	if store.route_kind == .Settings_Center || store.route_kind == .Account_Modal do return
+	cur := store.active_session_id
+	if len(cur) == 0 || cur == sh.last_coding_session_id do return
+
+	// Save outgoing session's git scope before switching.
+	if len(sh.last_coding_session_id) > 0 {
+		if _, exists := sh.session_git_scopes[sh.last_coding_session_id]; exists {
+			sh.session_git_scopes[sh.last_coding_session_id] = sh.git_scope
+		} else {
+			sh.session_git_scopes[strings.clone(sh.last_coding_session_id)] = sh.git_scope
+		}
+		delete(sh.last_coding_session_id)
+		sh.last_coding_session_id = ""
+	}
+	sh.last_coding_session_id = strings.clone(cur)
+
+	// Restore incoming session's git scope (defaulting to .Uncommitted).
+	if saved, ok := sh.session_git_scopes[cur]; ok {
+		sh.git_scope = saved
+	} else {
+		sh.git_scope = .Uncommitted
+	}
+
+	// Reset per-session browse/diff selection and entry fold overrides.
+	if len(sh.files_browse_path) > 0 {
+		delete(sh.files_browse_path)
+		sh.files_browse_path = ""
+	}
+	if len(sh.selected_file_name) > 0 {
+		delete(sh.selected_file_name)
+		sh.selected_file_name = ""
+	}
+	if len(sh.git_diff_path) > 0 {
+		delete(sh.git_diff_path)
+		sh.git_diff_path = ""
+	}
+	if len(sh.git_diff_commit) > 0 {
+		delete(sh.git_diff_commit)
+		sh.git_diff_commit = ""
+	}
+	shell_clear_entry_folds(sh)
+}
+
 shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	shell_sync_coding_session_state(sh, store)
 	shell_sync_composer_draft(sh, store)
 	shell_sync_composer_visibility(sh, store)
 }
@@ -1741,7 +1933,12 @@ build_pane_group_column :: proc(
 			lbl.style.text_align = tk == .Chat ? .Center : .Center_Left
 		}
 
-		if tk == .Changes && len(store.git_changed_files) > 0 {
+		if tk == .Changes &&
+		   proto.store_topic_status(store, .Git_Status) == .Ready &&
+		   len(store.active_session_id) > 0 &&
+		   store.git_status_session == store.active_session_id &&
+		   store.git_status_state == .Normal &&
+		   len(store.git_changed_files) > 0 {
 			em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", tab_g, ti)
 			em.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", len(store.git_changed_files)))
 			em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
@@ -2633,8 +2830,10 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		if sh.palette.open {
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
+			shell_sync_composer_visibility(sh, store)
 		} else {
 			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
+			shell_sync_composer_visibility(sh, store)
 		}
 		sh.effects.dirty = true
 		return true
@@ -2674,6 +2873,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			ime.composition_destroy(&sh.ime_comp)
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
+			shell_sync_composer_visibility(sh, store)
 			sh.effects.dirty = true
 			return true
 		}

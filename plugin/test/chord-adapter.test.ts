@@ -51,13 +51,29 @@ import { createChordStreamBackend, FILES_READ_MAX_BYTES } from "../stream.ts";
 class FakeWatch<T> {
 	value: T;
 	stopped = false;
-	#listener: ((call: { readonly kind: "value"; readonly value: T }) => Promise<void>) | undefined;
+	#listener:
+		| ((
+				call: { readonly kind: "value"; readonly value: T } | { readonly kind: "failed"; readonly error: unknown },
+		  ) => Promise<void>)
+		| undefined;
+	readonly #closed = Promise.withResolvers<{
+		readonly kind: "stopped" | "ended" | "failed";
+		readonly error?: unknown;
+	}>();
 
 	constructor(initial: T) {
 		this.value = initial;
 	}
 
-	start(listener: (call: { readonly kind: "value"; readonly value: T }) => Promise<void>): void {
+	get closed(): Promise<{ readonly kind: "stopped" | "ended" | "failed"; readonly error?: unknown }> {
+		return this.#closed.promise;
+	}
+
+	start(
+		listener: (
+			call: { readonly kind: "value"; readonly value: T } | { readonly kind: "failed"; readonly error: unknown },
+		) => Promise<void>,
+	): void {
 		this.#listener = listener;
 	}
 
@@ -66,9 +82,25 @@ class FakeWatch<T> {
 		await this.#listener?.({ kind: "value", value: next });
 	}
 
-	async stop(): Promise<{ readonly kind: "stopped" }> {
+	async fail(error: unknown): Promise<void> {
+		await this.#listener?.({ kind: "failed", error });
+	}
+
+	end(
+		end: { readonly kind: "ended" } | { readonly kind: "failed"; readonly error: unknown } = { kind: "ended" },
+	): void {
+		if (this.stopped) return;
 		this.stopped = true;
 		this.#listener = undefined;
+		this.#closed.resolve(end);
+	}
+
+	async stop(): Promise<{ readonly kind: "stopped" }> {
+		if (!this.stopped) {
+			this.stopped = true;
+			this.#listener = undefined;
+			this.#closed.resolve({ kind: "stopped" });
+		}
 		return { kind: "stopped" };
 	}
 }
@@ -90,6 +122,16 @@ function makeWatchable<T>(initial: T) {
 			current = next;
 			for (const w of watches) {
 				if (!w.stopped) await w.push(next);
+			}
+		},
+		async fail(error: unknown) {
+			for (const w of watches) {
+				if (!w.stopped) await w.fail(error);
+			}
+		},
+		end(end: { readonly kind: "ended" } | { readonly kind: "failed"; readonly error: unknown } = { kind: "ended" }) {
+			for (const w of watches) {
+				if (!w.stopped) w.end(end);
 			}
 		},
 	};
@@ -389,6 +431,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 								],
 							}),
 							status: makeWatchable({ kind: "read", count: 2 }),
+							refresh: async () => null,
 						});
 					case Vcs.name:
 						return trackRef({
@@ -474,7 +517,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		assert.equal((snaps["inbox.list"] as { unreadCount: number }).unreadCount, 1);
 		assert.equal((snaps["files.tree"] as { entries: unknown[] }).entries.length, 2);
 		assert.equal((snaps["git.status"] as { branch?: string }).branch, "feat/p1-plugin-stream");
-		assert.deepEqual(snaps["terminals.list"], { session: "ses_1", rows: [] });
+		assert.deepEqual(snaps["terminals.list"], { session: "ses_1", state: "unavailable", rows: [] });
 		assert.equal((snaps["settings.overview"] as { things: unknown[] }).things.length, 1);
 
 		for (const fn of cleanups) fn();
@@ -1106,13 +1149,21 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 				emitSnap: (d) => {
 					settingsSnap = d;
 				},
-				emitOps: () => {},
+				emitOps: (ops) => {
+					for (const op of ops) {
+						if (op.op === "replace_settings") {
+							const { op: _op, ...rest } = op;
+							settingsSnap = rest;
+						}
+					}
+				},
 				emitError: (c, m) => {
 					throw new Error(`${c}: ${m}`);
 				},
 			},
 			abort.signal,
 		);
+		await new Promise((r) => setTimeout(r, 10));
 		assert.equal(settingsSnap?.plugins?.length, 2);
 		assert.equal(settingsSnap?.plugins?.[0]?.source, "yours");
 		assert.equal(settingsSnap?.plugins?.[0]?.pending, true);
@@ -2097,11 +2148,18 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			abort.signal,
 		);
 
-		assert.deepEqual(snap?.providers, [
-			{ id: "prov_ok", name: "Anthropic", connected: true, status: "signedIn" },
-			{ id: "prov_denied", name: "OpenAI (No Read)", connected: false },
-			{ id: "prov_uninstalled", name: "Removed Plugin Provider", connected: false },
-		]);
+		// J5: Initial snap does not wait on providers; status arrives in replace_settings once provider holds settle.
+		assert.equal(snap?.providers?.length, 3);
+		await new Promise((r) => setTimeout(r, 10));
+		const settledOp = ops.at(-1);
+		assert.equal(settledOp?.op, "replace_settings");
+		if (settledOp?.op === "replace_settings") {
+			assert.deepEqual(settledOp.providers, [
+				{ id: "prov_ok", name: "Anthropic", connected: true, status: "signedIn" },
+				{ id: "prov_denied", name: "OpenAI (No Read)", connected: false },
+				{ id: "prov_uninstalled", name: "Removed Plugin Provider", connected: false },
+			]);
+		}
 
 		// Live sign-in expiration pushes replace_settings with status: "signInAgain", connected: false!
 		await anthropicInfo.update({ ...anthropicInfo.value, status: "signInAgain" });
@@ -2229,5 +2287,377 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		);
 
 		assert.equal(openRefs, 0, "Zero leaked Chord references across P4 preferences tests");
+	});
+
+	it("J5: initial settings.overview snap does not wait on providers, isolates unexpected provider failures, handles watch failed/closed, and releases all refs", async () => {
+		let openRefs = 0;
+		const releaseCounts = new Map<string, number>();
+		const trackRef = <T extends Record<string, unknown>>(obj: T, label: string): T & { release(): void } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+						releaseCounts.set(label, (releaseCounts.get(label) ?? 0) + 1);
+					}
+				},
+			};
+		};
+
+		const goodInfo = makeWatchable({
+			providerType: "anthropic",
+			providerName: "Anthropic",
+			method: "oauth" as const,
+			status: "signedIn" as "signedIn" | "signInAgain",
+			catalog: { kind: "listed" as const },
+		});
+		const slowInfo = makeWatchable({
+			providerType: "google",
+			providerName: "Google",
+			method: "api_key" as const,
+			status: "signedIn" as "signedIn" | "signInAgain",
+			catalog: { kind: "listed" as const },
+		});
+		const slowResolver = Promise.withResolvers<{ info: typeof slowInfo; release(): void }>();
+		let flakyShouldFail = true;
+		let flakyAttempts = 0;
+		const flakyInfo = makeWatchable({
+			providerType: "openai",
+			providerName: "OpenAI",
+			method: "api_key" as const,
+			status: "signedIn" as "signedIn" | "signInAgain",
+			catalog: { kind: "listed" as const },
+		});
+
+		const baseRows = [
+			{
+				thing: "prov_good",
+				kind: "pi.providers.anthropic",
+				implements: ModelProvider.name,
+				name: "Anthropic",
+				from: null,
+				hidden: false,
+				available: true,
+				letIn: true,
+				blocked: null,
+			},
+			{
+				thing: "prov_flaky",
+				kind: "pi.providers.openai",
+				implements: ModelProvider.name,
+				name: "OpenAI",
+				from: null,
+				hidden: false,
+				available: true,
+				letIn: true,
+				blocked: null,
+			},
+			{
+				thing: "prov_slow",
+				kind: "pi.providers.google",
+				implements: ModelProvider.name,
+				name: "Google",
+				from: null,
+				hidden: false,
+				available: true,
+				letIn: true,
+				blocked: null,
+			},
+		];
+		const managedThings = makeWatchable({ rows: baseRows });
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract) => {
+				if (Type.name === ManagedThingsList.name) return trackRef({ list: managedThings }, "managed");
+				throw forbidden(`Denied: ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const asModelProvider: InterfaceHolder<typeof ModelProvider> = async ({ thing }) => {
+			if (thing === ("prov_good" as ProviderId)) {
+				return trackRef({ info: goodInfo }, "prov_good") as never;
+			}
+			if (thing === ("prov_flaky" as ProviderId)) {
+				flakyAttempts++;
+				if (flakyShouldFail) {
+					// Unexpected non-Chord error must NOT fail the whole settings.overview subscription!
+					throw new Error("unexpected provider failure");
+				}
+				return trackRef({ info: flakyInfo }, "prov_flaky") as never;
+			}
+			if (thing === ("prov_slow" as ProviderId)) {
+				return (await slowResolver.promise) as never;
+			}
+			throw forbidden("unknown provider");
+		};
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			asModelProvider,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+
+		const abort = new AbortController();
+		let snap: SettingsOverviewSnap | undefined;
+		const ops: StreamOp[] = [];
+		const errors: Array<{ code: string; message: string }> = [];
+
+		// 1. Initial snap MUST arrive immediately without waiting on prov_slow, and MUST NOT fail on prov_flaky!
+		const unsub = await backend.subscribe(
+			"s_j5",
+			"settings.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					snap = d;
+				},
+				emitOps: (o) => ops.push(...o),
+				emitError: (code, message) => errors.push({ code, message }),
+			},
+			abort.signal,
+		);
+		assert.equal(errors.length, 0);
+		assert.ok(snap !== undefined, "Initial snap must emit without waiting for hanging provider");
+		assert.equal(snap.providers?.length, 3);
+
+		// Flush microtasks so prov_good resolves and pushes status while prov_flaky failed silently & prov_slow still hangs.
+		await new Promise((r) => setTimeout(r, 10));
+		const latestProviders = () => {
+			const op = ops.at(-1);
+			return op?.op === "replace_settings" ? op.providers : snap?.providers;
+		};
+		assert.deepEqual(latestProviders(), [
+			{ id: "prov_good", name: "Anthropic", connected: true, status: "signedIn" },
+			{ id: "prov_flaky", name: "OpenAI", connected: false },
+			{ id: "prov_slow", name: "Google", connected: false },
+		]);
+
+		// 2. prov_good info watch emits `failed` -> status removed & pushed; subsequent `value` restores it!
+		await goodInfo.fail(new Error("transient outage"));
+		assert.deepEqual(latestProviders()?.[0], { id: "prov_good", name: "Anthropic", connected: false });
+		await goodInfo.update({ ...goodInfo.value, status: "signedIn" });
+		assert.deepEqual(latestProviders()?.[0], {
+			id: "prov_good",
+			name: "Anthropic",
+			connected: true,
+			status: "signedIn",
+		});
+
+		// 3. prov_good info watch closes (e.g. permission revoked) -> status removed, ref released, update pushed!
+		goodInfo.end({ kind: "ended" });
+		await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(latestProviders()?.[0], { id: "prov_good", name: "Anthropic", connected: false });
+		assert.equal(releaseCounts.get("prov_good"), 1, "closed watch must immediately release provider ref");
+
+		// 4. Next ManagedThingsList change retries prov_flaky (now succeeding) without hanging on prov_slow!
+		flakyShouldFail = false;
+		await managedThings.update({ rows: [...baseRows] });
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(flakyAttempts, 2, "failed provider must be retried on next list update");
+		assert.deepEqual(latestProviders()?.[1], {
+			id: "prov_flaky",
+			name: "OpenAI",
+			connected: true,
+			status: "signedIn",
+		});
+
+		// 5. Unsubscribe while prov_slow is still pending, then resolve prov_slow late -> ref MUST still be released!
+		unsub();
+		slowResolver.resolve(trackRef({ info: slowInfo }, "prov_slow"));
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(releaseCounts.get("prov_slow"), 1, "late-resolving provider ref after unsub must be released");
+		assert.equal(openRefs, 0, "Zero leaked Chord references after J5 test");
+	});
+
+	it("K1: files.tree refreshes cached listings, pushes post-snap status/error/total changes; terminals.list marks unavailable; files.read marks truncated", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(obj: T): T & { release(): void } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		let refreshCalls = 0;
+		const entriesWatch = makeWatchable({
+			rows: [{ name: "a.odin", path: "/repo/a.odin", kind: "file", size: 100, modified: 1, bucket: 1 }],
+		});
+		const statusWatch = makeWatchable<
+			| { readonly kind: "reading" }
+			| { readonly kind: "read"; readonly count: number }
+			| { readonly kind: "failed"; readonly details: string }
+		>({ kind: "read", count: 250 });
+		let machineReachable = false;
+		const machinesWatch = makeWatchable({ rows: [{ machine: "mach_1", access: "use" }] });
+		const bigText = "x".repeat(FILES_READ_MAX_BYTES + 4096);
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params: Record<string, unknown>) => {
+				switch (Type.name) {
+					case ThingsList.name:
+						if (params.kind === AgentKind.name) {
+							return trackRef({
+								list: makeWatchable({ rows: [{ thing: "ag_1", kind: AgentKind.name, implements: "" }] }),
+							});
+						}
+						return trackRef({ list: makeWatchable({ rows: [] }) });
+					case AgentKind.contract.name:
+						return trackRef({
+							location: makeWatchable({ machine: "mach_1", folder: "/repo" }),
+							conversations: makeWatchable({ rows: [] }),
+						});
+					case FolderListing.name:
+						return trackRef({
+							entries: entriesWatch,
+							status: statusWatch,
+							refresh: async () => {
+								refreshCalls++;
+								return null;
+							},
+						});
+					case Files.name:
+						return trackRef({
+							read: async () => ({ kind: "text", text: bigText, size: bigText.length }),
+						});
+					case Machines.name:
+						return trackRef({ machines: machinesWatch });
+					default:
+						throw forbidden(`Unhandled contract: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const mockKeep: MachineKeep = {
+			reach: async () => {
+				if (!machineReachable) throw new Error("machine offline");
+				return {
+					home: "/Users/alice",
+					platform: "posix",
+					terminals: {
+						list: async () => [],
+					},
+				} as never;
+			},
+			status: () => (machineReachable ? "ready" : "unavailable"),
+		};
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: {
+				pi: async () => "ws_root",
+				answerOf: async () => ({
+					thing: "mach_1",
+					kind: "pi.environments.this-device",
+					implements: "pi.environments.machine",
+					ticks: ["use"],
+				}),
+			} as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => mockKeep,
+			fallbackPiName: () => "Pi",
+		});
+
+		const abort = new AbortController();
+
+		// 1. files.tree on cached `read` calls `refresh()` once and reports `total: 250`.
+		let filesSnap: unknown;
+		const filesOps: StreamOp[] = [];
+		const unsubFiles = await backend.subscribe(
+			"s_k1_files",
+			"files.tree",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					filesSnap = d;
+				},
+				emitOps: (o) => filesOps.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(refreshCalls, 1, "must call FolderListing.refresh once when opening cached read listing");
+		assert.deepEqual(filesSnap, {
+			session: "ses_1",
+			path: "/repo",
+			total: 250,
+			entries: [{ name: "a.odin", path: "/repo/a.odin", kind: "file", size: 100 }],
+		});
+
+		// Post-snap status transition to `failed` pushes replace_tree with state="unavailable" & raw error.
+		await statusWatch.update({ kind: "failed", details: "ENOENT: folder removed" });
+		assert.deepEqual(filesOps.at(-1), {
+			op: "replace_tree",
+			path: "/repo",
+			state: "unavailable",
+			error: "ENOENT: folder removed",
+			entries: [{ name: "a.odin", path: "/repo/a.odin", kind: "file", size: 100 }],
+		});
+
+		// Post-snap recovery back to `read` clears state/error and restores `total`.
+		await statusWatch.update({ kind: "read", count: 1 });
+		assert.deepEqual(filesOps.at(-1), {
+			op: "replace_tree",
+			path: "/repo",
+			total: 1,
+			entries: [{ name: "a.odin", path: "/repo/a.odin", kind: "file", size: 100 }],
+		});
+		unsubFiles();
+
+		// 2. terminals.list when machine unreachable -> state: "unavailable"; when machine comes online with 0 terminals -> replace_terminals without state!
+		let termSnap: unknown;
+		const termOps: StreamOp[] = [];
+		const unsubTerm = await backend.subscribe(
+			"s_k1_term",
+			"terminals.list",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					termSnap = d;
+				},
+				emitOps: (o) => termOps.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.deepEqual(termSnap, { session: "ses_1", state: "unavailable", rows: [] });
+
+		machineReachable = true;
+		await machinesWatch.update({ rows: [{ machine: "mach_1", access: "use" }] });
+		assert.deepEqual(termOps.at(-1), { op: "replace_terminals", rows: [] });
+		unsubTerm();
+
+		// 3. files.read exceeding 512 KiB sets `truncated: true`.
+		const readRes = await backend.call("files.read", { session: "ses_1", path: "/repo/big.txt" }, abort.signal);
+		assert.equal(readRes.binary, false);
+		assert.equal(readRes.truncated, true);
+		assert.equal(readRes.size, bigText.length);
+		assert.ok(Buffer.byteLength(readRes.content, "utf8") <= FILES_READ_MAX_BYTES);
+
+		assert.equal(openRefs, 0, "Zero leaked Chord references across K1 tests");
 	});
 });

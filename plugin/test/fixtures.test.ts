@@ -23,19 +23,26 @@ import {
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
+import { Machines } from "@earendil-works/pi-roam/v1/environments";
+import { Files, FolderListing } from "@earendil-works/pi-roam/v1/files";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ModelProvider, type ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import type { InterfaceHolder, Things } from "@earendil-works/pi-roam/v1/server";
+import type { MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
 import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { Vcs } from "@earendil-works/pi-roam/v1/vcs";
 import type {
+	CallResultMap,
+	FilesTreeSnap,
 	GitDiffSnap,
 	GitStatusSnap,
 	InboxListSnap,
 	PreferencesSnap,
+	ResultFrame,
 	SessionsListSnap,
 	SettingsOverviewSnap,
 	SnapFrame,
+	TerminalsListSnap,
 	TopicName,
 	TranscriptEntriesSnap,
 } from "../protocol.ts";
@@ -71,6 +78,11 @@ function makeStaticWatchable<T>(initial: T) {
 function readFixtureFrame<T extends TopicName>(filename: string): SnapFrame<T> {
 	const raw = readFileSync(join(FIXTURES_DIR, filename), "utf8");
 	return JSON.parse(raw) as SnapFrame<T>;
+}
+
+function readResultFixtureFrame<M extends keyof CallResultMap>(filename: string): ResultFrame<M> {
+	const raw = readFileSync(join(FIXTURES_DIR, filename), "utf8");
+	return JSON.parse(raw) as ResultFrame<M>;
 }
 
 describe("Cross-end shared stream fixtures (S1-B5)", () => {
@@ -437,11 +449,78 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 							current: makeStaticWatchable({ version: 1, value: "zh-Hans" }),
 							set: async () => null,
 						});
+					case FolderListing.name:
+						if (params.path === "/repo/restricted") {
+							return trackRef({
+								entries: makeStaticWatchable({ rows: [] }),
+								status: makeStaticWatchable({ kind: "failed", details: "EACCES: permission denied" }),
+								refresh: async () => null,
+							});
+						}
+						return trackRef({
+							entries: makeStaticWatchable({
+								rows: [
+									{ name: "src", path: "/repo/src", kind: "directory", size: 0, modified: 1, bucket: 0 },
+									{
+										name: "README.md",
+										path: "/repo/README.md",
+										kind: "file",
+										size: 1280,
+										modified: 1,
+										bucket: 1,
+									},
+								],
+							}),
+							status: makeStaticWatchable({ kind: "read", count: 245 }),
+							refresh: async () => null,
+						});
+					case Files.name:
+						return trackRef({
+							read: async () => ({ kind: "text", text: "# Demo\nLine 2\n", size: 14 }),
+						});
+					case Machines.name:
+						return trackRef({
+							machines: makeStaticWatchable({
+								rows: machinesAvailable ? [{ machine: "mach_1", access: "use" }] : [],
+							}),
+						});
 					default:
 						throw forbidden(`Unhandled contract in fixture test: ${Type.name}`);
 				}
 			},
 		} as unknown as Ctx<PiRoamPrincipal>;
+
+		let machinesAvailable = true;
+		const mockKeep: MachineKeep = {
+			reach: async () =>
+				({
+					home: "/Users/operator",
+					platform: "posix",
+					terminals: {
+						list: async () => [
+							{
+								tag: {
+									owner: { kind: "session", session: "ses_alpha_1" },
+									terminal: "trm_1",
+									number: 1,
+									name: "zsh",
+								},
+								exitCode: null,
+							},
+							{
+								tag: {
+									owner: { kind: "session", session: "ses_alpha_1" },
+									terminal: "trm_2",
+									number: 2,
+									name: "build",
+								},
+								exitCode: 0,
+							},
+						],
+					},
+				}) as never,
+			status: () => (machinesAvailable ? "ready" : "unavailable"),
+		};
 
 		const asModelProvider: InterfaceHolder<typeof ModelProvider> = async ({ thing }) => {
 			if (thing === ("prov_anthropic" as ProviderId)) {
@@ -470,10 +549,18 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 		};
 
 		const backend = createChordStreamBackend(mockCtx, {
-			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			things: {
+				pi: async () => "ws_root",
+				answerOf: async () => ({
+					thing: "mach_1",
+					kind: "pi.environments.this-device",
+					implements: "pi.environments.machine",
+					ticks: ["use"],
+				}),
+			} as unknown as Reference<typeof Things>,
 			asModelProvider,
 			serverCtx: () => undefined,
-			machineKeep: () => undefined,
+			machineKeep: () => (machinesAvailable ? mockKeep : undefined),
 			fallbackPiName: () => "Demo Pi",
 		});
 
@@ -579,13 +666,21 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 				emitSnap: (d) => {
 					settingsSnap = d;
 				},
-				emitOps: () => {},
+				emitOps: (ops) => {
+					for (const op of ops) {
+						if (op.op === "replace_settings") {
+							const { op: _op, ...rest } = op;
+							settingsSnap = rest;
+						}
+					}
+				},
 				emitError: (c, m) => {
 					throw new Error(`${c}: ${m}`);
 				},
 			},
 			abort.signal,
 		);
+		await new Promise((r) => setTimeout(r, 10));
 		unsubSettings();
 
 		let preferencesSnap: PreferencesSnap | undefined;
@@ -605,6 +700,85 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 			abort.signal,
 		);
 		unsubPreferences();
+
+		let filesTreeSnap: FilesTreeSnap | undefined;
+		const unsubFiles = await backend.subscribe(
+			"s8",
+			"files.tree",
+			{ session: "ses_alpha_1" },
+			{
+				emitSnap: (d) => {
+					filesTreeSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubFiles();
+
+		let filesUnavailSnap: FilesTreeSnap | undefined;
+		const unsubFilesUnavail = await backend.subscribe(
+			"s9",
+			"files.tree",
+			{ session: "ses_alpha_1", path: "/repo/restricted" },
+			{
+				emitSnap: (d) => {
+					filesUnavailSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubFilesUnavail();
+
+		let terminalsSnap: TerminalsListSnap | undefined;
+		const unsubTerminals = await backend.subscribe(
+			"s10",
+			"terminals.list",
+			{ session: "ses_alpha_1" },
+			{
+				emitSnap: (d) => {
+					terminalsSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubTerminals();
+
+		machinesAvailable = false;
+		let terminalsUnavailSnap: TerminalsListSnap | undefined;
+		const unsubTerminalsUnavail = await backend.subscribe(
+			"s11",
+			"terminals.list",
+			{ session: "ses_alpha_1" },
+			{
+				emitSnap: (d) => {
+					terminalsUnavailSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubTerminalsUnavail();
+
+		const filesReadResult = await backend.call(
+			"files.read",
+			{ session: "ses_alpha_1", path: "/repo/README.md" },
+			abort.signal,
+		);
 
 		assert.equal(openRefs, 0, "Fixture generation must release all Chord references");
 
@@ -642,5 +816,29 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 		assert.equal(preferencesFixture.kind, "snap");
 		assert.equal(preferencesFixture.topic, "preferences");
 		assert.deepEqual(preferencesSnap, preferencesFixture.data);
+
+		const filesTreeFixture = readFixtureFrame<"files.tree">("files.tree.json");
+		assert.equal(filesTreeFixture.kind, "snap");
+		assert.equal(filesTreeFixture.topic, "files.tree");
+		assert.deepEqual(filesTreeSnap, filesTreeFixture.data);
+
+		const filesUnavailFixture = readFixtureFrame<"files.tree">("files.tree.unavailable.json");
+		assert.equal(filesUnavailFixture.kind, "snap");
+		assert.equal(filesUnavailFixture.topic, "files.tree");
+		assert.deepEqual(filesUnavailSnap, filesUnavailFixture.data);
+
+		const terminalsFixture = readFixtureFrame<"terminals.list">("terminals.list.json");
+		assert.equal(terminalsFixture.kind, "snap");
+		assert.equal(terminalsFixture.topic, "terminals.list");
+		assert.deepEqual(terminalsSnap, terminalsFixture.data);
+
+		const terminalsUnavailFixture = readFixtureFrame<"terminals.list">("terminals.list.unavailable.json");
+		assert.equal(terminalsUnavailFixture.kind, "snap");
+		assert.equal(terminalsUnavailFixture.topic, "terminals.list");
+		assert.deepEqual(terminalsUnavailSnap, terminalsUnavailFixture.data);
+
+		const filesReadFixture = readResultFixtureFrame<"files.read">("files.read.json");
+		assert.equal(filesReadFixture.kind, "result");
+		assert.deepEqual(filesReadResult, filesReadFixture.data);
 	});
 });

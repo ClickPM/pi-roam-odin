@@ -13,6 +13,10 @@ ENABLED_TOPICS :: proto.Topic_Set{
 	.Sessions_List,
 	.Inbox_List,
 	.Transcript_Entries,
+	.Files_Tree,
+	.Git_Status,
+	.Git_Diff,
+	.Terminals_List,
 	.Preferences,
 }
 

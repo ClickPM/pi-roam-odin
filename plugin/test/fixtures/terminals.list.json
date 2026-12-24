@@ -1,0 +1,20 @@
+{
+	"kind": "snap",
+	"subId": "s10",
+	"topic": "terminals.list",
+	"data": {
+		"session": "ses_alpha_1",
+		"rows": [
+			{
+				"id": "trm_1",
+				"title": "zsh",
+				"running": true
+			},
+			{
+				"id": "trm_2",
+				"title": "build",
+				"running": false
+			}
+		]
+	}
+}

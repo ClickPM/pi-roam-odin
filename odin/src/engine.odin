@@ -354,6 +354,9 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Sessions_Updated:
+		// J4: Migrate any early drafts stored under `session:<project>` into `new:<project>`
+		// even if the user left that project route before `sessions.list` became ready.
+		ui.shell_migrate_project_drafts(&v.shell, &v.store)
 		if v.store.route_kind == .Coding_Session {
 			rt := proto.resolve_coding_route_target(&v.store)
 			switch rt.kind {
@@ -366,9 +369,6 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 				if len(v.store.active_session_id) > 0 {
 					proto.store_set_active_session(&v.store, "")
 				}
-				old_key := fmt.tprintf("session:%s", rt.id)
-				new_key := fmt.tprintf("new:%s", rt.id)
-				ui.shell_migrate_draft_key(&v.shell, old_key, new_key)
 				ui.shell_on_route_or_session_changed(&v.shell, &v.store)
 			case .Root_New_Session:
 				if len(v.store.sessions) > 0 && ui.shell_composer_is_empty(&v.shell) {
@@ -404,8 +404,28 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		ui.shell_on_inbox_updated(&v.shell, &v.store, ev.is_snapshot)
 		view_mark_dirty(v)
 
+	case .Git_Updated:
+		// K3: If the explicitly selected diff file disappeared from `git.status`, fall back to auto-selection.
+		if len(v.shell.git_diff_path) > 0 &&
+		   proto.store_topic_status(&v.store, .Git_Status) == .Ready &&
+		   v.store.git_status_state == .Normal &&
+		   v.store.git_status_session == v.store.active_session_id {
+			found := false
+			for cf in v.store.git_changed_files {
+				if cf.path == v.shell.git_diff_path {
+					found = true
+					break
+				}
+			}
+			if !found {
+				ui.shell_select_git_diff_path(&v.shell, &v.store, "")
+				sync_subscriptions(v)
+			}
+		}
+		view_mark_dirty(v)
+
 	case .Transcript_Updated, .Files_Updated, .File_Content_Loaded,
-		.Git_Updated, .Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated:
+		.Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated:
 		view_mark_dirty(v)
 
 	case .Preferences_Updated:
@@ -479,6 +499,11 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		if (ev.call_kind == .Send_Message || ev.call_kind == .Create_Session) && len(ev.call_text) > 0 {
 			ui.shell_record_failed_draft(&v.shell, &v.store, ev.call_target_is_new, ev.call_target_id, ev.call_text, ev.call_send_seq)
 		}
+		if ev.call_kind == .Files_Read {
+			// K4: File read errors are shown inline with a Retry button in FilesPane.
+			view_mark_dirty(v)
+			return
+		}
 		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
 			ui.shell_show_toast(&v.shell, msg)
@@ -538,8 +563,18 @@ view_commit_ime_text :: proc(v: ^View, text: string) {
 view_set_focus :: proc(v: ^View, focused: bool) {
 	v.focused = focused
 	v.shell.window_focused = focused
-	v.shell.composer_focused = focused && ui.shell_composer_visible(&v.shell, &v.store)
-	if !focused {
+	if focused {
+		if ui.shell_composer_visible(&v.shell, &v.store) {
+			v.shell.composer_focused = true
+			v.shell.composer_restore_focus = false
+		} else {
+			// J3: Window regained focus while Composer is hidden (palette, Files pane, Settings):
+			// arm restore flag so Composer automatically regains focus once visible again.
+			v.shell.composer_focused = false
+			v.shell.composer_restore_focus = true
+		}
+	} else {
+		v.shell.composer_focused = false
 		v.shell.composer_restore_focus = false
 	}
 	view_mark_dirty(v)
@@ -652,6 +687,9 @@ sync_subscriptions :: proc(v: ^View) {
 	for f in frames {
 		host_transport_send_text(v, f)
 		delete(f)
+	}
+	if len(frames) > 0 {
+		view_mark_dirty(v)
 	}
 }
 
