@@ -660,9 +660,20 @@ emit_box_subtree :: proc(
 		if (.Text_Wrap in box.flags) && len(box.wrapped_lines) > 0 {
 			line_h := max(font_sz * 1.52, 16.0)
 			ty := r.y0 + box.style.padding[1]
+			line_spec := UI_Font_Spec{size_dp = font_sz, weight = box.style.font.weight, is_mono = box.style.font.is_mono}
 			for line in box.wrapped_lines {
 				if ty + line_h >= text_clip.y0 && ty <= text_clip.y1 {
-					dl_push_text(dl, r.x0 + left_pad, ty, line, font_sz, tc, box.style.font.is_mono, text_clip, is_bold)
+					tx := r.x0 + left_pad
+					switch box.style.text_align {
+					case .Center, .Top_Center, .Bottom_Center:
+						lw := ui_measure_text(ctx, line, line_spec)
+						tx = r.x0 + left_pad + max(0.0, (avail_w - lw) * 0.5)
+					case .Center_Right, .Top_Right, .Bottom_Right:
+						lw := ui_measure_text(ctx, line, line_spec)
+						tx = r.x1 - right_pad - lw
+					case .None, .Center_Left, .Top_Left, .Bottom_Left:
+					}
+					dl_push_text(dl, tx, ty, line, font_sz, tc, box.style.font.is_mono, text_clip, is_bold)
 				}
 				ty += line_h
 			}

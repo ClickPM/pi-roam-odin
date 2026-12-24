@@ -155,9 +155,9 @@ test_craft_scroll_easing_and_resize_snap :: proc(t: ^testing.T) {
 	tree: a11y.Tree
 	defer a11y.tree_destroy(&tree)
 
-	// Open the Markdown pane (long scrolling document) so its scroll view overflows.
-	ui.panes_open_tab(&sh.panes, .Markdown, 0)
-	sh.panes.groups[0].active_tab = .Markdown
+	// Open Settings Appearance (43 real built-in palettes) so its scroll view overflows honestly.
+	store.route_kind = .Settings_Center
+	sh.settings_section = .Appearance
 	ui.shell_layout_and_build(&sh, &store, &tree, 2.0)
 	ui.shell_layout_and_build(&sh, &store, &tree, 2.016)
 
@@ -169,7 +169,7 @@ test_craft_scroll_easing_and_resize_snap :: proc(t: ^testing.T) {
 			break
 		}
 	}
-	testing.expect(t, scroll_box != nil, "markdown pane must produce an overflowing scroll container")
+	testing.expect(t, scroll_box != nil, "settings appearance must produce an overflowing scroll container")
 	if scroll_box == nil do return
 
 	// Feed a wheel event inside the scroll rect: target jumps, visible offset lags (easing).
@@ -407,8 +407,8 @@ test_craft_edge_fade_only_when_overflowing :: proc(t: ^testing.T) {
 	tree: a11y.Tree
 	defer a11y.tree_destroy(&tree)
 
-	ui.panes_open_tab(&sh.panes, .Markdown, 0)
-	sh.panes.groups[0].active_tab = .Markdown
+	store.route_kind = .Settings_Center
+	sh.settings_section = .Appearance
 	ui.shell_layout_and_build(&sh, &store, &tree, 8.0)
 
 	count_gradient_quads :: proc(sh: ^ui.Shell) -> int {
@@ -428,7 +428,7 @@ test_craft_edge_fade_only_when_overflowing :: proc(t: ^testing.T) {
 
 	before := count_gradient_quads(&sh)
 
-	// Scroll the markdown document down: top edge now hides overflow -> fade appears.
+	// Scroll the appearance palette grid down: top edge now hides overflow -> fade appears.
 	ui.shell_layout_and_build(&sh, &store, &tree, 8.016)
 	scroll_box: ^ui.UI_Box
 	for _, b in sh.ui.box_cache {
@@ -438,7 +438,7 @@ test_craft_edge_fade_only_when_overflowing :: proc(t: ^testing.T) {
 			break
 		}
 	}
-	testing.expect(t, scroll_box != nil, "markdown scroll container must exist")
+	testing.expect(t, scroll_box != nil, "appearance scroll container must exist")
 	if scroll_box == nil do return
 
 	cx := (scroll_box.rect.x0 + scroll_box.rect.x1) * 0.5

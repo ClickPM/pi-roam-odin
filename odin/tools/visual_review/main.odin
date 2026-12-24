@@ -493,14 +493,15 @@ run_locale_suite :: proc(
 		_ = pi.pi_odin_view_frame(view, 3.0)
 		host_capture_clear_messages(hc)
 
-		ui.menu_open_quick(&view.shell.menu, ui.Vec2{286, 138}, 1440, 900, 3.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, true)
-		ui.menu_expand_item(&view.shell.menu, 0, 5, 1440, 900, 3.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog)
-		ui.menu_expand_item(&view.shell.menu, 1, 5, 1440, 900, 3.06, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog)
+		ui.menu_open_quick(&view.shell.menu, ui.Vec2{286, 138}, 1440, 900, 3.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n, true)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Theme, 1440, 900, 3.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 1, .Sub_Theme_Dark, 1440, 900, 3.06, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
 		view.shell.menu.levels[2].hovered_idx = 4
 		view.shell.menu.show_safe_triangle_visual = true
 
 		lvl0 := view.shell.menu.levels[0].rect
-		theme_y := lvl0.y0 + ui.MENU_PADDING_DP + ui.MENU_SEARCH_HEIGHT_DP + ui.MENU_ITEM_HEIGHT_DP * 4 + 9.0 + ui.MENU_ITEM_HEIGHT_DP * 0.5
+		theme_idx := ui.menu_find_submenu_idx(&view.shell.menu, 0, .Sub_Theme)
+		theme_y := ui.menu_item_center_y(&view.shell.menu, 0, theme_idx)
 		_ = send_pointer(view, 0, 0, lvl0.x1 - 22.0, theme_y + ui.MENU_ITEM_HEIGHT_DP * 0.85, 3.08)
 		wakeup_ms := extract_wakeup_delay_ms(hc.page_sends[:])
 		view.dirty = true
@@ -526,9 +527,9 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
-		ui.menu_open_quick(&view.shell.menu, ui.Vec2{286, 138}, 1440, 900, 4.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, true)
-		ui.menu_expand_item(&view.shell.menu, 0, 5, 1440, 900, 4.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog)
-		ui.menu_expand_item(&view.shell.menu, 1, 6, 1440, 900, 4.06, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog)
+		ui.menu_open_quick(&view.shell.menu, ui.Vec2{286, 138}, 1440, 900, 4.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n, true)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Theme, 1440, 900, 4.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 1, .Sub_Theme_Light, 1440, 900, 4.06, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
 		view.shell.menu.levels[2].hovered_idx = 2
 		view.shell.menu.show_safe_triangle_visual = true
 		view.dirty = true
@@ -553,8 +554,8 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		_ = pi.pi_odin_view_frame(view, 5.0)
 		_ = send_key(view, 0x4B, 2)
-		ui.palette_push_page(&view.shell.palette, .Search_Messages, &view.store, &view.shell.catalog)
-		send_text(view, "glass")
+		ui.palette_push_page(&view.shell.palette, .Switch_Theme, &view.store, &view.shell.catalog, &view.shell.i18n)
+		send_text(view, "merino")
 		mid_anim := pi.pi_odin_view_frame(view, 5.035)
 
 		base := "05-board3-command-palette-dark"
@@ -601,7 +602,7 @@ run_locale_suite :: proc(
 		_ = send_key(view, 0x1B, 0)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
-		view.shell.inbox_selected_idx = 0
+		ui.shell_set_inbox_selected_id(&view.shell, "inb_1")
 		pi.view_start_inbox_decline(view, "inb_2")
 		view.dirty = true
 
@@ -687,7 +688,6 @@ run_locale_suite :: proc(
 		ui.panes_open_tab(&view.shell.panes, .Markdown, 0)
 		ui.panes_open_tab(&view.shell.panes, .Session_Info, 1)
 		view.shell.panes.active_group = 0
-		view.shell.session_info_tab = 1
 		view.dirty = true
 
 		base := "11-board7-collab-debug-dark"

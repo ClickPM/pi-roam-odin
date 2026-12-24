@@ -45,6 +45,30 @@ Inbox_Decline_Tracker :: struct {
 	toast_needs_arm:            bool,
 }
 
+Saved_Draft :: struct {
+	is_new:    bool,
+	target_id: string,
+	text:      string,
+}
+
+Write_Call_Kind :: enum u8 {
+	Transcript_Send,
+	Transcript_Stop,
+	Sessions_Create,
+	Sessions_Pin,
+	Sessions_Archive,
+}
+
+Write_Call :: struct {
+	kind:       Write_Call_Kind,
+	session_id: string,
+	project_id: string,
+	title:      string,
+	text:       string,
+	mode:       proto.Send_Mode,
+	flag:       bool,
+}
+
 Ui_Hit_Kind :: enum i32 {
 	None    = 0,
 	Drag    = 1,
@@ -113,7 +137,6 @@ Shell :: struct {
 	// Sidebar Rail state
 	rail_width:          f32,
 	rail_collapsed:      bool,
-	show_things:         bool,
 	archive_expanded:    bool,
 	collapsed_projects:  map[string]bool,
 
@@ -123,39 +146,38 @@ Shell :: struct {
 	thinking_expanded:   bool,
 	selected_file_name:  string,
 	active_terminal_idx: int,
-	md_edit_mode:        bool,
-	widget_version:      int,
-	session_info_tab:    int,
 
 	// Composer & Dropdown state
-	selected_model:      string,
-	selected_thinking:   string,
 	send_mode:           proto.Send_Mode,
 	dropdown:            Dropdown_State,
-	context_ring_draw:   Ring_Draw_Data,
 
 	// Board 4 Inbox state
-	inbox_history_tab:     bool,
-	inbox_selected_idx:    int,
-	inbox_radio_pick:      int,
-	inbox_remember_choice: bool,
+	inbox_history_tab:       bool,
+	inbox_selected_id:       string,
+	inbox_selection_cleared: bool,
 
-	// Board 6 Settings / Account / Plugins state
+	// Stable ID-keyed accessibility node maps (C0.7)
+	a11y_session_ids:        map[string]u64,
+	a11y_session_by_node:    map[u64]string,
+	next_a11y_session_node:  u64,
+	a11y_inbox_reject_ids:   map[string]u64,
+	a11y_inbox_by_node:      map[u64]string,
+	next_a11y_inbox_node:    u64,
+
+	// Target-scoped failed draft retention (C0.4)
+	saved_drafts:            [dynamic]Saved_Draft,
+
+	// Board 6 Settings / Account state
 	settings_section:      Settings_Section,
 	account_section:       Account_Section,
 	modal_open_time_s:     f64,
 	settings_return_route: string,
-	settings_checks:       [4]bool,
-	plugin_toggles:        [6]bool,
-	plugins_pending_count: int,
 
 	// Custom draw structs (frame-stable addresses)
 	logo_draw_main:      Pi_Logo_Draw,
 	logo_draw_mini:      Pi_Logo_Draw,
-	logo_draw_radius:    Pi_Logo_Draw,
 	glyph_coding:        Pixel_Glyph_Draw,
 	glyph_around:        Pixel_Glyph_Draw,
-	canvas_draw:         Canvas_Draw_Data,
 	safe_tri_draw:       Safe_Tri_Draw_Data,
 	pod_bridge_draws:    [2]Tab_Bridge_Draw,
 	last_reported_dark:  bool,
@@ -216,16 +238,11 @@ shell_init :: proc(sh: ^Shell, w, h, scale: f32) {
 	panes_init(&sh.panes)
 	sh.thinking_expanded = true
 	sh.selected_file_name = ""
-	sh.selected_model = ""
-	sh.selected_thinking = ""
 	sh.send_mode = .Steer
-	sh.widget_version = 3
-	sh.session_info_tab = 1 // Trace tab default for rich Gantt visualization
 	sh.settings_section = .Appearance
 	sh.account_section = .Shortcuts
-	sh.settings_checks = {true, true, true, false}
-	sh.plugin_toggles = {true, true, true, true, true, false}
-	sh.plugins_pending_count = 0
+	sh.next_a11y_session_node = a11y.NODE_SESSION_BASE
+	sh.next_a11y_inbox_node = a11y.NODE_INBOX_REJECT_BASE
 }
 
 shell_destroy :: proc(sh: ^Shell) {
@@ -246,6 +263,20 @@ shell_destroy :: proc(sh: ^Shell) {
 		delete(k)
 	}
 	delete(sh.collapsed_projects)
+	if len(sh.inbox_selected_id) > 0 do delete(sh.inbox_selected_id)
+	for k in sh.a11y_session_ids do delete(k)
+	delete(sh.a11y_session_ids)
+	for _, v in sh.a11y_session_by_node do delete(v)
+	delete(sh.a11y_session_by_node)
+	for k in sh.a11y_inbox_reject_ids do delete(k)
+	delete(sh.a11y_inbox_reject_ids)
+	for _, v in sh.a11y_inbox_by_node do delete(v)
+	delete(sh.a11y_inbox_by_node)
+	for d in sh.saved_drafts {
+		if len(d.target_id) > 0 do delete(d.target_id)
+		if len(d.text) > 0 do delete(d.text)
+	}
+	delete(sh.saved_drafts)
 	ime.text_buffer_destroy(&sh.composer)
 	ime.composition_destroy(&sh.ime_comp)
 	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
@@ -464,13 +495,170 @@ shell_cancel_decline_if_gone :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	}
 }
 
-shell_restore_composer_if_empty :: proc(sh: ^Shell, text: string) {
-	if len(text) == 0 do return
+shell_restore_composer_if_empty :: proc(sh: ^Shell, text: string) -> bool {
+	if len(text) == 0 do return false
 	if len(ime.text_buffer_string(&sh.composer)) > 0 || len(sh.ime_comp.marked) > 0 {
-		return
+		return false
 	}
 	ime.text_buffer_insert(&sh.composer, text)
 	sh.effects.dirty = true
+	return true
+}
+
+@(private)
+current_composer_target :: proc(store: ^proto.Stream_Store) -> (valid: bool, is_new: bool, target_id: string) {
+	if store.route_kind == .Coding_Session && len(store.active_session_id) > 0 {
+		return true, false, store.active_session_id
+	}
+	if store.route_kind == .Start_Project {
+		return true, true, current_start_project_id(store)
+	}
+	return false, false, ""
+}
+
+shell_try_restore_draft_for_current_target :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if len(sh.saved_drafts) == 0 do return
+	valid, cur_is_new, cur_id := current_composer_target(store)
+	if !valid do return
+	if len(ime.text_buffer_string(&sh.composer)) > 0 || len(sh.ime_comp.marked) > 0 {
+		return
+	}
+
+	b: strings.Builder
+	strings.builder_init(&b, context.temp_allocator)
+	matched := 0
+	for d in sh.saved_drafts {
+		if d.is_new == cur_is_new && d.target_id == cur_id {
+			if matched > 0 do strings.write_byte(&b, '\n')
+			strings.write_string(&b, d.text)
+			matched += 1
+		}
+	}
+	if matched == 0 do return
+
+	combined := strings.to_string(b)
+	if shell_restore_composer_if_empty(sh, combined) {
+		i := 0
+		for i < len(sh.saved_drafts) {
+			d := sh.saved_drafts[i]
+			if d.is_new == cur_is_new && d.target_id == cur_id {
+				if len(d.target_id) > 0 do delete(d.target_id)
+				if len(d.text) > 0 do delete(d.text)
+				ordered_remove(&sh.saved_drafts, i)
+			} else {
+				i += 1
+			}
+		}
+	}
+}
+
+shell_record_failed_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_new: bool, target_id: string, text: string) {
+	if len(text) == 0 do return
+	append(&sh.saved_drafts, Saved_Draft{
+		is_new    = is_new,
+		target_id = len(target_id) > 0 ? strings.clone(target_id) : "",
+		text      = strings.clone(text),
+	})
+	shell_try_restore_draft_for_current_target(sh, store)
+}
+
+shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	shell_try_restore_draft_for_current_target(sh, store)
+}
+
+// Stable ID-keyed a11y node allocation so list mutations between frame & action never hit the wrong row.
+shell_a11y_id_for_session :: proc(sh: ^Shell, session_id: string) -> u64 {
+	if len(session_id) == 0 do return 0
+	if existing, ok := sh.a11y_session_ids[session_id]; ok {
+		return existing
+	}
+	if sh.next_a11y_session_node >= a11y.NODE_INBOX_REJECT_BASE - 1000 {
+		// Guard against exhausting [1000..1999] (keep [2000..2999] strictly unused).
+		return 0
+	}
+	nid := sh.next_a11y_session_node
+	sh.next_a11y_session_node += 1
+	sh.a11y_session_ids[strings.clone(session_id)] = nid
+	sh.a11y_session_by_node[nid] = strings.clone(session_id)
+	return nid
+}
+
+shell_session_id_for_a11y :: proc(sh: ^Shell, node_id: u64) -> string {
+	if sid, ok := sh.a11y_session_by_node[node_id]; ok {
+		return sid
+	}
+	return ""
+}
+
+shell_a11y_id_for_inbox_reject :: proc(sh: ^Shell, item_id: string) -> u64 {
+	if len(item_id) == 0 do return 0
+	if existing, ok := sh.a11y_inbox_reject_ids[item_id]; ok {
+		return existing
+	}
+	if sh.next_a11y_inbox_node >= a11y.NODE_MENU_ITEM_BASE {
+		return 0
+	}
+	nid := sh.next_a11y_inbox_node
+	sh.next_a11y_inbox_node += 1
+	sh.a11y_inbox_reject_ids[strings.clone(item_id)] = nid
+	sh.a11y_inbox_by_node[nid] = strings.clone(item_id)
+	return nid
+}
+
+shell_inbox_id_for_a11y :: proc(sh: ^Shell, node_id: u64) -> string {
+	if id, ok := sh.a11y_inbox_by_node[node_id]; ok {
+		return id
+	}
+	return ""
+}
+
+shell_set_inbox_selected_id :: proc(sh: ^Shell, id: string) {
+	if len(sh.inbox_selected_id) > 0 {
+		delete(sh.inbox_selected_id)
+		sh.inbox_selected_id = ""
+	}
+	if len(id) > 0 {
+		sh.inbox_selected_id = strings.clone(id)
+		sh.inbox_selection_cleared = false
+	} else {
+		sh.inbox_selection_cleared = true
+	}
+}
+
+shell_find_inbox_waiting_idx :: proc(store: ^proto.Stream_Store, id: string) -> int {
+	if len(id) == 0 do return -1
+	for item, idx in store.inbox_waiting {
+		if item.id == id do return idx
+	}
+	return -1
+}
+
+shell_find_inbox_history_idx :: proc(store: ^proto.Stream_Store, id: string) -> int {
+	if len(id) == 0 do return -1
+	for item, idx in store.inbox_history {
+		if item.id == id do return idx
+	}
+	return -1
+}
+
+shell_sync_inbox_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if sh.inbox_history_tab {
+		if len(sh.inbox_selected_id) > 0 {
+			if shell_find_inbox_history_idx(store, sh.inbox_selected_id) < 0 {
+				shell_set_inbox_selected_id(sh, "")
+			}
+		} else if !sh.inbox_selection_cleared && len(store.inbox_history) > 0 {
+			shell_set_inbox_selected_id(sh, store.inbox_history[0].id)
+		}
+	} else {
+		if len(sh.inbox_selected_id) > 0 {
+			if shell_find_inbox_waiting_idx(store, sh.inbox_selected_id) < 0 {
+				shell_set_inbox_selected_id(sh, "")
+			}
+		} else if !sh.inbox_selection_cleared && len(store.inbox_waiting) > 0 {
+			shell_set_inbox_selected_id(sh, store.inbox_waiting[0].id)
+		}
+	}
 }
 
 shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
@@ -481,11 +669,45 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 			sh.decline.call_id = ""
 		}
 	}
-	for i := len(store.pending_calls) - 1; i >= 0; i -= 1 {
-		pc := store.pending_calls[i]
+
+	had_in_flight_send := false
+	for pc in store.pending_calls {
 		if (pc.kind == .Send_Message || pc.kind == .Create_Session) && len(pc.text) > 0 {
-			shell_restore_composer_if_empty(sh, pc.text)
-			break
+			had_in_flight_send = true
+			append(&sh.saved_drafts, Saved_Draft{
+				is_new    = pc.target_is_new,
+				target_id = len(pc.target_id) > 0 ? strings.clone(pc.target_id) : "",
+				text      = strings.clone(pc.text),
+			})
+		}
+	}
+	if had_in_flight_send {
+		shell_try_restore_draft_for_current_target(sh, store)
+	}
+
+	creating_msg := shell_tr(sh, .Start_Creating_Session)
+	// Strip any queued "Creating session…" notice on disconnect.
+	qi := 0
+	for qi < len(sh.queued_toasts) {
+		if sh.queued_toasts[qi] == creating_msg {
+			delete(sh.queued_toasts[qi])
+			ordered_remove(&sh.queued_toasts, qi)
+		} else {
+			qi += 1
+		}
+	}
+	if had_in_flight_send || (sh.toast_active && sh.toast_msg == creating_msg) {
+		disc_msg := shell_tr(sh, .Status_Disconnected_In_Flight)
+		if decline_banner_visible(sh) {
+			shell_show_toast(sh, disc_msg, 0)
+		} else {
+			if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
+			sh.toast_msg = strings.clone(disc_msg)
+			sh.toast_start_s = 0
+			sh.toast_duration_s = 4.0
+			sh.toast_active = true
+			sh.toast_needs_arm = true
+			sh.effects.dirty = true
 		}
 	}
 }
@@ -508,6 +730,7 @@ shell_on_inbox_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_snapsh
 		}
 	}
 	shell_cancel_decline_if_gone(sh, store)
+	shell_sync_inbox_selection(sh, store)
 }
 
 // Immediately dispatches a pending delayed decline (called on 5s expiry, second decline, or view deactivation).
@@ -689,8 +912,9 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		sh.prev_route_kind = i32(store.route_kind)
 	}
 
-	// Cancel pending/not-sent decline if the request already left the waiting list.
+	// Cancel pending/not-sent decline if the request already left the waiting list, and sync selection by id.
 	shell_cancel_decline_if_gone(sh, store)
+	shell_sync_inbox_selection(sh, store)
 
 	if advance_clock {
 		// Arm delayed decline deadline and banner reveal clock on the first real frame after triggering.
@@ -739,9 +963,20 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 			}
 		}
 
-		if menu_tick(&sh.menu, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog) {
+		if menu_tick(&sh.menu, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n) {
 			sh.effects.dirty = true
 		}
+	}
+
+	// Keep open overlays synchronized if language / pseudo-locale changed.
+	if sh.menu.open {
+		menu_refresh_locale(&sh.menu, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
+	}
+	if sh.palette.open {
+		palette_refresh_locale(&sh.palette, store, &sh.catalog, &sh.i18n)
+	}
+	if sh.dropdown.open {
+		dropdown_refresh_locale(&sh.dropdown, store, &sh.i18n)
 	}
 
 	// Apply live hover theme preview when browsing themes inside Level 2/3 menus
@@ -773,31 +1008,31 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		build_multipane_workspace(sh, store, now_s)
 
 	case .Inbox:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, shell_tr(sh, .Inbox_Title), .Inbox, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, sh.plugins_pending_count, cur_rail_w)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, shell_tr(sh, .Inbox_Title), .Inbox, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, store.settings_pending_apply, cur_rail_w)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_inbox_split_board(sh, store, now_s)
 
 	case .Start_Project:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, "", .None, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, sh.plugins_pending_count, cur_rail_w)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", .None, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, store.settings_pending_apply, cur_rail_w)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			build_start_project_board(sh, store, now_s)
 		}, store, now_s)
 
 	case .Home_Launcher:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, "", .None, store.pi_name, false, sh.menu.open, true, false, sh.plugins_pending_count, 0.0)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", .None, store.pi_name, false, sh.menu.open, true, false, store.settings_pending_apply, 0.0)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_home_launcher_board(sh, store, now_s)
 
 	case .Plugins_Page:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, "", .None, store.pi_name, false, sh.menu.open, true, true, sh.plugins_pending_count, 0.0)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", .None, store.pi_name, false, sh.menu.open, true, true, store.settings_pending_apply, 0.0)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			build_plugins_page_board(sh, store, now_s)
 		}, store, now_s, full_pad_left = true)
 
 	case .Fallback_Classic:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, store.host_ctx, store.areas, shell_tr(sh, .Classic_View), .Layers, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, sh.plugins_pending_count, cur_rail_w)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, shell_tr(sh, .Classic_View), .Layers, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, store.settings_pending_apply, cur_rail_w)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, _now_s: f64) {
 			build_fallback_view(sh, store)
@@ -814,7 +1049,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 
 	if sh.palette.open {
-		activated, pact, hov_changed, dismissed := palette_build_ui(&sh.palette, &sh.ui, &sh.theme, store, &sh.catalog, &sh.ime_comp, &sh.live_caret)
+		activated, pact, hov_changed, dismissed := palette_build_ui(&sh.palette, &sh.ui, &sh.theme, store, &sh.catalog, &sh.i18n, &sh.ime_comp, &sh.live_caret)
 		if dismissed {
 			ime.composition_destroy(&sh.ime_comp)
 			restore_id := palette_close(&sh.palette)
@@ -843,7 +1078,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 
 	if sh.menu.open {
-		menu_build_ui(&sh.menu, &sh.ui, &sh.theme, &sh.safe_tri_draw)
+		menu_build_ui(&sh.menu, &sh.ui, &sh.theme, &sh.i18n, &sh.safe_tri_draw)
 	}
 
 	if decline_banner_visible(sh) {
@@ -1080,7 +1315,7 @@ build_pane_group_column :: proc(
 			compact_icon := icon_only_inactive && !on && tk != .Chat
 			tab := ui_make_box_f(&sh.ui, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Border} + ctrl_flag, "##ptab_%d_%d", g_idx, ti)
 			tab.role = .Tab
-			tab.aria.label = pane_kind_label(tk)
+			tab.aria.label = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
 			tab.aria.selected = on
 			tab_strict: f32 = compact_icon ? 1.0 : (multi_tabs ? (on ? (icon_only_inactive ? 0.85 : (crowded ? 0.55 : 0.65)) : (crowded ? 0.05 : 0.15)) : 1.0)
 			tab.style.size = {UI_Size{kind = .Children_Sum, strictness = tab_strict}, ui_px(32.0, 1.0)}
@@ -1121,7 +1356,7 @@ build_pane_group_column :: proc(
 			}
 			if !compact_icon {
 				lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ptabl_%d_%d", g_idx, ti)
-				lbl.text = pane_kind_label(tk)
+				lbl.text = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
 				lbl.style.size = {UI_Size{kind = .Text_Content, value = 0, strictness = 0.0}, ui_px(22.0, 1.0)}
 				lbl.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
 				on_f: f32 = on ? 1.0 : 0.0
@@ -1160,7 +1395,7 @@ build_pane_group_column :: proc(
 		add_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##pane_add_%d", g_idx), .Plus, shell_tr(sh, .Tab_Add_View), 22.0, false, false, ctrl_flag)
 		grp.add_rect = add_sig.box.rect
 		if add_sig.clicked {
-			menu_open_add_view(&sh.menu, Vec2{add_sig.box.rect.x0, add_sig.box.rect.y1 + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+			menu_open_add_view(&sh.menu, Vec2{add_sig.box.rect.x0, add_sig.box.rect.y1 + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 			sh.effects.dirty = true
 		}
 	}
@@ -1181,7 +1416,7 @@ build_pane_group_column :: proc(
 
 	// Rightmost group gets Titlebar right controls (unified compact style, ultra_compact below 560dp macOS!)
 	if has_right_controls {
-		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, sh.menu.open, sh.plugins_pending_count, compact = true, ultra_compact = ultra_compact)
+		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, sh.menu.open, store.settings_pending_apply, compact = true, ultra_compact = ultra_compact)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 	}
 	ui_pop_parent(&sh.ui) // tbar
@@ -1231,15 +1466,15 @@ build_pane_group_column :: proc(
 	ui_push_parent(&sh.ui, pod)
 	switch grp.active_tab {
 	case .Chat:             build_chat_pane(sh, store, now_s)
-	case .Changes:          build_changes_pane(sh, store, now_s)
-	case .Files:            build_files_pane(sh, store)
-	case .Terminals:        build_terminals_pane(sh, store, now_s)
-	case .Markdown:         build_markdown_pane(sh, now_s)
-	case .Canvas:           build_canvas_pane(sh, now_s)
-	case .Html_Widget:      build_widget_pane(sh, now_s)
-	case .Session_Info:     build_session_info_pane(sh, store, now_s)
-	case .Session_Settings: build_session_settings_pane(sh)
-	case .Summary:          build_summary_pane(sh)
+	case .Changes:          build_changes_pane(sh, store, g_idx)
+	case .Files:            build_files_pane(sh, store, g_idx)
+	case .Terminals:        build_terminals_pane(sh, store, g_idx)
+	case .Markdown:         build_markdown_pane(sh, store, g_idx)
+	case .Canvas:           build_canvas_pane(sh, store, g_idx)
+	case .Html_Widget:      build_widget_pane(sh, store, g_idx)
+	case .Session_Info:     build_session_info_pane(sh, store, g_idx)
+	case .Session_Settings: build_session_settings_pane(sh, store, g_idx)
+	case .Summary:          build_summary_pane(sh, store, g_idx)
 	}
 	ui_pop_parent(&sh.ui) // pod
 	ui_pop_parent(&sh.ui) // col
@@ -1320,7 +1555,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		s_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_top_search", .Search, shell_tr(sh, .Palette_Search_Label), 24.0, false, false, btn_flags, a11y.NODE_BTN_SIDEBAR_SEARCH)
 		if s_sig.clicked {
 			ime.composition_destroy(&sh.ime_comp)
-			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
+			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 			sh.effects.dirty = true
 		}
 		inbox_aria := store.inbox_unread_count > 0 ? shell_tr_count(sh, .Rail_Inbox_Unread_One, .Rail_Inbox_Unread_Other, store.inbox_unread_count) : shell_tr(sh, .Inbox_Title)
@@ -1369,7 +1604,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		nsig := ui_signal_from_box(&sh.ui, nrow)
 		nrow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, store.route_kind == .Start_Project ? 0.12 : 0.08 * nrow.hot_t)
 		if nsig.clicked {
-			navigate_to_route(sh, store, proto.route_new_session(store.root_workspace, ""))
+			open_new_session_page(sh, store)
 			sh.effects.dirty = true
 		}
 		ui_push_parent(&sh.ui, nrow)
@@ -1405,7 +1640,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			for row, idx in store.sessions {
 				if !row.pinned || row.archived do continue
 				is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
-				rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, a11y.NODE_SESSION_BASE + u64(idx), false, shell_format_time(sh, row.updated_at_ms))
+				rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), false, shell_format_time(sh, row.updated_at_ms))
 				if rsig.clicked {
 					select_session_by_id(sh, store, row.id)
 					sh.effects.dirty = true
@@ -1461,7 +1696,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 					for row, idx in store.sessions {
 						if row.archived || row.pinned || row.project_id != proj.id do continue
 						is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
-						rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, a11y.NODE_SESSION_BASE + u64(idx), true, shell_format_time(sh, row.updated_at_ms))
+						rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), true, shell_format_time(sh, row.updated_at_ms))
 						if rsig.clicked {
 							select_session_by_id(sh, store, row.id)
 							sh.effects.dirty = true
@@ -1492,7 +1727,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 				for row, idx in store.sessions {
 					if row.pinned || row.archived || len(row.project_id) > 0 do continue
 					is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
-					rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, a11y.NODE_SESSION_BASE + u64(idx), false, shell_format_time(sh, row.updated_at_ms))
+					rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), false, shell_format_time(sh, row.updated_at_ms))
 					if rsig.clicked {
 						select_session_by_id(sh, store, row.id)
 						sh.effects.dirty = true
@@ -1542,12 +1777,12 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		ui_push_parent(&sh.ui, mini_col)
 
 		s1 := ui_icon_button(&sh.ui, &sh.theme, "##mini_search", .Search, shell_tr(sh, .Palette_Search_Label), 28.0, false, false, {}, a11y.NODE_BTN_SIDEBAR_SEARCH)
-		if s1.clicked do palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
+		if s1.clicked do palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 		mini_inbox_aria := store.inbox_unread_count > 0 ? shell_tr_count(sh, .Rail_Inbox_Unread_One, .Rail_Inbox_Unread_Other, store.inbox_unread_count) : shell_tr(sh, .Inbox_Title)
 		s2 := ui_icon_button(&sh.ui, &sh.theme, "##mini_inbox", .Inbox, mini_inbox_aria, 28.0, store.route_kind == .Inbox, store.inbox_unread_count > 0, {}, a11y.NODE_BTN_SIDEBAR_INBOX)
 		if s2.clicked do navigate_to_route(sh, store, proto.route_inbox())
 		s3 := ui_icon_button(&sh.ui, &sh.theme, "##mini_new", .Plus, shell_tr(sh, .Rail_New_Session), 28.0, false, false, {}, a11y.NODE_BTN_NEW_SESSION)
-		if s3.clicked { navigate_to_route(sh, store, proto.route_new_session(store.root_workspace, "")); sh.effects.dirty = true }
+		if s3.clicked { open_new_session_page(sh, store); sh.effects.dirty = true }
 		ui_pop_parent(&sh.ui)
 	}
 
@@ -1617,16 +1852,18 @@ build_classic_fallback_card :: proc(
 	body: string,
 	target_route: string,
 	a11y_btn_id: u64 = 0,
+	fill_height: bool = true,
 ) {
 	center := ui_make_box_f(&sh.ui, {}, "%s_center", id_prefix)
-	center.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+	center.style.size = {ui_pct(1.0, 0.0), fill_height ? ui_grow(1.0, 0.0) : ui_children_sum(1.0)}
 	center.style.direction = .Y
 	center.style.align = {.Center, .Center}
-	center.style.padding = {24.0, 24.0, 24.0, 24.0}
+	center.style.padding = fill_height ? [4]f32{24.0, 24.0, 24.0, 24.0} : [4]f32{0.0, 8.0, 0.0, 8.0}
 	ui_push_parent(&sh.ui, center)
 
 	card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .Draw_Drop_Shadow}, "%s_card", id_prefix)
-	card.style.size = {ui_px(min(460.0, max(300.0, sh.win_w - 300.0)), 0.0), ui_children_sum(1.0)}
+	card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	card.style.max_size = {460.0, 0.0}
 	card.style.direction = .Y
 	card.style.align = {.Center, .Start}
 	card.style.padding = {24.0, 26.0, 24.0, 24.0}
@@ -1644,9 +1881,9 @@ build_classic_fallback_card :: proc(
 	ic.style.border_radius = {8.0, 8.0, 8.0, 8.0}
 	ic.style.background_color = color_with_alpha(sh.theme.accent_color, 0.14)
 
-	h := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "%s_heading", id_prefix)
+	h := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s_heading", id_prefix)
 	h.text = ui_frame_string(&sh.ui, title)
-	h.style.size = {ui_pct(1.0, 0.0), ui_px(24.0)}
+	h.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 	h.style.font = {size_dp = 14.0, weight = 600}
 	h.style.text_color = sh.theme.text_color
 	h.style.text_align = .Center
@@ -1662,7 +1899,7 @@ build_classic_fallback_card :: proc(
 	rp := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Text, .Text_Truncate, .No_Touchy}, "%s_route", id_prefix)
 	rp.text = ui_frame_string(&sh.ui, route_str)
 	rp.style.size = {ui_text_sz(8.0, 0.0), ui_px(24.0)}
-	rp.style.max_size = {400.0, 24.0}
+	rp.style.max_size = {380.0, 24.0}
 	rp.style.padding = {10.0, 0, 10.0, 0}
 	rp.style.border_radius = {4.0, 4.0, 4.0, 4.0}
 	rp.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06)
@@ -1801,7 +2038,7 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 
 	if sh.menu.open {
 		if ev.phase == 0 {
-			if menu_pointer_move(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog) {
+			if menu_pointer_move(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n) {
 				sh.effects.dirty = true
 			}
 			shell_sync_wakeup(sh, now_s)
@@ -1823,11 +2060,12 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 
 	if ev.phase == 1 && ev.button == 2 && !sh.palette.open {
 		hovered_session := false
-		for row, idx in store.sessions {
+		for row in store.sessions {
 			if row.archived do continue
+			sid_node := shell_a11y_id_for_session(sh, row.id)
 			for _, b in sh.ui.box_cache {
-				if b.a11y_id == a11y.NODE_SESSION_BASE + u64(idx) && rect_contains(b.rect, p) {
-					menu_open_session_context(&sh.menu, p, sh.win_w, sh.win_h, now_s, row.id, row.pinned, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+				if sid_node > 0 && b.a11y_id == sid_node && rect_contains(b.rect, p) {
+					menu_open_session_context(&sh.menu, p, sh.win_w, sh.win_h, now_s, row.id, row.pinned, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 					hovered_session = true
 					break
 				}
@@ -1835,7 +2073,7 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 			if hovered_session do break
 		}
 		if !hovered_session {
-			menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, with_search = false)
+			menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, with_search = false)
 		}
 		sh.effects.dirty = true
 		shell_layout_and_build(sh, store, a11y_tree, now_s, advance_clock = false)
@@ -1901,7 +2139,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
 		} else {
-			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
+			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 		}
 		sh.effects.dirty = true
 		return true
@@ -1920,7 +2158,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	}
 
 	if primary_mod && is_n && !sh.palette.open {
-		create_new_session(sh, store, "")
+		open_new_session_page(sh, store)
 		sh.effects.dirty = true
 		return true
 	}
@@ -1955,7 +2193,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			return true
 		}
 		if store.transcript_run == .Busy && len(store.active_session_id) > 0 {
-			emit_transport_msg(sh, proto.build_call_transcript_stop(store, store.active_session_id))
+			_ = shell_send_write_call(sh, store, Write_Call{kind = .Transcript_Stop, session_id = store.active_session_id})
 			sh.effects.dirty = true
 			return true
 		}
@@ -1969,7 +2207,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 				cut = bi
 			}
 			next_q := strings.clone(sh.menu.search_query[:cut], context.temp_allocator)
-			menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+			menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 			sh.effects.dirty = true
 			return true
 		}
@@ -2000,20 +2238,20 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			return true
 		}
 		if is_enter || is_tab {
-			closed, act := palette_activate_selected(&sh.palette, store, &sh.catalog)
+			closed, act := palette_activate_selected(&sh.palette, store, &sh.catalog, &sh.i18n)
 			if closed do execute_menu_action(sh, store, act, now_s)
 			sh.effects.dirty = true
 			return true
 		}
 		if is_bs {
 			if len(ime.text_buffer_string(&sh.palette.query)) == 0 && len(sh.palette.page_stack) > 0 {
-				if palette_pop_page(&sh.palette, store, &sh.catalog) {
+				if palette_pop_page(&sh.palette, store, &sh.catalog, &sh.i18n) {
 					sh.effects.dirty = true
 				}
 				return true
 			}
 			if ime.text_buffer_backspace(&sh.palette.query) {
-				palette_rebuild_entries(&sh.palette, store, &sh.catalog)
+				palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 				sh.effects.dirty = true
 			}
 			return true
@@ -2021,17 +2259,36 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		return false
 	}
 
-	// Inbox J / K navigation when not typing
+	// Inbox J / K navigation when not typing (operates by id on active Waiting / History list)
 	if store.route_kind == .Inbox && !primary_mod {
-		if is_j && sh.inbox_selected_idx + 1 < len(store.inbox_waiting) {
-			sh.inbox_selected_idx += 1
-			sh.effects.dirty = true
-			return true
-		}
-		if is_k && sh.inbox_selected_idx > 0 {
-			sh.inbox_selected_idx -= 1
-			sh.effects.dirty = true
-			return true
+		if sh.inbox_history_tab {
+			n := len(store.inbox_history)
+			cur := shell_find_inbox_history_idx(store, sh.inbox_selected_id)
+			if is_j && n > 0 {
+				next_i := cur < 0 ? 0 : min(cur + 1, n - 1)
+				shell_set_inbox_selected_id(sh, store.inbox_history[next_i].id)
+				sh.effects.dirty = true
+				return true
+			}
+			if is_k && cur > 0 {
+				shell_set_inbox_selected_id(sh, store.inbox_history[cur - 1].id)
+				sh.effects.dirty = true
+				return true
+			}
+		} else {
+			n := len(store.inbox_waiting)
+			cur := shell_find_inbox_waiting_idx(store, sh.inbox_selected_id)
+			if is_j && n > 0 {
+				next_i := cur < 0 ? 0 : min(cur + 1, n - 1)
+				shell_set_inbox_selected_id(sh, store.inbox_waiting[next_i].id)
+				sh.effects.dirty = true
+				return true
+			}
+			if is_k && cur > 0 {
+				shell_set_inbox_selected_id(sh, store.inbox_waiting[cur - 1].id)
+				sh.effects.dirty = true
+				return true
+			}
 		}
 	}
 
@@ -2102,13 +2359,13 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 	if len(utf8_text) == 0 do return
 	if sh.menu.open && sh.menu.show_search {
 		next_q := strings.concatenate({sh.menu.search_query, utf8_text}, context.temp_allocator)
-		menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+		menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
 		return
 	}
 	if sh.palette.open {
 		ime.text_buffer_insert(&sh.palette.query, utf8_text)
-		palette_rebuild_entries(&sh.palette, store, &sh.catalog)
+		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
 		return
 	}
@@ -2129,11 +2386,11 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 		ime.composition_destroy(&sh.ime_comp)
 		if len(committed_utf8) > 0 {
 			next_q := strings.concatenate({sh.menu.search_query, committed_utf8}, context.temp_allocator)
-			menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+			menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		}
 	} else if sh.palette.open {
 		ime.composition_commit(&sh.ime_comp, &sh.palette.query, committed_utf8)
-		palette_rebuild_entries(&sh.palette, store, &sh.catalog)
+		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 	} else {
 		sh.composer_focused = true
 		ime.composition_commit(&sh.ime_comp, &sh.composer, committed_utf8)
@@ -2155,14 +2412,14 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 		if sh.menu.open {
 			_ = menu_close(&sh.menu)
 		} else {
-			menu_open_quick(&sh.menu, Vec2{sh.win_w - 260.0, sh.titlebar.height_dp + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+			menu_open_quick(&sh.menu, Vec2{sh.win_w - 260.0, sh.titlebar.height_dp + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		}
 	case a11y.NODE_BTN_SEARCH_TOP, a11y.NODE_BTN_SIDEBAR_SEARCH:
-		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
+		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 	case a11y.NODE_BTN_SIDEBAR_INBOX:
 		navigate_to_route(sh, store, proto.route_inbox())
 	case a11y.NODE_BTN_NEW_SESSION:
-		create_new_session(sh, store, "")
+		open_new_session_page(sh, store)
 	case a11y.NODE_BTN_TOGGLE_RAIL:
 		sh.rail_collapsed = !sh.rail_collapsed
 	case a11y.NODE_BTN_BACKDROP:
@@ -2173,18 +2430,23 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 		submit_composer(sh, store, now_s)
 	case a11y.NODE_BTN_STOP:
 		if len(store.active_session_id) > 0 {
-			emit_transport_msg(sh, proto.build_call_transcript_stop(store, store.active_session_id))
+			_ = shell_send_write_call(sh, store, Write_Call{kind = .Transcript_Stop, session_id = store.active_session_id})
 		}
 	case:
 		if node_id >= a11y.NODE_SESSION_BASE && node_id < a11y.NODE_INBOX_REJECT_BASE {
-			idx := int(node_id - a11y.NODE_SESSION_BASE)
-			if idx >= 0 && idx < len(store.sessions) {
-				select_session_by_id(sh, store, store.sessions[idx].id)
+			sid := shell_session_id_for_a11y(sh, node_id)
+			if len(sid) > 0 {
+				for row in store.sessions {
+					if row.id == sid {
+						select_session_by_id(sh, store, sid)
+						break
+					}
+				}
 			}
 		} else if node_id >= a11y.NODE_INBOX_REJECT_BASE && node_id < a11y.NODE_MENU_ITEM_BASE {
-			idx := int(node_id - a11y.NODE_INBOX_REJECT_BASE)
-			if idx >= 0 && idx < len(store.inbox_waiting) {
-				shell_start_inbox_decline(sh, store, store.inbox_waiting[idx].id)
+			req_id := shell_inbox_id_for_a11y(sh, node_id)
+			if len(req_id) > 0 {
+				shell_start_inbox_decline(sh, store, req_id)
 			}
 		}
 	}
@@ -2212,12 +2474,12 @@ handle_titlebar_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Titl
 			if !rect_is_empty(sh.titlebar.quick_btn_rect) {
 				anchor = Vec2{sh.titlebar.quick_btn_rect.x0, sh.titlebar.quick_btn_rect.y1 + 4.0}
 			}
-			menu_open_quick(&sh.menu, anchor, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog)
+			menu_open_quick(&sh.menu, anchor, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		}
 		sh.effects.dirty = true
 	case .Open_Palette:
 		ime.composition_destroy(&sh.ime_comp)
-		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
+		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
 	case .Toggle_Rail:
 		sh.rail_collapsed = !sh.rail_collapsed
@@ -2241,16 +2503,16 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 	case .Toggle_Classic:
 		emit_page_msg(sh, proto.build_page_toggle())
 	case .New_Session:
-		create_new_session(sh, store, "")
+		open_new_session_page(sh, store)
 	case .Open_Command_Palette:
 		ime.composition_destroy(&sh.ime_comp)
-		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog)
+		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 	case .Open_Inbox:
 		navigate_to_route(sh, store, proto.route_inbox())
 	case .Open_Home:
 		navigate_to_route(sh, store, proto.route_home())
 	case .Open_Start:
-		navigate_to_route(sh, store, proto.route_new_session(store.root_workspace, ""))
+		open_new_session_page(sh, store)
 	case .Open_Settings:
 		navigate_to_settings(sh, store, now_s)
 	case .Open_Account:
@@ -2259,8 +2521,6 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		navigate_to_route(sh, store, proto.route_plugins())
 	case .Toggle_Rail:
 		sh.rail_collapsed = !sh.rail_collapsed
-	case .Toggle_Things:
-		sh.show_things = !sh.show_things
 	case .Set_Theme:
 		if shell_set_theme_by_id(sh, act.arg_str) {
 			shell_show_toast(sh, shell_tr_fmt(sh, .Status_Theme_Changed, {{key = "name", value = sh.theme.name}}), now_s)
@@ -2268,17 +2528,7 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 	case .Set_Backdrop:
 		sh.backdrop = act.backdrop
 		emit_page_msg(sh, proto.build_page_backdrop(act.backdrop))
-		shell_show_toast(sh, shell_tr_fmt(sh, .Status_Backdrop_Changed, {{key = "name", value = proto.backdrop_to_string(act.backdrop)}}), now_s)
-	case .Set_Model:
-		if len(act.arg_str) > 0 {
-			sh.selected_model = act.arg_str
-			shell_show_toast(sh, shell_tr_fmt(sh, .Status_Model_Changed, {{key = "name", value = act.arg_str}}), now_s)
-		}
-	case .Set_Thinking:
-		if len(act.arg_str) > 0 {
-			sh.selected_thinking = act.arg_str
-			shell_show_toast(sh, shell_tr_fmt(sh, .Status_Thinking_Changed, {{key = "level", value = act.arg_str}}), now_s)
-		}
+		shell_show_toast(sh, shell_tr_fmt(sh, .Status_Backdrop_Changed, {{key = "name", value = backdrop_display_label(&sh.i18n, act.backdrop)}}), now_s)
 	case .Set_Send_Mode:
 		sh.send_mode = act.send_mode
 	case .Set_Start_Project:
@@ -2291,10 +2541,15 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		panes_split_right(&sh.panes, .Session_Info)
 	case .Toggle_Zoom_Pane:
 		panes_toggle_zoom(&sh.panes)
+	case .Close_Active_Pane:
+		ag := sh.panes.active_group
+		if ag >= 0 && ag < 2 {
+			panes_close_tab(&sh.panes, ag, sh.panes.groups[ag].active_tab)
+		}
 	case .Pin_Session:
-		emit_transport_msg(sh, proto.build_call_sessions_pin(store, act.arg_str, act.arg_bool))
+		_ = shell_send_write_call(sh, store, Write_Call{kind = .Sessions_Pin, session_id = act.arg_str, flag = act.arg_bool})
 	case .Archive_Session:
-		emit_transport_msg(sh, proto.build_call_sessions_archive(store, act.arg_str, act.arg_bool))
+		_ = shell_send_write_call(sh, store, Write_Call{kind = .Sessions_Archive, session_id = act.arg_str, flag = act.arg_bool})
 	case .Navigate_Route:
 		navigate_to_route(sh, store, act.arg_str)
 	case .Select_Session:
@@ -2323,6 +2578,13 @@ select_session_by_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id:
 	navigate_to_route(sh, store, target)
 
 	if store.active_session_id == session_id && len(store.sub_transcript_id) > 0 {
+		shell_on_route_or_session_changed(sh, store)
+		return
+	}
+	if !store.connected || !store.hello_valid {
+		if len(store.active_session_id) > 0 do delete(store.active_session_id)
+		store.active_session_id = strings.clone(session_id)
+		shell_on_route_or_session_changed(sh, store)
 		return
 	}
 	if len(store.sub_transcript_id) > 0 {
@@ -2336,6 +2598,7 @@ select_session_by_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id:
 		}
 	}
 	emit_transport_msg(sh, proto.build_sub_transcript(store, session_id, conv))
+	shell_on_route_or_session_changed(sh, store)
 }
 
 navigate_to_route :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: string) {
@@ -2347,11 +2610,25 @@ navigate_to_route :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: string)
 	proto.store_set_route_text(store, entry)
 	store.route_kind = next_kind
 	emit_page_msg(sh, proto.build_page_navigate(entry))
+	shell_on_route_or_session_changed(sh, store)
 }
 
 open_in_classic :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: string) {
+	// C0.6: Opening the same Inbox request in Classic cancels its pending delayed decline before switching.
+	if sh.decline.state == .Pending {
+		req_id := proto.extract_inbox_request_id(entry)
+		if len(req_id) > 0 && req_id == sh.decline.item_id {
+			shell_undo_inbox_decline(sh)
+		}
+	}
 	if len(entry) > 0 {
-		navigate_to_route(sh, store, entry)
+		next_kind := proto.classify_route(entry)
+		if proto.routes_same_target(store.route, entry) && store.route_kind == next_kind {
+			// Still emit `navigate` before `toggle` so Classic WebView lands on `entry` deterministically.
+			emit_page_msg(sh, proto.build_page_navigate(entry))
+		} else {
+			navigate_to_route(sh, store, entry)
+		}
 	}
 	emit_page_msg(sh, proto.build_page_toggle())
 }
@@ -2426,9 +2703,40 @@ close_account_modal :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	navigate_to_route(sh, store, proto.route_home())
 }
 
-@(private)
-create_new_session :: proc(sh: ^Shell, store: ^proto.Stream_Store, initial_text: string, project_id: string = "") {
-	emit_transport_msg(sh, proto.build_call_sessions_create(store, project_id, "", initial_text))
+// Shared write-call gate (C0.2): never dispatches or records `pending_calls` while disconnected.
+shell_send_write_call :: proc(sh: ^Shell, store: ^proto.Stream_Store, call: Write_Call) -> bool {
+	if !store.connected || !store.hello_valid {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+		sh.effects.dirty = true
+		return false
+	}
+	switch call.kind {
+	case .Transcript_Send:
+		emit_transport_msg(sh, proto.build_call_transcript_send(store, call.session_id, call.text, call.mode))
+	case .Transcript_Stop:
+		emit_transport_msg(sh, proto.build_call_transcript_stop(store, call.session_id))
+	case .Sessions_Create:
+		emit_transport_msg(sh, proto.build_call_sessions_create(store, call.project_id, call.title, call.text))
+	case .Sessions_Pin:
+		emit_transport_msg(sh, proto.build_call_sessions_pin(store, call.session_id, call.flag))
+	case .Sessions_Archive:
+		emit_transport_msg(sh, proto.build_call_sessions_archive(store, call.session_id, call.flag))
+	}
+	return true
+}
+
+// Opens the `~new/<workspace>` page carrying the active session's project_id (or root workspace when none).
+open_new_session_page :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	proj_id := ""
+	if len(store.active_session_id) > 0 {
+		for row in store.sessions {
+			if row.id == store.active_session_id {
+				proj_id = row.project_id
+				break
+			}
+		}
+	}
+	navigate_to_route(sh, store, proto.route_new_session(store.root_workspace, proj_id))
 }
 
 send_mode_label :: proc(sh: ^Shell, mode: proto.Send_Mode) -> string {
@@ -2457,20 +2765,30 @@ find_project_name :: proc(store: ^proto.Stream_Store, project_id: string) -> str
 submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	txt := strings.trim_space(ime.text_buffer_string(&sh.composer))
 	if len(txt) == 0 do return
-	if !store.connected || !store.hello_valid {
-		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
-		return
-	}
 	owned := strings.clone(txt, context.temp_allocator)
-	ime.text_buffer_clear(&sh.composer)
-	ime.composition_destroy(&sh.ime_comp)
 
+	sent: bool
 	if len(store.active_session_id) > 0 && store.route_kind == .Coding_Session {
-		emit_transport_msg(sh, proto.build_call_transcript_send(store, store.active_session_id, owned, sh.send_mode))
+		sent = shell_send_write_call(sh, store, Write_Call{
+			kind       = .Transcript_Send,
+			session_id = store.active_session_id,
+			text       = owned,
+			mode       = sh.send_mode,
+		})
 	} else {
 		proj_id := store.route_kind == .Start_Project ? current_start_project_id(store) : ""
-		create_new_session(sh, store, owned, proj_id)
-		shell_show_toast(sh, shell_tr(sh, .Start_Creating_Session), now_s)
+		sent = shell_send_write_call(sh, store, Write_Call{
+			kind       = .Sessions_Create,
+			project_id = proj_id,
+			text       = owned,
+		})
+		if sent {
+			shell_show_toast(sh, shell_tr(sh, .Start_Creating_Session), now_s)
+		}
+	}
+	if sent {
+		ime.text_buffer_clear(&sh.composer)
+		ime.composition_destroy(&sh.ime_comp)
 	}
 }
 

@@ -467,14 +467,19 @@ test_safe_triangle_and_wakeup :: proc(t: ^testing.T) {
 	testing.expect(t, view.shell.menu.open, "menu should be open")
 
 	// Hover item 3 ("Theme" submenu) -> opens level-1 submenu to the right
-	mv_theme := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 240, y = 100 + 5 + 24 * 2 + 9 + 12, timestamp_sec = 1.15}
+	theme_idx := ui.menu_find_submenu_idx(&view.shell.menu, 0, .Sub_Theme)
+	testing.expect(t, theme_idx >= 0, "Root_Quick must contain Sub_Theme")
+	backdrop_idx := ui.menu_find_submenu_idx(&view.shell.menu, 0, .Sub_Backdrop)
+	testing.expect(t, backdrop_idx == theme_idx + 1, "Sub_Backdrop must follow Sub_Theme")
+
+	mv_theme := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 240, y = ui.menu_item_center_y(&view.shell.menu, 0, theme_idx), timestamp_sec = 1.15}
 	_ = pi_odin_view_pointer(view, &mv_theme)
 	testing.expect(t, view.shell.menu.levels[1].open, "hovering Theme item must open level-1 submenu")
 
-	// Move diagonally inside 8dp safe triangle -> locks parent 3 and emits `{"type":"wakeup","delayMs":...}`!
-	mv_diag := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 320, y = 100 + 5 + 24 * 3 + 9 + 12, timestamp_sec = 1.18}
+	// Move diagonally inside 8dp safe triangle -> locks parent `theme_idx` and emits `{"type":"wakeup","delayMs":...}`!
+	mv_diag := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 320, y = ui.menu_item_center_y(&view.shell.menu, 0, backdrop_idx), timestamp_sec = 1.18}
 	_ = pi_odin_view_pointer(view, &mv_diag)
-	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, 3)
+	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, theme_idx)
 
 	found_wakeup := false
 	for msg in mock.page_sends {
@@ -482,9 +487,9 @@ test_safe_triangle_and_wakeup :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_wakeup, "moving inside safe triangle must emit wakeup message via host.page_send")
 
-	// After 200ms hardware wakeup fires at 1.40s, `pi_odin_view_frame` auto-switches to sibling item 4!
+	// After 200ms hardware wakeup fires at 1.40s, `pi_odin_view_frame` auto-switches to sibling item `backdrop_idx`!
 	_ = pi_odin_view_frame(view, 1.40)
-	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, 4)
+	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, backdrop_idx)
 }
 
 // ============================================================================
@@ -560,9 +565,9 @@ test_hit_test_titlebar_ime_and_a11y :: proc(t: ^testing.T) {
 	defer json.destroy_value(parsed)
 
 	snap_str := string(buf)
-	testing.expect(t, strings.contains(snap_str, "Classic / 经典"), "a11y tree must include titlebar Classic button")
+	testing.expect(t, strings.contains(snap_str, "Switch to Classic"), "a11y tree must include titlebar Classic button")
 	testing.expect(t, strings.contains(snap_str, "IME测试"), "a11y tree must include session row")
-	testing.expect(t, strings.contains(snap_str, "Message Composer"), "a11y tree must include composer input")
+	testing.expect(t, strings.contains(snap_str, `"name":"Message"`), "a11y tree must include composer input")
 	testing.expect(t, strings.contains(snap_str, "你好世界"), "a11y composer value must reflect committed UTF-8 CJK text")
 	testing.expect(t, mock.a11y_changed_count > 0, "a11y_changed must be signaled on structural updates")
 
@@ -610,7 +615,7 @@ test_wgpu_shaders_and_glass_pipeline_smoke :: proc(t: ^testing.T) {
 	tree: a11y.Tree
 	defer a11y.tree_destroy(&tree)
 
-	ui.palette_open(&sh.palette, 1.0, sh.theme.id, &store, &sh.catalog)
+	ui.palette_open(&sh.palette, 1.0, sh.theme.id, &store, &sh.catalog, &sh.i18n)
 	ui.shell_layout_and_build(&sh, &store, &tree, 1.05)
 
 	job := Smoke_Job{dl = &sh.draw_list}
@@ -711,20 +716,24 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 	defer ui.shell_destroy(&sh)
 	ui.shell_set_language_pref(&sh, .En)
 
-	// Board 2: 3-level cascading menu (Root_Board2 -> Switch Theme [idx 5] -> Dark 28 palettes [idx 5])
-	ui.menu_open_quick(&sh.menu, {240, 80}, 1440, 900, 2.0, sh.theme.id, sh.backdrop, false, &sh.catalog, true)
+	// Board 2: 3-level cascading menu (Root_Board2 -> Sub_Theme -> Sub_Theme_Dark) looked up by submenu_id
+	ui.menu_open_quick(&sh.menu, {240, 80}, 1440, 900, 2.0, sh.theme.id, sh.backdrop, false, &sh.catalog, &sh.i18n, true)
 	testing.expect(t, sh.menu.open && sh.menu.show_search, "Board 2 menu must open with embedded search")
-	ui.menu_expand_item(&sh.menu, 0, 5, 1440, 900, 2.05, sh.theme.id, sh.backdrop, false, &sh.catalog)
-	ui.menu_expand_item(&sh.menu, 1, 5, 1440, 900, 2.10, sh.theme.id, sh.backdrop, false, &sh.catalog)
+	testing.expect(t, ui.menu_expand_submenu(&sh.menu, 0, .Sub_Theme, 1440, 900, 2.05, sh.theme.id, sh.backdrop, false, &sh.catalog, &sh.i18n), "Sub_Theme must exist")
+	testing.expect(t, ui.menu_expand_submenu(&sh.menu, 1, .Sub_Theme_Dark, 1440, 900, 2.10, sh.theme.id, sh.backdrop, false, &sh.catalog, &sh.i18n), "Sub_Theme_Dark must exist")
 	testing.expect(t, sh.menu.levels[0].open && sh.menu.levels[1].open && sh.menu.levels[2].open, "3-level cascading glass menu must open all 3 levels")
-	testing.expect_value(t, len(sh.menu.levels[2].items), 28)
+	expected_dark := 0
+	for p in sh.catalog.palettes {
+		if p.is_dark do expected_dark += 1
+	}
+	testing.expect_value(t, len(sh.menu.levels[2].items), expected_dark)
 	_ = ui.menu_close(&sh.menu)
 
 	// Board 3: Unified Command Palette multi-level breadcrumb Chip stack + Backspace pop
-	ui.palette_open(&sh.palette, 3.0, sh.theme.id, &local_store, &sh.catalog)
-	ui.palette_push_page(&sh.palette, .Search_Messages, &local_store, &sh.catalog)
+	ui.palette_open(&sh.palette, 3.0, sh.theme.id, &local_store, &sh.catalog, &sh.i18n)
+	ui.palette_push_page(&sh.palette, .Switch_Theme, &local_store, &sh.catalog, &sh.i18n)
 	testing.expect_value(t, len(sh.palette.page_stack), 1)
-	testing.expect(t, ui.palette_pop_page(&sh.palette, &local_store, &sh.catalog), "popping chip must succeed")
+	testing.expect(t, ui.palette_pop_page(&sh.palette, &local_store, &sh.catalog, &sh.i18n), "popping chip must succeed")
 	testing.expect_value(t, len(sh.palette.page_stack), 0)
 	_ = ui.palette_close(&sh.palette)
 
@@ -939,7 +948,7 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	testing.expect(t, narrow_classic_w >= 34.0 && narrow_classic_x1 <= 480.5, "480dp narrow macOS window must keep Classic pill unclipped (M-35)")
 
 	// Menu search IME commit routes into `sh.menu.search_query` and never leaks into `sh.composer` (W-NEW-03)
-	ui.menu_open_quick(&sh.menu, ui.Vec2{120, 120}, 1440, 900, 5.3, sh.theme.id, sh.backdrop, false, &sh.catalog, true)
+	ui.menu_open_quick(&sh.menu, ui.Vec2{120, 120}, 1440, 900, 5.3, sh.theme.id, sh.backdrop, false, &sh.catalog, &sh.i18n, true)
 	ime.text_buffer_clear(&sh.composer)
 	ui.shell_ime_commit(&sh, &store, "主题")
 	testing.expect_value(t, sh.menu.search_query, "主题")
@@ -2131,8 +2140,9 @@ test_b8_toasts_error_timing_decision_queue_and_not_sent :: proc(t: ^testing.T) {
 		testing.expect(t, drawn_text_contains(view, "Retry"), "Not_Sent toast should initially show Retry")
 
 		// After Not_Sent toast auto-dismisses (~5s), toast hides, state remains Not_Sent, and subsequent toast is visible!
+		// (The Inbox detail pane still keeps its own Retry action while state is Not_Sent.)
 		_ = pi_odin_view_frame(view, 12.1)
-		testing.expect(t, !drawn_text_contains(view, "Retry"), "Not_Sent toast must auto-dismiss")
+		testing.expect(t, !view.shell.decline.toast_visible, "Not_Sent toast must auto-dismiss")
 		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Not_Sent)
 
 		ui.shell_show_toast(&view.shell, "Subsequent notice", 0)
@@ -2433,4 +2443,865 @@ test_b11_routing_pre_hello_dedup_and_things_hidden :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, !pi_odin_view_frame(view, 2.1), "must settle to zero idle frames")
 	}
+}
+
+// ============================================================================
+// 22. S1-C0.1 - C0.7 Regression Suite
+// ============================================================================
+
+@(test)
+test_c0_1_new_session_entries_open_start_route :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	snap := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"proj_a","name":"Alpha"}],"rows":[{"id":"ses_p","title":"In Alpha","projectId":"proj_a","run":"idle","updatedAt":1766563200000},{"id":"ses_u","title":"Ungrouped","run":"idle","updatedAt":1766563100000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+	_ = pi_odin_view_frame(view, 1.0)
+
+	clear_msgs :: proc(m: ^Mock_Host_State) {
+		for s in m.page_sends do delete(s)
+		clear(&m.page_sends)
+		for s in m.transport_sends do delete(s)
+		clear(&m.transport_sends)
+	}
+	has_create_call :: proc(sends: []string) -> bool {
+		for m in sends {
+			if strings.contains(m, `"method":"sessions.create"`) do return true
+		}
+		return false
+	}
+
+	// 1. Active session belongs to proj_a -> Ctrl+N opens ~new/proj_a without sending sessions.create
+	route_p := `{"type":"route","entry":"/at/w/ses_p?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route_p))
+	clear_msgs(&mock)
+	key_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4E, modifiers = 2}
+	testing.expect(t, pi_odin_view_key(view, &key_n), "Ctrl+N must be handled")
+	testing.expect(t, !has_create_call(mock.transport_sends[:]), "Ctrl+N must not send sessions.create immediately")
+	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Start_Project)
+	testing.expect_value(t, view.store.route, "/at/w/ws_root/-/~new/proj_a?app=pi.coding.app")
+
+	// 2. A11y NODE_BTN_NEW_SESSION from ses_p also opens ~new/proj_a without sending sessions.create
+	pi_odin_view_page_message(view, string_to_str(route_p))
+	clear_msgs(&mock)
+	pi_odin_view_a11y_action(view, a11y.NODE_BTN_NEW_SESSION, c.int32_t(a11y.Action_Kind.Press))
+	testing.expect(t, !has_create_call(mock.transport_sends[:]), "a11y New Session must not send sessions.create immediately")
+	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Start_Project)
+	testing.expect_value(t, view.store.route, "/at/w/ws_root/-/~new/proj_a?app=pi.coding.app")
+
+	// 3. Quick menu New Session item opens ~new/proj_a without sending sessions.create
+	pi_odin_view_page_message(view, string_to_str(route_p))
+	_ = pi_odin_view_frame(view, 1.5)
+	rclick := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 400, y = 200, timestamp_sec = 1.6}
+	_ = pi_odin_view_pointer(view, &rclick)
+	testing.expect(t, view.shell.menu.open, "quick menu must open")
+	clear_msgs(&mock)
+	// Click item 0 ("New Session") in level 0
+	lvl0 := view.shell.menu.levels[0].rect
+	click_at(view, lvl0.x0 + 40, lvl0.y0 + ui.MENU_PADDING_DP + ui.MENU_ITEM_HEIGHT_DP * 0.5, 1.65)
+	testing.expect(t, !has_create_call(mock.transport_sends[:]), "quick menu New Session must not send sessions.create immediately")
+	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Start_Project)
+	testing.expect_value(t, view.store.route, "/at/w/ws_root/-/~new/proj_a?app=pi.coding.app")
+
+	// 4. Active session without project -> Ctrl+N opens ~new/<root>
+	route_u := `{"type":"route","entry":"/at/w/ses_u?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route_u))
+	clear_msgs(&mock)
+	testing.expect(t, pi_odin_view_key(view, &key_n), "Ctrl+N from ungrouped session must be handled")
+	testing.expect(t, !has_create_call(mock.transport_sends[:]), "Ctrl+N must not send sessions.create")
+	testing.expect_value(t, view.store.route, "/at/w/ws_root/-/~new/ws_root?app=pi.coding.app")
+
+	// 5. Sending first message on ~new page finally emits sessions.create
+	clear_msgs(&mock)
+	view_insert_text(view, "Hello first message")
+	pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+	testing.expect(t, has_create_call(mock.transport_sends[:]), "sending first message on ~new must emit sessions.create")
+}
+
+@(test)
+test_c0_2_disconnected_writes_guarded_in_shared_exit :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+
+	// Populate a session while connected, then disconnect so we can trigger real UI writes offline.
+	pi_odin_view_transport_open(view)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	snap := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"Busy Session","run":"busy","updatedAt":1766563200000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+	view.store.transcript_run = .Busy
+	_ = pi_odin_view_frame(view, 1.0)
+
+	// Disconnect transport
+	pi_odin_view_transport_closed(view, 1006)
+	for s in mock.transport_sends do delete(s)
+	clear(&mock.transport_sends)
+	view.shell.toast_active = false
+
+	// 1. Stop via a11y while disconnected -> must NOT send or add pending_calls, must show Not connected
+	pi_odin_view_a11y_action(view, a11y.NODE_BTN_STOP, c.int32_t(a11y.Action_Kind.Press))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	testing.expect_value(t, len(view.store.pending_calls), 0)
+	testing.expect_value(t, view.shell.toast_msg, "Not connected")
+
+	// 2. Stop via Esc while busy & disconnected -> must NOT send or add pending_calls
+	view.shell.toast_active = false
+	esc_key := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x1B}
+	_ = pi_odin_view_key(view, &esc_key)
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	testing.expect_value(t, len(view.store.pending_calls), 0)
+	testing.expect_value(t, view.shell.toast_msg, "Not connected")
+
+	// 3. Pin via session context menu while disconnected -> must NOT send or add pending_calls
+	view.shell.toast_active = false
+	ui.menu_open_session_context(&view.shell.menu, ui.Vec2{120, 120}, 1280, 800, 1.5, "ses_1", false, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n)
+	lvl0 := view.shell.menu.levels[0].rect
+	// Item 1 in Root_Session is Pin Session
+	pin_y := lvl0.y0 + ui.MENU_PADDING_DP + ui.MENU_ITEM_HEIGHT_DP * 1.5
+	click_at(view, lvl0.x0 + 40, pin_y, 1.6)
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	testing.expect_value(t, len(view.store.pending_calls), 0)
+	testing.expect_value(t, view.shell.toast_msg, "Not connected")
+}
+
+@(test)
+test_c0_3_transcript_sub_error_clears_sub_id_and_allows_retry :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	snap := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"Session One","run":"idle","updatedAt":1766563200000,"mainConversation":"1"}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+	_ = pi_odin_view_frame(view, 1.0)
+
+	testing.expect_value(t, view.store.active_session_id, "ses_1")
+	orig_sub := strings.clone(view.store.sub_transcript_id)
+	defer delete(orig_sub)
+	testing.expect(t, len(orig_sub) > 0, "transcript subscription must be active")
+
+	// Unrelated subId error must NOT clear current transcript subId
+	other_err := `{"kind":"error","subId":"s_other","code":"unavailable","message":"other topic failed"}`
+	pi_odin_view_transport_recv(view, raw_data(other_err), c.size_t(len(other_err)), true)
+	testing.expect_value(t, view.store.sub_transcript_id, orig_sub)
+
+	// Error for current transcript subId clears sub_transcript_id and surfaces failure toast
+	tr_err := strings.concatenate({`{"kind":"error","subId":"`, orig_sub, `","code":"internal","message":"transcript load failed"}`})
+	defer delete(tr_err)
+	pi_odin_view_transport_recv(view, raw_data(tr_err), c.size_t(len(tr_err)), true)
+	testing.expect_value(t, view.store.sub_transcript_id, "")
+	testing.expect(t, strings.contains(view.shell.toast_msg, "transcript load failed"), "error reason must be shown to user")
+
+	// Clicking the same session again must now resubscribe to transcript.entries!
+	for s in mock.transport_sends do delete(s)
+	clear(&mock.transport_sends)
+	pi_odin_view_a11y_action(view, a11y.NODE_SESSION_BASE + 0, c.int32_t(a11y.Action_Kind.Press))
+	found_resub := false
+	for m in mock.transport_sends {
+		if strings.contains(m, `"topic":"transcript.entries"`) && strings.contains(m, `"session":"ses_1"`) {
+			found_resub = true
+		}
+	}
+	testing.expect(t, found_resub, "clicking failed session again must resubscribe to transcript.entries")
+	testing.expect(t, len(view.store.sub_transcript_id) > 0, "new transcript subId must be recorded")
+}
+
+@(test)
+test_c0_4_failed_draft_scoped_to_target_and_preserves_multiple :: proc(t: ^testing.T) {
+	setup :: proc(mock: ^Mock_Host_State) -> (^Engine, ^View) {
+		cb := make_mock_callbacks(mock)
+		eng := engine_create(cb)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := view_create(eng, desc)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		snap := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"proj_a","name":"Alpha"},{"id":"proj_b","name":"Beta"}],"rows":[{"id":"ses_1","title":"S1","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"S2","run":"idle","updatedAt":1766563100000}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+		route_1 := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_1))
+		_ = pi_odin_view_frame(view, 1.0)
+		return eng, view
+	}
+
+	// Case 1: Switch away from ses_1 to ses_2 -> error arrives -> NOT placed in ses_2 -> switch back to ses_1 -> restored!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		view_insert_text(view, "draft for ses_1")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		cid := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(cid)
+
+		route_2 := `{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_2))
+		_ = pi_odin_view_frame(view, 1.1)
+
+		err_f := strings.concatenate({`{"kind":"error","callId":"`, cid, `","code":"internal","message":"boom"}`})
+		defer delete(err_f)
+		pi_odin_view_transport_recv(view, raw_data(err_f), c.size_t(len(err_f)), true)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
+
+		// Switch back to ses_1 -> restored into empty composer
+		route_1 := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_1))
+		_ = pi_odin_view_frame(view, 1.2)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "draft for ses_1")
+	}
+
+	// Case 2: Composer non-empty when returning -> must NOT overwrite user input; restores once returning with empty composer.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		view_insert_text(view, "lost in ses_1")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		cid := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(cid)
+
+		route_2 := `{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_2))
+		_ = pi_odin_view_frame(view, 1.1)
+		view_insert_text(view, "typing elsewhere")
+
+		err_f := strings.concatenate({`{"kind":"error","callId":"`, cid, `","code":"internal","message":"boom"}`})
+		defer delete(err_f)
+		pi_odin_view_transport_recv(view, raw_data(err_f), c.size_t(len(err_f)), true)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "typing elsewhere")
+
+		// Returning while composer is non-empty must NOT overwrite
+		route_1 := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_1))
+		_ = pi_odin_view_frame(view, 1.2)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "typing elsewhere")
+
+		// Clear composer, leave and return -> retained draft is restored
+		ime.text_buffer_clear(&view.shell.composer)
+		pi_odin_view_page_message(view, string_to_str(route_2))
+		_ = pi_odin_view_frame(view, 1.3)
+		pi_odin_view_page_message(view, string_to_str(route_1))
+		_ = pi_odin_view_frame(view, 1.4)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "lost in ses_1")
+	}
+
+	// Case 3: Two messages in flight on disconnect -> BOTH preserved in send order!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		view_insert_text(view, "first message")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		view_insert_text(view, "second message")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+
+		pi_odin_view_transport_closed(view, 1006)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "first message\nsecond message")
+	}
+
+	// Case 4: Target is ~new/<workspace> -> scoped to exact workspace!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		route_new_a := `{"type":"route","entry":"/at/w/ws_root/-/~new/proj_a?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_new_a))
+		_ = pi_odin_view_frame(view, 1.1)
+
+		view_insert_text(view, "new alpha task")
+		pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+		cid := strings.clone(proto.last_pending_call_id(&view.store))
+		defer delete(cid)
+
+		route_new_b := `{"type":"route","entry":"/at/w/ws_root/-/~new/proj_b?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route_new_b))
+		_ = pi_odin_view_frame(view, 1.2)
+
+		err_f := strings.concatenate({`{"kind":"error","callId":"`, cid, `","code":"internal","message":"failed"}`})
+		defer delete(err_f)
+		pi_odin_view_transport_recv(view, raw_data(err_f), c.size_t(len(err_f)), true)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
+
+		pi_odin_view_page_message(view, string_to_str(route_new_a))
+		_ = pi_odin_view_frame(view, 1.3)
+		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "new alpha task")
+	}
+}
+
+@(test)
+test_c0_5_disconnect_while_creating_session_updates_toast :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	route_new := `{"type":"route","entry":"/at/w/ws_root/-/~new/ws_root?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route_new))
+	_ = pi_odin_view_frame(view, 1.0)
+
+	view_insert_text(view, "Create a session")
+	pi_odin_view_a11y_action(view, a11y.NODE_BTN_SEND, c.int32_t(a11y.Action_Kind.Press))
+	testing.expect_value(t, view.shell.toast_msg, "Creating session…")
+
+	pi_odin_view_transport_closed(view, 1006)
+	testing.expect(t, view.shell.toast_msg != "Creating session…", "disconnect must replace 'Creating session…'")
+	lower := strings.to_lower(view.shell.toast_msg, context.temp_allocator)
+	testing.expect(t, !strings.contains(lower, "failed"), "disconnect notice must not claim send failed")
+	testing.expect(t, strings.contains(lower, "connection") || strings.contains(lower, "disconnect"), "disconnect notice must mention connection lost")
+	testing.expect(t, strings.contains(lower, "delivered") || strings.contains(lower, "may have"), "disconnect notice must explain message may have been delivered")
+}
+
+@(test)
+test_c0_6_handle_in_classic_cancels_same_pending_decline :: proc(t: ^testing.T) {
+	setup :: proc(mock: ^Mock_Host_State) -> (^Engine, ^View) {
+		cb := make_mock_callbacks(mock)
+		eng := engine_create(cb)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := view_create(eng, desc)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":2,"waiting":[{"id":"req_1","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.question","title":"Q1","createdAt":1766563500000},{"id":"req_2","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.elevation","title":"E2","createdAt":1766563600000}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+		route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route))
+		_ = pi_odin_view_frame(view, 1.0)
+		return eng, view
+	}
+	count_rejects :: proc(msgs: []string, id: string) -> int {
+		n := 0
+		for m in msgs {
+			if strings.contains(m, `"method":"inbox.respond"`) && strings.contains(m, `"decision":"reject"`) && strings.contains(m, id) {
+				n += 1
+			}
+		}
+		return n
+	}
+
+	// 1. Handle same request in Classic -> cancels pending decline BEFORE switching!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+		for s in mock.page_sends do delete(s)
+		clear(&mock.page_sends)
+
+		ui.open_in_classic(&view.shell, &view.store, proto.route_inbox_request("req_1"))
+		flush_shell_effects(view)
+		pi_odin_view_set_active(view, false)
+
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.None)
+		testing.expect_value(t, count_rejects(mock.transport_sends[:], "req_1"), 0)
+		testing.expect_value(t, len(mock.page_sends), 2)
+	}
+
+	// 2. Plain F5 toggle still flushes pending decline immediately (A5)
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+
+		f5 := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x74}
+		_ = pi_odin_view_key(view, &f5)
+		pi_odin_view_set_active(view, false)
+		testing.expect_value(t, count_rejects(mock.transport_sends[:], "req_1"), 1)
+	}
+
+	// 3. Handle a DIFFERENT request (req_2) in Classic still flushes req_1's pending decline
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup(&mock)
+		defer engine_destroy(eng)
+		defer view_destroy(view)
+
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+
+		ui.open_in_classic(&view.shell, &view.store, proto.route_inbox_request("req_2"))
+		flush_shell_effects(view)
+		pi_odin_view_set_active(view, false)
+		testing.expect_value(t, count_rejects(mock.transport_sends[:], "req_1"), 1)
+	}
+}
+
+@(test)
+test_c0_7_inbox_selection_and_a11y_actions_by_id :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"First Session","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Second Session","run":"idle","updatedAt":1766563100000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+	snap_i := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":2,"waiting":[{"id":"req_1","sessionId":"ses_1","sessionTitle":"First Session","kind":"pi.things.question","title":"Question One","createdAt":1766563500000},{"id":"req_2","sessionId":"ses_2","sessionTitle":"Second Session","kind":"pi.things.elevation","title":"Elevation Two","createdAt":1766563600000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_i), c.size_t(len(snap_i)), true)
+	route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route))
+
+	// Render frame 1 with [ses_1, ses_2] and [req_1, req_2]; select req_2 via J key
+	_ = pi_odin_view_frame(view, 1.0)
+	// Find a11y IDs for ses_1 and ses_2 from rendered tree
+	ses1_a11y, ses2_a11y: u64
+	for n in view.a11y_tree.nodes {
+		if n.name == "First Session" do ses1_a11y = n.id
+		if n.name == "Second Session" do ses2_a11y = n.id
+	}
+	testing.expect(t, ses1_a11y >= a11y.NODE_SESSION_BASE && ses2_a11y >= a11y.NODE_SESSION_BASE && ses1_a11y != ses2_a11y, "session a11y IDs must be present and distinct")
+
+	// Move selection to req_2 and render so req_2's Decline button gets an a11y_id
+	key_j := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4A}
+	_ = pi_odin_view_key(view, &key_j)
+	_ = pi_odin_view_frame(view, 1.1)
+	req2_reject_a11y: u64
+	for n in view.a11y_tree.nodes {
+		if n.id >= a11y.NODE_INBOX_REJECT_BASE && n.id < a11y.NODE_MENU_ITEM_BASE {
+			req2_reject_a11y = n.id
+			break
+		}
+	}
+	testing.expect(t, req2_reject_a11y >= a11y.NODE_INBOX_REJECT_BASE, "req_2 decline button must have an a11y id")
+
+	// 1. Delete req_1 BEFORE next frame (req_2 shifts from index 1 to index 0), then invoke req_2's old a11y_id!
+	rm_req1 := `{"kind":"ops","subId":"s2","ops":[{"op":"remove_inbox","id":"req_1"}]}`
+	pi_odin_view_transport_recv(view, raw_data(rm_req1), c.size_t(len(rm_req1)), true)
+	pi_odin_view_a11y_action(view, req2_reject_a11y, c.int32_t(a11y.Action_Kind.Press))
+	testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_2"), ui.Inbox_Decline_State.Pending)
+	view_undo_inbox_decline(view)
+
+	// 2. Insert a new req_0 at head via snapshot while req_2 is selected -> detail must STILL be req_2; then remove req_2 -> selection clears (does NOT fall onto req_0)!
+	snap_ins := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":2,"waiting":[{"id":"req_0","sessionId":"ses_1","sessionTitle":"First Session","kind":"pi.things.question","title":"Inserted Zero","createdAt":1766563700000},{"id":"req_2","sessionId":"ses_2","sessionTitle":"Second Session","kind":"pi.things.elevation","title":"Elevation Two","createdAt":1766563600000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_ins), c.size_t(len(snap_ins)), true)
+	_ = pi_odin_view_frame(view, 1.2)
+	saw_elev2 := false
+	for _, b in view.shell.ui.box_cache {
+		if b.last_frame_touched == view.shell.ui.frame_index && b.text == "Elevation Two" && b.style.font.size_dp >= 16.0 {
+			saw_elev2 = true
+		}
+	}
+	testing.expect(t, saw_elev2, "inserting req_0 before req_2 must keep req_2 selected in detail pane")
+
+	rm_req2 := `{"kind":"ops","subId":"s2","ops":[{"op":"remove_inbox","id":"req_2"}]}`
+	pi_odin_view_transport_recv(view, raw_data(rm_req2), c.size_t(len(rm_req2)), true)
+	_ = pi_odin_view_frame(view, 1.3)
+	saw_zero_detail := false
+	for _, b in view.shell.ui.box_cache {
+		if b.last_frame_touched == view.shell.ui.frame_index && b.text == "Inserted Zero" && b.style.font.size_dp >= 16.0 {
+			saw_zero_detail = true
+		}
+	}
+	testing.expect(t, !saw_zero_detail, "when selected req_2 disappears, selection must clear rather than falling onto req_0")
+
+	// 3. Session list a11y action after deleting ses_1 before next frame: ses1_a11y must NOT select ses_2, ses2_a11y MUST select ses_2!
+	rm_ses1 := `{"kind":"ops","subId":"s1","ops":[{"op":"remove_session","id":"ses_1"}]}`
+	pi_odin_view_transport_recv(view, raw_data(rm_ses1), c.size_t(len(rm_ses1)), true)
+	delete(view.store.active_session_id)
+	view.store.active_session_id = ""
+	for s in mock.page_sends do delete(s)
+	clear(&mock.page_sends)
+	pi_odin_view_a11y_action(view, ses1_a11y, c.int32_t(a11y.Action_Kind.Press))
+	testing.expect_value(t, len(mock.page_sends), 0)
+	pi_odin_view_a11y_action(view, ses2_a11y, c.int32_t(a11y.Action_Kind.Press))
+	testing.expect_value(t, view.store.active_session_id, "ses_2")
+}
+
+// ============================================================================
+// 23. S1-C1: Inbox All 5 Real Kinds, No Approve Entries, History & Decline States
+// ============================================================================
+
+@(test)
+test_c1_inbox_five_kinds_no_approve_and_history_navigation :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_a","title":"Alpha","run":"idle","updatedAt":1766563200000},{"id":"ses_b","title":"Beta","run":"idle","updatedAt":1766563100000}]}}`
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+	route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(route))
+
+	Kind_Case :: struct {
+		wire_kind:   string,
+		en_expected: string,
+		zh_expected: string,
+	}
+	cases := [?]Kind_Case{
+		{"pi.things.question", "Question", "提问"},
+		{"pi.things.permission", "Permission", "权限请求"},
+		{"pi.things.elevation", "Admin for an agent", "Agent 申请管理员权限"},
+		{"pi.things.thing", "Thing request", "条目请求"},
+		{"pi.mcp.sign-in", "MCP sign-in", "MCP 登录"},
+	}
+
+	frame_has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.text == needle || b.aria.label == needle do return true
+		}
+		return false
+	}
+
+	t_now: f64 = 1.0
+	for kc, ci in cases {
+		req_id := fmt.aprintf("req_k_%d", ci)
+		defer delete(req_id)
+		ci_str := fmt.aprintf("%d", ci)
+		defer delete(ci_str)
+		snap_i := strings.concatenate({
+			`{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"`,
+			req_id,
+			`","sessionId":"ses_a","sessionTitle":"Alpha","kind":"`,
+			kc.wire_kind,
+			`","title":"Title `,
+			ci_str,
+			`","summary":"Summary `,
+			ci_str,
+			`","createdAt":1766563500000}]}}`,
+		})
+		defer delete(snap_i)
+		pi_odin_view_transport_recv(view, raw_data(snap_i), c.size_t(len(snap_i)), true)
+		testing.expect_value(t, len(view.store.inbox_waiting), 1)
+		testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Inbox)
+		ui.shell_set_inbox_selected_id(&view.shell, req_id)
+
+		// English check
+		view_set_language_pref(view, .En)
+		_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+		testing.expectf(t, frame_has_text(view, kc.en_expected), "kind %s must render EN label %q", kc.wire_kind, kc.en_expected)
+		testing.expect(t, frame_has_text(view, "Decline"), "must show Decline button")
+		testing.expect(t, frame_has_text(view, "Handle in Classic"), "must show Handle in Classic button")
+
+		// Zero approve entry points in UI and A11y tree!
+		forbidden_approve := [?]string{"Approve", "Allow once", "Allow for this session", "Submit"}
+		for fb in forbidden_approve {
+			testing.expectf(t, !frame_has_text(view, fb), "kind %s UI must not contain approve entry %q", kc.wire_kind, fb)
+		}
+		for n in view.a11y_tree.nodes {
+			for fb in forbidden_approve {
+				testing.expectf(t, n.name != fb, "kind %s a11y tree must not contain approve node %q", kc.wire_kind, fb)
+			}
+		}
+
+		// Simplified Chinese check
+		view_set_language_pref(view, .Zh_Hans)
+		_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+		testing.expectf(t, frame_has_text(view, kc.zh_expected), "kind %s must render zh-Hans label %q", kc.wire_kind, kc.zh_expected)
+	}
+
+	// Verify Pending (Undo), Sending, and Not_Sent (Retry) states render cleanly in detail view
+	view_set_language_pref(view, .En)
+	ui.shell_set_inbox_selected_id(&view.shell, "req_k_4")
+	view_start_inbox_decline(view, "req_k_4")
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+	testing.expect(t, frame_has_text(view, "Declining in 5 seconds"), "detail must show Pending state")
+	testing.expect(t, frame_has_text(view, "Undo"), "detail must show Undo button while Pending")
+
+	pi_odin_view_transport_closed(view, 1006)
+	ui.shell_flush_pending_decline(&view.shell, &view.store)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+	testing.expect(t, frame_has_text(view, "Not sent"), "detail must show Not_Sent state")
+	testing.expect(t, frame_has_text(view, "Retry"), "detail must show Retry button while Not_Sent")
+
+	pi_odin_view_transport_open(view)
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	view_retry_inbox_decline(view)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+	testing.expect(t, frame_has_text(view, "Declining request…"), "detail must show Sending state")
+
+	// History tab: selection, J/K navigation, and Open conversation target that item's own session
+	pi_odin_view_transport_recv(view, raw_data(SHARED_FIXTURE_INBOX_LIST), c.size_t(len(SHARED_FIXTURE_INBOX_LIST)), true)
+	// Also make sure sessions from fixture exist so select_session_by_id can route them cleanly
+	pi_odin_view_transport_recv(view, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	view.shell.inbox_history_tab = true
+	ui.shell_set_inbox_selected_id(&view.shell, "req_hist_approved")
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+	testing.expect(t, frame_has_text(view, "Run integration tests?"), "history detail must show selected item title")
+
+	// J moves to second history item (`req_hist_rejected`, session `ses_ungrouped`)
+	key_j := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4A}
+	testing.expect(t, pi_odin_view_key(view, &key_j), "J in history tab must navigate")
+	testing.expect_value(t, view.shell.inbox_selected_id, "req_hist_rejected")
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+	testing.expect(t, frame_has_text(view, "Grant Admin access to workspace"), "second history item detail must render")
+
+	// Click "Open conversation" -> must navigate to `ses_ungrouped` (NOT `ses_alpha_1`)!
+	oc_rect: ui.Rect
+	for _, b in view.shell.ui.box_cache {
+		if b.last_frame_touched == view.shell.ui.frame_index && b.text == "Open conversation" {
+			oc_rect = b.rect
+			break
+		}
+	}
+	testing.expect(t, ui.rect_w(oc_rect) > 10.0, "Open conversation button must be visible for history item with session_id")
+	for s in mock.page_sends do delete(s)
+	clear(&mock.page_sends)
+	click_at(view, (oc_rect.x0 + oc_rect.x1) * 0.5, (oc_rect.y0 + oc_rect.y1) * 0.5, t_now)
+	testing.expect_value(t, view.store.active_session_id, "ses_ungrouped")
+	testing.expect(t, strings.contains(view.store.route, "/at/w/ses_ungrouped"), "Open conversation must target that history item's own session")
+
+	// K navigates back to first history item
+	pi_odin_view_page_message(view, string_to_str(route))
+	view.shell.inbox_history_tab = true
+	ui.shell_set_inbox_selected_id(&view.shell, "req_hist_rejected")
+	key_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4B}
+	testing.expect(t, pi_odin_view_key(view, &key_k), "K in history tab must navigate up")
+	testing.expect_value(t, view.shell.inbox_selected_id, "req_hist_approved")
+}
+
+// ============================================================================
+// 24. S1-C2/C3/C4: Classic Fallback Cards (Appendix B), Honest Chat & Menu Actions
+// ============================================================================
+
+@(test)
+test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+	pi_odin_view_transport_open(view)
+
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(view, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	pi_odin_view_transport_recv(view, raw_data(SHARED_FIXTURE_TRANSCRIPT_ENTRIES), c.size_t(len(SHARED_FIXTURE_TRANSCRIPT_ENTRIES)), true)
+
+	sess_route := `{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(sess_route))
+
+	find_box_rect :: proc(v: ^View, label: string) -> (r: ui.Rect, ok: bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.text == label || b.aria.label == label {
+				return b.rect, true
+			}
+		}
+		return {}, false
+	}
+
+	clear_page_sends :: proc(m: ^Mock_Host_State) {
+		for s in m.page_sends do delete(s)
+		clear(&m.page_sends)
+	}
+
+	t_now: f64 = 1.0
+
+	// 1. Verify every Coding fallback pane emits `navigate` (exact Appendix B URL) followed by `toggle`.
+	Pane_Case :: struct {
+		kind:     ui.Pane_Kind,
+		expected: string,
+	}
+	pane_cases := [?]Pane_Case{
+		{.Changes, "/at/w/ses_alpha_1/-/~side/pi.vcs.changes?app=pi.coding.app"},
+		{.Files, "/at/w/ses_alpha_1/-/~side/pi.files.pane?app=pi.coding.app"},
+		{.Terminals, "/at/w/ses_alpha_1/-/~side/pi.terminals.pane?app=pi.coding.app"},
+		{.Session_Info, "/at/w/ses_alpha_1/-/~side/pi.debug.session-info?app=pi.coding.app"},
+		{.Session_Settings, "/at/w/ses_alpha_1/settings"},
+		{.Markdown, "/at/w/ses_alpha_1?app=pi.coding.app"},
+		{.Canvas, "/at/w/ses_alpha_1?app=pi.coding.app"},
+		{.Html_Widget, "/at/w/ses_alpha_1?app=pi.coding.app"},
+		{.Summary, "/at/w/ses_alpha_1?app=pi.coding.app"},
+	}
+
+	view.shell.panes.split_count = 1
+	view.shell.panes.active_group = 0
+	for pc in pane_cases {
+		pi_odin_view_page_message(view, string_to_str(sess_route))
+		clear(&view.shell.panes.groups[0].tabs)
+		append(&view.shell.panes.groups[0].tabs, pc.kind)
+		view.shell.panes.groups[0].active_tab = pc.kind
+		view_mark_dirty(view)
+		_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+
+		br, found := find_box_rect(view, "Open in Classic")
+		testing.expectf(t, found, "pane %v must render Open in Classic button", pc.kind)
+		if !found do continue
+
+		clear_page_sends(&mock)
+		click_at(view, (br.x0 + br.x1) * 0.5, (br.y0 + br.y1) * 0.5, t_now); t_now += 0.1
+		nav_idx, tog_idx := -1, -1
+		for msg, mi in mock.page_sends {
+			if strings.contains(msg, `"type":"navigate"`) && strings.contains(msg, pc.expected) && nav_idx < 0 do nav_idx = mi
+			if msg == `{"type":"toggle"}` && tog_idx < 0 do tog_idx = mi
+		}
+		testing.expectf(t, nav_idx >= 0 && tog_idx > nav_idx, "pane %v must emit navigate(%q) then toggle, got %v", pc.kind, pc.expected, mock.page_sends)
+	}
+
+	// 2. Plugins page renders Classic fallback card targeting `/?app=pi.chrome.plugins` and has NO toggle/Apply controls.
+	plug_route := `{"type":"route","entry":"/?app=pi.chrome.plugins"}`
+	pi_odin_view_page_message(view, string_to_str(plug_route))
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+	for n in view.a11y_tree.nodes {
+		testing.expect(t, !strings.contains(n.name, "Apply"), "Plugins page must have no Apply entry in a11y tree")
+	}
+	pbr, pfound := find_box_rect(view, "Open in Classic")
+	testing.expect(t, pfound, "Plugins page must render Open in Classic button")
+	clear_page_sends(&mock)
+	click_at(view, (pbr.x0 + pbr.x1) * 0.5, (pbr.y0 + pbr.y1) * 0.5, t_now); t_now += 0.1
+	testing.expect(t, len(mock.page_sends) >= 2 && strings.contains(mock.page_sends[0], `/?app=pi.chrome.plugins`) && mock.page_sends[1] == `{"type":"toggle"}`, "Plugins fallback must navigate then toggle")
+
+	// 3. Start page "Show me around" opens `/?app=pi.onboarding.app` in Classic mode.
+	start_route := `{"type":"route","entry":"/at/w/ws_root/-/~new/ws_root?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(start_route))
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+	ar, afound := find_box_rect(view, "Show me around")
+	testing.expect(t, afound, "Start page must render Show me around button")
+	clear_page_sends(&mock)
+	click_at(view, (ar.x0 + ar.x1) * 0.5, (ar.y0 + ar.y1) * 0.5, t_now); t_now += 0.1
+	testing.expect(t, len(mock.page_sends) >= 2 && strings.contains(mock.page_sends[0], `/?app=pi.onboarding.app`) && mock.page_sends[1] == `{"type":"toggle"}`, "Show me around must open onboarding in Classic")
+
+	// 4. Chat Copy writes clipboard, Quote inserts into Composer, Share opens session in Classic.
+	pi_odin_view_page_message(view, string_to_str(sess_route))
+	clear(&view.shell.panes.groups[0].tabs)
+	append(&view.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
+	view.shell.panes.groups[0].active_tab = .Chat
+	view_mark_dirty(view)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
+
+	if cpr, ok := find_box_rect(view, "Copy"); ok {
+		click_at(view, (cpr.x0 + cpr.x1) * 0.5, (cpr.y0 + cpr.y1) * 0.5, t_now); t_now += 0.1
+		testing.expect(t, len(mock.clipboard) > 0, "Chat Copy button must write assistant message to clipboard")
+	} else {
+		testing.expect(t, false, "Chat assistant entry must render Copy button")
+	}
+
+	if qtr, ok := find_box_rect(view, "Quote"); ok {
+		click_at(view, (qtr.x0 + qtr.x1) * 0.5, (qtr.y0 + qtr.y1) * 0.5, t_now); t_now += 0.1
+		testing.expect(t, strings.has_prefix(ime.text_buffer_string(&view.shell.composer), "> "), "Chat Quote button must insert quoted text into Composer")
+	} else {
+		testing.expect(t, false, "Chat assistant entry must render Quote button")
+	}
+
+	if shr, ok := find_box_rect(view, "Share"); ok {
+		clear_page_sends(&mock)
+		click_at(view, (shr.x0 + shr.x1) * 0.5, (shr.y0 + shr.y1) * 0.5, t_now); t_now += 0.1
+		testing.expect(t, len(mock.page_sends) >= 2 && strings.contains(mock.page_sends[0], "/at/w/ses_alpha_1") && mock.page_sends[1] == `{"type":"toggle"}`, "Chat Share must open session in Classic")
+	} else {
+		testing.expect(t, false, "Chat dock must render Share button for active session")
+	}
+
+	// 5. Split menu `Close pane` actually closes the active non-Chat tab, and static view settles to zero idle frames.
+	ui.panes_open_tab(&view.shell.panes, .Files, 0)
+	testing.expect_value(t, view.shell.panes.groups[0].active_tab, ui.Pane_Kind.Files)
+	ui.menu_open_quick(&view.shell.menu, {200, 120}, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n, false)
+	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split must expand")
+	close_idx := -1
+	for it, i in view.shell.menu.levels[1].items {
+		if it.action.kind == .Close_Active_Pane {
+			close_idx = i
+			break
+		}
+	}
+	testing.expect(t, close_idx >= 0, "Sub_Split must contain Close_Active_Pane action")
+	if close_idx >= 0 {
+		lvl1 := view.shell.menu.levels[1].rect
+		cy := ui.menu_item_center_y(&view.shell.menu, 1, close_idx)
+		click_at(view, (lvl1.x0 + lvl1.x1) * 0.5, cy, t_now); t_now += 0.2
+		testing.expect_value(t, view.shell.panes.groups[0].active_tab, ui.Pane_Kind.Chat)
+	}
+
+	// Settle all toasts / animations and confirm zero idle frames.
+	_ = pi_odin_view_frame(view, t_now + 0.1)
+	_ = pi_odin_view_frame(view, t_now + 4.0)
+	testing.expect(t, !pi_odin_view_frame(view, t_now + 4.2), "static view must not request idle frames")
 }

@@ -4,10 +4,10 @@ import "core:fmt"
 import a11y "../a11y"
 import proto "../proto"
 
-// L1 Translucent Titlebar (`Glass-Odin v1.0`: `38dp` default, respects `areas.titlebar` / `areas.insets`
+// L1 Translucent Titlebar (`38dp` default, respects `areas.titlebar` / `areas.insets`
 // and `host.platform` for macOS `78dp` left traffic-lights vs Windows `138dp` right caption buttons).
-// Supports fused multi-pane tab bars (`Chat`, `Changes`, `Files`, `Terminals`, `+`), Plugins status pill,
-// Account avatar (`Click`), Theme button, and `[ 重制 | Classic / 经典 ]` segmented engine toggle.
+// Supports fused multi-pane tab bars, Plugins button, Theme button, generic Account icon,
+// and localized Remastered / Classic segmented engine toggle.
 
 TITLEBAR_DEFAULT_H_DP :: f32(38.0)
 MACOS_TRAFFIC_INSET   :: f32(78.0)
@@ -60,12 +60,14 @@ titlebar_compute_macos_left_inset :: proc(host_ctx: proto.Host_Context, areas: p
 	return max(10.0, areas.inset_left)
 }
 
-// Emits the right-side Titlebar Controls cluster: `+` Quick Menu, Plugins pill, Theme button,
-// Account avatar, and `[ 重制 | Classic ]` segmented engine toggle (kept last for deterministic a11y/control order).
+// Emits the right-side Titlebar Controls cluster: `+` Quick Menu, Plugins, Theme,
+// generic Account icon, and localized `[ Remastered | Classic ]` segmented engine toggle
+// (kept last for deterministic a11y/control order).
 titlebar_build_right_controls :: proc(
 	tb: ^Titlebar_State,
 	ctx: ^UI_Context,
 	theme: ^Theme,
+	i18n: ^I18n_State,
 	menu_open: bool,
 	pending_plugins: int,
 	compact: bool = false,
@@ -78,64 +80,41 @@ titlebar_build_right_controls :: proc(
 	cluster.style.gap = compact ? 3.0 : 5.0
 	ui_push_parent(ctx, cluster)
 
-	// `+` Quick Menu, Plugins & Theme icons hide gracefully in ultra-narrow windows (`<560dp` macOS) so `[重制|Classic]` never clips (`M-35`)
+	// `+` Quick Menu, Plugins & Theme icons hide gracefully in ultra-narrow windows so engine toggle never clips (`M-35`)
 	btn_sz: f32 = compact ? 23.0 : 26.0
 	if !ultra_compact {
-		sig_plus := ui_icon_button(ctx, theme, "##tb_quick_menu", .Plus, "Quick Menu", btn_sz, menu_open, false, {.Titlebar_Control}, a11y.NODE_BTN_QUICK_MENU)
+		sig_plus := ui_icon_button(ctx, theme, "##tb_quick_menu", .Plus, i18n_tr(i18n, .Window_Quick_Menu), btn_sz, menu_open, false, {.Titlebar_Control}, a11y.NODE_BTN_QUICK_MENU)
 		tb.quick_btn_rect = sig_plus.box.rect
 		if sig_plus.pressed do action = .Toggle_Quick_Menu
 
-		// Plugins status pill / icon
+		// Plugins button
+		plg_title := i18n_tr(i18n, .Plugins_Title)
 		if compact {
-			sig_plg := ui_icon_button(ctx, theme, "##tb_plugins_pill", .Puzzle, "Plugins", btn_sz, false, pending_plugins > 0, {.Titlebar_Control})
+			sig_plg := ui_icon_button(ctx, theme, "##tb_plugins_pill", .Puzzle, plg_title, btn_sz, false, pending_plugins > 0, {.Titlebar_Control})
 			if sig_plg.clicked do action = .Open_Plugins
 		} else {
-			plg_lbl := pending_plugins > 0 ? fmt.tprintf("Plugins (%d)", pending_plugins) : "Plugins"
+			plg_lbl := pending_plugins > 0 ? fmt.tprintf("%s (%d)", plg_title, pending_plugins) : plg_title
 			sig_plg := ui_button(ctx, theme, "##tb_plugins_pill", plg_lbl, .Puzzle, .Ghost, .Small, false, {.Titlebar_Control})
 			if sig_plg.clicked do action = .Open_Plugins
 		}
 
-		// Theme toggle pill / icon
+		// Theme toggle button
 		theme_icon := theme.is_dark ? Icon_Kind.Moon : Icon_Kind.Sun
 		if compact {
-			sig_theme := ui_icon_button(ctx, theme, "##tb_theme_toggle", theme_icon, "Switch Theme", btn_sz, false, false, {.Titlebar_Control}, a11y.NODE_BTN_THEME)
+			sig_theme := ui_icon_button(ctx, theme, "##tb_theme_toggle", theme_icon, i18n_tr(i18n, .Menu_Switch_Theme), btn_sz, false, false, {.Titlebar_Control}, a11y.NODE_BTN_THEME)
 			if sig_theme.clicked do action = .Cycle_Theme
 		} else {
-			theme_lbl := theme.is_dark ? "Dark" : "Light"
-			if theme.id == "merino_dark" || theme.id == "merino_light" {
-				theme_lbl = "Merino"
-			}
+			theme_lbl := theme.is_dark ? i18n_tr(i18n, .Common_Dark) : i18n_tr(i18n, .Common_Light)
 			sig_theme := ui_button(ctx, theme, "##tb_theme_toggle", theme_lbl, theme_icon, .Secondary, .Small, false, {.Titlebar_Control}, a11y.NODE_BTN_THEME)
 			if sig_theme.clicked do action = .Cycle_Theme
 		}
 	}
 
-	// Account Avatar Button (`Click`)
-	acct := ui_make_box_s(ctx, "##tb_acct_btn", {.Clickable, .Hoverable, .Draw_Background, .Titlebar_Control})
-	acct.role = .Button
-	acct.aria.label = "Account & Preferences"
-	acct.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
-	acct.style.direction = .X
-	acct.style.align = {.Start, .Center}
-	acct.style.padding = compact ? {2.0, 0, 2.0, 0} : {2.0, 0, 7.0, 0}
-	acct.style.gap = 5.0
-	acct.style.border_radius = {12.0, 12.0, 12.0, 12.0}
-	acct.style.cursor = .Pointer
-	asig := ui_signal_from_box(ctx, acct)
-	acct.style.background_color = color_with_alpha(theme.overlay_tint_color, asig.hovered ? 0.10 : 0.0)
-	if asig.clicked do action = .Open_Account
-	ui_push_parent(ctx, acct)
-	_ = ui_avatar(ctx, "##tb_acct_av", "C", PI_SKY, 19.0)
-	if !compact {
-		al := ui_make_box_s(ctx, "##tb_acct_lbl", {.Draw_Text, .No_Touchy})
-		al.text = "Click"
-		al.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
-		al.style.font = {size_dp = 10.5}
-		al.style.text_color = asig.hovered ? theme.text_color : theme.text_muted_color
-	}
-	ui_pop_parent(ctx)
+	// Generic Account Icon Button (no hardcoded personal initials or user name)
+	sig_acct := ui_icon_button(ctx, theme, "##tb_acct_btn", .User, i18n_tr(i18n, .Window_Account_Preferences), btn_sz, false, false, {.Titlebar_Control})
+	if sig_acct.clicked do action = .Open_Account
 
-	// Segmented Engine Toggle Pill: [ 重制 | Classic ] (individual halves mark `.Titlebar_Control` without overlap!)
+	// Localized Segmented Engine Toggle Pill: [ Remastered | Classic ]
 	eng_pill := ui_make_box_s(ctx, "##tb_engine_seg", {.Draw_Background, .Draw_Border})
 	eng_pill.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
 	eng_pill.style.direction = .X
@@ -151,7 +130,7 @@ titlebar_build_right_controls :: proc(
 	rem_flags := UI_Box_Flags{.Draw_Background, .Draw_Text, .Titlebar_Control}
 	if !theme.is_dark do rem_flags += {.Draw_Border}
 	rem_box := ui_make_box_s(ctx, "##tb_engine_rem", rem_flags)
-	rem_box.text = "重制"
+	rem_box.text = ui_frame_string(ctx, i18n_tr(i18n, .Window_Engine_Remastered))
 	rem_box.style.size = {ui_text_sz(0, 1.0), ui_px(20.0, 1.0)}
 	rem_box.style.padding = {compact ? 5.0 : 7.0, 0, compact ? 5.0 : 7.0, 0}
 	rem_box.style.border_radius = {4.0, 4.0, 4.0, 4.0}
@@ -163,9 +142,9 @@ titlebar_build_right_controls :: proc(
 	rem_box.style.text_align = .Center
 
 	cls_box := ui_make_box_s(ctx, "##tb_engine_classic", {.Clickable, .Hoverable, .Draw_Background, .Draw_Text, .Titlebar_Control})
-	cls_box.text = compact ? "Classic" : "Classic / 经典"
+	cls_box.text = ui_frame_string(ctx, i18n_tr(i18n, .Window_Engine_Classic))
 	cls_box.role = .Button
-	cls_box.aria.label = "Classic / 经典"
+	cls_box.aria.label = ui_frame_string(ctx, i18n_tr(i18n, .Window_Engine_Switch_To_Classic))
 	cls_box.a11y_id = a11y.NODE_BTN_CLASSIC
 	cls_box.style.size = {ui_text_sz(0, 1.0), ui_px(20.0, 1.0)}
 	cls_box.style.padding = {compact ? 5.0 : 7.0, 0, compact ? 5.0 : 7.0, 0}
@@ -189,6 +168,7 @@ titlebar_build :: proc(
 	tb: ^Titlebar_State,
 	ctx: ^UI_Context,
 	theme: ^Theme,
+	i18n: ^I18n_State,
 	host_ctx: proto.Host_Context,
 	areas: proto.Safe_Areas,
 	active_title: string,
@@ -201,6 +181,7 @@ titlebar_build :: proc(
 	pending_plugins: int = 0,
 	rail_w_dp: f32 = 0.0,
 ) -> (action: Titlebar_Action) {
+	_ = pi_name
 	tb.height_dp = titlebar_compute_height(areas)
 	right_safe := titlebar_compute_windows_right_inset(ctx.win_w, host_ctx, areas)
 	mac_left := titlebar_compute_macos_left_inset(host_ctx, areas)
@@ -218,7 +199,7 @@ titlebar_build :: proc(
 
 	row := ui_make_box_s(ctx, "##titlebar_row", {.Titlebar_Drag})
 	row.role = .Toolbar
-	row.aria.label = "Titlebar"
+	row.aria.label = ui_frame_string(ctx, i18n_tr(i18n, .Window_Titlebar))
 	row.a11y_id = a11y.NODE_TITLEBAR
 	row.style.size = {ui_pct(1.0, 0.0), ui_px(tb.height_dp, 1.0)}
 	row.style.direction = .X
@@ -229,10 +210,10 @@ titlebar_build :: proc(
 	ui_push_parent(ctx, row)
 
 	if show_back_home {
-		hb := ui_button(ctx, theme, "##tb_back_home", "Home", .Chevron_Left, .Ghost, .Small, false, {.Titlebar_Control})
+		hb := ui_button(ctx, theme, "##tb_back_home", i18n_tr(i18n, .Account_Preferences_Home), .Chevron_Left, .Ghost, .Small, false, {.Titlebar_Control})
 		if hb.clicked do action = .Go_Home
 	} else if rail_collapsed && !no_rail && avail_title_w >= 34.0 {
-		sig := ui_icon_button(ctx, theme, "##tb_rail_toggle", .Panel_Left, "Expand Sidebar", 24.0, false, false, {.Titlebar_Control}, a11y.NODE_BTN_TOGGLE_RAIL)
+		sig := ui_icon_button(ctx, theme, "##tb_rail_toggle", .Panel_Left, i18n_tr(i18n, .Rail_Expand), 24.0, false, false, {.Titlebar_Control}, a11y.NODE_BTN_TOGGLE_RAIL)
 		if sig.clicked do action = .Toggle_Rail
 	}
 
@@ -260,7 +241,7 @@ titlebar_build :: proc(
 	spacer.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 
 	// Keep unified compact right controls consistent across every board (`W-16`, `M-35`).
-	ract := titlebar_build_right_controls(tb, ctx, theme, menu_open, pending_plugins, compact = true, ultra_compact = ultra_compact)
+	ract := titlebar_build_right_controls(tb, ctx, theme, i18n, menu_open, pending_plugins, compact = true, ultra_compact = ultra_compact)
 	if ract != .None do action = ract
 
 	ui_pop_parent(ctx) // row

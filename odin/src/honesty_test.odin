@@ -64,72 +64,10 @@ Untranslated_Exemption :: struct {
 	owner: string, // "C1" | "C2" | "C3" | "C4"
 }
 
-// Per-(board, text) fake-data exemptions for boards scheduled for S1-C cleanup.
-// `shell.odin` and `widgets.odin` MUST NEVER appear in this table.
-FAKE_DATA_EXEMPTIONS := [?]Fake_Exemption{
-	// C1: board_inbox.odin
-	{board = "Inbox/Empty_History", text = "Click", owner = "C1"},
+// Both exemption tables MUST remain empty now that C1-C4 cleanup is complete.
+FAKE_DATA_EXEMPTIONS := [0]Fake_Exemption{}
 
-	// C2: board_home.odin & board_settings.odin
-	{board = "Start_Project", text = "feat/glass-menu", owner = "C2"},
-	{board = "Home_Launcher", text = "2 个会话", owner = "C2"},
-	{board = "Home_Launcher", text = "10 things", owner = "C2"},
-	{board = "Home_Launcher", text = "Anthropic", owner = "C2"},
-	{board = "Home_Launcher", text = "OpenAI", owner = "C2"},
-	{board = "Settings/Providers", text = "Anthropic", owner = "C2"},
-	{board = "Settings/Providers", text = "OpenAI", owner = "C2"},
-	{board = "Settings/Providers", text = "Claude Opus", owner = "C2"},
-	{board = "Settings/Providers", text = "Claude Sonnet", owner = "C2"},
-	{board = "Settings/Providers", text = "GPT-5", owner = "C2"},
-	{board = "Settings/Mcp_Servers", text = "figma-local", owner = "C2"},
-	{board = "Settings/Mcp_Servers", text = "sentry", owner = "C2"},
-	{board = "Account/Profile", text = "Click", owner = "C2"},
-	{board = "Account/Preferences", text = "Click", owner = "C2"},
-	{board = "Account/Shortcuts", text = "Click", owner = "C2"},
-	{board = "Account/Signins", text = "Click", owner = "C2"},
-
-	// C3: board_coding.odin
-	{board = "Coding/Chat", text = "2 running", owner = "C3"},
-	{board = "Coding/Chat", text = "menu.odin", owner = "C3"},
-	{board = "Coding/Chat", text = "CH 91%", owner = "C3"},
-	{board = "Coding/Chat", text = "$0.42", owner = "C3"},
-	{board = "Coding/Changes", text = "feat/glass-menu", owner = "C3"},
-	{board = "Coding/Changes", text = "menu.odin", owner = "C3"},
-	{board = "Coding/Changes", text = "glass_blur", owner = "C3"},
-	{board = "Coding/Changes", text = "Lin · ", owner = "C3"},
-	{board = "Coding/Files", text = "menu.odin", owner = "C3"},
-	{board = "Coding/Files", text = "glass_blur", owner = "C3"},
-	{board = "Coding/Terminals", text = "menu.odin", owner = "C3"},
-	{board = "Coding/Terminals", text = "odin test", owner = "C3"},
-	{board = "Coding/Terminals", text = "visual_review", owner = "C3"},
-	{board = "Coding/Summary", text = "Summary #3", owner = "C3"},
-
-	// C4: board_collab.odin & panes.odin
-	{board = "Coding/Markdown", text = "Click", owner = "C4"},
-	{board = "Coding/Markdown", text = "Glass spec", owner = "C4"},
-	{board = "Coding/Canvas", text = "Menu flow", owner = "C4"},
-	{board = "Coding/Html_Widget", text = "Frame budget", owner = "C4"},
-	{board = "Coding/Session_Info/0", text = "$0.42", owner = "C4"},
-	{board = "Coding/Session_Info/1", text = "$0.42", owner = "C4"},
-	{board = "Coding/Session_Info/1", text = "claude-opus", owner = "C4"},
-	{board = "Coding/Session_Info/1", text = "menu.odin", owner = "C4"},
-	{board = "Coding/Session_Info/1", text = "odin test", owner = "C4"},
-	{board = "Coding/Session_Info/1", text = "Turn 7", owner = "C4"},
-	{board = "Coding/Session_Info/3", text = "$0.42", owner = "C4"},
-	{board = "Coding/Session_Info/4", text = "visual_review", owner = "C4"},
-}
-
-// Per-board untranslated-text exemptions for remaining files scheduled for S1-C.
-// `shell.odin` and `widgets.odin` MUST NEVER appear in this table.
-UNTRANSLATED_EXEMPTIONS := [?]Untranslated_Exemption{
-	{board = "board_inbox", owner = "C1"},
-	{board = "board_home", owner = "C2"},
-	{board = "board_settings", owner = "C2"},
-	{board = "board_coding", owner = "C3"},
-	{board = "board_collab", owner = "C4"},
-	{board = "titlebar", owner = "C4"},
-	{board = "panes", owner = "C4"},
-}
+UNTRANSLATED_EXEMPTIONS := [0]Untranslated_Exemption{}
 
 // Fixed allowlist for strings that intentionally do not use `i18n-tokens.json`:
 // product names, keyboard shortcut names, theme names, pure numbers/symbols, and backend test data.
@@ -157,6 +95,15 @@ is_allowed_untranslated :: proc(s: string, catalog: ^ui.Theme_Catalog) -> bool {
 	// Keyboard shortcut chips / keycap strings
 	if is_shortcut_key_string(trimmed) do return true
 
+	// Technical Classic route URLs displayed in fallback cards (Appendix B paths, never translated)
+	if !strings.contains_any(trimmed, " \t\n\r") &&
+	   (strings.has_prefix(trimmed, "/?app=") ||
+	    strings.has_prefix(trimmed, "/at/w/") ||
+	    strings.has_prefix(trimmed, "/-/") ||
+	    strings.has_prefix(trimmed, "/w/")) {
+		return true
+	}
+
 	// Pure numbers / counters / punctuation / symbols (no ASCII letters and no CJK Han runes)
 	has_alpha_or_han := false
 	for r in trimmed {
@@ -173,9 +120,9 @@ is_allowed_untranslated :: proc(s: string, catalog: ^ui.Theme_Catalog) -> bool {
 @(private)
 is_shortcut_key_string :: proc(s: string) -> bool {
 	switch s {
-	case "F5", "Esc", "Enter", "Tab", "Bksp", "Backspace", "⌘K", "⌘N", "⌘B", "⌘,", "⌘\\", "⌘; Z",
-	     "⇧⌘F", "⇧⌘I", "Ctrl+K", "Ctrl+N", "Ctrl+B", "Ctrl+,", "Ctrl+\\", "Ctrl+; Z",
-	     "Shift+Ctrl+F", "Shift+Ctrl+I", "Ctrl+Shift+F", "Ctrl+Shift+I":
+	case "F5", "Esc", "Enter", "Tab", "Bksp", "Backspace", "⌫", "↑↓", "J", "K",
+	     "⌘K", "⌘N", "⌘B", "⌘,",
+	     "Ctrl+K", "Ctrl+N", "Ctrl+B", "Ctrl+,":
 		return true
 	}
 	return false
@@ -188,31 +135,66 @@ is_pseudo_wrapped :: proc(s: string) -> bool {
 	return strings.has_prefix(trimmed, "⟦") && strings.has_suffix(trimmed, "⟧")
 }
 
-// Identifies whether a UI_Box originates from `titlebar.odin` or `panes.odin` (both owned by C4)
-// so that `shell.odin` boxes on the same frame are NEVER masked by C4 exemptions.
+// Walks the parent chain of `b` to identify overlay/chrome ownership without relying on a fixed text allowlist.
 @(private)
-is_titlebar_or_pane_tab_text :: proc(b: ^ui.UI_Box, s: string) -> (owner_board: string, matched: bool) {
+box_chrome_owner :: proc(b: ^ui.UI_Box) -> (owner_board: string, matched: bool) {
 	if b.role == .Tab {
 		return "panes", true
 	}
-	for pk in ui.Pane_Kind {
-		if s == ui.pane_kind_label(pk) {
+	if b.role == .Menu || b.role == .Menuitem {
+		return "menu", true
+	}
+	cur := b
+	for cur != nil {
+		if cur.role == .Tab {
 			return "panes", true
 		}
-	}
-	// `titlebar.odin` account avatar initial `"C"` lives strictly in the titlebar band.
-	if s == "C" && b.rect.y1 <= 60.0 {
-		return "titlebar", true
-	}
-	switch s {
-	case "Titlebar", "Quick Menu", "Plugins", "Switch Theme", "Dark", "Light", "Merino",
-	     "Account & Preferences", "Click", "重制", "Classic", "Classic / 经典", "Home", "Expand Sidebar":
-		return "titlebar", true
-	}
-	if strings.has_prefix(s, "Plugins (") && strings.has_suffix(s, ")") {
-		return "titlebar", true
+		if cur.role == .Menu || cur.a11y_id == a11y.NODE_MENU_ROOT || cur.a11y_id == a11y.NODE_PALETTE_DIALOG {
+			return "menu", true
+		}
+		if cur.a11y_id == a11y.NODE_TITLEBAR || cur.role == .Toolbar {
+			return "titlebar", true
+		}
+		if cur.style.layer_index == ui.LAYER_DROPDOWN || cur.style.layer_index == ui.LAYER_CONTEXT_MENU {
+			return "menu", true
+		}
+		cur = cur.parent
 	}
 	return "", false
+}
+
+@(private)
+collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string]bool) {
+	add :: proc(m: ^map[string]bool, s: string) {
+		if len(s) > 0 do m[s] = true
+	}
+	add(out, store.pi_name)
+	for p in store.projects {
+		add(out, p.id)
+		add(out, p.name)
+	}
+	for s in store.sessions {
+		add(out, s.id)
+		add(out, s.title)
+		add(out, s.project_name)
+	}
+	for e in store.transcript_entries {
+		add(out, e.text)
+		add(out, e.thinking)
+		add(out, e.tool_name)
+		add(out, e.tool_status)
+	}
+	for w in store.inbox_waiting {
+		add(out, w.id)
+		add(out, w.title)
+		add(out, w.summary)
+		add(out, w.session_title)
+	}
+	for h in store.inbox_history {
+		add(out, h.id)
+		add(out, h.title)
+		add(out, h.session_title)
+	}
 }
 
 @(private)
@@ -271,11 +253,13 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 		board: string,
 		locale_name: string,
 		texts: ^[dynamic]string,
+		backend_texts: ^map[string]bool,
 		fake_hits: []bool,
 	) {
 		collect_frame_texts(sh, include_draw_list = true, out = texts)
 		for txt in texts^ {
 			if strings.has_prefix(txt, "__test_") do continue
+			if backend_texts != nil && backend_texts[txt] do continue
 			for f in FORBIDDEN_FAKE_TEXTS {
 				if !strings.contains(txt, f) do continue
 				exempted := false
@@ -298,6 +282,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 		sh: ^ui.Shell,
 		owner_board: string,
 		screen_label: string,
+		backend_texts: ^map[string]bool,
 		untr_hits: []bool,
 	) {
 		for _, b in sh.ui.box_cache {
@@ -323,10 +308,13 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 				if is_pseudo_wrapped(s) || is_allowed_untranslated(s, &sh.catalog) {
 					continue
 				}
+				if backend_texts != nil && backend_texts[s] {
+					continue
+				}
 				// Boxes owned directly by `shell.odin` / `widgets.odin` are NEVER exempted.
 				// Note: when rail is collapsed on non-coding routes, `titlebar.odin` (C4) renders
-				// its own `Expand Sidebar` button inside the top titlebar band (`y1 <= 60dp`).
-				in_titlebar_toggle := b.a11y_id == a11y.NODE_BTN_TOGGLE_RAIL && b.rect.y1 <= 60.0 && s == "Expand Sidebar"
+				// its own toggle button inside the top titlebar band (`y1 <= 60dp`).
+				in_titlebar_toggle := b.a11y_id == a11y.NODE_BTN_TOGGLE_RAIL && b.rect.y1 <= 60.0
 				if !in_titlebar_toggle && (b.a11y_id == a11y.NODE_ROOT ||
 				   b.a11y_id == a11y.NODE_SIDEBAR ||
 				   b.a11y_id == a11y.NODE_BTN_SIDEBAR_SEARCH ||
@@ -342,7 +330,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 				}
 
 				eff_board := owner_board
-				if tb_board, is_tb := is_titlebar_or_pane_tab_text(b, s); is_tb {
+				if tb_board, is_tb := box_chrome_owner(b); is_tb {
 					eff_board = tb_board
 				}
 
@@ -372,6 +360,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 		owner_board: string,
 		t_now: ^f64,
 		texts: ^[dynamic]string,
+		backend_texts: ^map[string]bool,
 		fake_hits: []bool,
 		untr_hits: []bool,
 	) {
@@ -379,33 +368,36 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 		ui.shell_set_language_pref(sh, .En)
 		ui.shell_layout_and_build(sh, store, tree, t_now^)
 		t_now^ += 0.05
-		check_fake_board(t, sh, board_name, "en", texts, fake_hits)
+		check_fake_board(t, sh, board_name, "en", texts, backend_texts, fake_hits)
 
 		ui.shell_set_language_pref(sh, .Zh_Hans)
 		ui.shell_layout_and_build(sh, store, tree, t_now^)
 		t_now^ += 0.05
-		check_fake_board(t, sh, board_name, "zh-Hans", texts, fake_hits)
+		check_fake_board(t, sh, board_name, "zh-Hans", texts, backend_texts, fake_hits)
 
 		ui.shell_set_language_pref(sh, .En)
 		ui.shell_set_pseudo_locale(sh, true)
 		ui.shell_layout_and_build(sh, store, tree, t_now^)
 		t_now^ += 0.05
-		check_pseudo_board(t, sh, owner_board, board_name, untr_hits)
+		check_pseudo_board(t, sh, owner_board, board_name, backend_texts, untr_hits)
 		ui.shell_set_pseudo_locale(sh, false)
 	}
+
+	backend_texts := make(map[string]bool)
+	defer delete(backend_texts)
 
 	t_now: f64 = 1.0
 
 	// 1. Fallback_Classic (shell.odin + widgets.odin + titlebar.odin only; ZERO shell exemptions!)
 	store.route_kind = .Fallback_Classic
-	run_screen(t, &sh, &store, &tree, "Fallback_Classic", "", &t_now, &texts, fake_hits, untr_hits)
+	run_screen(t, &sh, &store, &tree, "Fallback_Classic", "", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 
 	// Also check collapsed rail & connected empty rail state on Fallback_Classic (zero shell exemptions).
 	sh.rail_collapsed = true
 	store.connected = true
-	run_screen(t, &sh, &store, &tree, "Fallback_Classic", "", &t_now, &texts, fake_hits, untr_hits)
+	run_screen(t, &sh, &store, &tree, "Fallback_Classic", "", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 	sh.rail_collapsed = false
-	run_screen(t, &sh, &store, &tree, "Fallback_Classic", "", &t_now, &texts, fake_hits, untr_hits)
+	run_screen(t, &sh, &store, &tree, "Fallback_Classic", "", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 	store.connected = false
 
 	// 2. Coding_Session: every Pane_Kind isolated in a single pane
@@ -423,28 +415,20 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 			owner = "board_collab"
 		}
 
-		if pk == .Session_Info {
-			for tab_i in 0 ..< 6 {
-				sh.session_info_tab = tab_i
-				bname := fmt.tprintf("Coding/Session_Info/%d", tab_i)
-				run_screen(t, &sh, &store, &tree, bname, owner, &t_now, &texts, fake_hits, untr_hits)
-			}
-		} else {
-			bname := fmt.tprintf("Coding/%v", pk)
-			run_screen(t, &sh, &store, &tree, bname, owner, &t_now, &texts, fake_hits, untr_hits)
-		}
+		bname := fmt.tprintf("Coding/%v", pk)
+		run_screen(t, &sh, &store, &tree, bname, owner, &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 	}
 
 	// 3. Start_Project & Home_Launcher
 	store.route_kind = .Start_Project
-	run_screen(t, &sh, &store, &tree, "Start_Project", "board_home", &t_now, &texts, fake_hits, untr_hits)
+	run_screen(t, &sh, &store, &tree, "Start_Project", "board_home", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 
 	store.route_kind = .Home_Launcher
-	run_screen(t, &sh, &store, &tree, "Home_Launcher", "board_home", &t_now, &texts, fake_hits, untr_hits)
+	run_screen(t, &sh, &store, &tree, "Home_Launcher", "board_home", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 
 	// 4. Plugins_Page
 	store.route_kind = .Plugins_Page
-	run_screen(t, &sh, &store, &tree, "Plugins_Page", "board_settings", &t_now, &texts, fake_hits, untr_hits)
+	run_screen(t, &sh, &store, &tree, "Plugins_Page", "board_settings", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 
 	// Reset background coding pane to clean `.Session_Settings` so Settings/Account overlays
 	// only attribute their own board's fake data (not an unrelated background pane).
@@ -458,7 +442,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 		sh.settings_section = sec
 		sh.modal_open_time_s = t_now
 		bname := fmt.tprintf("Settings/%v", sec)
-		run_screen(t, &sh, &store, &tree, bname, "board_settings", &t_now, &texts, fake_hits, untr_hits)
+		run_screen(t, &sh, &store, &tree, bname, "board_settings", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 	}
 
 	// 6. Account_Modal: every Account_Section
@@ -467,26 +451,27 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 		sh.account_section = asec
 		sh.modal_open_time_s = t_now
 		bname := fmt.tprintf("Account/%v", asec)
-		run_screen(t, &sh, &store, &tree, bname, "board_settings", &t_now, &texts, fake_hits, untr_hits)
+		run_screen(t, &sh, &store, &tree, bname, "board_settings", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 	}
 
 	// 7. Inbox: empty Waiting + empty History
 	store.route_kind = .Inbox
 	sh.inbox_history_tab = false
-	run_screen(t, &sh, &store, &tree, "Inbox/Empty_Waiting", "board_inbox", &t_now, &texts, fake_hits, untr_hits)
+	run_screen(t, &sh, &store, &tree, "Inbox/Empty_Waiting", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 	sh.inbox_history_tab = true
-	run_screen(t, &sh, &store, &tree, "Inbox/Empty_History", "board_inbox", &t_now, &texts, fake_hits, untr_hits)
+	run_screen(t, &sh, &store, &tree, "Inbox/Empty_History", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 
 	// 8. Inbox with real request kinds: `pi.things.question` and `pi.things.elevation`
 	sh.inbox_history_tab = false
-	sh.inbox_selected_idx = 0
 	q_snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"__test_id_q__","sessionId":"__test_sid_q__","sessionTitle":"__test_sess_q__","kind":"pi.things.question","title":"__test_req_q__","summary":"__test_sum_q__","createdAt":0}]}}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)q_snap, true)
-	run_screen(t, &sh, &store, &tree, "Inbox/Question", "board_inbox", &t_now, &texts, fake_hits, untr_hits)
+	ui.shell_set_inbox_selected_id(&sh, "__test_id_q__")
+	run_screen(t, &sh, &store, &tree, "Inbox/Question", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 
 	e_snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"__test_id_e__","sessionId":"__test_sid_e__","sessionTitle":"__test_sess_e__","kind":"pi.things.elevation","title":"__test_req_e__","summary":"__test_sum_e__","createdAt":0}]}}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)e_snap, true)
-	run_screen(t, &sh, &store, &tree, "Inbox/Elevation", "board_inbox", &t_now, &texts, fake_hits, untr_hits)
+	ui.shell_set_inbox_selected_id(&sh, "__test_id_e__")
+	run_screen(t, &sh, &store, &tree, "Inbox/Elevation", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 
 	// 9. Verify shell toast states (Pending, Sending, Not_Sent) have ZERO untranslated strings under pseudo-locale.
 	store.route_kind = .Fallback_Classic
@@ -494,13 +479,13 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	ui.shell_start_inbox_decline(&sh, &store, "__test_id_e__")
 	ui.shell_layout_and_build(&sh, &store, &tree, t_now)
 	t_now += 0.05
-	check_pseudo_board(t, &sh, "", "Toast/Pending", untr_hits)
+	check_pseudo_board(t, &sh, "", "Toast/Pending", &backend_texts, untr_hits)
 
 	// Flush while disconnected -> `.Not_Sent` with Retry button
 	ui.shell_flush_pending_decline(&sh, &store)
 	ui.shell_layout_and_build(&sh, &store, &tree, t_now)
 	t_now += 0.05
-	check_pseudo_board(t, &sh, "", "Toast/Not_Sent", untr_hits)
+	check_pseudo_board(t, &sh, "", "Toast/Not_Sent", &backend_texts, untr_hits)
 
 	// Connect + retry -> `.Sending`
 	store.connected = true
@@ -508,8 +493,108 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	ui.shell_retry_inbox_decline(&sh, &store)
 	ui.shell_layout_and_build(&sh, &store, &tree, t_now)
 	t_now += 0.05
-	check_pseudo_board(t, &sh, "", "Toast/Sending", untr_hits)
+	check_pseudo_board(t, &sh, "", "Toast/Sending", &backend_texts, untr_hits)
 	ui.shell_set_pseudo_locale(&sh, false)
+	ui.shell_undo_inbox_decline(&sh)
+	store.connected = false
+	store.hello_valid = false
+
+	// 10. C0.8: Context menus (Quick, Board2, Session, Add View) + ALL submenus on a clean Fallback_Classic background
+	expand_submenu_by_id :: proc(sh: ^ui.Shell, level: int, target: ui.Menu_Submenu_Id, t_now: ^f64) -> bool {
+		if ui.menu_expand_submenu(&sh.menu, level, target, 1440, 900, t_now^, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n) {
+			t_now^ += 0.05
+			return true
+		}
+		return false
+	}
+
+	store.route_kind = .Fallback_Classic
+	// Quick menu + all submenus (Theme -> Dark / Light, Backdrop, Split, Add View, Workspace)
+	ui.menu_open_quick(&sh.menu, {200, 120}, 1440, 900, t_now, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, false)
+	run_screen(t, &sh, &store, &tree, "Menu/Quick", "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	for sub in ([?]ui.Menu_Submenu_Id{.Sub_Theme, .Sub_Backdrop, .Sub_Split, .Sub_Add_View, .Sub_Workspace}) {
+		if expand_submenu_by_id(&sh, 0, sub, &t_now) {
+			run_screen(t, &sh, &store, &tree, fmt.tprintf("Menu/Quick/%v", sub), "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+			if sub == .Sub_Theme {
+				for th_sub in ([?]ui.Menu_Submenu_Id{.Sub_Theme_Dark, .Sub_Theme_Light}) {
+					if expand_submenu_by_id(&sh, 1, th_sub, &t_now) {
+						run_screen(t, &sh, &store, &tree, fmt.tprintf("Menu/Quick/%v", th_sub), "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+					}
+				}
+			}
+		}
+	}
+	_ = ui.menu_close(&sh.menu)
+
+	// Board2 quick menu (with search)
+	ui.menu_open_quick(&sh.menu, {200, 120}, 1440, 900, t_now, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, true)
+	run_screen(t, &sh, &store, &tree, "Menu/Board2", "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	_ = ui.menu_close(&sh.menu)
+
+	// Session context menu
+	ui.menu_open_session_context(&sh.menu, {200, 120}, 1440, 900, t_now, "ses_1", false, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
+	run_screen(t, &sh, &store, &tree, "Menu/Session", "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	_ = ui.menu_close(&sh.menu)
+
+	// Add View menu
+	ui.menu_open_add_view(&sh.menu, {200, 120}, 1440, 900, t_now, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
+	run_screen(t, &sh, &store, &tree, "Menu/Add_View", "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	_ = ui.menu_close(&sh.menu)
+
+	// 11. C0.8: Command Palette — every Palette_Page (plus Root with search query)
+	for pg in ui.Palette_Page {
+		ui.palette_open(&sh.palette, t_now, sh.theme.id, &store, &sh.catalog, &sh.i18n, pg)
+		run_screen(t, &sh, &store, &tree, fmt.tprintf("Palette/%v", pg), "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+		if pg == .Root {
+			ui.shell_insert_text(&sh, &store, "glass")
+			run_screen(t, &sh, &store, &tree, "Palette/Root_Query", "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+		}
+		_ = ui.palette_close(&sh.palette)
+	}
+
+	// 12. C0.8: Every Dropdown_Kind
+	for dk in ui.Dropdown_Kind {
+		if dk == .None do continue
+		ui.dropdown_open(&sh.dropdown, dk, ui.Rect{300, 400, 460, 428}, 1440, 900, t_now, "", &store, &sh.i18n, sh.send_mode)
+		run_screen(t, &sh, &store, &tree, fmt.tprintf("Dropdown/%v", dk), "menu", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+		ui.dropdown_close(&sh.dropdown)
+	}
+
+	// 13. C0.8: Populated screens using shared `plugin/test/fixtures/*.json`
+	pop_store: proto.Stream_Store
+	proto.store_init(&pop_store)
+	defer proto.store_destroy(&pop_store)
+	pop_store.connected = true
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"hello","v":1,"p4":"1.11.0","piName":"__test_pi__","rootWorkspace":"ws_root"}`), true)
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_SESSIONS_LIST, true)
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_INBOX_LIST, true)
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_TRANSCRIPT_ENTRIES, true)
+
+	pop_backend := make(map[string]bool)
+	defer delete(pop_backend)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+
+	// Populated Coding/Chat with real user + assistant(thinking) + tool entries
+	pop_store.route_kind = .Coding_Session
+	pop_store.active_session_id = strings.clone("ses_alpha_1")
+	clear(&sh.panes.groups[0].tabs)
+	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
+	sh.panes.groups[0].active_tab = .Chat
+	sh.thinking_expanded = true
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Chat_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	// Populated Inbox Waiting & History from fixture
+	pop_store.route_kind = .Inbox
+	sh.inbox_history_tab = false
+	ui.shell_set_inbox_selected_id(&sh, "req_question_1")
+	run_screen(t, &sh, &pop_store, &tree, "Inbox/Waiting_Fixture_Q", "board_inbox", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	ui.shell_set_inbox_selected_id(&sh, "req_elevation_1")
+	run_screen(t, &sh, &pop_store, &tree, "Inbox/Waiting_Fixture_E", "board_inbox", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	sh.inbox_history_tab = true
+	ui.shell_set_inbox_selected_id(&sh, "req_hist_approved")
+	run_screen(t, &sh, &pop_store, &tree, "Inbox/History_Fixture", "board_inbox", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	sh.inbox_history_tab = false
 
 	// Verify NO exemption entry is stale (tables may only shrink, never retain obsolete entries).
 	for ex, ei in FAKE_DATA_EXEMPTIONS {

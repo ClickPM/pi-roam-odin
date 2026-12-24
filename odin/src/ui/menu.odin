@@ -10,10 +10,9 @@ import proto "../proto"
 // Glass-Odin Design System v1.0 Overlays:
 // - Board 2: Multi-Level 3-Cascade Frosted Glass Context Menu (`layer = 1008`) with top `4dp`
 //   instant search filter box, 43-palette live hover preview, `8dp / 200ms` Safe Triangle + `wakeup`
-//   timer, and optional Safe-Triangle geometry visualizer; plus Dropdown Popup (`layer = 1005`).
+//   timer; plus Dropdown Popup (`layer = 1005`).
 // - Board 3: Unified Search & `⌘K` Command Palette (`layer = 1002`) with `0.35` scrim drawn AFTER
-//   `.Capture`, multi-level breadcrumb Chip stack (`[Search messages ×]`, `[Change model ×]`,
-//   `[Switch theme ×]`), yellow `highlight_color` substring matching, and cross-session message hits.
+//   `.Capture`, multi-level breadcrumb Chip stack, and yellow `highlight_color` substring matching.
 
 SAFE_TRIANGLE_FORGIVENESS_DP :: f32(8.0)
 SAFE_TRIANGLE_TIMEOUT_S      :: f64(0.200)
@@ -54,6 +53,7 @@ update_menu_safe_triangle :: proc(
 	now_s:       f64,
 	dpi_scale:   f32 = 1.0,
 ) -> (resolved_idx: int, schedule_wakeup_at_s: f64) {
+	_ = dpi_scale
 	if !tr.has_open_submenu || hovered_idx == tr.active_parent_idx || hovered_idx < 0 {
 		tr.aim_point = cursor
 		tr.aim_timestamp_s = now_s
@@ -108,16 +108,14 @@ Menu_Action_Kind :: enum u8 {
 	Open_Account,
 	Open_Plugins,
 	Toggle_Rail,
-	Toggle_Things,
 	Set_Theme,
 	Set_Backdrop,
-	Set_Model,
-	Set_Thinking,
 	Set_Send_Mode,
 	Set_Start_Project,
 	Open_Pane_View,
 	Split_Pane_Right,
 	Toggle_Zoom_Pane,
+	Close_Active_Pane,
 	Pin_Session,
 	Archive_Session,
 	Navigate_Route,
@@ -146,7 +144,6 @@ Menu_Submenu_Id :: enum u64 {
 	Sub_Workspace   = 30,
 	Sub_Split       = 40,
 	Sub_Add_View    = 50,
-	Sub_Things      = 51,
 }
 
 Menu_Item :: struct {
@@ -167,6 +164,7 @@ Menu_Item :: struct {
 Menu_Level :: struct {
 	open:              bool,
 	items_id:          u64, // Instance key `(level_index, items_id)` drives `UI__ContextMenu_%d_%llu`
+	sub_id:            Menu_Submenu_Id,
 	open_time_s:       f64,
 	rect:              Rect,
 	on_left:           bool,
@@ -182,14 +180,27 @@ Menu_State :: struct {
 	show_safe_triangle_visual: bool,
 	search_query:              string,
 	context_session_id:        string,
+	context_is_pinned:         bool,
 	root_sub_id:               Menu_Submenu_Id,
 	platform:                  proto.Platform_Kind,
+	built_locale:              Locale,
+	built_pseudo:              bool,
 	levels:                    [MENU_MAX_LEVELS]Menu_Level,
 	last_cursor:               Vec2,
 	scheduled_wakeup_at_s:     f64,
 	pending_wakeup_ms:         int,
 	preview_theme_id:          string,
 	saved_theme_id:            string,
+}
+
+backdrop_display_label :: proc(i18n: ^I18n_State, bd: proto.Backdrop_Kind) -> string {
+	switch bd {
+	case .Mica:     return i18n_tr(i18n, .Menu_Backdrop_Mica)
+	case .Acrylic:  return i18n_tr(i18n, .Menu_Backdrop_Acrylic)
+	case .Vibrancy: return i18n_tr(i18n, .Menu_Backdrop_Vibrancy)
+	case .None:     return i18n_tr(i18n, .Menu_Backdrop_Opaque)
+	}
+	return i18n_tr(i18n, .Menu_Backdrop_Opaque)
 }
 
 menu_destroy :: proc(m: ^Menu_State) {
@@ -235,6 +246,7 @@ menu_close :: proc(m: ^Menu_State) -> (restore_theme_id: string) {
 	for &lvl in m.levels {
 		lvl.open = false
 		lvl.items_id = 0
+		lvl.sub_id = .None
 		lvl.hovered_idx = -1
 		lvl.pending_hover_idx = -1
 		lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1}
@@ -252,26 +264,33 @@ menu_open_quick :: proc(
 	backdrop: proto.Backdrop_Kind,
 	rail_collapsed: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 	with_search: bool = false,
 ) {
 	_ = menu_close(m)
 	m.open = true
 	m.show_search = with_search
 	m.last_cursor = anchor
+	m.context_is_pinned = false
+	if i18n != nil {
+		m.built_locale = i18n.locale
+		m.built_pseudo = i18n.pseudo_mode
+	}
 	if len(m.saved_theme_id) > 0 do delete(m.saved_theme_id)
 	m.saved_theme_id = strings.clone(theme_id)
 
+	sub := with_search ? Menu_Submenu_Id.Root_Board2 : Menu_Submenu_Id.Root_Quick
 	lvl := &m.levels[0]
 	lvl.open = true
-	lvl.items_id = u64(with_search ? Menu_Submenu_Id.Root_Board2 : Menu_Submenu_Id.Root_Quick)
+	lvl.items_id = u64(sub)
+	lvl.sub_id = sub
 	lvl.open_time_s = now_s
 	lvl.hovered_idx = -1
 	lvl.pending_hover_idx = -1
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
-	sub := with_search ? Menu_Submenu_Id.Root_Board2 : Menu_Submenu_Id.Root_Quick
 	m.root_sub_id = sub
-	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, m.platform)
+	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = with_search)
 }
 
@@ -284,24 +303,31 @@ menu_open_add_view :: proc(
 	backdrop: proto.Backdrop_Kind,
 	rail_collapsed: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 ) {
 	_ = menu_close(m)
 	m.open = true
 	m.show_search = true
 	m.last_cursor = anchor
+	m.context_is_pinned = false
+	if i18n != nil {
+		m.built_locale = i18n.locale
+		m.built_pseudo = i18n.pseudo_mode
+	}
 	if len(m.saved_theme_id) > 0 do delete(m.saved_theme_id)
 	m.saved_theme_id = strings.clone(theme_id)
 
 	lvl := &m.levels[0]
 	lvl.open = true
 	lvl.items_id = u64(Menu_Submenu_Id.Root_Add_View)
+	lvl.sub_id = .Root_Add_View
 	lvl.open_time_s = now_s
 	lvl.hovered_idx = -1
 	lvl.pending_hover_idx = -1
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = .Root_Add_View
-	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, m.platform)
+	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = true)
 }
 
@@ -316,11 +342,17 @@ menu_open_session_context :: proc(
 	backdrop: proto.Backdrop_Kind,
 	rail_collapsed: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 ) {
 	_ = menu_close(m)
 	m.open = true
 	m.show_search = false
 	m.last_cursor = anchor
+	m.context_is_pinned = is_pinned
+	if i18n != nil {
+		m.built_locale = i18n.locale
+		m.built_pseudo = i18n.pseudo_mode
+	}
 	if len(m.context_session_id) > 0 do delete(m.context_session_id)
 	m.context_session_id = strings.clone(session_id)
 	if len(m.saved_theme_id) > 0 do delete(m.saved_theme_id)
@@ -329,14 +361,43 @@ menu_open_session_context :: proc(
 	lvl := &m.levels[0]
 	lvl.open = true
 	lvl.items_id = u64(Menu_Submenu_Id.Root_Session)
+	lvl.sub_id = .Root_Session
 	lvl.open_time_s = now_s
 	lvl.hovered_idx = -1
 	lvl.pending_hover_idx = -1
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = .Root_Session
-	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, m.platform)
+	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, i18n, m.platform)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = false)
+}
+
+// Re-populates open menu levels when active locale or pseudo-locale changes.
+menu_refresh_locale :: proc(
+	m: ^Menu_State,
+	win_w, win_h: f32,
+	theme_id: string,
+	backdrop: proto.Backdrop_Kind,
+	rail_collapsed: bool,
+	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
+) {
+	if !m.open || i18n == nil do return
+	if m.built_locale == i18n.locale && m.built_pseudo == i18n.pseudo_mode do return
+	m.built_locale = i18n.locale
+	m.built_pseudo = i18n.pseudo_mode
+
+	if m.show_search && len(strings.trim_space(m.search_query)) > 0 {
+		q_copy := strings.clone(m.search_query, context.temp_allocator)
+		menu_update_search_query(m, q_copy, win_w, win_h, theme_id, backdrop, rail_collapsed, catalog, i18n)
+		return
+	}
+
+	for li in 0 ..< MENU_MAX_LEVELS {
+		lvl := &m.levels[li]
+		if !lvl.open || lvl.sub_id == .None do continue
+		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform)
+	}
 }
 
 // Live instant search filtering across menu levels (`W-19`).
@@ -348,14 +409,20 @@ menu_update_search_query :: proc(
 	backdrop: proto.Backdrop_Kind,
 	rail_collapsed: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 ) {
 	if !m.open || !m.show_search do return
 	if len(m.search_query) > 0 do delete(m.search_query)
 	m.search_query = strings.clone(new_query)
+	if i18n != nil {
+		m.built_locale = i18n.locale
+		m.built_pseudo = i18n.pseudo_mode
+	}
 
 	for k := 1; k < MENU_MAX_LEVELS; k += 1 {
 		m.levels[k].open = false
 		m.levels[k].items_id = 0
+		m.levels[k].sub_id = .None
 		clear_menu_level_items(&m.levels[k])
 	}
 	lvl := &m.levels[0]
@@ -365,13 +432,14 @@ menu_update_search_query :: proc(
 	q := strings.trim_space(m.search_query)
 	if len(q) == 0 {
 		sub := m.root_sub_id != .None ? m.root_sub_id : Menu_Submenu_Id.Root_Board2
-		populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, false, catalog, m.platform)
+		lvl.sub_id = sub
+		populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform)
 	} else {
 		lq := strings.to_lower(q, context.temp_allocator)
 		clear_menu_level_items(lvl)
 		sub_pool := [?]Menu_Submenu_Id{
 			m.root_sub_id != .None ? m.root_sub_id : Menu_Submenu_Id.Root_Board2,
-			.Sub_Split, .Sub_Add_View, .Sub_Things, .Sub_Backdrop, .Sub_Workspace, .Sub_Theme_Dark, .Sub_Theme_Light,
+			.Sub_Split, .Sub_Add_View, .Sub_Backdrop, .Sub_Workspace, .Sub_Theme_Dark, .Sub_Theme_Light,
 		}
 		tmp: Menu_Level
 		defer {
@@ -379,7 +447,7 @@ menu_update_search_query :: proc(
 			delete(tmp.items)
 		}
 		for sid in sub_pool {
-			populate_submenu_items(&tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, false, catalog, m.platform)
+			populate_submenu_items(&tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform)
 			for it in tmp.items {
 				if it.separator || it.submenu_id != .None do continue
 				ll := strings.to_lower(it.label, context.temp_allocator)
@@ -403,7 +471,21 @@ menu_update_search_query :: proc(
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = true)
 }
 
-// Programmatically opens a specific submenu path for Board 2 showcase & verification.
+menu_find_submenu_idx :: proc(m: ^Menu_State, level_idx: int, sub_id: Menu_Submenu_Id) -> int {
+	if !m.open || level_idx < 0 || level_idx >= MENU_MAX_LEVELS do return -1
+	lvl := &m.levels[level_idx]
+	if !lvl.open do return -1
+	for it, idx in lvl.items {
+		if it.submenu_id == sub_id do return idx
+	}
+	return -1
+}
+
+menu_item_center_y :: proc(m: ^Menu_State, level_idx, item_idx: int) -> f32 {
+	return menu_item_y(m, level_idx, item_idx) + MENU_ITEM_HEIGHT_DP * 0.5
+}
+
+// Programmatically opens a specific submenu path by item index.
 menu_expand_item :: proc(
 	m: ^Menu_State,
 	level_idx: int,
@@ -414,6 +496,7 @@ menu_expand_item :: proc(
 	backdrop: proto.Backdrop_Kind,
 	rail_collapsed: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 ) {
 	if !m.open || level_idx < 0 || level_idx >= MENU_MAX_LEVELS do return
 	lvl := &m.levels[level_idx]
@@ -422,7 +505,26 @@ menu_expand_item :: proc(
 	lvl.pending_hover_idx = item_idx
 	row_y := menu_item_y(m, level_idx, item_idx)
 	m.last_cursor = {lvl.rect.x0 + rect_w(lvl.rect) * 0.55, row_y + MENU_ITEM_HEIGHT_DP * 0.5}
-	sync_child_submenu(m, level_idx, item_idx, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog)
+	sync_child_submenu(m, level_idx, item_idx, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog, i18n)
+}
+
+// Expands a submenu by its stable `Menu_Submenu_Id` (avoids brittle index assumptions).
+menu_expand_submenu :: proc(
+	m: ^Menu_State,
+	level_idx: int,
+	sub_id: Menu_Submenu_Id,
+	win_w, win_h: f32,
+	now_s: f64,
+	theme_id: string,
+	backdrop: proto.Backdrop_Kind,
+	rail_collapsed: bool,
+	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
+) -> bool {
+	idx := menu_find_submenu_idx(m, level_idx, sub_id)
+	if idx < 0 do return false
+	menu_expand_item(m, level_idx, idx, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog, i18n)
+	return true
 }
 
 menu_is_animating :: proc(m: ^Menu_State, now_s: f64) -> bool {
@@ -443,11 +545,12 @@ menu_tick :: proc(
 	backdrop: proto.Backdrop_Kind,
 	rail_collapsed: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 ) -> bool {
 	if !m.open do return false
 	if m.scheduled_wakeup_at_s > 0 && now_s >= m.scheduled_wakeup_at_s {
 		m.scheduled_wakeup_at_s = 0
-		return menu_pointer_move(m, m.last_cursor, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog)
+		return menu_pointer_move(m, m.last_cursor, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog, i18n)
 	}
 	return false
 }
@@ -461,6 +564,7 @@ menu_pointer_move :: proc(
 	backdrop: proto.Backdrop_Kind,
 	rail_collapsed: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 ) -> (dirty: bool) {
 	if !m.open do return false
 	m.last_cursor = pos
@@ -484,7 +588,7 @@ menu_pointer_move :: proc(
 			}
 			if resolved != lvl.hovered_idx {
 				lvl.hovered_idx = resolved
-				sync_child_submenu(m, hit_level, resolved, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog)
+				sync_child_submenu(m, hit_level, resolved, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog, i18n)
 				update_menu_hover_preview(m, hit_level, resolved)
 				return true
 			}
@@ -506,7 +610,7 @@ menu_pointer_move :: proc(
 
 	if resolved != lvl.hovered_idx {
 		lvl.hovered_idx = resolved
-		sync_child_submenu(m, hit_level, resolved, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog)
+		sync_child_submenu(m, hit_level, resolved, win_w, win_h, now_s, theme_id, backdrop, rail_collapsed, catalog, i18n)
 		update_menu_hover_preview(m, hit_level, resolved)
 		return true
 	}
@@ -571,19 +675,13 @@ menu_contains_point :: proc(m: ^Menu_State, pos: Vec2) -> bool {
 }
 
 // Custom draw for Board 2 safe-triangle visualization overlay (`show_safe_triangle_visual`).
+// Draws only subtle geometric strokes (no debug `aim ±8 dp` text pill on screen).
 Safe_Tri_Draw_Data :: struct {
 	apex:    Vec2,
 	aim:     Vec2,
 	c_top:   Vec2,
 	c_bot:   Vec2,
-	par_x0:  f32,
-	par_x1:  f32,
-	par_y1:  f32,
 	accent:  Color,
-	tip_bg:  Color,
-	tip_bd:  Color,
-	tip_txt: Color,
-	on_left: bool,
 }
 
 @(private)
@@ -592,25 +690,16 @@ safe_tri_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	d := (^Safe_Tri_Draw_Data)(box.custom_user)
 	if d == nil do return
 	clip := Rect{0, 0, dl.width_dp, dl.height_dp}
-	// Drawn underneath menu panels (`LAYER_CONTEXT_MENU - 1`) so geometry never obscures menu text!
+	// Drawn underneath menu panels (`LAYER_CONTEXT_MENU - 1`) so geometry never obscures menu text.
 	edge_col := color_with_alpha(d.accent, 0.52)
 	dl_push_stroke_segment(dl, d.apex, d.c_top, 1.25, edge_col, clip)
 	dl_push_stroke_segment(dl, d.apex, d.c_bot, 1.25, edge_col, clip)
 	dl_push_stroke_segment(dl, d.c_top, d.c_bot, 1.25, color_with_alpha(d.accent, 0.35), clip)
-	// 8dp forgiveness segment (`apex <-> aim`)
 	dl_push_stroke_segment(dl, d.apex, d.aim, 1.75, color_with_alpha(d.accent, 0.72), clip)
-	// Anchor `aim -8 dp` badge cleanly below Level 0's bottom edge over open canvas (never crossing sidebar divider!)
-	lbl := d.on_left ? "aim +8 dp" : "aim -8 dp"
-	lx := clamp(d.par_x0 + 4.0, 6.0, max(6.0, dl.width_dp - 70.0))
-	ly := clamp(d.par_y1 + 6.0, 6.0, max(6.0, dl.height_dp - 24.0))
-	pill_r := Rect{lx, ly, lx + 64.0, ly + 18.0}
-	dl_push_rect(dl, pill_r, d.tip_bg, 4.0, clip)
-	dl_push_border(dl, pill_r, d.tip_bd, 4.0, 1.0, clip)
-	dl_push_text(dl, lx + 5.0, ly + 3.5, lbl, 9.5, d.tip_txt, true, clip)
 }
 
 // Builds L3 Frosted Glass Cascading Menu levels as genuine `UI_Box` trees at `layer = 1008`!
-menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw: ^Safe_Tri_Draw_Data) {
+menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, i18n: ^I18n_State, tri_draw: ^Safe_Tri_Draw_Data) {
 	if !m.open do return
 
 	// Optional Board 2 Safe-Triangle geometric overlay drawn BELOW menu panels (`LAYER_CONTEXT_MENU - 1`)
@@ -623,18 +712,11 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 		apex := sub.on_left ? Vec2{aim.x + forg, aim.y} : Vec2{aim.x - forg, aim.y}
 		nx := sub.on_left ? sub.rect.x1 : sub.rect.x0
 		tri_draw^ = Safe_Tri_Draw_Data{
-			apex    = apex,
-			aim     = aim,
-			c_top   = {nx, sub.rect.y0},
-			c_bot   = {nx, sub.rect.y1},
-			par_x0  = par.rect.x0,
-			par_x1  = par.rect.x1,
-			par_y1  = par.rect.y1,
-			accent  = theme.accent_color,
-			tip_bg  = theme.tooltip_background_color,
-			tip_bd  = theme.tooltip_border_color,
-			tip_txt = theme.tooltip_text_color,
-			on_left = sub.on_left,
+			apex   = apex,
+			aim    = aim,
+			c_top  = {nx, sub.rect.y0},
+			c_bot  = {nx, sub.rect.y1},
+			accent = theme.accent_color,
 		}
 		ov := ui_make_box_s(ctx, "###UI__SafeTriOverlay", {.Float_X, .Float_Y, .No_Touchy, .No_Clip})
 		ov.float_pos = {0, 0}
@@ -657,7 +739,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 			.Draw_Background, .Draw_Border, .Draw_Drop_Shadow, .Draw_Backdrop_Blur,
 		})
 		panel.role = .Menu
-		panel.aria.label = li == 0 ? "Context Menu" : "Submenu"
+		panel.aria.label = ui_frame_string(ctx, li == 0 ? i18n_tr(i18n, .Menu_Context_Menu) : i18n_tr(i18n, .Menu_Submenu))
 		if li == 0 do panel.a11y_id = a11y.NODE_MENU_ROOT
 		panel.float_pos = {lvl.rect.x0, lvl.rect.y0}
 		panel.style.size = {ui_px(rect_w(lvl.rect), 1.0), ui_px(rect_h(lvl.rect), 1.0)}
@@ -679,7 +761,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 
 		ui_push_parent(ctx, panel)
 
-		// Board 2 top embedded `4dp` instant search filter box on level 0
+		// Top embedded `4dp` instant search filter box on level 0
 		if li == 0 && m.show_search {
 			sbox := ui_make_box_s(ctx, "##menu_search_box", {.Draw_Background, .Draw_Border, .Text_Input})
 			sbox.style.size = {ui_pct(1.0, 0.0), ui_px(24.0, 1.0)}
@@ -698,7 +780,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 			sic.icon_color = theme.text_muted_color
 			sic.style.size = {ui_px(13.0), ui_px(13.0)}
 			stxt := ui_make_box_s(ctx, "##menu_stxt", {.Draw_Text, .Text_Truncate, .No_Touchy})
-			stxt.text = len(m.search_query) > 0 ? ui_frame_string(ctx, m.search_query) : "Search actions…"
+			stxt.text = len(m.search_query) > 0 ? ui_frame_string(ctx, m.search_query) : ui_frame_string(ctx, i18n_tr(i18n, .Menu_Search_Actions))
 			stxt.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
 			stxt.style.font = {size_dp = 10.5}
 			stxt.style.text_color = len(m.search_query) > 0 ? theme.text_color : theme.text_muted_color
@@ -708,7 +790,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 			sp.style.size = {ui_pct(1.0, 0.0), ui_px(4.0, 1.0)}
 		}
 
-		// Wrap long submenus (e.g., 28 dark palettes) in a scrollable viewport with right gutter so scrollbar never covers row hover!
+		// Wrap long submenus in a scrollable viewport with right gutter so scrollbar never covers row hover
 		need_scroll := len(lvl.items) > 16
 		if need_scroll {
 			_ = ui_scroll_begin(ctx, fmt.tprintf("##menu_sc_%d", li), {0, 0, 10.0, 0}, 0.0)
@@ -763,7 +845,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, tri_draw:
 				slot.icon_color = item.danger ? theme.status_red : theme.text_muted_color
 			}
 
-			// Optional 3-stripe theme palette swatch with rounded outer caps & crisp top-layer `1px` border
+			// Optional 3-stripe theme palette swatch
 			if item.has_swatch {
 				sw := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##msw_%d_%d", li, idx)
 				sw.style.size = {ui_px(24.0, 1.0), ui_px(13.0, 1.0)}
@@ -839,6 +921,7 @@ sync_child_submenu :: proc(
 	backdrop: proto.Backdrop_Kind,
 	rail_collapsed: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 ) {
 	parent := &m.levels[parent_level]
 	child_idx := parent_level + 1
@@ -856,6 +939,7 @@ sync_child_submenu :: proc(
 		for k := child_idx; k < MENU_MAX_LEVELS; k += 1 {
 			m.levels[k].open = false
 			m.levels[k].items_id = 0
+			m.levels[k].sub_id = .None
 			m.levels[k].hovered_idx = -1
 			m.levels[k].safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1}
 			clear_menu_level_items(&m.levels[k])
@@ -872,12 +956,14 @@ sync_child_submenu :: proc(
 		for k := child_idx + 1; k < MENU_MAX_LEVELS; k += 1 {
 			m.levels[k].open = false
 			m.levels[k].items_id = 0
+			m.levels[k].sub_id = .None
 			clear_menu_level_items(&m.levels[k])
 		}
 		clear_menu_level_items(child)
-		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, false, catalog, m.platform)
+		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform)
 		child.open = true
 		child.items_id = key
+		child.sub_id = sub_id
 		child.open_time_s = now_s
 		child.hovered_idx = -1
 		child.pending_hover_idx = -1
@@ -913,9 +999,14 @@ populate_submenu_items :: proc(
 	session_id: string,
 	is_pinned: bool,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 	platform: proto.Platform_Kind = .Unknown,
 ) {
 	clear_menu_level_items(lvl)
+	tr :: proc(i18n: ^I18n_State, key: I18n_Key) -> string {
+		if i18n == nil do return ""
+		return i18n_tr(i18n, key)
+	}
 	push :: proc(lvl: ^Menu_Level, item: Menu_Item) {
 		it := item
 		if len(it.label) > 0 do it.label = strings.clone(it.label)
@@ -939,65 +1030,52 @@ populate_submenu_items :: proc(
 		return
 
 	case .Root_Quick:
-		push(lvl, Menu_Item{label = "新建会话 / New Session", shortcut = "⌘N", icon = .Plus, action = {kind = .New_Session}})
-		push(lvl, Menu_Item{label = "命令面板 / Command Palette", shortcut = "⌘K", icon = .Command, action = {kind = .Open_Command_Palette}})
+		push(lvl, Menu_Item{label = tr(i18n, .Rail_New_Session), shortcut = "⌘N", icon = .Plus, action = {kind = .New_Session}})
+		push(lvl, Menu_Item{label = tr(i18n, .Palette_Title), shortcut = "⌘K", icon = .Command, action = {kind = .Open_Command_Palette}})
 		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = "主题外观 / Switch Theme", icon = .Palette, submenu_id = .Sub_Theme})
-		push(lvl, Menu_Item{label = "系统背板 / Backdrop", icon = .Layers, submenu_id = .Sub_Backdrop})
-		push(lvl, Menu_Item{label = "分屏窗格 / Split Pane", icon = .Columns_2, submenu_id = .Sub_Split})
-		push(lvl, Menu_Item{label = "添加视图 / Add View", icon = .Plus, submenu_id = .Sub_Add_View})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
+		push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
 		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = "工作区视图 / Workspace", icon = .Panel_Left, submenu_id = .Sub_Workspace})
-		push(lvl, Menu_Item{label = "切换到经典模式 / Classic", shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Workspace_View), icon = .Panel_Left, submenu_id = .Sub_Workspace})
+		push(lvl, Menu_Item{label = tr(i18n, .Window_Engine_Switch_To_Classic), shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
 
 	case .Root_Board2:
-		push(lvl, Menu_Item{label = "Copy", shortcut = "⌘C", icon = .Copy})
-		push(lvl, Menu_Item{label = "Quote in reply", shortcut = "⌥⌘Q", icon = .Quote})
-		push(lvl, Menu_Item{label = "Comment on line…", shortcut = "⌘/", icon = .Message_Square})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
+		push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
 		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = "分屏窗格 / Split Pane", icon = .Columns_2, submenu_id = .Sub_Split})
-		push(lvl, Menu_Item{label = "主题外观 / Switch Theme", icon = .Palette, submenu_id = .Sub_Theme})
-		push(lvl, Menu_Item{label = "添加视图 / Add View", icon = .Plus, submenu_id = .Sub_Add_View})
-		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = "Blame line", icon = .Git_Commit, disabled = true})
-		push(lvl, Menu_Item{label = "Open in Classic", shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
-		push(lvl, Menu_Item{label = "Revert change…", icon = .Undo, danger = true})
+		push(lvl, Menu_Item{label = tr(i18n, .Classic_Open), shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
 
 	case .Root_Add_View, .Sub_Add_View:
-		push(lvl, Menu_Item{label = "Files", icon = .Folder, action = {kind = .Open_Pane_View, pane = .Files}})
-		push(lvl, Menu_Item{label = "Terminals", icon = .Terminal, action = {kind = .Open_Pane_View, pane = .Terminals}})
-		push(lvl, Menu_Item{label = "Changes", icon = .Git_Compare, action = {kind = .Open_Pane_View, pane = .Changes}})
-		push(lvl, Menu_Item{label = "Session Info", icon = .Activity, action = {kind = .Open_Pane_View, pane = .Session_Info}})
-		push(lvl, Menu_Item{label = "Session Settings", icon = .Settings, action = {kind = .Open_Pane_View, pane = .Session_Settings}})
-		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = "Things here", icon = .Layers, submenu_id = .Sub_Things})
-
-	case .Sub_Things:
-		push(lvl, Menu_Item{label = "Glass spec.md", icon = .File_Text, action = {kind = .Open_Pane_View, pane = .Markdown}})
-		push(lvl, Menu_Item{label = "Menu flow (Canvas)", icon = .Pencil, action = {kind = .Open_Pane_View, pane = .Canvas}})
-		push(lvl, Menu_Item{label = "Frame budget (Widget)", icon = .App_Window, action = {kind = .Open_Pane_View, pane = .Html_Widget}})
+		push(lvl, Menu_Item{label = tr(i18n, .Files_Title), icon = .Folder, action = {kind = .Open_Pane_View, pane = .Files}})
+		push(lvl, Menu_Item{label = tr(i18n, .Terminals_Title), icon = .Terminal, action = {kind = .Open_Pane_View, pane = .Terminals}})
+		push(lvl, Menu_Item{label = tr(i18n, .Changes_Title), icon = .Git_Compare, action = {kind = .Open_Pane_View, pane = .Changes}})
+		push(lvl, Menu_Item{label = tr(i18n, .Session_Info_Title), icon = .Activity, action = {kind = .Open_Pane_View, pane = .Session_Info}})
+		push(lvl, Menu_Item{label = tr(i18n, .Session_Settings_Title), icon = .Settings, action = {kind = .Open_Pane_View, pane = .Session_Settings}})
 
 	case .Sub_Split:
-		push(lvl, Menu_Item{label = "Split Right", shortcut = "⌘\\", icon = .Columns_2, action = {kind = .Split_Pane_Right}})
-		push(lvl, Menu_Item{label = "Split Down", shortcut = "⇧⌘\\", icon = .Layers, action = {kind = .Split_Pane_Right}})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Right), icon = .Columns_2, action = {kind = .Split_Pane_Right}})
 		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = "Zoom the pane", shortcut = "⌘; Z", icon = .Maximize, action = {kind = .Toggle_Zoom_Pane}})
-		push(lvl, Menu_Item{label = "Close the pane", shortcut = "⌘W", icon = .X})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Zoom_Pane), icon = .Maximize, action = {kind = .Toggle_Zoom_Pane}})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Close_Pane), icon = .X, action = {kind = .Close_Active_Pane}})
 
 	case .Root_Session:
-		push(lvl, Menu_Item{label = "Open Session Settings", icon = .Settings, action = {kind = .Open_Pane_View, pane = .Session_Settings}})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Open_Session_Settings), icon = .Settings, action = {kind = .Open_Pane_View, pane = .Session_Settings}})
 		push(lvl, Menu_Item{
-			label   = is_pinned ? "取消置顶 / Unpin" : "置顶会话 / Pin Session",
+			label   = is_pinned ? tr(i18n, .Menu_Unpin_Session) : tr(i18n, .Menu_Pin_Session),
 			icon    = .Pin,
 			checked = is_pinned,
 			action  = {kind = .Pin_Session, arg_str = session_id, arg_bool = !is_pinned},
 		})
 		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = "主题外观 / Theme", icon = .Palette, submenu_id = .Sub_Theme})
-		push(lvl, Menu_Item{label = "系统背板 / Backdrop", icon = .Layers, submenu_id = .Sub_Backdrop})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
 		push(lvl, Menu_Item{separator = true})
 		push(lvl, Menu_Item{
-			label  = "归档会话 / Archive",
+			label  = tr(i18n, .Common_Archive),
 			icon   = .Archive,
 			danger = true,
 			action = {kind = .Archive_Session, arg_str = session_id, arg_bool = true},
@@ -1009,9 +1087,16 @@ populate_submenu_items :: proc(
 				push_theme(lvl, t, theme_id)
 			}
 		}
+		dark_cnt, light_cnt := 0, 0
+		for p in catalog.palettes {
+			if p.is_dark do dark_cnt += 1
+			else do light_cnt += 1
+		}
 		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = "深色主题 / Dark (28)", icon = .Moon, submenu_id = .Sub_Theme_Dark})
-		push(lvl, Menu_Item{label = "浅色主题 / Light (15)", icon = .Sun, submenu_id = .Sub_Theme_Light})
+		dark_lbl := i18n != nil ? i18n_tr_fmt(i18n, .Menu_Theme_Dark_Group_Count, {{key = "count", value = fmt.tprintf("%d", dark_cnt)}}) : ""
+		light_lbl := i18n != nil ? i18n_tr_fmt(i18n, .Menu_Theme_Light_Group_Count, {{key = "count", value = fmt.tprintf("%d", light_cnt)}}) : ""
+		push(lvl, Menu_Item{label = dark_lbl, icon = .Moon, submenu_id = .Sub_Theme_Dark})
+		push(lvl, Menu_Item{label = light_lbl, icon = .Sun, submenu_id = .Sub_Theme_Light})
 
 	case .Sub_Theme_Dark:
 		for p in catalog.palettes {
@@ -1027,20 +1112,20 @@ populate_submenu_items :: proc(
 
 	case .Sub_Backdrop:
 		if platform != .MacOS {
-			push(lvl, Menu_Item{label = "Mica (Windows 11)", checked = backdrop == .Mica, radio = true, action = {kind = .Set_Backdrop, backdrop = .Mica}})
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop_Mica), checked = backdrop == .Mica, radio = true, action = {kind = .Set_Backdrop, backdrop = .Mica}})
 		}
-		push(lvl, Menu_Item{label = "Acrylic (Translucent)", checked = backdrop == .Acrylic, radio = true, action = {kind = .Set_Backdrop, backdrop = .Acrylic}})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop_Acrylic), checked = backdrop == .Acrylic, radio = true, action = {kind = .Set_Backdrop, backdrop = .Acrylic}})
 		if platform != .Windows {
-			push(lvl, Menu_Item{label = "Vibrancy (macOS)", checked = backdrop == .Vibrancy, radio = true, action = {kind = .Set_Backdrop, backdrop = .Vibrancy}})
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop_Vibrancy), checked = backdrop == .Vibrancy, radio = true, action = {kind = .Set_Backdrop, backdrop = .Vibrancy}})
 		}
-		push(lvl, Menu_Item{label = "Opaque / None", checked = backdrop == .None, radio = true, action = {kind = .Set_Backdrop, backdrop = .None}})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop_Opaque), checked = backdrop == .None, radio = true, action = {kind = .Set_Backdrop, backdrop = .None}})
 
 	case .Sub_Workspace:
-		push(lvl, Menu_Item{label = rail_collapsed ? "展开侧边栏 / Expand Rail" : "折叠侧边栏 / Collapse Rail", icon = .Panel_Left, action = {kind = .Toggle_Rail}})
-		push(lvl, Menu_Item{label = "收件箱 / Open Inbox", icon = .Inbox, action = {kind = .Open_Inbox}})
-		push(lvl, Menu_Item{label = "Home 启动器", icon = .Pi_Logo, action = {kind = .Open_Home}})
-		push(lvl, Menu_Item{label = "设置中心 / Settings", shortcut = "⌘,", icon = .Settings, action = {kind = .Open_Settings}})
-		push(lvl, Menu_Item{label = "插件管理 / Plugins", icon = .Puzzle, action = {kind = .Open_Plugins}})
+		push(lvl, Menu_Item{label = rail_collapsed ? tr(i18n, .Rail_Expand) : tr(i18n, .Rail_Collapse), shortcut = "⌘B", icon = .Panel_Left, action = {kind = .Toggle_Rail}})
+		push(lvl, Menu_Item{label = tr(i18n, .Rail_Open_Inbox), icon = .Inbox, action = {kind = .Open_Inbox}})
+		push(lvl, Menu_Item{label = tr(i18n, .Rail_Open_Home), icon = .Pi_Logo, action = {kind = .Open_Home}})
+		push(lvl, Menu_Item{label = tr(i18n, .Rail_Open_Settings), shortcut = "⌘,", icon = .Settings, action = {kind = .Open_Settings}})
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Open_Plugins), icon = .Puzzle, action = {kind = .Open_Plugins}})
 	}
 }
 
@@ -1132,8 +1217,6 @@ layout_menu_rect :: proc(items: []Menu_Item, anchor: Vec2, win_w, win_h: f32, is
 
 Dropdown_Kind :: enum u8 {
 	None = 0,
-	Model,
-	Thinking,
 	Send_Mode,
 	Project,
 }
@@ -1148,12 +1231,16 @@ Dropdown_Option :: struct {
 }
 
 Dropdown_State :: struct {
-	open:        bool,
-	kind:        Dropdown_Kind,
-	open_time_s: f64,
-	rect:        Rect,
-	anchor_rect: Rect,
-	options:     [dynamic]Dropdown_Option,
+	open:         bool,
+	kind:         Dropdown_Kind,
+	open_time_s:  f64,
+	rect:         Rect,
+	anchor_rect:  Rect,
+	active_val:   string,
+	active_mode:  proto.Send_Mode,
+	built_locale: Locale,
+	built_pseudo: bool,
+	options:      [dynamic]Dropdown_Option,
 }
 
 @(private)
@@ -1180,12 +1267,71 @@ dropdown_append_opt :: proc(dd: ^Dropdown_State, opt: Dropdown_Option) {
 dropdown_destroy :: proc(dd: ^Dropdown_State) {
 	dropdown_clear_options(dd)
 	delete(dd.options)
+	if len(dd.active_val) > 0 {
+		delete(dd.active_val)
+		dd.active_val = ""
+	}
 }
 
 dropdown_close :: proc(dd: ^Dropdown_State) {
 	dd.open = false
 	dd.kind = .None
 	dropdown_clear_options(dd)
+	if len(dd.active_val) > 0 {
+		delete(dd.active_val)
+		dd.active_val = ""
+	}
+}
+
+@(private)
+dropdown_populate_options :: proc(
+	dd: ^Dropdown_State,
+	store: ^proto.Stream_Store,
+	i18n: ^I18n_State,
+) {
+	dropdown_clear_options(dd)
+	if i18n != nil {
+		dd.built_locale = i18n.locale
+		dd.built_pseudo = i18n.pseudo_mode
+	}
+	switch dd.kind {
+	case .None:
+	case .Send_Mode:
+		steer_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Steer) : ""
+		steer_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Steer_Desc) : ""
+		fu_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up) : ""
+		fu_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up_Desc) : ""
+		chat_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat) : ""
+		chat_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat_Desc) : ""
+		dropdown_append_opt(dd, Dropdown_Option{label = steer_lbl, note = steer_desc, icon = .Send, selected = dd.active_mode == .Steer, action = {kind = .Set_Send_Mode, send_mode = .Steer}})
+		dropdown_append_opt(dd, Dropdown_Option{label = fu_lbl, note = fu_desc, icon = .Clock, selected = dd.active_mode == .Follow_Up, action = {kind = .Set_Send_Mode, send_mode = .Follow_Up}})
+		dropdown_append_opt(dd, Dropdown_Option{label = chat_lbl, note = chat_desc, icon = .Users, selected = dd.active_mode == .Chat, action = {kind = .Set_Send_Mode, send_mode = .Chat}})
+	case .Project:
+		if store != nil {
+			for proj in store.projects {
+				if proj.archived do continue
+				dropdown_append_opt(dd, Dropdown_Option{
+					label    = len(proj.name) > 0 ? proj.name : proj.id,
+					icon     = .Folder,
+					selected = len(dd.active_val) > 0 && dd.active_val == proj.id,
+					action   = {kind = .Set_Start_Project, arg_str = proj.id},
+				})
+			}
+		}
+		no_proj_lbl := i18n != nil ? i18n_tr(i18n, .Start_No_Project) : ""
+		dropdown_append_opt(dd, Dropdown_Option{
+			label    = no_proj_lbl,
+			icon     = .Message_Square,
+			selected = len(dd.active_val) == 0,
+			action   = {kind = .Set_Start_Project, arg_str = ""},
+		})
+	}
+}
+
+dropdown_refresh_locale :: proc(dd: ^Dropdown_State, store: ^proto.Stream_Store, i18n: ^I18n_State) {
+	if !dd.open || i18n == nil do return
+	if dd.built_locale == i18n.locale && dd.built_pseudo == i18n.pseudo_mode do return
+	dropdown_populate_options(dd, store, i18n)
 }
 
 dropdown_open :: proc(
@@ -1208,49 +1354,11 @@ dropdown_open :: proc(
 	dd.kind = kind
 	dd.open_time_s = now_s
 	dd.anchor_rect = anchor_rect
+	if len(dd.active_val) > 0 do delete(dd.active_val)
+	dd.active_val = len(active_val) > 0 ? strings.clone(active_val) : ""
+	dd.active_mode = active_mode
 
-	switch kind {
-	case .None:
-	case .Model:
-		dropdown_append_opt(dd, Dropdown_Option{label = "Claude Opus 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Opus 5.5", action = {kind = .Set_Model, arg_str = "Claude Opus 5.5"}})
-		dropdown_append_opt(dd, Dropdown_Option{label = "Claude Sonnet 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Sonnet 5.5", action = {kind = .Set_Model, arg_str = "Claude Sonnet 5.5"}})
-		dropdown_append_opt(dd, Dropdown_Option{label = "Claude Haiku 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Haiku 5.5", action = {kind = .Set_Model, arg_str = "Claude Haiku 5.5"}})
-		dropdown_append_opt(dd, Dropdown_Option{label = "GPT-5", note = "400K", icon = .Cpu, selected = active_val == "GPT-5", action = {kind = .Set_Model, arg_str = "GPT-5"}})
-		dropdown_append_opt(dd, Dropdown_Option{label = "Gemini 2.5 Pro", note = "1M", icon = .Cpu, selected = active_val == "Gemini 2.5 Pro", action = {kind = .Set_Model, arg_str = "Gemini 2.5 Pro"}})
-	case .Thinking:
-		for lvl in ([5]string{"Off", "Low", "Medium", "High", "Max"}) {
-			dropdown_append_opt(dd, Dropdown_Option{label = lvl, icon = .Brain, selected = active_val == lvl, action = {kind = .Set_Thinking, arg_str = lvl}})
-		}
-	case .Send_Mode:
-		steer_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Steer) : "Steer"
-		steer_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Steer_Desc) : "Steer the current turn"
-		fu_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up) : "Queue"
-		fu_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up_Desc) : "Queue for after this turn"
-		chat_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat) : "Chat"
-		chat_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat_Desc) : "Send to people without waking Pi"
-		dropdown_append_opt(dd, Dropdown_Option{label = steer_lbl, note = steer_desc, shortcut = "⏎", icon = .Send, selected = active_mode == .Steer, action = {kind = .Set_Send_Mode, send_mode = .Steer}})
-		dropdown_append_opt(dd, Dropdown_Option{label = fu_lbl, note = fu_desc, icon = .Clock, selected = active_mode == .Follow_Up, action = {kind = .Set_Send_Mode, send_mode = .Follow_Up}})
-		dropdown_append_opt(dd, Dropdown_Option{label = chat_lbl, note = chat_desc, icon = .Users, selected = active_mode == .Chat, action = {kind = .Set_Send_Mode, send_mode = .Chat}})
-	case .Project:
-		if store != nil {
-			for proj in store.projects {
-				if proj.archived do continue
-				dropdown_append_opt(dd, Dropdown_Option{
-					label    = len(proj.name) > 0 ? proj.name : proj.id,
-					icon     = .Folder,
-					selected = len(active_val) > 0 && active_val == proj.id,
-					action   = {kind = .Set_Start_Project, arg_str = proj.id},
-				})
-			}
-		}
-		no_proj_lbl := i18n != nil ? i18n_tr(i18n, .Start_No_Project) : "No project"
-		dropdown_append_opt(dd, Dropdown_Option{
-			label    = no_proj_lbl,
-			icon     = .Message_Square,
-			selected = len(active_val) == 0,
-			action   = {kind = .Set_Start_Project, arg_str = ""},
-		})
-	}
+	dropdown_populate_options(dd, store, i18n)
 
 	w := max(rect_w(anchor_rect), 240.0)
 	h := MENU_PADDING_DP * 2.0 + f32(len(dd.options)) * 26.0
@@ -1361,46 +1469,35 @@ PALETTE_WIDTH_DP      :: f32(560.0)
 PALETTE_CORNER_RAD_DP :: f32(10.0)
 PALETTE_INPUT_H_DP    :: f32(44.0)
 PALETTE_ITEM_H_DP     :: f32(34.0)
-PALETTE_HIT_H_DP      :: f32(58.0)
 PALETTE_MAX_VISIBLE   :: 8
 
 Palette_Page :: enum u8 {
 	Root = 0,
-	Search_Messages,
 	Switch_Session,
-	Change_Model,
 	Switch_Theme,
-	Thinking_Level,
 }
 
-palette_page_label :: proc(pg: Palette_Page) -> string {
+palette_page_label :: proc(pg: Palette_Page, i18n: ^I18n_State) -> string {
+	if i18n == nil do return ""
 	switch pg {
-	case .Root:            return ""
-	case .Search_Messages: return "Search messages"
-	case .Switch_Session:  return "Switch session"
-	case .Change_Model:    return "Change model"
-	case .Switch_Theme:    return "Switch theme"
-	case .Thinking_Level:  return "Thinking level"
+	case .Root:           return ""
+	case .Switch_Session: return i18n_tr(i18n, .Palette_Cmd_Switch_Session)
+	case .Switch_Theme:   return i18n_tr(i18n, .Menu_Switch_Theme)
 	}
 	return ""
 }
 
 Palette_Entry :: struct {
-	group:       string,
-	title:       string,
-	subtitle:    string,
-	shortcut:    string,
-	icon:        Icon_Kind,
-	is_hit:      bool,
-	hit_author:  string,
-	hit_session: string,
-	hit_time:    string,
-	hit_avatar:  Color,
-	has_swatch:  bool,
-	swatch:      [3]Color,
-	is_checked:  bool,
-	subpage:     Palette_Page, // non-.Root pushes breadcrumb chip!
-	action:      Menu_Action,
+	group:      string,
+	title:      string,
+	subtitle:   string,
+	shortcut:   string,
+	icon:       Icon_Kind,
+	has_swatch: bool,
+	swatch:     [3]Color,
+	is_checked: bool,
+	subpage:    Palette_Page, // non-.Root pushes breadcrumb chip
+	action:     Menu_Action,
 }
 
 Palette_Hit_Draw :: struct {
@@ -1423,7 +1520,7 @@ palette_highlight_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_
 	ty := r.y0 + max(0.0, (rect_h(r) - fs) * 0.5 - 0.25)
 	col := color_with_alpha(d.color, d.color.a * box.draw_opacity)
 	hi := color_with_alpha(d.highlight, d.highlight.a * box.draw_opacity)
-	// Ellipsize long summaries cleanly before highlighted draw so text never hard-clips mid-glyph (`M-40`, `W-NEW-04`)
+	// Ellipsize cleanly before highlighted draw so text never hard-clips mid-glyph (`M-40`, `W-NEW-04`)
 	disp := ellipsize_text(d.text, max(0.0, rect_w(r)), fs, false, ctx.measure_fn, ctx.measure_ud, d.is_bold)
 	dl_push_highlighted_text(ctx, dl, r.x0, ty, disp, d.query, fs, col, hi, clip, d.is_bold)
 }
@@ -1439,6 +1536,8 @@ Command_Palette :: struct {
 	entries:          [dynamic]Palette_Entry,
 	saved_theme_id:   string,
 	previewing_theme: bool,
+	built_locale:     Locale,
+	built_pseudo:     bool,
 	input_draw_data:  Text_Input_Draw_Data,
 	hl_draws:         [dynamic]Palette_Hit_Draw,
 }
@@ -1455,7 +1554,7 @@ palette_destroy :: proc(p: ^Command_Palette) {
 	}
 }
 
-palette_open :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, initial_page: Palette_Page = .Root) {
+palette_open :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State, initial_page: Palette_Page = .Root) {
 	p.open = true
 	p.open_time_s = now_s
 	clear(&p.page_stack)
@@ -1467,23 +1566,23 @@ palette_open :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, 
 	p.previewing_theme = false
 	if len(p.saved_theme_id) > 0 do delete(p.saved_theme_id)
 	p.saved_theme_id = strings.clone(current_theme_id)
-	palette_rebuild_entries(p, store, catalog)
+	palette_rebuild_entries(p, store, catalog, i18n)
 }
 
-palette_push_page :: proc(p: ^Command_Palette, pg: Palette_Page, store: ^proto.Stream_Store, catalog: ^Theme_Catalog) {
+palette_push_page :: proc(p: ^Command_Palette, pg: Palette_Page, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
 	if pg == .Root do return
 	append(&p.page_stack, pg)
 	ime.text_buffer_clear(&p.query)
 	p.selected_idx = 0
-	palette_rebuild_entries(p, store, catalog)
+	palette_rebuild_entries(p, store, catalog, i18n)
 }
 
-palette_pop_page :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog) -> bool {
+palette_pop_page :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) -> bool {
 	if len(p.page_stack) == 0 do return false
 	pop(&p.page_stack)
 	ime.text_buffer_clear(&p.query)
 	p.selected_idx = 0
-	palette_rebuild_entries(p, store, catalog)
+	palette_rebuild_entries(p, store, catalog, i18n)
 	return true
 }
 
@@ -1508,18 +1607,32 @@ palette_current_page :: proc(p: ^Command_Palette) -> Palette_Page {
 	return p.page_stack[len(p.page_stack) - 1]
 }
 
-palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog) {
+palette_refresh_locale :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
+	if !p.open || i18n == nil do return
+	if p.built_locale == i18n.locale && p.built_pseudo == i18n.pseudo_mode do return
+	palette_rebuild_entries(p, store, catalog, i18n)
+}
+
+palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
 	palette_clear_entries(p)
+	if i18n != nil {
+		p.built_locale = i18n.locale
+		p.built_pseudo = i18n.pseudo_mode
+	}
 	q_raw := ime.text_buffer_string(&p.query)
 	q := strings.to_lower(q_raw, context.temp_allocator)
 	pg := palette_current_page(p)
+
+	tr :: proc(i18n: ^I18n_State, key: I18n_Key) -> string {
+		if i18n == nil do return ""
+		return i18n_tr(i18n, key)
+	}
 
 	add_entry :: proc(p: ^Command_Palette, q: string, e: Palette_Entry) {
 		if len(q) > 0 {
 			lt := strings.to_lower(e.title, context.temp_allocator)
 			ls := strings.to_lower(e.subtitle, context.temp_allocator)
-			lh := strings.to_lower(e.hit_session, context.temp_allocator)
-			if !strings.contains(lt, q) && !strings.contains(ls, q) && !strings.contains(lh, q) {
+			if !strings.contains(lt, q) && !strings.contains(ls, q) {
 				return
 			}
 		}
@@ -1528,46 +1641,21 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		if len(ne.title) > 0 do ne.title = strings.clone(ne.title)
 		if len(ne.subtitle) > 0 do ne.subtitle = strings.clone(ne.subtitle)
 		if len(ne.shortcut) > 0 do ne.shortcut = strings.clone(ne.shortcut)
-		if len(ne.hit_author) > 0 do ne.hit_author = strings.clone(ne.hit_author)
-		if len(ne.hit_session) > 0 do ne.hit_session = strings.clone(ne.hit_session)
-		if len(ne.hit_time) > 0 do ne.hit_time = strings.clone(ne.hit_time)
 		if len(ne.action.arg_str) > 0 do ne.action.arg_str = strings.clone(ne.action.arg_str)
 		append(&p.entries, ne)
 	}
 
-	Message_Sample :: struct {
-		author, session, at, body: string,
-		av: Color,
-	}
-	msg_hits := [?]Message_Sample{
-		{"Lin", "WebGPU frosted glass pass", "14:02", "亮色 glass_blur.wgsl 发灰是因为缺少 Rec.709 亮度抬升，backdrop_lift = 0.40 后 Light glass 清晰通透。", PI_CORAL},
-		{"Pi", "Glass-Odin v1.0 渲染核验", "14:32", "已完成 Glass-Odin 三层毛玻璃管线验证：L3 glass 面板叠加 1px 顶部高光棱线并严格先 .Capture 再绘制阴影。", PI_AQUA},
-		{"Click", "安全三角容差调参", "昨天 17:20", "glass 3级级联菜单安全三角超时调至 200 ms，并补充单次 wakeup 定时器，斜移误切率归零。", PI_SKY},
-		{"blur-bench", "σ=8dp 模糊核基准", "昨天 15:41", "4K@2x 下 glass_blur.wgsl 双 Pass 高斯模糊总耗时 0.14 ms，p99 为 0.21 ms。", PI_GOLD},
-		{"Pi", "⌘K 面板合并 b525f59", "11:06", "侧栏 Search 与 ⌘K 合并为统一命令面板，Search messages 作为面包屑二级页支持跨会话命中。", PI_AQUA},
-	}
-
 	switch pg {
-	case .Search_Messages:
-		for h in msg_hits {
-			add_entry(p, q, Palette_Entry{
-				group       = "Messages",
-				title       = h.body,
-				is_hit      = true,
-				hit_author  = h.author,
-				hit_session = h.session,
-				hit_time    = h.at,
-				hit_avatar  = h.av,
-				action      = {kind = .Select_Session, arg_str = len(store.sessions) > 0 ? store.sessions[0].id : ""},
-			})
-		}
-
 	case .Switch_Theme:
+		dark_grp := tr(i18n, .Menu_Theme_Dark_Group)
+		light_grp := tr(i18n, .Menu_Theme_Light_Group)
+		dark_lbl := tr(i18n, .Common_Dark)
+		light_lbl := tr(i18n, .Common_Light)
 		for t in catalog.palettes {
 			add_entry(p, q, Palette_Entry{
-				group      = t.is_dark ? "Dark Themes" : "Light Themes",
+				group      = t.is_dark ? dark_grp : light_grp,
 				title      = t.name,
-				subtitle   = t.is_dark ? "Dark" : "Light",
+				subtitle   = t.is_dark ? dark_lbl : light_lbl,
 				has_swatch = true,
 				swatch     = {t.background, t.surface_color, t.accent_color},
 				is_checked = t.id == p.saved_theme_id,
@@ -1575,95 +1663,58 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 			})
 		}
 
-	case .Change_Model:
-		models := [?][2]string{
-			{"Claude Opus 5.5", "Anthropic · 200K"},
-			{"Claude Sonnet 5.5", "Anthropic · 200K"},
-			{"Claude Haiku 5.5", "Anthropic · 200K"},
-			{"GPT-5", "OpenAI · 400K"},
-			{"Gemini 2.5 Pro", "Google · 1M"},
-		}
-		for m in models {
-			add_entry(p, q, Palette_Entry{
-				group    = "Models",
-				title    = m[0],
-				subtitle = m[1],
-				icon     = .Cpu,
-				action   = {kind = .Set_Model, arg_str = m[0]},
-			})
-		}
-
-	case .Thinking_Level:
-		for lvl in ([5]string{"Off", "Low", "Medium", "High", "Max"}) {
-			add_entry(p, q, Palette_Entry{
-				group  = "Thinking Level",
-				title  = lvl,
-				icon   = .Brain,
-				action = {kind = .Set_Thinking, arg_str = lvl},
-			})
-		}
-
 	case .Switch_Session:
+		sess_grp := tr(i18n, .Rail_Sessions)
 		for row in store.sessions {
 			if row.archived do continue
 			title := len(row.title) > 0 ? row.title : row.id
 			add_entry(p, q, Palette_Entry{
-				group    = "Sessions",
+				group    = sess_grp,
 				title    = title,
-				subtitle = len(row.project_name) > 0 ? row.project_name : "Session",
+				subtitle = row.project_name,
 				icon     = .Message_Square,
 				action   = {kind = .Select_Session, arg_str = row.id},
 			})
 		}
 
 	case .Root:
-		// Priority-ranked Commands
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "New session", subtitle = "新建会话", shortcut = "⌘N", icon = .Plus, action = {kind = .Open_Start}})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Search messages…", subtitle = "跨会话消息搜索", shortcut = "⇧⌘F", icon = .Search, subpage = .Search_Messages})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Switch session…", subtitle = "切换会话", shortcut = "⌘J", icon = .Message_Square, subpage = .Switch_Session})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Change model…", subtitle = "切换模型", shortcut = "⇧⌘M", icon = .Cpu, subpage = .Change_Model})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Thinking level…", subtitle = "思考深度", icon = .Brain, subpage = .Thinking_Level})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Switch theme…", subtitle = "43 套主题实时预览", icon = .Palette, subpage = .Switch_Theme})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Open inbox", subtitle = "收件箱审批", shortcut = "⇧⌘I", icon = .Inbox, action = {kind = .Open_Inbox}})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Open settings", subtitle = "全局设置中心", shortcut = "⌘,", icon = .Settings, action = {kind = .Open_Settings}})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Toggle Remastered / Classic", subtitle = "无闪烁引擎切换", shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
-		add_entry(p, q, Palette_Entry{group = "Commands", title = "Hide sidebar", subtitle = "折叠/展开侧栏", shortcut = "⌘B", icon = .Panel_Left, action = {kind = .Toggle_Rail}})
+		cmd_grp := tr(i18n, .Palette_Group_Commands)
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_New_Session), shortcut = "⌘N", icon = .Plus, action = {kind = .Open_Start}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Session), icon = .Message_Square, subpage = .Switch_Session})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Theme), icon = .Palette, subpage = .Switch_Theme})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Inbox), icon = .Inbox, action = {kind = .Open_Inbox}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Settings), shortcut = "⌘,", icon = .Settings, action = {kind = .Open_Settings}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Window_Engine_Toggle), shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Hide), shortcut = "⌘B", icon = .Panel_Left, action = {kind = .Toggle_Rail}})
 
-		// Sessions
+		// Real non-archived sessions
+		sess_grp := tr(i18n, .Rail_Sessions)
 		sess_added := 0
 		for row in store.sessions {
 			if row.archived do continue
-			if len(q) == 0 && sess_added >= 3 do break
+			if len(q) == 0 && sess_added >= 5 do break
 			title := len(row.title) > 0 ? row.title : row.id
 			add_entry(p, q, Palette_Entry{
-				group    = "Sessions",
+				group    = sess_grp,
 				title    = title,
-				subtitle = len(row.project_name) > 0 ? row.project_name : "pi-roam-odin",
+				subtitle = row.project_name,
 				icon     = .Message_Square,
 				action   = {kind = .Select_Session, arg_str = row.id},
 			})
 			sess_added += 1
 		}
 
-		// Documents
-		add_entry(p, q, Palette_Entry{group = "Documents", title = "Glass spec.md", subtitle = "pi-roam-odin", icon = .File_Text, action = {kind = .Open_Pane_View, pane = .Markdown}})
-		add_entry(p, q, Palette_Entry{group = "Documents", title = "Menu flow", subtitle = "Canvas", icon = .Pencil, action = {kind = .Open_Pane_View, pane = .Canvas}})
-		add_entry(p, q, Palette_Entry{group = "Documents", title = "Frame budget", subtitle = "HTML Widget", icon = .App_Window, action = {kind = .Open_Pane_View, pane = .Html_Widget}})
-
-		// Cross-session Messages when typing query
-		if len(q) >= 2 {
-			for h in msg_hits {
-				add_entry(p, q, Palette_Entry{
-					group       = "Messages",
-					title       = h.body,
-					is_hit      = true,
-					hit_author  = h.author,
-					hit_session = h.session,
-					hit_time    = h.at,
-					hit_avatar  = h.av,
-					action      = {kind = .Select_Session, arg_str = len(store.sessions) > 0 ? store.sessions[0].id : ""},
-				})
-			}
+		// Real non-archived projects
+		proj_grp := tr(i18n, .Rail_Projects)
+		for proj in store.projects {
+			if proj.archived do continue
+			title := len(proj.name) > 0 ? proj.name : proj.id
+			add_entry(p, q, Palette_Entry{
+				group  = proj_grp,
+				title  = title,
+				icon   = .Folder,
+				action = {kind = .Set_Start_Project, arg_str = proj.id},
+			})
 		}
 	}
 
@@ -1674,14 +1725,14 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 	}
 }
 
-palette_activate_selected :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog) -> (closed: bool, act: Menu_Action) {
+palette_activate_selected :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) -> (closed: bool, act: Menu_Action) {
 	if !p.open || p.selected_idx < 0 || p.selected_idx >= len(p.entries) {
 		p.open = false
 		return true, {}
 	}
 	ent := p.entries[p.selected_idx]
 	if ent.subpage != .Root {
-		palette_push_page(p, ent.subpage, store, catalog)
+		palette_push_page(p, ent.subpage, store, catalog, i18n)
 		return false, {}
 	}
 	act = ent.action
@@ -1701,6 +1752,7 @@ palette_build_ui :: proc(
 	theme: ^Theme,
 	store: ^proto.Stream_Store,
 	catalog: ^Theme_Catalog,
+	i18n: ^I18n_State,
 	ime_comp: ^ime.Composition,
 	caret_out: ^ime.Caret_Rect,
 ) -> (activated: bool, act: Menu_Action, hovered_changed: bool, dismissed: bool) {
@@ -1715,17 +1767,16 @@ palette_build_ui :: proc(
 
 	pw := min(PALETTE_WIDTH_DP, max(340.0, ctx.win_w - 48.0))
 	pg := palette_current_page(p)
-	is_msg_page := pg == .Search_Messages
 	est_list_h: f32 = 10.0
 	vis_count := 0
 	last_grp := ""
 	for ent in p.entries {
 		if vis_count >= PALETTE_MAX_VISIBLE do break
-		if len(ent.group) > 0 && ent.group != last_grp && !is_msg_page {
+		if len(ent.group) > 0 && ent.group != last_grp {
 			est_list_h += 22.0
 			last_grp = ent.group
 		}
-		est_list_h += ent.is_hit ? PALETTE_HIT_H_DP : PALETTE_ITEM_H_DP
+		est_list_h += PALETTE_ITEM_H_DP
 		vis_count += 1
 	}
 	if vis_count == 0 do est_list_h = 56.0
@@ -1753,7 +1804,7 @@ palette_build_ui :: proc(
 		.Draw_Background, .Draw_Border, .Draw_Drop_Shadow, .Draw_Backdrop_Blur,
 	})
 	panel.role = .Dialog
-	panel.aria.label = "Command Palette"
+	panel.aria.label = ui_frame_string(ctx, i18n_tr(i18n, .Palette_Title))
 	panel.a11y_id = a11y.NODE_PALETTE_DIALOG
 	panel.float_pos = {px, py}
 	panel.style.size = {ui_px(pw, 1.0), ui_px(ph, 1.0)}
@@ -1777,7 +1828,7 @@ palette_build_ui :: proc(
 	// Top `44dp` search header with Search icon, Breadcrumb Chip Stack, Input, and Close button
 	hdr := ui_make_box_s(ctx, "##pal_hdr", {.Text_Input, .Focusable})
 	hdr.role = .Textbox
-	hdr.aria.label = "Search Commands"
+	hdr.aria.label = ui_frame_string(ctx, i18n_tr(i18n, .Palette_Search_Label))
 	hdr.aria.value_text = ui_frame_string(ctx, ime.text_buffer_string(&p.query))
 	hdr.a11y_id = a11y.NODE_PALETTE_INPUT
 	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(PALETTE_INPUT_H_DP, 1.0)}
@@ -1794,7 +1845,7 @@ palette_build_ui :: proc(
 	ic.icon_color = theme.text_muted_color
 	ic.style.size = {ui_px(16.0), ui_px(16.0)}
 
-	// Multi-level Breadcrumb Chip Stack (`[Search messages ×]`, `[Change model ×]`, etc.)
+	// Multi-level Breadcrumb Chip Stack
 	pop_to_idx := -1
 	for crumb_pg, ci in p.page_stack {
 		chip := ui_make_box_f(ctx, {.Clickable, .Hoverable, .Draw_Background}, "##pal_crumb_%d", ci)
@@ -1811,7 +1862,7 @@ palette_build_ui :: proc(
 
 		ui_push_parent(ctx, chip)
 		cl := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##pal_cl_%d", ci)
-		cl.text = ui_frame_string(ctx, palette_page_label(crumb_pg))
+		cl.text = ui_frame_string(ctx, palette_page_label(crumb_pg, i18n))
 		cl.style.size = {ui_text_sz(4.0, 1.0), ui_px(22.0)}
 		cl.style.font = {size_dp = 10.5, weight = 600}
 		cl.style.text_color = theme.text_color
@@ -1825,22 +1876,24 @@ palette_build_ui :: proc(
 	if pop_to_idx >= 0 {
 		resize(&p.page_stack, pop_to_idx)
 		ime.text_buffer_clear(&p.query)
-		palette_rebuild_entries(p, store, catalog)
+		palette_rebuild_entries(p, store, catalog, i18n)
 	}
 
 	ed := ui_make_box_s(ctx, "##pal_input_ed", {.Text_Input, .Clip})
 	ed.style.size = {ui_grow(1.0, 0.0), ui_px(PALETTE_INPUT_H_DP, 1.0)}
 	ed.style.padding = {0, 14.0, 4.0, 10.0}
 	ed.style.cursor = .IBeam
-	ph_text := "Search commands, sessions, and documents…"
-	if pg == .Search_Messages do ph_text = "Enter a word or phrase…"
-	else if pg == .Switch_Theme do ph_text = "移动选择即可实时预览主题…"
-	else if pg != .Root do ph_text = "Type to filter…"
+	ph_text := i18n_tr(i18n, .Palette_Search_Placeholder)
+	if pg == .Switch_Theme {
+		ph_text = i18n_tr(i18n, .Palette_Theme_Preview_Hint)
+	} else if pg != .Root {
+		ph_text = i18n_tr(i18n, .Palette_Filter_Placeholder)
+	}
 	p.input_draw_data = Text_Input_Draw_Data{
 		buf         = &p.query,
 		comp        = ime_comp,
 		theme       = theme,
-		placeholder = ph_text,
+		placeholder = ui_frame_string(ctx, ph_text),
 		font_size   = 12.5,
 		focused     = true,
 		caret_out   = caret_out,
@@ -1848,18 +1901,19 @@ palette_build_ui :: proc(
 	ed.custom_draw = ui_text_input_custom_draw
 	ed.custom_user = &p.input_draw_data
 
-	xsig := ui_icon_button(ctx, theme, "##pal_close_x", .X, "Close", 22.0)
+	xsig := ui_icon_button(ctx, theme, "##pal_close_x", .X, i18n_tr(i18n, .Common_Close), 22.0)
 	if xsig.clicked do dismissed = true
 	ui_pop_parent(ctx) // hdr
 
 	_ = ui_divider(ctx, theme, "##pal_div_top", true, false)
 
-	// Scrollable grouped results list (right gutter prevents scrollbar overlapping hover pills)
+	// Scrollable grouped results list
 	q_str := ime.text_buffer_string(&p.query)
+	cmd_grp := i18n_tr(i18n, .Palette_Group_Commands)
 	_ = ui_scroll_begin(ctx, "##pal_list", {5.0, 5.0, 12.0, 5.0}, 1.0)
 	if len(p.entries) == 0 {
 		empty := ui_make_box_s(ctx, "##pal_empty", {.Draw_Text, .No_Touchy})
-		empty.text = "没有匹配的命令、会话或消息 / No matches"
+		empty.text = ui_frame_string(ctx, i18n_tr(i18n, .Palette_No_Matches))
 		empty.style.size = {ui_pct(1.0, 0.0), ui_px(40.0, 1.0)}
 		empty.style.font = {size_dp = 11.5}
 		empty.style.text_color = theme.text_muted_color
@@ -1867,7 +1921,7 @@ palette_build_ui :: proc(
 	} else {
 		cur_grp := ""
 		for ent, i in p.entries {
-			if len(ent.group) > 0 && ent.group != cur_grp && !is_msg_page {
+			if len(ent.group) > 0 && ent.group != cur_grp {
 				cur_grp = ent.group
 				gh := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##pal_grp_%d", i)
 				gh.text = ui_frame_string(ctx, ent.group)
@@ -1878,16 +1932,15 @@ palette_build_ui :: proc(
 			}
 
 			is_sel := i == p.selected_idx
-			row_h := ent.is_hit ? PALETTE_HIT_H_DP : PALETTE_ITEM_H_DP
 			row := ui_make_box_f(ctx, {.Clickable, .Hoverable, .Draw_Background}, "##pal_row_%d", i)
 			row.role = .Option
 			row.aria.label = ui_frame_string(ctx, ent.title)
 			row.aria.selected = is_sel
 			row.a11y_id = a11y.NODE_PALETTE_ITEM_BASE + u64(i)
-			row.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
+			row.style.size = {ui_pct(1.0, 0.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
 			row.style.direction = .X
-			row.style.align = {.Start, ent.is_hit ? .Start : .Center}
-			row.style.padding = ent.is_hit ? [4]f32{10.0, 8.0, 10.0, 8.0} : [4]f32{9.0, 0, 8.0, 0}
+			row.style.align = {.Start, .Center}
+			row.style.padding = {9.0, 0, 8.0, 0}
 			row.style.gap = 10.0
 			row.style.border_radius = {5.0, 5.0, 5.0, 5.0}
 			row.style.cursor = .Pointer
@@ -1898,11 +1951,10 @@ palette_build_ui :: proc(
 				is_sel = true
 				hovered_changed = true
 			}
-			// Selection stays boolean (keyboard-driven); hover eases in on top through `hot_t`.
 			row.style.background_color = color_with_alpha(theme.overlay_tint_color, is_sel ? 0.12 : 0.10 * row.hot_t)
 			if sig.clicked {
 				p.selected_idx = i
-				closed, chosen_act := palette_activate_selected(p, store, catalog)
+				closed, chosen_act := palette_activate_selected(p, store, catalog, i18n)
 				if closed {
 					act = chosen_act
 					activated = true
@@ -1910,128 +1962,79 @@ palette_build_ui :: proc(
 			}
 
 			ui_push_parent(ctx, row)
-			if ent.is_hit {
-				init_ch := len(ent.hit_author) > 0 ? strings.to_upper(ent.hit_author[:1], context.temp_allocator) : "P"
-				_ = ui_avatar(ctx, fmt.tprintf("##pal_av_%d", i), init_ch, ent.hit_avatar, 22.0)
+			if ent.has_swatch {
+				sw := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##pal_sw_%d", i)
+				sw.style.size = {ui_px(30.0, 1.0), ui_px(16.0, 1.0)}
+				sw.style.direction = .X
+				sw.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+				ui_push_parent(ctx, sw)
+				for ci in 0 ..< 3 {
+					st := ui_make_box_f(ctx, {.Draw_Background, .No_Touchy}, "##pal_swc_%d_%d", i, ci)
+					st.style.size = {ui_px(10.0), ui_px(16.0)}
+					st.style.background_color = ent.swatch[ci]
+					if ci == 0 do st.style.border_radius = {4.0, 0, 0, 4.0}
+					else if ci == 2 do st.style.border_radius = {0, 4.0, 4.0, 0}
+				}
+				sw_bd := ui_make_box_f(ctx, {.Float_X, .Float_Y, .Draw_Border, .No_Touchy}, "##pal_swb_%d", i)
+				sw_bd.float_pos = {0, 0}
+				sw_bd.style.size = {ui_px(30.0), ui_px(16.0)}
+				sw_bd.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+				sw_bd.style.border_color = theme.divider_color
+				sw_bd.style.border_width = 1.0
+				ui_pop_parent(ctx)
+			} else {
+				ric := ui_make_box_f(ctx, {.No_Touchy}, "##pal_ric_%d", i)
+				ric.icon = ent.icon
+				ric.icon_size = 14.0
+				ric.icon_color = is_sel ? theme.text_color : theme.text_muted_color
+				ric.style.size = {ui_px(16.0), ui_px(16.0)}
+			}
 
-				hcol := ui_make_box_f(ctx, {.No_Touchy}, "##pal_hcol_%d", i)
-				hcol.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
-				hcol.style.direction = .Y
-				hcol.style.gap = 3.0
-				ui_push_parent(ctx, hcol)
-
-				mrow := ui_make_box_f(ctx, {.No_Touchy}, "##pal_hm_%d", i)
-				mrow.style.size = {ui_pct(1.0, 0.0), ui_px(16.0)}
-				mrow.style.direction = .X
-				mrow.style.align = {.Start, .Center}
-				mrow.style.gap = 6.0
-				ui_push_parent(ctx, mrow)
-				au := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##pal_hau_%d", i)
-				au.text = ui_frame_string(ctx, ent.hit_author)
-				au.style.size = {ui_text_sz(0, 1.0), ui_px(16.0)}
-				au.style.font = {size_dp = 10.0, weight = 600}
-				au.style.text_color = theme.text_color
-
-				ss := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##pal_hss_%d", i)
-				ss.text = ui_frame_string(ctx, ent.hit_session)
-				ss.style.size = {ui_grow(1.0, 0.0), ui_px(16.0)}
-				ss.style.font = {size_dp = 9.5}
-				ss.style.text_color = theme.text_muted_color
-
-				tm := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##pal_htm_%d", i)
-				tm.text = ui_frame_string(ctx, ent.hit_time)
-				tm.style.size = {ui_text_sz(0, 1.0), ui_px(16.0)}
-				tm.style.font = {size_dp = 9.5}
-				tm.style.text_color = theme.text_muted_color
-				ui_pop_parent(ctx) // mrow
-
-				snip := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##pal_hsn_%d", i)
-				snip.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
+			if len(q_str) > 0 {
+				ttl := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##pal_ttl_hl_%d", i)
+				ttl.style.size = {ui_grow(1.0, 0.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
 				append(&p.hl_draws, Palette_Hit_Draw{
 					text      = ui_frame_string(ctx, ent.title),
 					query     = ui_frame_string(ctx, q_str),
-					color     = theme.text_muted_color,
+					color     = theme.text_color,
 					highlight = theme.highlight_color,
-					font_size = 10.5,
+					font_size = 11.5,
 				})
-				snip.custom_draw = palette_highlight_custom_draw
-				snip.custom_user = &p.hl_draws[len(p.hl_draws) - 1]
-				ui_pop_parent(ctx) // hcol
+				ttl.custom_draw = palette_highlight_custom_draw
+				ttl.custom_user = &p.hl_draws[len(p.hl_draws) - 1]
 			} else {
-				if ent.has_swatch {
-					sw := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##pal_sw_%d", i)
-					sw.style.size = {ui_px(30.0, 1.0), ui_px(16.0, 1.0)}
-					sw.style.direction = .X
-					sw.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-					ui_push_parent(ctx, sw)
-					for ci in 0 ..< 3 {
-						st := ui_make_box_f(ctx, {.Draw_Background, .No_Touchy}, "##pal_swc_%d_%d", i, ci)
-						st.style.size = {ui_px(10.0), ui_px(16.0)}
-						st.style.background_color = ent.swatch[ci]
-						if ci == 0 do st.style.border_radius = {4.0, 0, 0, 4.0}
-						else if ci == 2 do st.style.border_radius = {0, 4.0, 4.0, 0}
-					}
-					sw_bd := ui_make_box_f(ctx, {.Float_X, .Float_Y, .Draw_Border, .No_Touchy}, "##pal_swb_%d", i)
-					sw_bd.float_pos = {0, 0}
-					sw_bd.style.size = {ui_px(30.0), ui_px(16.0)}
-					sw_bd.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-					sw_bd.style.border_color = theme.divider_color
-					sw_bd.style.border_width = 1.0
-					ui_pop_parent(ctx)
-				} else {
-					ric := ui_make_box_f(ctx, {.No_Touchy}, "##pal_ric_%d", i)
-					ric.icon = ent.icon
-					ric.icon_size = 14.0
-					ric.icon_color = is_sel ? theme.text_color : theme.text_muted_color
-					ric.style.size = {ui_px(16.0), ui_px(16.0)}
-				}
+				ttl := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##pal_ttl_%d", i)
+				ttl.text = ui_frame_string(ctx, ent.title)
+				ttl.style.size = {ui_grow(1.0, 0.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
+				ttl.style.font = {size_dp = 11.5}
+				ttl.style.text_color = theme.text_color
+				ttl.style.text_align = .Center_Left
+			}
 
-				if len(q_str) > 0 {
-					ttl := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##pal_ttl_hl_%d", i)
-					ttl.style.size = {ui_grow(1.0, 0.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
-					append(&p.hl_draws, Palette_Hit_Draw{
-						text      = ui_frame_string(ctx, ent.title),
-						query     = ui_frame_string(ctx, q_str),
-						color     = theme.text_color,
-						highlight = theme.highlight_color,
-						font_size = 11.5,
-					})
-					ttl.custom_draw = palette_highlight_custom_draw
-					ttl.custom_user = &p.hl_draws[len(p.hl_draws) - 1]
-				} else {
-					ttl := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##pal_ttl_%d", i)
-					ttl.text = ui_frame_string(ctx, ent.title)
-					ttl.style.size = {ui_grow(1.0, 0.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
-					ttl.style.font = {size_dp = 11.5}
-					ttl.style.text_color = theme.text_color
-					ttl.style.text_align = .Center_Left
-				}
-
-				if len(ent.subtitle) > 0 {
-					sub := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##pal_sub_%d", i)
-					sub.text = ui_frame_string(ctx, ent.subtitle)
-					sub.style.size = {ui_text_sz(4.0, 1.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
-					sub.style.font = {size_dp = 10.0}
-					sub.style.text_color = theme.text_muted_color
-					sub.style.text_align = .Center_Right
-				}
-				if ent.is_checked {
-					ck := ui_make_box_f(ctx, {.No_Touchy}, "##pal_ck_%d", i)
-					ck.icon = .Check
-					ck.icon_size = 13.0
-					ck.icon_color = theme.accent_color
-					ck.style.size = {ui_px(16.0), ui_px(16.0)}
-				}
-				if len(ent.shortcut) > 0 {
-					_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_kbd_%d", i), format_shortcut(store.host_ctx.platform, ent.shortcut))
-				}
-				if is_sel && ent.group == "Commands" {
-					mr := ui_make_box_f(ctx, {.No_Touchy}, "##pal_mr_%d", i)
-					mr.icon = .Ellipsis
-					mr.icon_size = 13.0
-					mr.icon_color = theme.text_muted_color
-					mr.style.size = {ui_px(20.0), ui_px(20.0)}
-				}
+			if len(ent.subtitle) > 0 {
+				sub := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##pal_sub_%d", i)
+				sub.text = ui_frame_string(ctx, ent.subtitle)
+				sub.style.size = {ui_text_sz(4.0, 1.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
+				sub.style.font = {size_dp = 10.0}
+				sub.style.text_color = theme.text_muted_color
+				sub.style.text_align = .Center_Right
+			}
+			if ent.is_checked {
+				ck := ui_make_box_f(ctx, {.No_Touchy}, "##pal_ck_%d", i)
+				ck.icon = .Check
+				ck.icon_size = 13.0
+				ck.icon_color = theme.accent_color
+				ck.style.size = {ui_px(16.0), ui_px(16.0)}
+			}
+			if len(ent.shortcut) > 0 {
+				_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_kbd_%d", i), format_shortcut(store.host_ctx.platform, ent.shortcut))
+			}
+			if is_sel && ent.group == cmd_grp && ent.subpage != .Root {
+				mr := ui_make_box_f(ctx, {.No_Touchy}, "##pal_mr_%d", i)
+				mr.icon = .Chevron_Right
+				mr.icon_size = 13.0
+				mr.icon_color = theme.text_muted_color
+				mr.style.size = {ui_px(16.0), ui_px(16.0)}
 			}
 			ui_pop_parent(ctx) // row
 		}
@@ -2049,11 +2052,16 @@ palette_build_ui :: proc(
 	foot.style.gap = 8.0
 	ui_push_parent(ctx, foot)
 
-	hints := [?][2]string{{"↑↓", "选择"}, {"Enter", "打开"}, {"Tab", "子页"}, {format_shortcut(store.host_ctx.platform, "⌫"), "返回"}}
+	hints := [?]struct{ key: string, lbl_key: I18n_Key }{
+		{"↑↓", .Common_Select},
+		{"Enter", .Common_Open},
+		{"Tab", .Palette_Hint_Subpage},
+		{format_shortcut(store.host_ctx.platform, "⌫"), .Palette_Hint_Back},
+	}
 	for h, hi in hints {
-		_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_fk_%d", hi), h[0])
+		_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_fk_%d", hi), h.key)
 		fl := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##pal_fl_%d", hi)
-		fl.text = ui_frame_string(ctx, h[1])
+		fl.text = ui_frame_string(ctx, i18n_tr(i18n, h.lbl_key))
 		fl.style.size = {ui_text_sz(4.0, 1.0), ui_px(20.0)}
 		fl.style.font = {size_dp = 9.5}
 		fl.style.text_color = theme.text_muted_color
@@ -2062,7 +2070,7 @@ palette_build_ui :: proc(
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
 	cnt := ui_make_box_s(ctx, "##pal_fcnt", {.Draw_Text, .No_Touchy})
-	cnt.text = ui_frame_string(ctx, fmt.tprintf("%d 项", len(p.entries)))
+	cnt.text = ui_frame_string(ctx, i18n_tr_count(i18n, .Common_Count_Items_One, .Common_Count_Items_Other, len(p.entries)))
 	cnt.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 	cnt.style.font = {size_dp = 9.5}
 	cnt.style.text_color = theme.text_muted_color
@@ -2079,9 +2087,6 @@ palette_clear_entries :: proc(p: ^Command_Palette) {
 		if len(e.title) > 0 do delete(e.title)
 		if len(e.subtitle) > 0 do delete(e.subtitle)
 		if len(e.shortcut) > 0 do delete(e.shortcut)
-		if len(e.hit_author) > 0 do delete(e.hit_author)
-		if len(e.hit_session) > 0 do delete(e.hit_session)
-		if len(e.hit_time) > 0 do delete(e.hit_time)
 		if len(e.action.arg_str) > 0 do delete(e.action.arg_str)
 	}
 	clear(&p.entries)

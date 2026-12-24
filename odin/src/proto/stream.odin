@@ -249,10 +249,12 @@ Pending_Call_Kind :: enum {
 }
 
 Pending_Call :: struct {
-	call_id:  string,
-	kind:     Pending_Call_Kind,
-	decision: string, // "approve" | "reject" for .Inbox_Respond
-	text:     string, // submitted draft for .Send_Message / .Create_Session
+	call_id:       string,
+	kind:          Pending_Call_Kind,
+	decision:      string, // "approve" | "reject" for .Inbox_Respond
+	text:          string, // submitted draft for .Send_Message / .Create_Session
+	target_is_new: bool,   // true when targeting ~new/<workspace>; false for Coding session
+	target_id:     string, // session_id or project_id ("" = root workspace for ~new)
 }
 
 Hello_Frame :: struct {
@@ -299,17 +301,20 @@ Stream_Event_Kind :: enum {
 }
 
 Stream_Event :: struct {
-	kind:          Stream_Event_Kind,
-	is_snapshot:   bool,
-	reason:        string,
-	call_id:       string,
-	call_kind:     Pending_Call_Kind,
-	call_decision: string,
-	call_text:     string,
-	created_id:    string,
-	created_route: string,
-	error_code:    string,
-	error_message: string,
+	kind:               Stream_Event_Kind,
+	is_snapshot:        bool,
+	reason:             string,
+	sub_id:             string,
+	call_id:            string,
+	call_kind:          Pending_Call_Kind,
+	call_decision:      string,
+	call_text:          string,
+	call_target_is_new: bool,
+	call_target_id:     string,
+	created_id:         string,
+	created_route:      string,
+	error_code:         string,
+	error_message:      string,
 }
 
 Stream_Store :: struct {
@@ -496,14 +501,23 @@ next_sub_id :: proc(s: ^Stream_Store, allocator := context.allocator) -> string 
 	return id
 }
 
-next_call_id :: proc(s: ^Stream_Store, kind: Pending_Call_Kind, decision: string = "", text: string = "") -> string {
+next_call_id :: proc(
+	s: ^Stream_Store,
+	kind: Pending_Call_Kind,
+	decision: string = "",
+	text: string = "",
+	target_is_new: bool = false,
+	target_id: string = "",
+) -> string {
 	id := fmt.aprintf("c%d", s.next_call_num)
 	s.next_call_num += 1
 	append(&s.pending_calls, Pending_Call{
-		call_id  = strings.clone(id),
-		kind     = kind,
-		decision = len(decision) > 0 ? strings.clone(decision) : "",
-		text     = len(text) > 0 ? strings.clone(text) : "",
+		call_id       = strings.clone(id),
+		kind          = kind,
+		decision      = len(decision) > 0 ? strings.clone(decision) : "",
+		text          = len(text) > 0 ? strings.clone(text) : "",
+		target_is_new = target_is_new,
+		target_id     = len(target_id) > 0 ? strings.clone(target_id) : "",
 	})
 	return id
 }
@@ -537,6 +551,22 @@ route_inbox_request :: proc(request_id: string, allocator := context.temp_alloca
 	return fmt.aprintf("/-/~inbox/%s?app=pi.coding.app", request_id, allocator = allocator)
 }
 
+extract_inbox_request_id :: proc(route: string) -> string {
+	if len(route) == 0 do return ""
+	path := route
+	if hi := strings.index_byte(path, '#'); hi >= 0 do path = path[:hi]
+	if qi := strings.index_byte(path, '?'); qi >= 0 do path = path[:qi]
+
+	marker :: "~inbox/"
+	idx := strings.index(path, marker)
+	if idx < 0 do return ""
+	req := path[idx + len(marker):]
+	if slash := strings.index_byte(req, '/'); slash >= 0 {
+		req = req[:slash]
+	}
+	return req
+}
+
 route_new_session :: proc(root_workspace, workspace: string, allocator := context.temp_allocator) -> string {
 	if len(root_workspace) == 0 do return ""
 	ws := len(workspace) > 0 ? workspace : root_workspace
@@ -552,8 +582,17 @@ route_home :: proc(allocator := context.temp_allocator) -> string {
 	return strings.clone("/?app=pi.home.app", allocator)
 }
 
+route_onboarding :: proc(allocator := context.temp_allocator) -> string {
+	return strings.clone("/?app=pi.onboarding.app", allocator)
+}
+
 route_plugins :: proc(allocator := context.temp_allocator) -> string {
 	return strings.clone("/?app=pi.chrome.plugins", allocator)
+}
+
+route_session_side :: proc(session_id, side_id: string, allocator := context.temp_allocator) -> string {
+	if len(session_id) == 0 || len(side_id) == 0 do return ""
+	return fmt.aprintf("/at/w/%s/-/~side/%s?app=pi.coding.app", session_id, side_id, allocator = allocator)
 }
 
 // Appends `modal=pi.chrome.me` as the LAST query parameter on `current_route` (before any `#hash`).
@@ -1096,7 +1135,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "result":
 		call_id := get_str(obj, "callId")
-		call_kind, call_decision, _ := pop_pending_call(s, call_id)
+		call_kind, call_decision, _, _, _ := pop_pending_call(s, call_id)
 		ev.kind = .Call_Result
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
 		ev.call_kind = call_kind
@@ -1132,16 +1171,23 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "error":
 		call_id := get_str(obj, "callId")
-		call_kind, call_decision, call_text := pop_pending_call(s, call_id)
+		sub_id := get_str(obj, "subId")
+		if len(sub_id) > 0 && len(s.sub_transcript_id) > 0 && sub_id == s.sub_transcript_id {
+			free_str(&s.sub_transcript_id)
+		}
+		call_kind, call_decision, call_text, call_is_new, call_target_id := pop_pending_call(s, call_id)
 		code := get_str(obj, "code")
 		message := get_str(obj, "message")
 		err_str := fmt.tprintf("%s: %s", code, message)
 		replace_str(&s.last_error, err_str)
 		ev.kind = .Call_Error
+		ev.sub_id = strings.clone(sub_id, context.temp_allocator)
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
 		ev.call_kind = call_kind
 		ev.call_decision = call_decision
 		ev.call_text = call_text
+		ev.call_target_is_new = call_is_new
+		ev.call_target_id = call_target_id
 		ev.error_code = strings.clone(code, context.temp_allocator)
 		ev.error_message = strings.clone(message, context.temp_allocator)
 	}
@@ -1791,7 +1837,7 @@ build_unsub :: proc(sub_id: string, allocator := context.allocator) -> string {
 }
 
 build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, mode: Send_Mode, allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Send_Message, text = text)
+	call_id := next_call_id(s, .Send_Message, text = text, target_is_new = false, target_id = session_id)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -1823,7 +1869,7 @@ build_call_transcript_stop :: proc(s: ^Stream_Store, session_id: string, allocat
 }
 
 build_call_sessions_create :: proc(s: ^Stream_Store, project_id: string = "", title: string = "", text: string = "", allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Create_Session, text = text)
+	call_id := next_call_id(s, .Create_Session, text = text, target_is_new = true, target_id = project_id)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -2314,29 +2360,41 @@ clear_pending_calls :: proc(s: ^Stream_Store) {
 		free_str(&pc.call_id)
 		free_str(&pc.decision)
 		free_str(&pc.text)
+		free_str(&pc.target_id)
 	}
 	clear(&s.pending_calls)
 }
 
 @(private)
-pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (kind: Pending_Call_Kind, decision: string, text: string) {
+pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
+	kind: Pending_Call_Kind,
+	decision: string,
+	text: string,
+	target_is_new: bool,
+	target_id: string,
+) {
 	for i := 0; i < len(s.pending_calls); i += 1 {
 		if s.pending_calls[i].call_id == call_id {
 			kind = s.pending_calls[i].kind
+			target_is_new = s.pending_calls[i].target_is_new
 			if len(s.pending_calls[i].decision) > 0 {
 				decision = strings.clone(s.pending_calls[i].decision, context.temp_allocator)
 			}
 			if len(s.pending_calls[i].text) > 0 {
 				text = strings.clone(s.pending_calls[i].text, context.temp_allocator)
 			}
+			if len(s.pending_calls[i].target_id) > 0 {
+				target_id = strings.clone(s.pending_calls[i].target_id, context.temp_allocator)
+			}
 			free_str(&s.pending_calls[i].call_id)
 			free_str(&s.pending_calls[i].decision)
 			free_str(&s.pending_calls[i].text)
+			free_str(&s.pending_calls[i].target_id)
 			ordered_remove(&s.pending_calls, i)
-			return kind, decision, text
+			return kind, decision, text, target_is_new, target_id
 		}
 	}
-	return .Generic, "", ""
+	return .Generic, "", "", false, ""
 }
 
 @(private)

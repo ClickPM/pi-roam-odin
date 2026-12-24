@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）与 S1-B（`f1306b0`）已完成，下一步是 S1-C。S1-C 完成前不要发布：假的批准按钮仍会先显示"已批准请求"，再被服务端拒绝。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）与 S1-C 已完成，下一步是 S1-D CI 与真机验收，随后进入 S2。`honesty_test` 两张豁免表已清空并通过。
 > **基线**：代码为 `f1306b0`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -97,13 +97,13 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-24，S1-B） |
+| 检查 | 结果（2026-12-24，S1-C） |
 | :--- | :--- |
 | `check-zero-fork.sh` | 通过 |
-| Odin 单测 | 33 / 33（含 B5–B11 新增 7 项测试，零泄漏） |
-| 插件 `npm run check` 与 `npm test` | 通过，27 / 27（16 项服务端/适配器/fixture + 11 项页面，Node 26.15.1） |
+| Odin 单测 | 42 / 42（含 C0.1–C0.8 与 C1–C4 新增 9 项测试，`honesty_test` 两张豁免表为空，零泄漏） |
+| 插件 `npm run check` 与 `npm test` | `tsc`、`biome check` 与 `npm test` 27 / 27 通过（16 项服务端/适配器/fixture + 11 项页面）；本机 Node 为 24.21.0（需 >= 26.15.1），`pi-roam plugin check .` 本轮未运行（`plugin/` 未改动） |
 | macOS `swift test` | 63 / 63（链接当日重编的静态库） |
-| `visual-review` | 24 / 24 帧通过（en / zh-Hans 各 12 帧） |
+| `visual-review` | 24 / 24 帧通过（en / zh-Hans 各 12 帧，均已逐张核验） |
 | Windows | 本轮未验证（本机无 `dotnet`）；`todo.md` 记载为 9 / 9 |
 
 ---
@@ -186,16 +186,16 @@ S1-A 复查发现的问题（B6–B10 已用临时测试复现，B11 来自读�
 
 **C0 共用修复**（除 C0.6 外都已用临时测试复现，未在真机上验证）
 
-- [ ] **C0.1 新建会话入口不一致**：`⌘N`、快捷菜单与无障碍的"新建会话"会立刻发送空的 `sessions.create`，凭空多出一个空会话；侧栏按钮、命令面板与经典模式则打开新建会话页。全部改为打开 `~new`，带上当前会话的项目，没有就用根工作区。`sessions.create` 只在新建会话页发送第一条消息时发出。
-- [ ] **C0.2 未连接时的写操作**：请求被宿主丢弃，界面没有提示，`pending_calls` 里的记录到重连后仍在。未连接时所有写操作（置顶、归档、停止、新建等）都不发送，提示 `status.not_connected`，也不记入 `pending_calls`。延迟拒绝沿用现有的"未发送"状态。
-- [ ] **C0.3 会话加载失败后无法重试**（B11 引入）：`transcript.entries` 订阅返回错误后，再点同一会话不发任何请求。`error` 帧带 `subId` 且对应当前订阅时，清掉该订阅 id，再次点击即可重新订阅，并让用户看到失败原因。
-- [ ] **C0.4 失败的文字放错会话**（B9 引入）：在会话 1 发送失败时，如果已切到会话 2，原文会出现在会话 2 的 Composer 里，再按发送就发给了会话 2。连发两条后断线，只恢复后一条，前一条丢失。改为：
+- [x] **C0.1 新建会话入口不一致**：`⌘N`、快捷菜单与无障碍的"新建会话"会立刻发送空的 `sessions.create`，凭空多出一个空会话；侧栏按钮、命令面板与经典模式则打开新建会话页。全部改为打开 `~new`，带上当前会话的项目，没有就用根工作区。`sessions.create` 只在新建会话页发送第一条消息时发出。
+- [x] **C0.2 未连接时的写操作**：请求被宿主丢弃，界面没有提示，`pending_calls` 里的记录到重连后仍在。未连接时所有写操作（置顶、归档、停止、新建等）都不发送，提示 `status.not_connected`，也不记入 `pending_calls`。延迟拒绝沿用现有的"未发送"状态。
+- [x] **C0.3 会话加载失败后无法重试**（B11 引入）：`transcript.entries` 订阅返回错误后，再点同一会话不发任何请求。`error` 帧带 `subId` 且对应当前订阅时，清掉该订阅 id，再次点击即可重新订阅，并让用户看到失败原因。
+- [x] **C0.4 失败的文字放错会话**（B9 引入）：在会话 1 发送失败时，如果已切到会话 2，原文会出现在会话 2 的 Composer 里，再按发送就发给了会话 2。连发两条后断线，只恢复后一条，前一条丢失。改为：
   - 未决调用记下目标会话或 `~new` 工作区，原文只放回同一目标；用户不在那里就先保留，回到那里且 Composer 为空时再放回；
   - 多条失败的原文按发送顺序全部保留。
-- [ ] **C0.5 发送途中断线的提示**：新建会话时断线，提示仍是"正在创建会话…"。改为说明连接已断开、消息可能已经送达，避免用户直接重发。
-- [ ] **C0.6 挂起的拒绝遇到"在经典模式中处理"**（来自读代码）：切换会立即发出挂起的拒绝，与用户的选择相反。对同一条请求选择到经典模式处理时，先撤销挂起的拒绝再切换。
-- [ ] **C0.7 Inbox 按序号选中**：列表在出帧与操作之间变化时，用户对 B 点"拒绝"，实际拒绝的是 A；详情也会悄悄换成另一条。选中项与无障碍动作改按请求 id，请求消失后取消选中，不自动落到相邻的一条。会话列表的无障碍动作同样改按会话 id。
-- [ ] **C0.8 诚实性测试的盲区**：现在的测试从不打开菜单、命令面板与下拉框，也不渲染有消息的聊天页，那里的假数据全部漏过，因此只看豁免表为空不能证明清理完成。补上：
+- [x] **C0.5 发送途中断线的提示**：新建会话时断线，提示仍是"正在创建会话…"。改为说明连接已断开、消息可能已经送达，避免用户直接重发。
+- [x] **C0.6 挂起的拒绝遇到"在经典模式中处理"**（来自读代码）：切换会立即发出挂起的拒绝，与用户的选择相反。对同一条请求选择到经典模式处理时，先撤销挂起的拒绝再切换。
+- [x] **C0.7 Inbox 按序号选中**：列表在出帧与操作之间变化时，用户对 B 点"拒绝"，实际拒绝的是 A；详情也会悄悄换成另一条。选中项与无障碍动作改按请求 id，请求消失后取消选中，不自动落到相邻的一条。会话列表的无障碍动作同样改按会话 id。
+- [x] **C0.8 诚实性测试的盲区**：现在的测试从不打开菜单、命令面板与下拉框，也不渲染有消息的聊天页，那里的假数据全部漏过，因此只看豁免表为空不能证明清理完成。补上：
   - 快捷菜单、会话菜单、添加视图菜单及其全部子菜单，命令面板的每一页，每种下拉框；
   - 用 `plugin/test/fixtures/*.json` 渲染有内容的聊天页、Inbox 等待与历史；
   - 快捷键白名单只留 `shell_handle_key` 真正处理的按键；
@@ -204,26 +204,26 @@ S1-A 复查发现的问题（B6–B10 已用临时测试复现，B11 来自读�
 
 **C1–C4 各画板**
 
-- [ ] **C1 Inbox** — `board_inbox.odin`
+- [x] **C1 Inbox** — `board_inbox.odin`
   - 删除：3 条假历史与 `max(…, 3)` 计数、假命令框、两套假选项与预填备注、没有摘要时编造的引用、假作者 `blur-bench` / `Pi Agent`、每行固定的 `~/Projects/pi-roam-odin`、"记住选择"、`Allow once` / `Allow for this session` / `Submit`；`shell.odin` 里的 `inbox_radio_pick`、`inbox_remember_choice` 一并删除。
   - 详情只显示真实的标题、摘要、会话与时间；类型按真实的 `kind` 取 `inbox.kind.*`（现在 `pi.things.elevation` 显示为"提问"）。
   - 操作只有 `Decline` 与"在经典模式中处理"，后者打开该请求的地址。用 `shell_inbox_decline_state` 显示挂起（可撤销）、发送中、未发送（可重试）三种状态。
   - 历史：选中一条显示它的真实详情；`J` / `K` 在历史页按历史条数移动；`Open conversation` 打开该条自己的会话，不是当前会话。
   - 行上的 `⋯` 按钮实际是直接拒绝，改成拒绝图标与文字。
-- [ ] **C2 Home / Settings** — `board_home.odin`、`board_settings.odin`
+- [x] **C2 Home / Settings** — `board_home.odin`、`board_settings.odin`
   - 新建会话页：删除 `This device`、`~/Projects/<name>`、`feat/glass-menu` 与 3 个假建议。`Show me around` 在经典模式打开 `/?app=pi.onboarding.app`，现在两页上的它只会互相跳转。
   - Home：会话数用真实数据与 `home.sessions_active.*`；删除 7×3 的假条目网格、`10 things`、Radius 卡片、5 个假 Provider 与"已连接"提示，换成经典模式卡片。
   - Settings：Appearance 的背板与主题是真的，保留；删除无效的 `GLASS-ODIN RENDERING OPTIONS`；Providers、默认模型、Coding Tools、MCP、AGENTS.md、设备、Vault 换成经典模式卡片。
   - Account：四个分区现在都显示同一份快捷键列表。快捷键页只列真正能用的，删除没有作用的 `Reset shortcut`；其余分区换成经典模式卡片，删除 `Click`。
   - Plugins：整页换成经典模式卡片，不发 `settings.toggle_plugin` 与 Apply，S2 恢复。`shell.odin` 里的 `settings_checks`、`plugin_toggles`、`plugins_pending_count` 一并删除。
-- [ ] **C3 Coding** — `board_coding.odin`
+- [x] **C3 Coding** — `board_coding.odin`
   - 聊天：删除 `Subagents · 2 running`、`@src/ui/menu.odin` 引用条、固定插在第 2 条前的压缩标记、"思考了 12 秒"、`This device`、`CH 91% · $0.42`；没有真实用量时不显示上下文用量环。
   - 按钮：聊天的 `Copy` 写入剪贴板，`Quote` 插入 Composer；`Share` 在经典模式打开该会话；没有实现的附件、提及等按钮隐藏。
   - Composer 占位文字按场景取 `composer.*`，新建会话没有选项目时用 `composer.placeholder`。
   - Changes、Files、Terminals：保留读取 store 的渲染代码给 S2 用，没有数据时显示经典模式卡片；删除假 hunk、假提交、假文件树、假终端屏幕与评审线程，不再发 `files.read`、`terminals.create`。
   - Summary 与会话设置换成经典模式卡片。
   - 删除"邀请链接已复制""已创建终端""已回复代码评审"等未发生的成功提示。
-- [ ] **C4 协作与菜单** — `board_collab.odin`、`menu.odin`、`titlebar.odin`、`panes.odin`
+- [x] **C4 协作与菜单** — `board_collab.odin`、`menu.odin`、`titlebar.odin`、`panes.odin`
   - Markdown、Canvas、HTML Widget、Session Info 换成经典模式卡片，删除其中全部未发生的成功提示；标签名改用类别名，不再叫 `Glass spec.md`、`Menu flow`、`Frame budget`、`Summary #3`。
   - `⌘K`：只列真实的会话、项目与主题；删除假消息、假模型、假思考深度、假文档，以及没有对应动作的页与命令；项目名的 `pi-roam-odin` 兜底也删除。
   - 模型与思考深度：没有真实列表与写入方法，删除下拉框、`.Set_Model` / `.Set_Thinking` 与"已切换"提示，S4 恢复。

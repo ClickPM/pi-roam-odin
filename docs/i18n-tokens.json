@@ -2716,6 +2716,30 @@
     "status.not_connected": {
       "en": "Not connected",
       "zh-Hans": "未连接"
+    },
+    "status.disconnected_in_flight": {
+      "en": "Connection lost. Your message may have been delivered.",
+      "zh-Hans": "连接已断开，消息可能已经送达。"
+    },
+    "tab.markdown": {
+      "en": "Markdown",
+      "zh-Hans": "Markdown 文档"
+    },
+    "tab.canvas": {
+      "en": "Canvas",
+      "zh-Hans": "白板"
+    },
+    "tab.widget": {
+      "en": "Widget",
+      "zh-Hans": "小组件"
+    },
+    "menu.theme.dark_group_count": {
+      "en": "Dark themes ({count})",
+      "zh-Hans": "深色主题 ({count})"
+    },
+    "menu.theme.light_group_count": {
+      "en": "Light themes ({count})",
+      "zh-Hans": "浅色主题 ({count})"
     }
   }
 }

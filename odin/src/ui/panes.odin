@@ -115,20 +115,20 @@ panes_toggle_zoom :: proc(pt: ^Pane_Tree) {
 	pt.zoomed = !pt.zoomed
 }
 
-pane_kind_label :: proc(k: Pane_Kind) -> string {
+pane_kind_label :: proc(k: Pane_Kind, i18n: ^I18n_State) -> string {
 	switch k {
-	case .Chat:             return "Chat"
-	case .Changes:          return "Changes"
-	case .Files:            return "Files"
-	case .Terminals:        return "Terminals"
-	case .Markdown:         return "Glass spec.md"
-	case .Canvas:           return "Menu flow"
-	case .Html_Widget:      return "Frame budget"
-	case .Session_Info:     return "Session Info"
-	case .Session_Settings: return "Session Settings"
-	case .Summary:          return "Summary #3"
+	case .Chat:             return i18n_tr(i18n, .Tab_Chat)
+	case .Changes:          return i18n_tr(i18n, .Changes_Title)
+	case .Files:            return i18n_tr(i18n, .Files_Title)
+	case .Terminals:        return i18n_tr(i18n, .Terminals_Title)
+	case .Markdown:         return i18n_tr(i18n, .Tab_Markdown)
+	case .Canvas:           return i18n_tr(i18n, .Tab_Canvas)
+	case .Html_Widget:      return i18n_tr(i18n, .Tab_Widget)
+	case .Session_Info:     return i18n_tr(i18n, .Session_Info_Title)
+	case .Session_Settings: return i18n_tr(i18n, .Session_Settings_Title)
+	case .Summary:          return i18n_tr(i18n, .Transcript_Compaction_Summary)
 	}
-	return "View"
+	return i18n_tr(i18n, .Common_View)
 }
 
 pane_kind_icon :: proc(k: Pane_Kind) -> Icon_Kind {

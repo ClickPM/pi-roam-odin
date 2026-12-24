@@ -273,6 +273,7 @@ view_handle_page_message :: proc(v: ^View, msg_json: string) {
 		if len(matched) > 0 && matched != v.store.active_session_id {
 			subscribe_session_transcript(v, matched)
 		}
+		ui.shell_on_route_or_session_changed(&v.shell, &v.store)
 		view_mark_dirty(v)
 
 	case .Areas_Changed:
@@ -351,7 +352,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			}
 		}
 		if v.shell.palette.open {
-			ui.palette_rebuild_entries(&v.shell.palette, &v.store, &v.shell.catalog)
+			ui.palette_rebuild_entries(&v.shell.palette, &v.store, &v.shell.catalog, &v.shell.i18n)
 		}
 		view_mark_dirty(v)
 
@@ -381,7 +382,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 	case .Call_Error:
 		host_log(v, 2, fmt.tprintf("Stream call error (%s): %s", ev.error_code, ev.error_message))
 		if (ev.call_kind == .Send_Message || ev.call_kind == .Create_Session) && len(ev.call_text) > 0 {
-			ui.shell_restore_composer_if_empty(&v.shell, ev.call_text)
+			ui.shell_record_failed_draft(&v.shell, &v.store, ev.call_target_is_new, ev.call_target_id, ev.call_text)
 		}
 		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
