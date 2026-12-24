@@ -17,6 +17,9 @@ ENABLED_TOPICS :: proto.Topic_Set{
 	.Git_Status,
 	.Git_Diff,
 	.Terminals_List,
+	.Session_Info,
+	.Home_Overview,
+	.Settings_Overview,
 	.Preferences,
 }
 
@@ -143,9 +146,13 @@ derive_desired_subscriptions :: proc(
 		}
 	}
 
+	// M2: Account modal overlays the underlying page; derive subscriptions from the underlying route
+	// so opening or closing Account modal never triggers unsub/resub churn.
+	base_route, base_kind := proto.effective_base_route(store, context.temp_allocator)
+
 	active_session := store.active_session_id
-	if store.route_kind == .Coding_Session {
-		rt := proto.resolve_coding_route_target(store)
+	if base_kind == .Coding_Session {
+		rt := proto.resolve_coding_route_target_for(store, base_route, base_kind)
 		active_session = rt.kind == .Session ? rt.id : ""
 	}
 	has_session := len(active_session) > 0
@@ -166,7 +173,7 @@ derive_desired_subscriptions :: proc(
 		}
 	}
 
-	if store.route_kind == .Coding_Session && has_session {
+	if base_kind == .Coding_Session && has_session {
 		vp := ui.panes_visible(&sh.panes, sh.win_w)
 		if (.Files in vp.mask) && (.Files_Tree in enabled) {
 			desired[.Files_Tree] = Desired_Topic{
@@ -215,13 +222,13 @@ derive_desired_subscriptions :: proc(
 		}
 	}
 
-	if store.route_kind == .Home_Launcher && (.Home_Overview in enabled) {
+	if base_kind == .Home_Launcher && (.Home_Overview in enabled) {
 		desired[.Home_Overview] = Desired_Topic{
 			wanted = true,
 		}
 	}
 
-	if (store.route_kind == .Settings_Center || store.route_kind == .Plugins_Page) && (.Settings_Overview in enabled) {
+	if (base_kind == .Home_Launcher || base_kind == .Settings_Center || base_kind == .Plugins_Page) && (.Settings_Overview in enabled) {
 		desired[.Settings_Overview] = Desired_Topic{
 			wanted = true,
 		}

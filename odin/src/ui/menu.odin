@@ -113,6 +113,7 @@ Menu_Action_Kind :: enum u8 {
 	Set_Backdrop,
 	Set_Send_Mode,
 	Set_Start_Project,
+	Set_Language,
 	Open_Pane_View,
 	Split_Pane_Right,
 	Toggle_Zoom_Pane,
@@ -1240,6 +1241,7 @@ Dropdown_Kind :: enum u8 {
 	None = 0,
 	Send_Mode,
 	Project,
+	Language,
 }
 
 Dropdown_Option :: struct {
@@ -1345,6 +1347,25 @@ dropdown_populate_options :: proc(
 			icon     = .Message_Square,
 			selected = len(dd.active_val) == 0,
 			action   = {kind = .Set_Start_Project, arg_str = ""},
+		})
+	case .Language:
+		sys_lbl := i18n != nil ? i18n_tr(i18n, .Account_Preferences_Language_System) : ""
+		zh_lbl := i18n != nil ? i18n_tr(i18n, .Account_Preferences_Language_Zh_Hans) : ""
+		en_lbl := i18n != nil ? i18n_tr(i18n, .Account_Preferences_Language_En) : ""
+		dropdown_append_opt(dd, Dropdown_Option{
+			label    = sys_lbl,
+			selected = len(dd.active_val) == 0,
+			action   = {kind = .Set_Language, arg_str = ""},
+		})
+		dropdown_append_opt(dd, Dropdown_Option{
+			label    = zh_lbl,
+			selected = dd.active_val == "zh-Hans",
+			action   = {kind = .Set_Language, arg_str = "zh-Hans"},
+		})
+		dropdown_append_opt(dd, Dropdown_Option{
+			label    = en_lbl,
+			selected = dd.active_val == "en",
+			action   = {kind = .Set_Language, arg_str = "en"},
 		})
 	}
 }

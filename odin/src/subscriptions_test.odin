@@ -218,7 +218,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences},
 			expected_ws     = "ws_root",
 		},
-		// Row 10: Home route -> home.overview (and transcript still kept when active_session set)
+		// Row 10: Home route -> home.overview + settings.overview (and transcript still kept when active_session set)
 		{
 			name            = "home_overview",
 			connected       = true,
@@ -231,7 +231,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Home_Overview, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Home_Overview, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 11: Settings_Center -> settings.overview (pane topics NOT subscribed)
@@ -266,20 +266,20 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			expected_topics = {.Sessions_List, .Inbox_List, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
-		// Row 13: S2-C ENABLED_TOPICS gate -> Coding pane topics enabled; Home / Settings / Session_Info still gated for S2-D
+		// Row 13: S2-D ENABLED_TOPICS enables Home_Overview, Settings_Overview, and Session_Info
 		{
-			name            = "s2c_enabled_gate_coding_panes_on_s2d_off",
+			name            = "s2d_enabled_all_topics_home",
 			connected       = true,
 			hello_valid     = true,
 			root_workspace  = "ws_root",
-			route_kind      = .Coding_Session,
+			route_kind      = .Home_Launcher,
 			active_session  = "ses_1",
 			split_count     = 2,
 			win_w           = 1440,
 			left_tab        = .Chat,
-			right_tab       = .Changes,
+			right_tab       = .Session_Info,
 			enabled         = ENABLED_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Home_Overview, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
 	}
@@ -845,4 +845,124 @@ test_e9_inbox_error_preserves_content_and_retry_recovers :: proc(t: ^testing.T) 
 	_ = pi_odin_view_frame(view, 1.6)
 	_ = pi_odin_view_frame(view, 4.0)
 	testing.expect(t, !pi_odin_view_frame(view, 4.2), "recovered Inbox must settle to zero idle frames")
+}
+
+// ============================================================================
+// M2: Home, Settings, Plugins, Session Info subscriptions + Account modal zero churn
+// ============================================================================
+
+@(test)
+test_m2_s2d_subscriptions_and_account_modal_stability :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+	view_set_language_pref(view, .En)
+	pi_odin_view_set_active(view, true)
+
+	// Default ENABLED_TOPICS must include Home_Overview, Settings_Overview, and Session_Info.
+	testing.expect(t, .Home_Overview in view.subs.enabled, "M2: Home_Overview must be enabled by default")
+	testing.expect(t, .Settings_Overview in view.subs.enabled, "M2: Settings_Overview must be enabled by default")
+	testing.expect(t, .Session_Info in view.subs.enabled, "M2: Session_Info must be enabled by default")
+
+	srv: Sim_Server
+	defer sim_server_destroy(&srv)
+
+	drain :: proc(t: ^testing.T, mock: ^Mock_Host_State, srv: ^Sim_Server) -> int {
+		n := len(mock.transport_sends)
+		sim_server_apply_frames(t, srv, mock.transport_sends[:], true)
+		for s in mock.transport_sends do delete(s)
+		clear(&mock.transport_sends)
+		return n
+	}
+
+	pi_odin_view_transport_open(view)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	_ = drain(t, &mock, &srv)
+
+	sess_sub := proto.store_topic_sub_id(&view.store, .Sessions_List)
+	snap_s := strings.concatenate({`{"kind":"snap","subId":"`, sess_sub, `","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"S1","run":"idle","updatedAt":1766563300000,"mainConversation":"1"}]}}`})
+	defer delete(snap_s)
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+	_ = drain(t, &mock, &srv)
+
+	// 1. Navigate to Home -> subscribes BOTH home.overview AND settings.overview!
+	r_home := `{"type":"route","entry":"/?app=pi.home.app"}`
+	pi_odin_view_page_message(view, string_to_str(r_home))
+	_ = drain(t, &mock, &srv)
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "home")
+	testing.expect(t, view.subs.active[.Home_Overview].subscribed, "Home must subscribe home.overview")
+	testing.expect(t, view.subs.active[.Settings_Overview].subscribed, "Home must subscribe settings.overview")
+
+	// Open Account modal on top of Home -> ZERO unsub/sub frames!
+	r_home_acct := `{"type":"route","entry":"/?app=pi.home.app&modal=pi.chrome.me"}`
+	pi_odin_view_page_message(view, string_to_str(r_home_acct))
+	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Account_Modal)
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	// Close Account modal back to Home -> ZERO unsub/sub frames!
+	pi_odin_view_page_message(view, string_to_str(r_home))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "home_after_modal")
+
+	// 2. Navigate to Settings Center -> unsubs home.overview, KEEPS settings.overview!
+	prev_settings_sub := strings.clone(view.subs.active[.Settings_Overview].sub_id)
+	defer delete(prev_settings_sub)
+	r_settings := `{"type":"route","entry":"/at/w/ws_root/settings"}`
+	pi_odin_view_page_message(view, string_to_str(r_settings))
+	n_to_settings := drain(t, &mock, &srv)
+	testing.expect_value(t, n_to_settings, 1) // only unsub home.overview
+	testing.expect(t, !view.subs.active[.Home_Overview].subscribed, "leaving Home must unsub home.overview")
+	testing.expect_value(t, view.subs.active[.Settings_Overview].sub_id, prev_settings_sub)
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "settings")
+
+	// Open & close Account modal on top of Settings -> ZERO frames!
+	r_settings_acct := `{"type":"route","entry":"/at/w/ws_root/settings?modal=pi.chrome.me"}`
+	pi_odin_view_page_message(view, string_to_str(r_settings_acct))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	pi_odin_view_page_message(view, string_to_str(r_settings))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+
+	// 3. Navigate to Plugins -> keeps settings.overview!
+	r_plugins := `{"type":"route","entry":"/?app=pi.chrome.plugins"}`
+	pi_odin_view_page_message(view, string_to_str(r_plugins))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	testing.expect_value(t, view.subs.active[.Settings_Overview].sub_id, prev_settings_sub)
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "plugins")
+
+	// Open & close Account modal on top of Plugins -> ZERO frames!
+	r_plugins_acct := `{"type":"route","entry":"/?app=pi.chrome.plugins&modal=pi.chrome.me"}`
+	pi_odin_view_page_message(view, string_to_str(r_plugins_acct))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	pi_odin_view_page_message(view, string_to_str(r_plugins))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+
+	// 4. Navigate to Coding session + open Session_Info pane -> unsubs settings.overview, subs session.info!
+	ui.panes_open_tab(&view.shell.panes, .Session_Info, 1)
+	r_coding := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(r_coding))
+	_ = drain(t, &mock, &srv)
+	testing.expect(t, !view.subs.active[.Settings_Overview].subscribed, "leaving Plugins must unsub settings.overview")
+	testing.expect(t, view.subs.active[.Session_Info].subscribed, "visible Session_Info pane must subscribe session.info")
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "coding_session_info")
+
+	// Open & close Account modal on top of Coding + Session_Info -> ZERO frames!
+	r_coding_acct := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app&modal=pi.chrome.me"}`
+	pi_odin_view_page_message(view, string_to_str(r_coding_acct))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	pi_odin_view_page_message(view, string_to_str(r_coding))
+	testing.expect_value(t, len(mock.transport_sends), 0)
+
+	// Switch right pane away from Session_Info to Files -> unsubs session.info, subs files.tree!
+	ui.panes_open_tab(&view.shell.panes, .Files, 1)
+	sync_subscriptions(view)
+	_ = drain(t, &mock, &srv)
+	testing.expect(t, !view.subs.active[.Session_Info].subscribed, "hiding Session_Info pane must unsub session.info")
+	testing.expect(t, view.subs.active[.Files_Tree].subscribed, "showing Files pane must subscribe files.tree")
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "coding_files")
 }

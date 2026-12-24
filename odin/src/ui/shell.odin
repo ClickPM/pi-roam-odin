@@ -159,6 +159,8 @@ Shell :: struct {
 	tool_fold_overrides:     map[string]bool,
 	virtual_file:            [2]Virtual_File_Cache,
 	virtual_diff:            [2]Virtual_Diff_Cache,
+	virtual_prompt:          [2]Virtual_File_Cache,
+	session_info_tab:        Session_Info_Tab,
 	selected_file_name:      string,
 	files_browse_path:       string,
 	git_scope:               proto.Git_Scope,
@@ -190,11 +192,22 @@ Shell :: struct {
 	active_draft_key:        string,
 	composer_scroll_x:       f32,
 
-	// Board 6 Settings / Account state
-	settings_section:      Settings_Section,
-	account_section:       Account_Section,
-	modal_open_time_s:     f64,
-	settings_return_route: string,
+	// Board 6 Settings / Account / Plugins state (M4, M5)
+	settings_section:            Settings_Section,
+	account_section:             Account_Section,
+	modal_open_time_s:           f64,
+	settings_return_route:       string,
+	plugin_pending_toggles:      map[string]bool,
+	plugin_row_errors:           map[string]string,
+	plugin_applying:             bool,
+	plugin_apply_error:          string,
+	plugin_restart_needed:       bool,
+	plugin_apply_disconnected:   bool,
+	plugin_confirm_disable_self: bool,
+	plugin_confirm_focus_cancel: bool,
+	plugin_confirm_open_time_s:  f64,
+	pref_lang_saving:            bool,
+	pref_lang_error:             string,
 
 	// Custom draw structs (frame-stable addresses)
 	logo_draw_main:      Pi_Logo_Draw,
@@ -295,6 +308,16 @@ shell_destroy :: proc(sh: ^Shell) {
 	delete(sh.tool_fold_overrides)
 	for &vc in sh.virtual_file do virtual_file_cache_destroy(&vc)
 	for &dc in sh.virtual_diff do virtual_diff_cache_destroy(&dc)
+	for &pc in sh.virtual_prompt do virtual_file_cache_destroy(&pc)
+	for k in sh.plugin_pending_toggles do delete(k)
+	delete(sh.plugin_pending_toggles)
+	for k, v in sh.plugin_row_errors {
+		delete(k)
+		delete(v)
+	}
+	delete(sh.plugin_row_errors)
+	if len(sh.plugin_apply_error) > 0 do delete(sh.plugin_apply_error)
+	if len(sh.pref_lang_error) > 0 do delete(sh.pref_lang_error)
 	if len(sh.selected_file_name) > 0 do delete(sh.selected_file_name)
 	if len(sh.files_browse_path) > 0 do delete(sh.files_browse_path)
 	if len(sh.git_diff_path) > 0 do delete(sh.git_diff_path)
@@ -1236,6 +1259,23 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		}
 	}
 
+	// M4/M5: Never leave toggle switches, Apply button, or Language selector stuck in-flight across disconnect.
+	for k in sh.plugin_pending_toggles do delete(k)
+	clear(&sh.plugin_pending_toggles)
+	if sh.plugin_applying {
+		sh.plugin_applying = false
+		sh.plugin_apply_disconnected = true
+		if len(sh.plugin_apply_error) > 0 {
+			delete(sh.plugin_apply_error)
+			sh.plugin_apply_error = ""
+		}
+		sh.effects.dirty = true
+	}
+	if sh.pref_lang_saving {
+		sh.pref_lang_saving = false
+		sh.effects.dirty = true
+	}
+
 	had_in_flight_send := false
 	for pc in store.pending_calls {
 		if (pc.kind == .Send_Message || pc.kind == .Create_Session) && len(pc.text) > 0 {
@@ -1351,14 +1391,123 @@ shell_retry_inbox_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	sh.effects.dirty = true
 }
 
-shell_handle_call_result :: proc(sh: ^Shell, call_id: string, call_kind: proto.Pending_Call_Kind) {
+@(private)
+shell_clear_plugin_pending :: proc(sh: ^Shell, plugin_id: string) {
+	if len(plugin_id) == 0 do return
+	if k, _ := delete_key(&sh.plugin_pending_toggles, plugin_id); len(k) > 0 {
+		delete(k)
+	}
+}
+
+@(private)
+shell_set_plugin_row_error :: proc(sh: ^Shell, plugin_id, msg: string) {
+	if len(plugin_id) == 0 do return
+	if k, v := delete_key(&sh.plugin_row_errors, plugin_id); len(k) > 0 {
+		delete(k)
+		delete(v)
+	}
+	if len(msg) > 0 {
+		sh.plugin_row_errors[strings.clone(plugin_id)] = strings.clone(msg)
+	}
+}
+
+shell_clear_pref_lang_error :: proc(sh: ^Shell) {
+	if len(sh.pref_lang_error) > 0 {
+		delete(sh.pref_lang_error)
+		sh.pref_lang_error = ""
+	}
+}
+
+shell_toggle_plugin :: proc(sh: ^Shell, store: ^proto.Stream_Store, plugin_id: string, next_enabled: bool) {
+	if len(plugin_id) == 0 do return
+	if !store.connected || !store.hello_valid {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+		sh.effects.dirty = true
+		return
+	}
+	if plugin_id in sh.plugin_pending_toggles || sh.plugin_applying do return
+	sh.plugin_apply_disconnected = false
+	shell_set_plugin_row_error(sh, plugin_id, "")
+	sh.plugin_pending_toggles[strings.clone(plugin_id)] = true
+	emit_transport_msg(sh, proto.build_call_settings_toggle_plugin(store, plugin_id, next_enabled))
+	sh.effects.dirty = true
+}
+
+shell_apply_plugins :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if !store.connected || !store.hello_valid {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+		sh.effects.dirty = true
+		return
+	}
+	if sh.plugin_applying do return
+	sh.plugin_applying = true
+	sh.plugin_restart_needed = false
+	sh.plugin_apply_disconnected = false
+	if len(sh.plugin_apply_error) > 0 {
+		delete(sh.plugin_apply_error)
+		sh.plugin_apply_error = ""
+	}
+	emit_transport_msg(sh, proto.build_call_settings_apply_plugins(store))
+	sh.effects.dirty = true
+}
+
+shell_set_language_preference :: proc(sh: ^Shell, store: ^proto.Stream_Store, language: string) {
+	if !store.connected || !store.hello_valid {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+		sh.effects.dirty = true
+		return
+	}
+	if sh.pref_lang_saving do return
+	sh.pref_lang_saving = true
+	shell_clear_pref_lang_error(sh)
+	emit_transport_msg(sh, proto.build_call_preferences_set_language(store, language))
+	sh.effects.dirty = true
+}
+
+shell_handle_call_result :: proc(
+	sh: ^Shell,
+	call_id: string,
+	call_kind: proto.Pending_Call_Kind,
+	call_target_id: string = "",
+	restart_needed: bool = false,
+) {
 	if sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && call_kind == .Inbox_Respond)) {
 		shell_clear_decline(sh)
 		shell_show_toast(sh, shell_tr(sh, .Inbox_Declined), 0)
 	}
+	if call_kind == .Settings_Toggle_Plugin {
+		shell_clear_plugin_pending(sh, call_target_id)
+		shell_set_plugin_row_error(sh, call_target_id, "")
+		sh.effects.dirty = true
+	} else if call_kind == .Settings_Apply_Plugins {
+		sh.plugin_applying = false
+		sh.plugin_apply_disconnected = false
+		if len(sh.plugin_apply_error) > 0 {
+			delete(sh.plugin_apply_error)
+			sh.plugin_apply_error = ""
+		}
+		sh.plugin_restart_needed = restart_needed
+		if restart_needed {
+			shell_show_toast(sh, shell_tr(sh, .Plugins_Apply_Restart_Notice), 0)
+		} else {
+			shell_show_toast(sh, shell_tr(sh, .Plugins_Changes_Applied), 0)
+		}
+		sh.effects.dirty = true
+	} else if call_kind == .Preferences_Set_Language {
+		sh.pref_lang_saving = false
+		shell_clear_pref_lang_error(sh)
+		sh.effects.dirty = true
+	}
 }
 
-shell_handle_call_error :: proc(sh: ^Shell, call_id: string, call_kind: proto.Pending_Call_Kind, call_decision: string, error_msg: string) -> bool {
+shell_handle_call_error :: proc(
+	sh: ^Shell,
+	call_id: string,
+	call_kind: proto.Pending_Call_Kind,
+	call_decision: string,
+	error_msg: string,
+	call_target_id: string = "",
+) -> bool {
 	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
 	matched_active := sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && is_reject))
 	if matched_active {
@@ -1368,6 +1517,36 @@ shell_handle_call_error :: proc(sh: ^Shell, call_id: string, call_kind: proto.Pe
 		base := shell_tr(sh, .Inbox_Decline_Failed)
 		msg := len(error_msg) > 0 ? fmt.tprintf("%s %s", base, error_msg) : base
 		shell_show_toast(sh, msg, 0)
+		return true
+	}
+	if call_kind == .Settings_Toggle_Plugin {
+		shell_clear_plugin_pending(sh, call_target_id)
+		shell_set_plugin_row_error(sh, call_target_id, len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable))
+		sh.effects.dirty = true
+		return true
+	}
+	if call_kind == .Settings_Apply_Plugins {
+		sh.plugin_applying = false
+		sh.plugin_apply_disconnected = false
+		if len(sh.plugin_apply_error) > 0 {
+			delete(sh.plugin_apply_error)
+			sh.plugin_apply_error = ""
+		}
+		if len(error_msg) > 0 {
+			sh.plugin_apply_error = strings.clone(error_msg)
+		}
+		sh.effects.dirty = true
+		return true
+	}
+	if call_kind == .Preferences_Set_Language {
+		sh.pref_lang_saving = false
+		shell_clear_pref_lang_error(sh)
+		if len(error_msg) > 0 {
+			sh.pref_lang_error = strings.clone(error_msg)
+		} else {
+			sh.pref_lang_error = strings.clone(shell_tr(sh, .Common_Unavailable))
+		}
+		sh.effects.dirty = true
 		return true
 	}
 	return false
@@ -1619,6 +1798,10 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		build_account_modal_overlay(sh, store, now_s)
 	}
 
+	if sh.plugin_confirm_disable_self {
+		build_plugin_disable_self_confirm_overlay(sh, store, now_s)
+	}
+
 	if sh.palette.open {
 		activated, pact, hov_changed, dismissed := palette_build_ui(&sh.palette, &sh.ui, &sh.theme, store, &sh.catalog, &sh.i18n, &sh.ime_comp, &sh.live_caret)
 		if dismissed {
@@ -1668,7 +1851,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 
 	// Notify host when modal scrim state changes (allows macOS host to dim/disable native toolbar, `M-32`)
-	modal_open := sh.palette.open || store.route_kind == .Settings_Center || store.route_kind == .Account_Modal
+	modal_open := sh.palette.open || sh.plugin_confirm_disable_self || store.route_kind == .Settings_Center || store.route_kind == .Account_Modal
 	if modal_open != sh.last_modal_open {
 		sh.last_modal_open = modal_open
 		emit_page_msg(sh, proto.build_page_modal(modal_open))
@@ -2857,6 +3040,30 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		return true
 	}
 
+	if sh.plugin_confirm_disable_self {
+		if is_esc {
+			sh.plugin_confirm_disable_self = false
+			sh.effects.dirty = true
+			return true
+		}
+		is_tab := ev.key_code == 9 || ev.key_code == 48 || ev.scan_code == 0x0F || ev.scan_code == 0x2B
+		if is_tab || is_left || is_right {
+			sh.plugin_confirm_focus_cancel = !sh.plugin_confirm_focus_cancel
+			sh.effects.dirty = true
+			return true
+		}
+		if is_enter || ev.key_code == 32 || ev.key_code == 49 {
+			cancel := sh.plugin_confirm_focus_cancel
+			sh.plugin_confirm_disable_self = false
+			if !cancel {
+				shell_toggle_plugin(sh, store, "clickpm.odin", false)
+			}
+			sh.effects.dirty = true
+			return true
+		}
+		return true
+	}
+
 	if is_esc {
 		if sh.menu.open {
 			restore := menu_close(&sh.menu)
@@ -3258,6 +3465,8 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		} else {
 			navigate_to_route(sh, store, target)
 		}
+	case .Set_Language:
+		shell_set_language_preference(sh, store, act.arg_str)
 	case .Open_Pane_View:
 		navigate_to_coding(sh, store)
 		panes_open_tab(&sh.panes, act.pane)

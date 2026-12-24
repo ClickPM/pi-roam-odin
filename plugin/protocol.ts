@@ -99,6 +99,8 @@ export type GitScope = "uncommitted" | "branch";
 
 export type GitReadState = "noRepository" | "unavailable";
 
+export type GitUnavailableReason = "noFolder";
+
 export type GitChangedFolder = {
 	readonly path: string;
 	readonly files: number;
@@ -115,6 +117,8 @@ export type GitChangedFile = {
 export type GitStatusSnap = {
 	readonly session: string;
 	readonly state?: GitReadState;
+	readonly reason?: GitUnavailableReason;
+	readonly error?: string;
 	readonly branch?: string;
 	readonly baseBranch?: string;
 	readonly changedFiles: readonly GitChangedFile[];
@@ -144,6 +148,8 @@ export type GitDiffHunk = {
 export type GitDiffSnap = {
 	readonly session: string;
 	readonly state?: GitReadState;
+	readonly reason?: GitUnavailableReason;
+	readonly error?: string;
 	readonly path?: string;
 	readonly branch?: string;
 	readonly baseBranch?: string;
@@ -175,8 +181,11 @@ export type SessionTaskItem = {
 	readonly status: string;
 };
 
+export type SessionInfoReadState = "unavailable";
+
 export type SessionInfoSnap = {
 	readonly session: string;
+	readonly state?: SessionInfoReadState;
 	readonly overview: SessionInfoOverview;
 	readonly trace: readonly SessionTraceStep[];
 	readonly prompt?: string;
@@ -197,9 +206,12 @@ export type HomeGlobalThing = {
 	readonly status?: string;
 };
 
+export type HomeGlobalThingsState = "unavailable";
+
 export type HomeOverviewSnap = {
 	readonly piName: string;
 	readonly apps: readonly HomeAppEntry[];
+	readonly globalThingsState?: HomeGlobalThingsState;
 	readonly globalThings: readonly HomeGlobalThing[];
 };
 
@@ -224,12 +236,26 @@ export type SettingsThing = {
 	readonly enabled?: boolean;
 };
 
+export type PluginStateKind =
+	| "refused"
+	| "refused_running"
+	| "shadowed"
+	| "off"
+	| "off_pending"
+	| "on_pending"
+	| "needs_install"
+	| "failed"
+	| "changed"
+	| "loaded";
+
 export type SettingsPlugin = {
 	readonly id: string;
 	readonly title: string;
 	readonly source: "yours" | "builtin";
 	readonly enabled: boolean;
 	readonly pending?: boolean;
+	readonly state?: PluginStateKind;
+	readonly locked?: boolean;
 	readonly errors?: readonly string[];
 };
 
@@ -333,6 +359,8 @@ export type FilesTreeOp = {
 export type GitStatusOp = {
 	readonly op: "replace_git";
 	readonly state?: GitReadState;
+	readonly reason?: GitUnavailableReason;
+	readonly error?: string;
 	readonly branch?: string;
 	readonly baseBranch?: string;
 	readonly changedFiles: readonly GitChangedFile[];
@@ -343,6 +371,8 @@ export type GitStatusOp = {
 export type GitDiffOp = {
 	readonly op: "replace_diff";
 	readonly state?: GitReadState;
+	readonly reason?: GitUnavailableReason;
+	readonly error?: string;
 	readonly path?: string;
 	readonly branch?: string;
 	readonly baseBranch?: string;
@@ -353,6 +383,7 @@ export type GitDiffOp = {
 
 export type SessionInfoOp = {
 	readonly op: "replace_session_info";
+	readonly state?: SessionInfoReadState;
 	readonly overview: SessionInfoOverview;
 	readonly trace: readonly SessionTraceStep[];
 	readonly prompt?: string;
@@ -363,6 +394,7 @@ export type HomeOverviewOp = {
 	readonly op: "replace_home";
 	readonly piName: string;
 	readonly apps: readonly HomeAppEntry[];
+	readonly globalThingsState?: HomeGlobalThingsState;
 	readonly globalThings: readonly HomeGlobalThing[];
 };
 
@@ -469,13 +501,14 @@ export type CallResultMap = {
 		readonly content: string;
 		readonly language?: string;
 		readonly binary?: boolean;
+		readonly tooLarge?: boolean;
 		readonly size?: number;
 		readonly truncated?: boolean;
 	};
 	readonly "terminals.create": { readonly id: string; readonly title: string };
 	readonly "terminals.close": { readonly ok: true };
 	readonly "settings.toggle_plugin": { readonly ok: true; readonly pendingApply?: number };
-	readonly "settings.apply_plugins": { readonly ok: true };
+	readonly "settings.apply_plugins": { readonly ok: true; readonly restartNeeded?: true };
 	readonly "preferences.set_language": { readonly ok: true };
 };
 

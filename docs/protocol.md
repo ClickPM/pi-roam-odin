@@ -124,7 +124,7 @@
 | `transcript.entries` | `{ session: string, conversation?: string }` | `{ session, conversation, run, entries: Array<{ id, role: "user"\|"assistant"\|"tool"\|"system", text, thinking?, toolName?, toolStatus?, createdAt }> }` | `append_text`, `append_thinking`, `upsert_entry`, `set_run` |
 | `inbox.list` | `{}` | `{ waiting: Array<{ id, sessionId, sessionTitle, kind, title, summary?, createdAt }>, unreadCount }` | `upsert_inbox`, `remove_inbox` |
 | `files.tree` | `{ session: string, path?: string }` | `{ session, path, state?: "unavailable", error?, total?, entries: Array<{ name, path, kind: "file"\|"dir", size? }> }` | `replace_tree` |
-| `git.status` | `{ session: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", branch?, baseBranch?, changedFiles: Array<{ path, status, additions?, deletions?, binary? }>, folders?: Array<{ path, files }>, cut?: boolean }` | `replace_git` |
+| `git.status` | `{ session: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", reason?: "noFolder", error?, branch?, baseBranch?, changedFiles: Array<{ path, status, additions?, deletions?, binary? }>, folders?: Array<{ path, files }>, cut?: boolean }` | `replace_git` |
 | `terminals.list` | `{ session: string }` | `{ session, state?: "unavailable", rows: Array<{ id, title, running }> }` | `upsert_terminal`, `remove_terminal`, `replace_terminals` |
 | `settings.overview` | `{}` | `{ pluginsCount?, pendingApply?, things: Array<{ id, kind, title, enabled? }> }` | `replace_settings` |
 
@@ -141,40 +141,52 @@
 | 主题 (`topic`) | 订阅参数 (`params`) | `snap.data` 结构 | 支持的 `ops` 操作 |
 | :--- | :--- | :--- | :--- |
 | `inbox.list`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `history: Array<{ id, sessionId, sessionTitle, kind, title, decision: "approved"\|"rejected", resolvedAt }>` | `upsert_inbox`, `remove_inbox`, `upsert_history` |
-| `git.diff` | `{ session: string, path?: string, commit?: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", path?, branch?, baseBranch?, commits: Array<{ hash, title, author?, at? }>, hunks: Array<{ header, lines: Array<{ kind: "ctx"\|"add"\|"del", oldLine?, newLine?, text }> }>, truncated?: boolean }` | `replace_diff` |
-| `session.info` | `{ session: string }` | `{ session, overview: { model?, thinking?, tokensUsed?, tokensLimit?, costUsd?, workingDir?, branch? }, trace: Array<{ id, step, ms, status }>, prompt?: string, tasks: Array<{ id, title, status }> }` | `replace_session_info` |
-| `home.overview` | `{}` | `{ piName, apps: Array<{ id, title, description, route }>, globalThings: Array<{ id, kind, title, status? }> }` | `replace_home` |
-| `settings.overview`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `plugins: Array<{ id, title, source: "yours"\|"builtin", enabled, pending?, errors? }>`, `providers: Array<{ id, name, connected, status?: "signedIn"\|"signInAgain", modelsCount? }>` | `replace_settings` |
+| `git.diff` | `{ session: string, path?: string, commit?: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", reason?: "noFolder", error?, path?, branch?, baseBranch?, commits: Array<{ hash, title, author?, at? }>, hunks: Array<{ header, lines: Array<{ kind: "ctx"\|"add"\|"del", oldLine?, newLine?, text }> }>, truncated?: boolean }` | `replace_diff` |
+| `session.info` | `{ session: string }` | `{ session, state?: "unavailable", overview: { model?, thinking?, tokensUsed?, tokensLimit?, costUsd?, workingDir?, branch? }, trace: Array<{ id, step, ms, status }>, prompt?: string, tasks: Array<{ id, title, status }> }` | `replace_session_info` |
+| `home.overview` | `{}` | `{ piName, apps: Array<{ id, title, description, route }>, globalThingsState?: "unavailable", globalThings: Array<{ id, kind, title, status? }> }` | `replace_home` |
+| `settings.overview`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `plugins: Array<{ id, title, source: "yours"\|"builtin", enabled, pending?, state?, locked?, errors? }>`, `providers: Array<{ id, name, connected, status?: "signedIn"\|"signInAgain", modelsCount? }>` | `replace_settings` |
 | `preferences` | `{}` | `{ language: string \| null }` | `replace_preferences` |
 
 **Phase 3 / S2-B 扩展字段与上游来源**：
 - **`git.status` / `git.diff` 的 `scope`**（上游 `@earendil-works/pi-roam/v1/vcs` 的 `Vcs.stack` → `Stack.revisions`）：
   - `scope?: "uncommitted" | "branch"`。缺省与 `"branch"` 保持现有行为（取整段 `revisions`）；`"uncommitted"` 只取 `revisions` 中 `kind: "working"` 的一项（`from` 与 `to` 均为该项），没有该项时返回空列表且不回退到分支范围。`git.diff` 同时带 `commit` 时以 `commit` 为准；未带 `path` 时自动选中的文件按同一范围读取。
-- **`git.status` / `git.diff` 的 `state`、`folders`、`cut`、`truncated`**（上游 `Vcs.stack` → `StackRead`、`Vcs.files` → `ChangedFiles`、`Vcs.patch` → `FilePatch`）：
-  - `state?: "noRepository" | "unavailable"`：正常仓库省略该字段；目录不在仓库内（`StackRead.kind === "none"`）时为 `"noRepository"`；VCS 不可用、无权限或机器离线时为 `"unavailable"`。
+- **`git.status` / `git.diff` 的 `state`、`reason`、`error`、`folders`、`cut`、`truncated`**（上游 `Vcs.stack` → `StackRead`、`Vcs.files` → `ChangedFiles`、`Vcs.patch` → `FilePatch`）：
+  - `state?: "noRepository" | "unavailable"`：正常仓库省略该字段；目录不在仓库内（`StackRead.kind === "none"`）时为 `"noRepository"`；VCS 不可用、无权限、无工作位置或机器离线时为 `"unavailable"`。
+  - `reason?: "noFolder"`：仅在会话确实没有工作位置时随 `state: "unavailable"` 带上；机器离线或权限不足时省略 `reason` 并原样附带 `error?: string`。
   - `git.status` 的 `folders?: Array<{ path: string, files: number }>` 来自 `ChangedFiles.folders`（`NewFolder`，单个新建目录含 100+ 新增文件时合并为一项），`cut?: boolean` 来自 `ChangedFiles.cut`。
   - `git.diff` 的 `truncated?: boolean` 在上游 `FilePatch.cut === true`、插件字节上限（`512 KiB`）或 hunk 行数上限（`4000` 行）触发时置为 `true`。
-  - `replace_git` 同步携带 `state`、`folders`、`cut`；`replace_diff` 同步携带 `state`、`truncated`。
-- **`settings.overview` 的 `providers[].status`**（上游 `@earendil-works/pi-roam/v1/providers` 的 `ModelProvider.info.status`，通过 `@earendil-works/pi-roam/v1/server` 的 `thingAs` 以当前用户身份持有）：
+  - `replace_git` 同步携带 `state`、`reason`、`error`、`folders`、`cut`；`replace_diff` 同步携带 `state`、`reason`、`error`、`truncated`。
+- **`settings.overview` 的 `providers` 省略与 `providers[].status`**（上游 `@earendil-works/pi-roam/v1/providers` 的 `ModelProvider.info.status`，通过 `@earendil-works/pi-roam/v1/server` 的 `thingAs` 以当前用户身份持有）：
+  - 无法读取 `ManagedThingsList`（无权限或不可用）时省略 `providers` 字段（不发空数组）；有读取权限且确实没有配置 Provider 时下发 `providers: []`。
   - `status?: "signedIn" | "signInAgain"`，`connected` 等于 `status === "signedIn"`。无读取权限、kind 未安装或不可读取时省略 `status`（`connected` 为 `false`），不猜测登录状态。
+- **`settings.overview` 的 `plugins` 省略、`state` 与 `locked`**（上游 `@earendil-works/pi-roam/v1/control` 的 `ControlPlugins`、`PluginEntry`、`PluginEntryState` 与 `@earendil-works/pi-roam/v1` 的 `PluginSwitch`）：
+  - 非所有者无权访问 `ControlPlugins` 时省略 `plugins` 字段；所有者确实没有插件时下发 `plugins: []`。
+  - `plugins[].state?: "refused" | "refused_running" | "shadowed" | "off" | "off_pending" | "on_pending" | "needs_install" | "failed" | "changed" | "loaded"`：透传上游 `PluginEntry.state.kind`，用于精确区分待启用（`on_pending`）、待停用（`off_pending`）、已变更（`changed`）与失败等状态。
+  - `plugins[].locked?: boolean`：当 `PluginEntry.switch` 为 `null`、`required` 或 `locked`（不能由开关直接切换）时置为 `true`，可自由切换（`switch.kind === "free"`）时省略。
+- **`home.overview` 的 `globalThingsState`**（上游 `ThingsList` / `ManagedThingsList`）：
+  - `globalThingsState?: "unavailable"`：当当前用户对根工作区的 `ThingsList` 与 `ManagedThingsList` 均无读取权限或不可用时带上；可正常读取时省略。`replace_home` 同步携带该字段。
+- **`session.info` 的 `state` 与 `trace[].ms`**（上游 `AgentKind` 与 `AgentConversation`）：
+  - `state?: "unavailable"`：当当前用户对会话的 `AgentKind` 与 `AgentConversation` 均无读取权限或不可用时带上；可正常读取时省略。`replace_session_info` 同步携带该字段。
+  - `trace[].ms` 为 `0` 表示上游条目没有耗时数据，界面不显示 `0 ms`。
 - **`preferences` 与 `preferences.set_language`**（上游 `@earendil-works/pi-roam/v1/preferences` 的 `MyPreferences`，键 `pi.chrome.language`，以当前用户身份访问）：
   - `snap.data` 与 `replace_preferences` 为 `{ language: string | null }`（`null` 表示跟随系统，其他语言标签原样下发）。若 `current.version === 0`（偏好未注册），订阅与写入均返回 `error`（`code: "unavailable"`），不当成跟随系统。
 - **`files.tree` 的 `state`、`error`、`total` 与目录刷新**（上游 `@earendil-works/pi-roam/v1/files` 的 `FolderListing`、`FolderRead`、`ReadFailure` 与 `FolderListing.refresh`）：
   - `state?: "unavailable"`：会话无工作位置、无权读取、机器离线或 `FolderListing.status` 为 `failed` 时带上；正常目录省略该字段。
   - `error?: string`：读取失败时原样附带上游 `ReadFailure.details`（或拒绝错误原文），界面不翻译。
   - `total?: number`：来自 `FolderRead`（`kind: "read"`）的 `count`；上游默认返回首页条目，当 `total > entries.length` 时界面说明未显示的剩余条目数。
-  - 新订阅打开时若上游 `FolderListing.status` 已处于 `read` 或 `failed`（缓存结果），插件调用一次 `FolderListing.refresh({})` 触发重读；首个 `snap` 之后 `entries` 或 `status` 变化均通过 `replace_tree`（同步 `path`、`state`、`error`、`total`、`entries`）推送。
+  - 首次读取尚未完成（`status.kind === "reading"`）时不发首个 `snap`，等待读取完成/失败或取消订阅/断线结束等待；后续重读期间保留上一次的 `state`、`error` 与 `total`。新订阅打开时若上游 `FolderListing.status` 已处于 `read` 或 `failed`（缓存结果），插件调用一次 `FolderListing.refresh({})` 触发重读；首个 `snap` 之后 `entries` 或 `status` 变化均通过 `replace_tree`（同步 `path`、`state`、`error`、`total`、`entries`）推送。
 - **`terminals.list` 的 `state` 与 `replace_terminals`**（上游 `@earendil-works/pi-roam/v1/environments` 的 `Machines` 与 `@earendil-works/pi-roam/v1/server/environments` 的 `reachMachine`）：
   - `state?: "unavailable"`：无可用机器或所有可用机器均无法连接时带上；至少一台机器可达且返回空列表时省略该字段。
   - 当可用状态在订阅期间变化时，通过 `replace_terminals`（携带 `state?` 与 `rows`）同步；状态未变时继续发 `upsert_terminal` / `remove_terminal`。
-- **`files.read` 的 `truncated`**（上游 `@earendil-works/pi-roam/v1/files` 的 `Files.read` → `FileContent`）：
+- **`files.read` 的 `tooLarge` 与 `truncated`**（上游 `@earendil-works/pi-roam/v1/files` 的 `Files.read` → `FileContent`、`FILES_TEXT_MAX`）：
+  - `tooLarge?: boolean`：当上游返回 `{ kind: "download", size }` 且 `size > FILES_TEXT_MAX`（`1 MiB`）时置为 `true` 且不带 `binary`；当 `size <= FILES_TEXT_MAX` 或文本含 NUL 字节时按二进制返回 `binary: true`。
   - `truncated?: boolean`：文本内容触发插件 `512 KiB`（或 JSON 帧上限）截断时置为 `true`，未截断时省略。
 
 **Phase 3 扩展动作方法 (`call.method`)**：
-- `files.read`: `{ session: string, path: string }` -> `{ path: string, content: string, language?: string, binary?: boolean, size?: number, truncated?: boolean }`
+- `files.read`: `{ session: string, path: string }` -> `{ path: string, content: string, language?: string, binary?: boolean, tooLarge?: boolean, size?: number, truncated?: boolean }`
 - `terminals.create`: `{ session: string, title?: string }` -> `{ id: string, title: string }`
 - `terminals.close`: `{ session: string, terminal: string }` -> `{ ok: true }`
 - `inbox.undo`（**已弃用**）: `{ id: string }` -> 始终返回 `error`（`code: "unavailable"`）。上游 `Request` 结算后不可撤回，保留方法名与参数校验仅用于向旧客户端返回明确错误
-- `settings.toggle_plugin`: `{ id: string, enabled: boolean }` -> `{ ok: true, pendingApply?: number }`
-- `settings.apply_plugins`: `{}` -> `{ ok: true }`
+- `settings.toggle_plugin`: `{ id: string, enabled: boolean }` -> `{ ok: true, pendingApply?: number }`（被拒绝时根据上游 `SwitchRefusal` 返回详细原因，包含 `also` 需同时切换的插件名或 `blocked` 的阻挡插件与链路，不自动连带切换）
+- `settings.apply_plugins`: `{}` -> `{ ok: true, restartNeeded?: true }`（读取上游 `ControlPlugins.lastApply` 中对应 `seq` 的 `ApplyRecord` 并按 `recordFailed` 判定：步骤停止或任意宿主/插件失败时返回 `error`，仅在成功时返回 `result`；`record.restartNeeded.length > 0` 时附带 `restartNeeded: true`）
 - `preferences.set_language`: `{ language: "zh-Hans" | "en" | null }` -> `{ ok: true }`（其余值返回 `invalid_params`；写入使用刚读到的 `current.version`，`version === 0` 返回 `unavailable`）

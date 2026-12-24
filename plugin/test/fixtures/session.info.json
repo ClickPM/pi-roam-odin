@@ -1,0 +1,45 @@
+{
+	"kind": "snap",
+	"subId": "s10",
+	"topic": "session.info",
+	"data": {
+		"session": "ses_alpha_1",
+		"overview": {
+			"model": "claude-opus-5-6",
+			"thinking": "high",
+			"tokensUsed": 24800,
+			"tokensLimit": 1000000,
+			"costUsd": 0.37,
+			"workingDir": "/repo",
+			"branch": "feat/s2d"
+		},
+		"trace": [
+			{
+				"id": "entry_1",
+				"step": "user",
+				"ms": 0,
+				"status": "ok"
+			},
+			{
+				"id": "entry_2",
+				"step": "assistant:claude-opus-5-6",
+				"ms": 1450,
+				"status": "end_turn"
+			},
+			{
+				"id": "entry_3",
+				"step": "tool:read",
+				"ms": 120,
+				"status": "ok"
+			}
+		],
+		"prompt": "You are a helpful coding assistant.",
+		"tasks": [
+			{
+				"id": "tool_1",
+				"title": "odin test",
+				"status": "running"
+			}
+		]
+	}
+}

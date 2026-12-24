@@ -923,13 +923,189 @@ can_break_between :: proc(prev_prev_r, prev_r, cur_r: rune) -> bool {
 	return false
 }
 
+UI_Wrap_Span :: struct {
+	start: u32,
+	end:   u32,
+}
+
+// Per-wrap or per-cache rune width table so `ui_measure_text` is called at most once
+// per distinct rune across an entire paragraph, file, or diff.
+UI_Rune_Width_Cache :: struct {
+	ascii_w:   [128]f32,
+	ascii_has: [128]bool,
+	extra:     map[rune]f32,
+	font:      UI_Font_Spec,
+}
+
+ui_rune_width_cache_init :: proc(c: ^UI_Rune_Width_Cache, font: UI_Font_Spec, allocator := context.temp_allocator) {
+	c^ = {}
+	c.font = font
+	c.extra = make(map[rune]f32, 32, allocator)
+}
+
+@(private)
+ui_rune_width_cached :: #force_inline proc(ctx: ^UI_Context, c: ^UI_Rune_Width_Cache, r: rune, r_str: string) -> f32 {
+	if r >= 0 && r < 128 {
+		idx := u8(r)
+		if !c.ascii_has[idx] {
+			c.ascii_w[idx] = ui_measure_text(ctx, r_str, c.font)
+			c.ascii_has[idx] = true
+		}
+		return c.ascii_w[idx]
+	}
+	if w, ok := c.extra[r]; ok {
+		return w
+	}
+	w := ui_measure_text(ctx, r_str, c.font)
+	c.extra[r] = w
+	return w
+}
+
+// Single-pass O(N) paragraph wrapper appending byte spans `[start, end)` relative to `para` (no '\n').
+// Matches the exact break rules of `can_break_between`, trailing space trimming, and forward-progress guarantees.
+ui_wrap_para_spans :: proc(
+	ctx: ^UI_Context,
+	para: string,
+	max_w: f32,
+	font: UI_Font_Spec,
+	cache: ^UI_Rune_Width_Cache,
+	out_spans: ^[dynamic]UI_Wrap_Span,
+) {
+	if len(para) == 0 {
+		append(out_spans, UI_Wrap_Span{0, 0})
+		return
+	}
+	limit := max(max_w, 48.0)
+
+	start := 0
+	for start < len(para) {
+		last_ok := start
+		last_break := start
+		prev_r: rune = 0
+		prev_prev_r: rune = 0
+		accum_w: f32 = 0
+		cut := len(para)
+		broke := false
+
+		// Iterate runes from `start`; before adding rune `r` at byte index `bi`, `accum_w` is the
+		// accumulated width of `para[start:bi]`.
+		i := start
+		for i < len(para) {
+			bi := i
+			r: rune
+			r_len: int
+			b0 := para[i]
+			if b0 < 0x80 {
+				r = rune(b0)
+				r_len = 1
+			} else {
+				// Decode UTF-8 rune using Odin's range loop over the slice starting at `i`
+				for dec_r in para[i:] {
+					r = dec_r
+					break
+				}
+				// Compute exact UTF-8 byte length of `para[i:]`'s first rune
+				r_len = 1
+				if b0 >= 0xF0 {
+					r_len = min(4, len(para) - i)
+				} else if b0 >= 0xE0 {
+					r_len = min(3, len(para) - i)
+				} else if b0 >= 0xC0 {
+					r_len = min(2, len(para) - i)
+				}
+			}
+			next_i := i + r_len
+
+			if bi > start {
+				w := accum_w
+				if w > limit && !font.is_mono {
+					// Account for pairwise kerning on proportional fonts when near the wrap limit.
+					exact := ui_measure_text(ctx, para[start:bi], font)
+					if exact <= limit {
+						accum_w = exact
+						w = exact
+					}
+				}
+				if w <= limit {
+					last_ok = bi
+					if can_break_between(prev_prev_r, prev_r, r) {
+						last_break = bi
+					}
+				} else {
+					if last_break > start {
+						cut = last_break
+					} else if last_ok > start {
+						cut = last_ok
+					} else {
+						cut = bi
+					}
+					broke = true
+					break
+				}
+			}
+
+			accum_w += ui_rune_width_cached(ctx, cache, r, para[bi:next_i])
+			prev_prev_r = prev_r
+			prev_r = r
+			i = next_i
+		}
+
+		if !broke {
+			// Reached end of paragraph without any prefix exceeding `limit`.
+			// Check whether the full tail `para[start:]` (including its final rune) fits.
+			tail_w := accum_w
+			if tail_w > limit && !font.is_mono {
+				tail_w = ui_measure_text(ctx, para[start:], font)
+			}
+			if tail_w <= limit {
+				append(out_spans, UI_Wrap_Span{start = u32(start), end = u32(len(para))})
+				break
+			}
+			// Final rune crossed `limit`: apply the same cut precedence as the break path.
+			if last_break > start {
+				cut = last_break
+			} else if last_ok > start {
+				cut = last_ok
+			} else {
+				cut = len(para)
+			}
+		}
+
+		if cut <= start {
+			// Guaranteed forward progress by at least one rune
+			for _, rel_bi in para[start:] {
+				if rel_bi > 0 {
+					cut = start + rel_bi
+					break
+				}
+			}
+			if cut <= start do cut = len(para)
+		}
+
+		seg_end := cut
+		for seg_end > start && (para[seg_end - 1] == ' ' || para[seg_end - 1] == '\t') {
+			seg_end -= 1
+		}
+		append(out_spans, UI_Wrap_Span{start = u32(start), end = u32(seg_end)})
+
+		next_start := cut
+		for next_start < len(para) && (para[next_start] == ' ' || para[next_start] == '\t') {
+			next_start += 1
+		}
+		start = next_start
+	}
+}
+
 ui_wrap_text_lines :: proc(ctx: ^UI_Context, text: string, max_w: f32, font: UI_Font_Spec) -> []string {
 	lines := make([dynamic]string, context.temp_allocator)
 	if len(text) == 0 {
 		append(&lines, "")
 		return lines[:]
 	}
-	limit := max(max_w, 48.0)
+
+	cache: UI_Rune_Width_Cache
+	ui_rune_width_cache_init(&cache, font, context.temp_allocator)
+	spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
 
 	para_iter := text
 	for para in strings.split_lines_iterator(&para_iter) {
@@ -937,69 +1113,10 @@ ui_wrap_text_lines :: proc(ctx: ^UI_Context, text: string, max_w: f32, font: UI_
 			append(&lines, "")
 			continue
 		}
-		if ui_measure_text(ctx, para, font) <= limit {
-			append(&lines, para)
-			continue
-		}
-		start := 0
-		for start < len(para) {
-			if ui_measure_text(ctx, para[start:], font) <= limit {
-				append(&lines, para[start:])
-				break
-			}
-			last_ok := start
-			last_break := start
-			prev_r: rune = 0
-			prev_prev_r: rune = 0
-			cut := len(para)
-			for r, rel_bi in para[start:] {
-				bi := start + rel_bi
-				if bi > start {
-					w := ui_measure_text(ctx, para[start:bi], font)
-					if w <= limit {
-						last_ok = bi
-						if can_break_between(prev_prev_r, prev_r, r) {
-							last_break = bi
-						}
-					} else {
-						if last_break > start {
-							cut = last_break
-						} else if last_ok > start {
-							cut = last_ok
-						} else {
-							cut = bi
-						}
-						break
-					}
-				}
-				prev_prev_r = prev_r
-				prev_r = r
-			}
-			// Handle the final rune crossing `limit` when all prefixes up to the last rune fit
-			if cut == len(para) {
-				if last_break > start {
-					cut = last_break
-				} else if last_ok > start {
-					cut = last_ok
-				}
-			}
-			if cut <= start {
-				// Guaranteed forward progress by at least one rune
-				for _, rel_bi in para[start:] {
-					if rel_bi > 0 {
-						cut = start + rel_bi
-						break
-					}
-				}
-				if cut <= start do cut = len(para)
-			}
-			line_seg := strings.trim_right(para[start:cut], " \t")
-			append(&lines, line_seg)
-			next_start := cut
-			for next_start < len(para) && (para[next_start] == ' ' || para[next_start] == '\t') {
-				next_start += 1
-			}
-			start = next_start
+		clear(&spans)
+		ui_wrap_para_spans(ctx, para, max_w, font, &cache, &spans)
+		for sp in spans {
+			append(&lines, para[sp.start:sp.end])
 		}
 	}
 	if len(lines) == 0 {

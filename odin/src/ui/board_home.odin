@@ -1,5 +1,6 @@
 package pi_odin_ui
 
+import "core:fmt"
 import proto "../proto"
 
 // Board 5: Start / Project Screen & Home Launcher
@@ -8,8 +9,8 @@ import proto "../proto"
 //   Composer, and gradient-bordered "Show me around" capsule opening onboarding in Classic.
 // - Home Launcher: full canvas Welcome Hero (Pi emblem `68dp` + `"R O A M"` brand header +
 //   tagline), Application Entry Cards (`Coding` with real active/waiting session count and
-//   `Show me around` opening onboarding in Classic), and Classic fallback cards for Global
-//   Things and Model Providers until S2 connects `home.overview`.
+//   `Show me around` opening onboarding in Classic), Global Things (`home.overview`), and
+//   Model Providers (`settings.overview`).
 
 Pi_Logo_Draw :: struct {
 	size_dp:    f32,
@@ -239,41 +240,212 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	build_home_app_tile(sh, store, "##tile_around", shell_tr(sh, .Home_Show_Around), shell_tr(sh, .Home_Tour_Subtitle), &sh.glyph_around, false)
 	ui_pop_parent(&sh.ui) // tiles
 
-	// Global Things (Classic fallback until S2 connects `home.overview`)
-	build_classic_fallback_card(
-		sh,
-		store,
-		"##home_global_fb",
-		shell_tr(sh, .Common_Global),
-		shell_tr(sh, .Classic_Fallback_Body),
-		proto.route_home(),
-		fill_height = false,
-	)
+	// Global Things (`home.overview`)
+	build_home_global_things_section(sh, store)
 
 	ui_pop_parent(&sh.ui) // lcol
 
-	// ---- Right Column: Model Providers (Classic fallback until S2 connects `home.overview`) ----
+	// ---- Right Column: Model Providers (`settings.overview`) ----
 	rcol := ui_make_box_s(&sh.ui, "##home_rcol", {})
 	rcol.style.size = {ui_px(424.0, 0.0), ui_children_sum(1.0)}
 	rcol.style.direction = .Y
 	rcol.style.gap = 10.0
 	ui_push_parent(&sh.ui, rcol)
 
-	prov_ws := len(store.root_workspace) > 0 ? store.root_workspace : store.active_session_id
-	prov_route := len(prov_ws) > 0 ? proto.route_settings(prov_ws) : proto.route_home()
-	build_classic_fallback_card(
-		sh,
-		store,
-		"##home_prov_fb",
-		shell_tr(sh, .Settings_Nav_Model_Providers),
-		shell_tr(sh, .Classic_Fallback_Body),
-		prov_route,
-		fill_height = false,
-	)
+	build_providers_list_section(sh, store, "##home_prov", show_header = true)
 
 	ui_pop_parent(&sh.ui) // rcol
 	ui_pop_parent(&sh.ui) // cols
 	ui_pop_parent(&sh.ui) // scroll
+}
+
+@(private)
+build_home_global_things_section :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	home_st := proto.store_topic_status(store, .Home_Overview)
+	sec := ui_make_box_s(&sh.ui, "##home_global_sec", {})
+	sec.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	sec.style.direction = .Y
+	sec.style.gap = 8.0
+	ui_push_parent(&sh.ui, sec)
+
+	// Header row: Global + real total count when available
+	hdr := ui_make_box_s(&sh.ui, "##home_global_hdr", {})
+	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(22.0, 1.0)}
+	hdr.style.direction = .X
+	hdr.style.align = {.Start, .Center}
+	hdr.style.gap = 8.0
+	ui_push_parent(&sh.ui, hdr)
+
+	ht := ui_make_box_s(&sh.ui, "##home_global_title", {.Draw_Text, .No_Touchy})
+	ht.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Global))
+	ht.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+	ht.style.font = {size_dp = 11.5, weight = 600}
+	ht.style.text_color = sh.theme.text_muted_color
+
+	if store.connected && store.hello_valid &&
+	   (home_st == .Ready || (home_st == .Failed && len(store.home_things) > 0)) &&
+	   store.home_things_state == .Normal {
+		cnt := ui_make_box_s(&sh.ui, "##home_global_cnt", {.Draw_Text, .No_Touchy})
+		cnt.text = ui_frame_string(&sh.ui, shell_tr_count(sh, .Home_Things_Count_One, .Home_Things_Count_Other, len(store.home_things)))
+		cnt.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+		cnt.style.font = {size_dp = 10.5}
+		cnt.style.text_color = sh.theme.text_muted_color
+	}
+	ui_pop_parent(&sh.ui) // hdr
+
+	if !store.connected || !store.hello_valid {
+		build_home_status_card(sh, store, "##home_global_disc", shell_tr(sh, .Status_Not_Connected), "", false, {})
+		ui_pop_parent(&sh.ui)
+		return
+	}
+
+	if home_st == .Loading || home_st == .Disconnected {
+		build_home_status_card(sh, store, "##home_global_load", shell_tr(sh, .Common_Loading), "", false, {})
+		ui_pop_parent(&sh.ui)
+		return
+	}
+
+	if home_st == .Failed {
+		err_msg := proto.store_topic_error(store, .Home_Overview)
+		build_home_status_card(sh, store, "##home_global_err", shell_tr(sh, .Home_Load_Failed), err_msg, true, {.Home_Overview})
+		if len(store.home_things) == 0 {
+			ui_pop_parent(&sh.ui)
+			return
+		}
+	}
+
+	if store.home_things_state == .Unavailable {
+		card := ui_make_box_s(&sh.ui, "##home_global_unavail", {.Draw_Background, .Draw_Border})
+		card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		card.style.direction = .Y
+		card.style.align = {.Start, .Start}
+		card.style.padding = {14.0, 12.0, 14.0, 12.0}
+		card.style.gap = 8.0
+		card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
+		card.style.background_color = sh.theme.background
+		card.style.border_color = sh.theme.hairline_color
+		card.style.border_width = 1.0
+		ui_push_parent(&sh.ui, card)
+
+		ut := ui_make_box_s(&sh.ui, "##home_global_unavail_t", {.Draw_Text, .Text_Wrap, .No_Touchy})
+		ut.text = ui_frame_string(&sh.ui, shell_tr(sh, .Home_Global_No_Access))
+		ut.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		ut.style.font = {size_dp = 11.0}
+		ut.style.text_color = sh.theme.text_muted_color
+
+		cb := ui_button(&sh.ui, &sh.theme, "##home_global_unavail_cl", shell_tr(sh, .Classic_Open), .App_Window, .Secondary, .Small)
+		if cb.clicked {
+			open_in_classic(sh, store, proto.route_home())
+			sh.effects.dirty = true
+		}
+		ui_pop_parent(&sh.ui)
+		ui_pop_parent(&sh.ui)
+		return
+	}
+
+	if len(store.home_things) == 0 {
+		build_home_status_card(sh, store, "##home_global_empty", shell_tr(sh, .Home_Global_Empty), "", false, {})
+		ui_pop_parent(&sh.ui)
+		return
+	}
+
+	// Real Global Things list card
+	list_card := ui_make_box_s(&sh.ui, "##home_global_list", {.Draw_Background, .Draw_Border})
+	list_card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	list_card.style.direction = .Y
+	list_card.style.padding = {12.0, 6.0, 12.0, 6.0}
+	list_card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
+	list_card.style.background_color = sh.theme.background
+	list_card.style.border_color = sh.theme.hairline_color
+	list_card.style.border_width = 1.0
+	ui_push_parent(&sh.ui, list_card)
+
+	for thing, i in store.home_things {
+		if i > 0 {
+			_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##home_gt_div_%d", i), true, true)
+		}
+		row := ui_make_box_f(&sh.ui, {}, "##home_gt_%d", i)
+		row.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
+		row.style.direction = .X
+		row.style.align = {.Start, .Center}
+		row.style.gap = 8.0
+		ui_push_parent(&sh.ui, row)
+
+		dot := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##home_gt_d_%d", i)
+		dot.style.size = {ui_px(7.0, 1.0), ui_px(7.0, 1.0)}
+		dot.style.border_radius = {3.5, 3.5, 3.5, 3.5}
+		if thing.status == "unavailable" {
+			dot.style.background_color = sh.theme.status_red
+		} else if thing.status == "blocked" {
+			dot.style.background_color = sh.theme.status_yellow
+		} else {
+			dot.style.background_color = sh.theme.status_green
+		}
+
+		lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##home_gt_t_%d", i)
+		lbl.text = ui_frame_string(&sh.ui, len(thing.title) > 0 ? thing.title : thing.kind)
+		lbl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+		lbl.style.font = {size_dp = 11.5, weight = 500}
+		lbl.style.text_color = sh.theme.text_color
+
+		if thing.status == "unavailable" {
+			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##home_gt_st_%d", i), shell_tr(sh, .Common_Unavailable), .Red)
+		}
+		ui_pop_parent(&sh.ui)
+	}
+
+	ui_pop_parent(&sh.ui) // list_card
+	ui_pop_parent(&sh.ui) // sec
+}
+
+@(private)
+build_home_status_card :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	id: string,
+	title: string,
+	detail: string,
+	show_retry: bool,
+	retry_topics: proto.Topic_Set,
+) {
+	_ = store
+	card := ui_make_box_s(&sh.ui, id, {.Draw_Background, .Draw_Border})
+	card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	card.style.direction = .Y
+	card.style.align = {.Start, .Start}
+	card.style.padding = {14.0, 12.0, 14.0, 12.0}
+	card.style.gap = 6.0
+	card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
+	card.style.background_color = sh.theme.background
+	card.style.border_color = sh.theme.hairline_color
+	card.style.border_width = 1.0
+	ui_push_parent(&sh.ui, card)
+
+	t := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s##t", id)
+	t.text = ui_frame_string(&sh.ui, title)
+	t.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	t.style.font = {size_dp = 11.0, weight = show_retry ? 600 : 400}
+	t.style.text_color = show_retry ? sh.theme.text_color : sh.theme.text_muted_color
+
+	if len(detail) > 0 {
+		d := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s##d", id)
+		d.text = ui_frame_string(&sh.ui, detail)
+		d.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		d.style.font = {size_dp = 10.0}
+		d.style.text_color = sh.theme.text_muted_color
+	}
+
+	if show_retry && retry_topics != {} {
+		rb := ui_button(&sh.ui, &sh.theme, fmt.tprintf("%s##retry", id), shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Small)
+		if rb.clicked {
+			for tk in proto.Topic_Kind {
+				if tk in retry_topics {
+					shell_request_topic_retry(sh, tk)
+				}
+			}
+		}
+	}
+	ui_pop_parent(&sh.ui)
 }
 
 @(private)

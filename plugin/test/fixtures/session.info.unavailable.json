@@ -1,0 +1,12 @@
+{
+	"kind": "snap",
+	"subId": "s11",
+	"topic": "session.info",
+	"data": {
+		"session": "ses_alpha_1",
+		"state": "unavailable",
+		"overview": {},
+		"trace": [],
+		"tasks": []
+	}
+}

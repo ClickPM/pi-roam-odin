@@ -1,0 +1,11 @@
+{
+	"kind": "snap",
+	"subId": "s12",
+	"topic": "git.status",
+	"data": {
+		"session": "ses_alpha_1",
+		"state": "unavailable",
+		"reason": "noFolder",
+		"changedFiles": []
+	}
+}

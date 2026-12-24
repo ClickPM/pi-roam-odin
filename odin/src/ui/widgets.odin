@@ -273,6 +273,7 @@ ui_toggle_switch :: proc(
 	sw.aria.label = ui_frame_string(ctx, aria_label)
 	sw.aria.checked = checked
 	sw.aria.has_checked = true
+	sw.aria.disabled = disabled
 	sw.style.size = {ui_px(32.0, 1.0), ui_px(18.0, 1.0)}
 	sw.style.border_radius = {9.0, 9.0, 9.0, 9.0}
 	sw.style.cursor = disabled ? .Default : .Pointer
@@ -308,39 +309,44 @@ ui_dropdown_trigger :: proc(
 	icon: Icon_Kind = .None,
 	expanded: bool = false,
 	bare: bool = false,
+	disabled: bool = false,
 ) -> UI_Signal {
 	h: f32 = bare ? 24.0 : 28.0
 	rad: f32 = bare ? 4.0 : 6.0
 	flags := UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background}
 	if !bare do flags += {.Draw_Border}
+	if disabled do flags += {.Disabled}
 	box := ui_make_box_s(ctx, id, flags)
 	box.role = .Button
 	box.aria.label = ui_frame_string(ctx, label)
-	box.aria.expanded = expanded
+	box.aria.expanded = expanded && !disabled
+	box.aria.disabled = disabled
 	box.style.size = {ui_children_sum(1.0), ui_px(h, 1.0)}
 	box.style.direction = .X
 	box.style.align = {.Start, .Center}
 	box.style.padding = {bare ? 6.0 : 10.0, 0, bare ? 6.0 : 8.0, 0}
 	box.style.gap = 5.0
 	box.style.border_radius = {rad, rad, rad, rad}
-	box.style.cursor = .Pointer
+	box.style.cursor = disabled ? .Default : .Pointer
 
 	sig := ui_signal_from_box(ctx, box)
-	expanded_f: f32 = expanded ? 1.0 : 0.0
-	emphasis := max(box.hot_t, expanded_f)
-	a: f32 = bare ? 0.0 : 0.06
-	if bare {
-		a = max(a, 0.10 * emphasis)
-	} else {
-		a += (0.12 - 0.06) * emphasis
+	expanded_f: f32 = (expanded && !disabled) ? 1.0 : 0.0
+	emphasis := disabled ? f32(0.0) : max(box.hot_t, expanded_f)
+	a: f32 = bare ? 0.0 : (disabled ? 0.03 : 0.06)
+	if !disabled {
+		if bare {
+			a = max(a, 0.10 * emphasis)
+		} else {
+			a += (0.12 - 0.06) * emphasis
+		}
+		a = max(a, 0.18 * box.active_t)
 	}
-	a = max(a, 0.18 * box.active_t)
 	box.style.background_color = color_with_alpha(theme.overlay_tint_color, a)
 	box.style.border_color = theme.hairline_color
 	box.style.border_width = 1.0
 
 	fg_t: f32 = (!bare || expanded) ? 1.0 : emphasis
-	fg := color_lerp(theme.text_muted_color, theme.text_color, fg_t)
+	fg := disabled ? color_lerp(theme.text_muted_color, theme.surface_color, 0.50) : color_lerp(theme.text_muted_color, theme.text_color, fg_t)
 	ui_push_parent(ctx, box)
 	if icon != .None {
 		ic := ui_make_box_f(ctx, {.No_Touchy}, "%s##ic", id)

@@ -1,0 +1,53 @@
+{
+	"kind": "snap",
+	"subId": "s9",
+	"topic": "settings.overview",
+	"data": {
+		"pluginsCount": 3,
+		"pendingApply": 1,
+		"things": [
+			{
+				"id": "prov_anthropic",
+				"kind": "pi.providers.anthropic",
+				"title": "Anthropic",
+				"enabled": true
+			}
+		],
+		"plugins": [
+			{
+				"id": "clickpm.odin",
+				"title": "Pi Roam Remastered",
+				"source": "yours",
+				"enabled": true,
+				"pending": true,
+				"state": "changed",
+				"errors": ["build warning: check manifest"]
+			},
+			{
+				"id": "pi.backup",
+				"title": "Backup",
+				"source": "builtin",
+				"enabled": true,
+				"state": "loaded",
+				"locked": true
+			},
+			{
+				"id": "pi.translations",
+				"title": "Translations",
+				"source": "builtin",
+				"enabled": false,
+				"pending": true,
+				"state": "off_pending"
+			}
+		],
+		"providers": [
+			{
+				"id": "prov_anthropic",
+				"name": "Anthropic",
+				"connected": true,
+				"status": "signedIn",
+				"modelsCount": 3
+			}
+		]
+	}
+}

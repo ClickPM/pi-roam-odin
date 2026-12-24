@@ -244,6 +244,36 @@ parse_git_read_state :: proc(s: string) -> Git_Read_State {
 	return .Normal
 }
 
+Git_Unavailable_Reason :: enum u8 {
+	None = 0,
+	No_Folder,
+}
+
+parse_git_unavailable_reason :: proc(s: string) -> Git_Unavailable_Reason {
+	if s == "noFolder" do return .No_Folder
+	return .None
+}
+
+Session_Info_Read_State :: enum u8 {
+	Normal = 0,
+	Unavailable,
+}
+
+parse_session_info_read_state :: proc(s: string) -> Session_Info_Read_State {
+	if s == "unavailable" do return .Unavailable
+	return .Normal
+}
+
+Home_Things_State :: enum u8 {
+	Normal = 0,
+	Unavailable,
+}
+
+parse_home_things_state :: proc(s: string) -> Home_Things_State {
+	if s == "unavailable" do return .Unavailable
+	return .Normal
+}
+
 Git_Changed_File :: struct {
 	path:      string,
 	status:    string,
@@ -307,11 +337,13 @@ Session_Task_Item :: struct {
 }
 
 Session_Info_State :: struct {
-	session:  string,
-	overview: Session_Info_Overview,
-	trace:    [dynamic]Session_Trace_Step,
-	prompt:   string,
-	tasks:    [dynamic]Session_Task_Item,
+	session:    string,
+	state:      Session_Info_Read_State,
+	overview:   Session_Info_Overview,
+	trace:      [dynamic]Session_Trace_Step,
+	prompt:     string,
+	prompt_rev: u64,
+	tasks:      [dynamic]Session_Task_Item,
 }
 
 Home_App_Card :: struct {
@@ -341,6 +373,8 @@ Settings_Plugin_Item :: struct {
 	source:  string, // "yours" | "builtin"
 	enabled: bool,
 	pending: bool,
+	state:   string, // upstream PluginEntryState kind
+	locked:  bool,
 	errors:  string,
 }
 
@@ -439,23 +473,24 @@ Stream_Event_Kind :: enum {
 }
 
 Stream_Event :: struct {
-	kind:               Stream_Event_Kind,
-	is_snapshot:        bool,
-	topic:              Topic_Kind,
-	reason:             string,
-	sub_id:             string,
-	call_id:            string,
-	call_kind:          Pending_Call_Kind,
-	call_decision:      string,
-	call_text:          string,
-	call_file_path:     string,
-	call_target_is_new: bool,
-	call_target_id:     string,
-	call_send_seq:      u64,
-	created_id:         string,
-	created_route:      string,
-	error_code:         string,
-	error_message:      string,
+	kind:                Stream_Event_Kind,
+	is_snapshot:         bool,
+	topic:               Topic_Kind,
+	reason:              string,
+	sub_id:              string,
+	call_id:             string,
+	call_kind:           Pending_Call_Kind,
+	call_decision:       string,
+	call_text:           string,
+	call_file_path:      string,
+	call_target_is_new:  bool,
+	call_target_id:      string,
+	call_send_seq:       u64,
+	call_restart_needed: bool,
+	created_id:          string,
+	created_route:       string,
+	error_code:          string,
+	error_message:       string,
 }
 
 Stream_Store :: struct {
@@ -507,12 +542,15 @@ Stream_Store :: struct {
 	files_session:        string,
 	files_path:           string,
 	files_root_path:      string, // working folder path returned when browsing root (upper bound for "up")
+	files_root_session:   string, // session owning `files_root_path` (L5)
+	files_sub_has_path:   bool,   // true when current `files.tree` subscription requested an explicit `path` (L5)
 	files_entries:        [dynamic]File_Entry,
 	open_file_session:    string,
 	open_file_path:       string,
 	open_file_content:    string,
 	open_file_language:   string,
 	open_file_binary:     bool,
+	open_file_too_large:  bool,
 	open_file_truncated:  bool,
 	open_file_size:       int,
 	open_file_status:     Topic_Status,
@@ -523,6 +561,8 @@ Stream_Store :: struct {
 
 	git_status_session:   string,
 	git_status_state:     Git_Read_State,
+	git_status_reason:    Git_Unavailable_Reason,
+	git_status_error:     string,
 	git_branch:           string,
 	git_base_branch:      string,
 	git_changed_files:    [dynamic]Git_Changed_File,
@@ -530,6 +570,8 @@ Stream_Store :: struct {
 	git_status_cut:       bool,
 	git_diff_session:     string,
 	git_diff_state:       Git_Read_State,
+	git_diff_reason:      Git_Unavailable_Reason,
+	git_diff_error:       string,
 	git_diff_path:        string,
 	git_diff_truncated:   bool,
 	git_commits:          [dynamic]Git_Commit,
@@ -542,11 +584,14 @@ Stream_Store :: struct {
 	session_info:         Session_Info_State,
 
 	home_pi_name:         string,
+	home_things_state:    Home_Things_State,
 	home_apps:            [dynamic]Home_App_Card,
 	home_things:          [dynamic]Home_Thing_Tile,
 
 	settings_plugins_count: int,
 	settings_pending_apply: int,
+	settings_has_plugins:   bool,
+	settings_has_providers: bool,
 	settings_things:        [dynamic]Settings_Thing_Item,
 	settings_plugins:       [dynamic]Settings_Plugin_Item,
 	settings_providers:     [dynamic]Settings_Provider_Item,
@@ -592,6 +637,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.files_session)
 	free_str(&s.files_path)
 	free_str(&s.files_root_path)
+	free_str(&s.files_root_session)
 	free_str(&s.open_file_session)
 	free_str(&s.open_file_path)
 	free_str(&s.open_file_content)
@@ -600,9 +646,11 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.open_file_req_session)
 	free_str(&s.open_file_req_path)
 	free_str(&s.git_status_session)
+	free_str(&s.git_status_error)
 	free_str(&s.git_branch)
 	free_str(&s.git_base_branch)
 	free_str(&s.git_diff_session)
+	free_str(&s.git_diff_error)
 	free_str(&s.git_diff_path)
 	free_str(&s.terminals_session)
 	free_str(&s.home_pi_name)
@@ -712,6 +760,8 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		clear_git_changed(s)
 		free_str(&s.git_status_session)
 		s.git_status_state = .Normal
+		s.git_status_reason = .None
+		free_str(&s.git_status_error)
 		s.git_status_cut = false
 		free_str(&s.git_branch)
 		free_str(&s.git_base_branch)
@@ -719,6 +769,8 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		clear_git_diff(s)
 		free_str(&s.git_diff_session)
 		s.git_diff_state = .Normal
+		s.git_diff_reason = .None
+		free_str(&s.git_diff_error)
 		s.git_diff_truncated = false
 		free_str(&s.git_diff_path)
 		s.git_diff_rev += 1
@@ -731,10 +783,13 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 	case .Home_Overview:
 		clear_home(s)
 		free_str(&s.home_pi_name)
+		s.home_things_state = .Normal
 	case .Settings_Overview:
 		clear_settings(s)
 		s.settings_plugins_count = 0
 		s.settings_pending_apply = 0
+		s.settings_has_plugins = false
+		s.settings_has_providers = false
 	case .Preferences:
 		s.pref_language_known = false
 		free_str(&s.pref_language)
@@ -759,6 +814,7 @@ store_clear_open_file :: proc(s: ^Stream_Store) {
 	free_str(&s.open_file_req_session)
 	free_str(&s.open_file_req_path)
 	s.open_file_binary = false
+	s.open_file_too_large = false
 	s.open_file_truncated = false
 	s.open_file_size = 0
 	s.open_file_status = .Disconnected
@@ -771,7 +827,13 @@ store_set_active_session :: proc(s: ^Stream_Store, session_id: string) {
 		store_clear_transcript_state(s)
 	}
 	store_clear_open_file(s)
-	free_str(&s.files_root_path)
+	// L5: Keep `files_root_path` intact when temporarily visiting a project/non-session route
+	// so returning to the same session preserves both `files_browse_path` and `files_root_path`.
+	// Reset `files_root_path` only when switching to a different active session.
+	if len(session_id) > 0 && session_id != s.files_root_session {
+		free_str(&s.files_root_path)
+		free_str(&s.files_root_session)
+	}
 	replace_str(&s.active_session_id, session_id)
 }
 
@@ -1466,13 +1528,24 @@ store_is_known_session :: proc(s: ^Stream_Store, id: string) -> bool {
 	return false
 }
 
+// Returns the underlying page route and classification when the Account modal overlays a page,
+// or the current route directly otherwise.
+effective_base_route :: proc(s: ^Stream_Store, allocator := context.temp_allocator) -> (route: string, kind: Route_Kind) {
+	if s == nil do return "", .Coding_Session
+	if s.route_kind == .Account_Modal {
+		base := route_without_account_modal(s.route, allocator)
+		return base, classify_route(base)
+	}
+	return s.route, s.route_kind
+}
+
 // Single source of truth for Coding route targets (H5).
 // Draft key, send target, and `transcript.entries` subscription all derive from this.
-resolve_coding_route_target :: proc(s: ^Stream_Store) -> Coding_Route_Target {
-	if s == nil || s.route_kind != .Coding_Session {
+resolve_coding_route_target_for :: proc(s: ^Stream_Store, route: string, kind: Route_Kind) -> Coding_Route_Target {
+	if s == nil || kind != .Coding_Session {
 		return {kind = .None}
 	}
-	route_ws := extract_coding_route_session_id(s.route, s.root_workspace)
+	route_ws := extract_coding_route_session_id(route, s.root_workspace)
 	if len(route_ws) > 0 {
 		if store_is_known_session(s, route_ws) {
 			return {kind = .Session, id = route_ws}
@@ -1495,6 +1568,11 @@ resolve_coding_route_target :: proc(s: ^Stream_Store) -> Coding_Route_Target {
 		return {kind = .Session, id = s.active_session_id}
 	}
 	return {kind = .Root_New_Session}
+}
+
+resolve_coding_route_target :: proc(s: ^Stream_Store) -> Coding_Route_Target {
+	if s == nil do return {kind = .None}
+	return resolve_coding_route_target_for(s, s.route, s.route_kind)
 }
 
 match_session_from_route :: proc(s: ^Stream_Store) -> string {
@@ -1670,6 +1748,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 					replace_str(&s.open_file_content, get_str(data_obj, "content"))
 					replace_str(&s.open_file_language, get_str(data_obj, "language"))
 					s.open_file_binary = get_bool(data_obj, "binary")
+					s.open_file_too_large = get_bool(data_obj, "tooLarge")
 					s.open_file_truncated = get_bool(data_obj, "truncated")
 					s.open_file_size = get_int(data_obj, "size")
 					s.open_file_status = .Ready
@@ -1680,11 +1759,10 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 					if _, has_pa := data_obj["pendingApply"]; has_pa {
 						s.settings_pending_apply = get_int(data_obj, "pendingApply")
 					}
-					ev.kind = .Settings_Updated
 				case .Settings_Apply_Plugins:
+					ev.call_restart_needed = get_bool(data_obj, "restartNeeded")
 					s.settings_pending_apply = 0
 					for &p in s.settings_plugins do p.pending = false
-					ev.kind = .Settings_Updated
 				}
 			}
 		}
@@ -1828,8 +1906,11 @@ apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	}
 	path := get_str(data, "path")
 	replace_str(&s.files_path, path)
-	if len(s.files_root_path) == 0 && len(path) > 0 {
+	// L5: Working directory can ONLY be captured from a root subscription (no explicit `path` param).
+	if !s.files_sub_has_path && len(path) > 0 {
 		replace_str(&s.files_root_path, path)
+		root_sess := len(s.files_session) > 0 ? s.files_session : s.active_session_id
+		replace_str(&s.files_root_session, root_sess)
 	}
 	s.files_state = parse_files_read_state(get_str(data, "state"))
 	replace_str(&s.files_error, get_str(data, "error"))
@@ -1863,6 +1944,8 @@ apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
 		replace_str(&s.git_status_session, sess)
 	}
 	s.git_status_state = parse_git_read_state(get_str(data, "state"))
+	s.git_status_reason = parse_git_unavailable_reason(get_str(data, "reason"))
+	replace_str(&s.git_status_error, get_str(data, "error"))
 	s.git_status_cut = get_bool(data, "cut")
 	replace_str(&s.git_branch, get_str(data, "branch"))
 	replace_str(&s.git_base_branch, get_str(data, "baseBranch"))
@@ -1902,6 +1985,8 @@ apply_git_diff_snap :: proc(s: ^Stream_Store, data: json.Object) {
 		replace_str(&s.git_diff_session, sess)
 	}
 	s.git_diff_state = parse_git_read_state(get_str(data, "state"))
+	s.git_diff_reason = parse_git_unavailable_reason(get_str(data, "reason"))
+	replace_str(&s.git_diff_error, get_str(data, "error"))
 	s.git_diff_truncated = get_bool(data, "truncated")
 	s.git_diff_rev += 1
 	if b := get_str(data, "branch"); len(b) > 0 do replace_str(&s.git_branch, b)
@@ -1975,7 +2060,9 @@ apply_terminals_snap :: proc(s: ^Stream_Store, data: json.Object) {
 apply_session_info_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_session_info(s)
 	replace_str(&s.session_info.session, get_str(data, "session"))
+	s.session_info.state = parse_session_info_read_state(get_str(data, "state"))
 	replace_str(&s.session_info.prompt, get_str(data, "prompt"))
+	s.session_info.prompt_rev += 1
 	if ov, has_o := data["overview"]; has_o {
 		if oo, is_o := ov.(json.Object); is_o {
 			replace_str(&s.session_info.overview.model, get_str(oo, "model"))
@@ -2020,6 +2107,7 @@ apply_session_info_snap :: proc(s: ^Stream_Store, data: json.Object) {
 apply_home_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_home(s)
 	replace_str(&s.home_pi_name, get_str(data, "piName"))
+	s.home_things_state = parse_home_things_state(get_str(data, "globalThingsState"))
 	if av, has_a := data["apps"]; has_a {
 		if arr, is_arr := av.(json.Array); is_arr {
 			for item in arr {
@@ -2070,17 +2158,44 @@ apply_settings_snap :: proc(s: ^Stream_Store, data: json.Object) {
 			}
 		}
 	}
+	s.settings_has_plugins = false
+	s.settings_has_providers = false
 	if pv, has_p := data["plugins"]; has_p {
 		if arr, is_arr := pv.(json.Array); is_arr {
+			s.settings_has_plugins = true
 			for item in arr {
 				if po, is_o := item.(json.Object); is_o {
+					err_text := ""
+					if ev, has_e := po["errors"]; has_e {
+						switch val in ev {
+						case json.String:
+							err_text = strings.clone(string(val))
+						case json.Array:
+							eb: strings.Builder
+							strings.builder_init(&eb, context.temp_allocator)
+							first := true
+							for eitem in val {
+								if es, is_es := eitem.(json.String); is_es && len(es) > 0 {
+									if !first do strings.write_byte(&eb, '\n')
+									strings.write_string(&eb, string(es))
+									first = false
+								}
+							}
+							if len(strings.to_string(eb)) > 0 {
+								err_text = strings.clone(strings.to_string(eb))
+							}
+						case json.Null, json.Integer, json.Float, json.Boolean, json.Object:
+						}
+					}
 					append(&s.settings_plugins, Settings_Plugin_Item{
 						id      = strings.clone(get_str(po, "id")),
 						title   = strings.clone(get_str(po, "title")),
 						source  = strings.clone(get_str(po, "source")),
 						enabled = get_bool(po, "enabled"),
 						pending = get_bool(po, "pending"),
-						errors  = strings.clone(get_str(po, "errors")),
+						state   = strings.clone(get_str(po, "state")),
+						locked  = get_bool(po, "locked"),
+						errors  = err_text,
 					})
 				}
 			}
@@ -2088,6 +2203,7 @@ apply_settings_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	}
 	if prv, has_pr := data["providers"]; has_pr {
 		if arr, is_arr := prv.(json.Array); is_arr {
+			s.settings_has_providers = true
 			for item in arr {
 				if pro, is_o := item.(json.Object); is_o {
 					append(&s.settings_providers, Settings_Provider_Item{
@@ -2357,6 +2473,7 @@ build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string 
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Files_Tree, sub_id)
 	replace_str(&s.files_session, session_id)
+	s.files_sub_has_path = len(path) > 0
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
@@ -2607,6 +2724,7 @@ build_call_files_read :: proc(s: ^Stream_Store, session_id, path: string, alloca
 	free_str(&s.open_file_language)
 	free_str(&s.open_file_error)
 	s.open_file_binary = false
+	s.open_file_too_large = false
 	s.open_file_truncated = false
 	s.open_file_size = 0
 	s.open_file_status = .Loading
@@ -2662,7 +2780,7 @@ build_call_terminals_close :: proc(s: ^Stream_Store, session_id, terminal_id: st
 }
 
 build_call_settings_toggle_plugin :: proc(s: ^Stream_Store, plugin_id: string, enabled: bool, allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Settings_Toggle_Plugin)
+	call_id := next_call_id(s, .Settings_Toggle_Plugin, target_id = plugin_id)
 	defer delete(call_id)
 
 	b: strings.Builder
@@ -3173,11 +3291,16 @@ clear_terminals :: proc(s: ^Stream_Store) {
 @(private)
 clear_session_info :: proc(s: ^Stream_Store) {
 	free_str(&s.session_info.session)
+	s.session_info.state = .Normal
 	free_str(&s.session_info.prompt)
+	s.session_info.prompt_rev += 1
 	free_str(&s.session_info.overview.model)
 	free_str(&s.session_info.overview.thinking)
 	free_str(&s.session_info.overview.working_dir)
 	free_str(&s.session_info.overview.branch)
+	s.session_info.overview.tokens_used = 0
+	s.session_info.overview.tokens_limit = 0
+	s.session_info.overview.cost_usd = 0
 	for &st in s.session_info.trace {
 		free_str(&st.id)
 		free_str(&st.step)
@@ -3222,6 +3345,7 @@ clear_settings :: proc(s: ^Stream_Store) {
 		free_str(&p.id)
 		free_str(&p.title)
 		free_str(&p.source)
+		free_str(&p.state)
 		free_str(&p.errors)
 	}
 	clear(&s.settings_plugins)

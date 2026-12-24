@@ -682,13 +682,14 @@ emit_box_subtree :: proc(
 			if .Text_Truncate in box.flags {
 				draw_str = ellipsize_text(box.text, avail_w, font_sz, box.style.font.is_mono, ctx.measure_fn, ctx.measure_ud, is_bold)
 			}
-			tw := ui_measure_text(ctx, draw_str, UI_Font_Spec{size_dp = font_sz, weight = box.style.font.weight, is_mono = box.style.font.is_mono})
 			tx := r.x0 + left_pad
 			ty := r.y0 + (rect_h(r) - font_sz) * 0.5 - 0.25
 			switch box.style.text_align {
 			case .Center, .Top_Center, .Bottom_Center:
+				tw := ui_measure_text(ctx, draw_str, UI_Font_Spec{size_dp = font_sz, weight = box.style.font.weight, is_mono = box.style.font.is_mono})
 				tx = r.x0 + left_pad + max(0.0, (avail_w - tw) * 0.5)
 			case .Center_Right, .Top_Right, .Bottom_Right:
+				tw := ui_measure_text(ctx, draw_str, UI_Font_Spec{size_dp = font_sz, weight = box.style.font.weight, is_mono = box.style.font.is_mono})
 				tx = r.x1 - right_pad - tw
 			case .None, .Center_Left, .Top_Left, .Bottom_Left:
 			}

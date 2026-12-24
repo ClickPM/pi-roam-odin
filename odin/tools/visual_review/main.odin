@@ -292,7 +292,7 @@ feed_terminals_list :: proc(v: ^pi.View) {
 	send_sub_snap(v, .Terminals_List, `{"kind":"snap","subId":"$SUB","topic":"terminals.list","data":{"rows":[{"id":"term_1","title":"zsh — odin test","running":true},{"id":"term_2","title":"wgpu-inspect — metal","running":true},{"id":"term_3","title":"git status — worktree","running":false}]}}`)
 }
 
-feed_realistic_pi_data :: proc(v: ^pi.View) {
+feed_realistic_pi_data :: proc(v: ^pi.View, lang_pref: ui.Language_Pref) {
 	pi.pi_odin_view_transport_open(v)
 
 	// 1. Handshake v1 + p4 1.11.0
@@ -314,14 +314,23 @@ feed_realistic_pi_data :: proc(v: ^pi.View) {
 	defer delete(tr_ops)
 	send_stream_frame(v, tr_ops)
 
-	// 5. Phase 3 §2.4 topics: live subIds for enabled S2-C topics + synthetic subIds for S2-D topics
+	// 5. Phase 3 §2.4 topics: live subIds for enabled topics
 	feed_changes_uncommitted(v)
 
-	proto.store_begin_topic_sub(&v.store, .Session_Info, "vis_si")
-	send_stream_frame(v, `{"kind":"snap","subId":"vis_si","topic":"session.info","data":{"session":"ses_deploy","overview":{"model":"Claude Opus 5.5","thinking":"High","tokensUsed":64200,"tokensLimit":200000,"costUsd":0.48,"workingDir":"C:/work/pi-roam-odin","branch":"feat/p3-odin-7boards"},"trace":[{"id":"tr1","step":"gpu.font_atlas_oversample","ms":12,"status":"ok"},{"id":"tr2","step":"ui.layout_multipane","ms":4,"status":"ok"},{"id":"tr3","step":"wgpu.glass_blur_2pass","ms":2,"status":"ok"},{"id":"tr4","step":"proto.stream_sync","ms":18,"status":"ok"}],"tasks":[{"id":"tk1","title":"2x2 oversampled CJK & Bold faces","status":"done"},{"id":"tk2","title":"All 7 Glass-Odin boards native UI","status":"done"},{"id":"tk3","title":"12-frame DX12 visual audit","status":"running"}]}}`)
+	if lang_pref == .Zh_Hans {
+		send_sub_snap(v, .Preferences, `{"kind":"snap","subId":"$SUB","topic":"preferences","data":{"language":"zh-Hans"}}`)
+	} else {
+		send_sub_snap(v, .Preferences, `{"kind":"snap","subId":"$SUB","topic":"preferences","data":{"language":"en"}}`)
+	}
+}
 
-	proto.store_begin_topic_sub(&v.store, .Settings_Overview, "vis_so")
-	send_stream_frame(v, `{"kind":"snap","subId":"vis_so","topic":"settings.overview","data":{"pluginsCount":6,"pendingApply":1,"providers":[{"id":"prov_anth","name":"Anthropic","connected":true,"modelsCount":6},{"id":"prov_oai","name":"OpenAI","connected":true,"modelsCount":8},{"id":"prov_goog","name":"Google Gemini","connected":true,"modelsCount":5}],"plugins":[{"id":"pl_roam","title":"pi-roam-odin","source":"yours","enabled":true,"pending":true},{"id":"pl_glass","title":"glass-inspector","source":"yours","enabled":true,"pending":false},{"id":"pl_git","title":"git-diff-lens","source":"builtin","enabled":true,"pending":false}]}}`)
+feed_home_and_settings_live :: proc(v: ^pi.View) {
+	send_sub_snap(v, .Home_Overview, `{"kind":"snap","subId":"$SUB","topic":"home.overview","data":{"piName":"Pi Roam · ClickPM","apps":[],"globalThings":[{"id":"prov_anth","kind":"pi.providers.anthropic","title":"Anthropic","status":"active"},{"id":"tools_cod","kind":"pi.coding.tools","title":"Coding tools","status":"active"},{"id":"mcp_git","kind":"pi.mcp.git","title":"GitHub MCP","status":"blocked"}]}}`)
+	send_sub_snap(v, .Settings_Overview, `{"kind":"snap","subId":"$SUB","topic":"settings.overview","data":{"pluginsCount":4,"pendingApply":1,"things":[],"providers":[{"id":"prov_anth","name":"Anthropic","connected":true,"status":"signedIn","modelsCount":6},{"id":"prov_oai","name":"OpenAI","connected":true,"status":"signInAgain","modelsCount":8},{"id":"prov_goog","name":"Google Gemini","connected":true,"modelsCount":5}],"plugins":[{"id":"clickpm.odin","title":"Pi Roam Remastered","source":"yours","enabled":true,"pending":true,"state":"changed","locked":false,"errors":["build warning: check manifest"]},{"id":"pl_glass","title":"glass-inspector","source":"yours","enabled":true,"pending":false,"state":"loaded","locked":false},{"id":"pi.backup","title":"Backup","source":"builtin","enabled":true,"pending":false,"state":"loaded","locked":true},{"id":"pi.translations","title":"Translations","source":"builtin","enabled":false,"pending":true,"state":"off_pending","locked":false}]}}`)
+}
+
+feed_session_info_live :: proc(v: ^pi.View) {
+	send_sub_snap(v, .Session_Info, `{"kind":"snap","subId":"$SUB","topic":"session.info","data":{"session":"ses_deploy","overview":{"model":"claude-opus-5-6","thinking":"high","tokensUsed":64200,"tokensLimit":1000000,"costUsd":0.48,"workingDir":"/work/pi-roam-odin","branch":"feat/s2d-boards"},"trace":[{"id":"tr1","step":"user","ms":0,"status":"ok"},{"id":"tr2","step":"claude-opus-5-6","ms":1450,"status":"ok"},{"id":"tr3","step":"read","ms":120,"status":"ok"},{"id":"tr4","step":"odin test","ms":890,"status":"running"}],"prompt":"You are Pi Roam Remastered's engineering assistant.\n\nFollow zero-fork rules:\n- Never modify vendor/pi.\n- Render real backend snapshots without fabricated placeholders.\n- Virtualize large files, diffs, and system prompts with O(N) single-pass wrapping.\n","tasks":[{"id":"tk1","title":"2x2 oversampled CJK & Bold faces","status":"done"},{"id":"tk2","title":"odin test — all packages","status":"running"}]}}`)
 }
 
 write_json_report :: proc(path: string, reports: []Scenario_Report, total_ms: f64, all_passed: bool) -> bool {
@@ -432,7 +441,7 @@ run_locale_suite :: proc(
 	send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
 	send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 	send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-	feed_realistic_pi_data(view)
+	feed_realistic_pi_data(view, lang_pref)
 
 	pi.pi_odin_view_set_active(view, true)
 	pi.pi_odin_view_focus(view, true)
@@ -1235,7 +1244,203 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && !view.shell.theme.is_dark && len(view.store.terminals) == 3 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 28/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 28/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 29. 29-s2d-home-live-dark (M7: Live Home Global Things + Model Providers, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.home.app"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 29.05)
+		feed_home_and_settings_live(view)
+		view.dirty = true
+
+		base := "29-s2d-home-live-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 29.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && len(view.store.home_things) == 3 && len(view.store.settings_providers) == 3 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 29/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 30. 30-s2d-providers-settings-light (M7: Settings Model Providers live, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ws_clickpm/settings"}`)
+		view.shell.settings_section = .Providers
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 30.05)
+		feed_home_and_settings_live(view)
+		view.dirty = true
+
+		base := "30-s2d-providers-settings-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 30.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.settings_section == .Providers && len(view.store.settings_providers) == 3 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 30/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 31. 31-s2d-plugins-owner-dark (M7: Plugins Owner with Apply, Changed, Locked, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.chrome.plugins"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 31.05)
+		feed_home_and_settings_live(view)
+		view.dirty = true
+
+		base := "31-s2d-plugins-owner-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 31.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.settings_has_plugins && len(view.store.settings_plugins) == 4 && view.store.settings_pending_apply == 1 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 31/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 32. 32-s2d-plugins-nonowner-light (M7: Plugins Non-Owner notice + Classic, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		send_sub_snap(view, .Settings_Overview, `{"kind":"snap","subId":"$SUB","topic":"settings.overview","data":{"things":[],"providers":[]}}`)
+		view.dirty = true
+
+		base := "32-s2d-plugins-nonowner-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 32.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && !view.store.settings_has_plugins && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 32/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 33. 33-s2d-account-preferences-dark (M7: Account Preferences Appearance + Language, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.home.app&modal=pi.chrome.me"}`)
+		view.shell.account_section = .Preferences
+		if lang_pref == .Zh_Hans {
+			send_sub_snap(view, .Preferences, `{"kind":"snap","subId":"$SUB","topic":"preferences","data":{"language":"zh-Hans"}}`)
+		} else {
+			send_sub_snap(view, .Preferences, `{"kind":"snap","subId":"$SUB","topic":"preferences","data":{"language":"en"}}`)
+		}
+		view.dirty = true
+
+		base := "33-s2d-account-preferences-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 33.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Account_Modal && view.shell.account_section == .Preferences && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 33/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 34. 34-s2d-session-info-overview-light (M7: Session Info Overview tab, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.groups[0].active_tab = .Chat
+		ui.panes_open_tab(&view.shell.panes, .Session_Info, 1)
+		view.shell.panes.active_group = 1
+		view.shell.session_info_tab = .Overview
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 34.05)
+		feed_deploy_transcript(view)
+		feed_session_info_live(view)
+		view.dirty = true
+
+		base := "34-s2d-session-info-overview-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 34.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.session_info.overview.tokens_used == 64200 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 34/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 35. 35-s2d-session-info-trace-dark (M7: Session Info Trace tab, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.session_info_tab = .Trace
+		view.dirty = true
+
+		base := "35-s2d-session-info-trace-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 35.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && len(view.store.session_info.trace) == 4 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 35/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 36. 36-s2d-session-info-prompt-light (M7: Session Info Prompt tab, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.session_info_tab = .Prompt
+		view.dirty = true
+
+		base := "36-s2d-session-info-prompt-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 36.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && len(view.store.session_info.prompt) > 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 36/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 37. 37-s2d-session-info-tasks-dark (M7: Session Info Tasks tab, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.session_info_tab = .Tasks
+		view.dirty = true
+
+		base := "37-s2d-session-info-tasks-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 37.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && len(view.store.session_info.tasks) == 2 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 37/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

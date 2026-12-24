@@ -2804,6 +2804,130 @@
     "terminals.load_failed": {
       "en": "Could not load terminals.",
       "zh-Hans": "无法加载终端。"
+    },
+    "pane.no_session": {
+      "en": "Open a session to see its content here.",
+      "zh-Hans": "打开一个会话后，这里会显示它的内容。"
+    },
+    "home.global_empty": {
+      "en": "No global things yet.",
+      "zh-Hans": "暂无全局条目。"
+    },
+    "home.global_no_access": {
+      "en": "You do not have permission to view global things.",
+      "zh-Hans": "你没有权限查看全局条目。"
+    },
+    "home.load_failed": {
+      "en": "Could not load home overview.",
+      "zh-Hans": "无法加载主页概览。"
+    },
+    "settings.providers.empty": {
+      "en": "No model providers configured yet.",
+      "zh-Hans": "尚未配置模型提供商。"
+    },
+    "settings.providers.no_access": {
+      "en": "You do not have permission to view model providers.",
+      "zh-Hans": "你没有权限查看模型提供商。"
+    },
+    "settings.providers.classic_hint": {
+      "en": "Add, sign in, or edit providers in Classic.",
+      "zh-Hans": "添加、登录或修改提供商请前往经典模式。"
+    },
+    "settings.load_failed": {
+      "en": "Could not load settings.",
+      "zh-Hans": "无法加载设置。"
+    },
+    "plugins.owner_only": {
+      "en": "Only the Pi owner can manage plugins.",
+      "zh-Hans": "只有此 Pi 的所有者可以管理插件。"
+    },
+    "plugins.empty": {
+      "en": "No plugins installed.",
+      "zh-Hans": "未安装插件。"
+    },
+    "plugins.load_failed": {
+      "en": "Could not load plugins.",
+      "zh-Hans": "无法加载插件列表。"
+    },
+    "plugins.locked_hint": {
+      "en": "Managed by Pi or configuration; cannot be toggled here.",
+      "zh-Hans": "由 Pi 或配置锁定，无法在此切换。"
+    },
+    "plugins.state.loaded": {
+      "en": "Loaded",
+      "zh-Hans": "已加载"
+    },
+    "plugins.state.changed": {
+      "en": "Changed",
+      "zh-Hans": "已更改"
+    },
+    "plugins.state.failed": {
+      "en": "Failed",
+      "zh-Hans": "失败"
+    },
+    "plugins.state.needs_install": {
+      "en": "Needs install",
+      "zh-Hans": "待安装"
+    },
+    "plugins.state.refused": {
+      "en": "Refused",
+      "zh-Hans": "已拒绝"
+    },
+    "plugins.state.shadowed": {
+      "en": "Shadowed",
+      "zh-Hans": "被覆盖"
+    },
+    "plugins.disable_self.title": {
+      "en": "Disable Remastered plugin?",
+      "zh-Hans": "停用重制版插件？"
+    },
+    "plugins.disable_self.body": {
+      "en": "Disabling clickpm.odin and applying will disconnect Remastered. You will need to re-enable it in Classic.",
+      "zh-Hans": "停用 clickpm.odin 并应用后，重制版将断开连接，需要在经典模式中重新启用。"
+    },
+    "plugins.disable_self.confirm": {
+      "en": "Disable plugin",
+      "zh-Hans": "停用插件"
+    },
+    "plugins.apply_restart_notice": {
+      "en": "Changes applied. Restart the server in Classic to finish.",
+      "zh-Hans": "更改已应用，请在经典模式中重启服务器以生效。"
+    },
+    "plugins.apply_disconnected": {
+      "en": "Connection lost while applying changes. Refreshing status after reconnect.",
+      "zh-Hans": "应用更改期间连接已断开，重连后将重新读取状态。"
+    },
+    "account.preferences.language_unavailable": {
+      "en": "Language preference is unavailable on this Pi.",
+      "zh-Hans": "此 Pi 暂不支持读取语言偏好。"
+    },
+    "account.preferences.language_other": {
+      "en": "Other ({code})",
+      "zh-Hans": "其他（{code}）"
+    },
+    "account.preferences.language_save_failed": {
+      "en": "Could not update language: {message}",
+      "zh-Hans": "无法更新语言：{message}"
+    },
+    "session_info.load_failed": {
+      "en": "Could not load session info.",
+      "zh-Hans": "无法加载会话信息。"
+    },
+    "session_info.no_access": {
+      "en": "You do not have permission to view this session's info.",
+      "zh-Hans": "你没有权限查看此会话的信息。"
+    },
+    "session_info.trace_empty": {
+      "en": "No trace entries yet.",
+      "zh-Hans": "暂无跟踪记录。"
+    },
+    "session_info.prompt_empty": {
+      "en": "No system prompt recorded.",
+      "zh-Hans": "暂无系统提示词。"
+    },
+    "session_info.tasks_empty": {
+      "en": "No active tasks.",
+      "zh-Hans": "暂无活动任务。"
     }
   }
 }

@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import {
 	ArchivedList,
 	BACKGROUND_CONTEXT,
+	ChordError,
 	type Contract,
 	type Ctx,
 	type FacetHost,
@@ -1419,6 +1420,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		assert.deepEqual(diffSnap, {
 			session: "ses_1",
 			state: "unavailable",
+			error: "Denied in minimal test: pi.environments.machines",
 			path: "README.md",
 			commits: [],
 			hunks: [],
@@ -1441,7 +1443,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			},
 			abort.signal,
 		);
-		assert.deepEqual(infoSnap, { session: "ses_1", overview: {}, trace: [], tasks: [] });
+		assert.deepEqual(infoSnap, { session: "ses_1", state: "unavailable", overview: {}, trace: [], tasks: [] });
 		unsubInfo();
 
 		// Deprecated `inbox.undo` always returns `unavailable` without reading `Request`.
@@ -2659,5 +2661,528 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		assert.ok(Buffer.byteLength(readRes.content, "utf8") <= FILES_READ_MAX_BYTES);
 
 		assert.equal(openRefs, 0, "Zero leaked Chord references across K1 tests");
+	});
+
+	it("L2/L3/L7/M1: tooLarge files, deferred slow directory snap (read/abort/fail/preserve total), git noFolder vs error, providers omission, globalThingsState, session.info state, plugin state/locked/refusals, and lastApply record checks with zero ref leaks", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(obj: T, granted?: readonly string[]): T => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				...(granted !== undefined ? { granted: new Set(granted) } : {}),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		// Mutable controls for scenarios
+		let allowManagedThings = false;
+		let allowHomeThings = false;
+		let allowAgentAndConv = false;
+		let gitLocationMode: "none" | "offline" | "ok" = "none";
+		type TestFolderStatus =
+			| { kind: "reading" }
+			| { kind: "read"; count: number }
+			| { kind: "failed"; details: string };
+		type TestFolderEntries = {
+			rows: Array<{
+				name: string;
+				path: string;
+				kind: string;
+				size: number;
+				modified: number;
+				bucket: number;
+			}>;
+		};
+		let statusWatch = makeWatchable<TestFolderStatus>({ kind: "reading" });
+		let entriesWatch = makeWatchable<TestFolderEntries>({ rows: [] });
+		const lastApplyWatch = makeWatchable<unknown>(null);
+		const toApplyCount = makeWatchable(1);
+		let nextApplyMode: "ok" | "restart" | "failed_host" | "stopped" = "ok";
+		let applySeq = 0;
+
+		const pluginRows = makeWatchable({
+			rows: [
+				{
+					plugin: "clickpm.odin",
+					root: "/plugins/user",
+					origin: "yours",
+					rootRequired: false,
+					manifest: { name: "clickpm.odin", title: "Pi Roam Remastered" },
+					warnings: 0,
+					needs: 0,
+					state: { kind: "changed" },
+					switch: { kind: "free", on: true, from: "app" },
+				},
+				{
+					plugin: "pi.backup",
+					root: "/plugins/builtin",
+					origin: "earendil",
+					rootRequired: true,
+					manifest: { name: "pi.backup", title: "Backup" },
+					warnings: 0,
+					needs: 0,
+					state: { kind: "loaded" },
+					switch: { kind: "required", why: { kind: "base" } },
+				},
+				{
+					plugin: "pi.locked",
+					root: "/plugins/builtin",
+					origin: "earendil",
+					rootRequired: false,
+					manifest: { name: "pi.locked", title: "Locked Plugin" },
+					warnings: 0,
+					needs: 0,
+					state: { kind: "off" },
+					switch: { kind: "locked", on: false, by: { kind: "base", reason: "policy" } },
+				},
+				{
+					plugin: "pi.refused",
+					root: "/plugins/user",
+					origin: "yours",
+					rootRequired: false,
+					manifest: null,
+					warnings: 0,
+					needs: 0,
+					state: { kind: "refused", reason: "invalid manifest" },
+					switch: null,
+				},
+			],
+		});
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_s2d",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef({
+							info: makeWatchable({ name: "S2-D Pi" }),
+							activity: makeWatchable(1),
+						});
+					case ThingsList.name: {
+						if (params?.kind === AgentKind.name) {
+							if (gitLocationMode === "ok") {
+								return trackRef({
+									list: makeWatchable({
+										rows: [{ thing: "agt_1", kind: AgentKind.name, name: "Agent" }],
+									}),
+								});
+							}
+							if (!allowAgentAndConv) throw forbidden("No agent read access");
+							return trackRef({ list: makeWatchable({ rows: [] }) });
+						}
+						if (!allowHomeThings) throw forbidden("No global things access");
+						return trackRef({ list: makeWatchable({ rows: [] }) });
+					}
+					case AgentKind.contract.name:
+						return trackRef({
+							location: makeWatchable({ machine: "mach_1", folder: "/repo" }),
+							conversations: makeWatchable({ rows: [] }),
+						});
+					case AgentConversation.name:
+						if (!allowAgentAndConv) throw forbidden("No conversation read access");
+						return trackRef({ view: makeWatchable(null) }, ["read"]);
+					case Machines.name:
+						if (gitLocationMode === "offline")
+							throw new ChordError({ code: "unavailable", message: "daemon offline" });
+						if (gitLocationMode === "none") return trackRef({ machines: makeWatchable({ rows: [] }) });
+						return trackRef({ machines: makeWatchable({ rows: [{ machine: "mach_1", access: "use" }] }) });
+					case Files.name:
+						return trackRef({
+							home: makeWatchable({ kind: "found", home: "/repo", scratch: "/repo/.scratch" }),
+							read: async (args: { path: string }) => {
+								if (args.path.endsWith("big.log")) {
+									return { kind: "download", size: 1_572_864 };
+								}
+								return { kind: "download", size: 4096 };
+							},
+						});
+					case FolderListing.name:
+						return trackRef({
+							entries: entriesWatch,
+							status: statusWatch,
+							refresh: async () => {},
+						});
+					case Vcs.name:
+						return trackRef({
+							stack: async () => {
+								if (gitLocationMode === "offline") {
+									throw new ChordError({ code: "unavailable", message: "machine offline" });
+								}
+								return { kind: "none" };
+							},
+						});
+					case ManagedThingsList.name:
+						if (!allowManagedThings) throw forbidden("Cannot read managed things");
+						return trackRef({ list: makeWatchable({ rows: [] }) });
+					case ControlPlugins.name:
+						return trackRef({
+							plugins: pluginRows,
+							toApply: toApplyCount,
+							failing: makeWatchable({ rows: [] }),
+							lastApply: lastApplyWatch,
+							switch: async (req: { plugins: string[]; on: boolean }) => {
+								if (req.plugins[0] === "plugin.dep") {
+									return {
+										kind: "refused",
+										refusals: [{ kind: "also", on: ["plugin.core"], off: ["plugin.old"] }],
+									};
+								}
+								if (req.plugins[0] === "plugin.blocked") {
+									return {
+										kind: "refused",
+										refusals: [
+											{
+												kind: "blocked",
+												plugin: "pi.base",
+												through: ["plugin.mid"],
+												reason: { kind: "required", why: { kind: "base" } },
+											},
+										],
+									};
+								}
+								if (req.plugins[0] === "pi.backup") {
+									return {
+										kind: "refused",
+										refusals: [{ kind: "required", plugin: "pi.backup", why: { kind: "base" } }],
+									};
+								}
+								return { kind: "delivered", switched: [], sources: [], record: null, states: [] };
+							},
+							apply: async () => {
+								applySeq++;
+								const seq = applySeq;
+								if (nextApplyMode === "ok") {
+									await lastApplyWatch.update({
+										seq,
+										appliedAt: Date.now(),
+										steps: [{ name: "server", hosts: [{ kind: "reloaded", host: "server", failed: [] }] }],
+										stopped: null,
+										restartNeeded: [],
+										comparison: { kind: "compared" },
+									});
+								} else if (nextApplyMode === "restart") {
+									await lastApplyWatch.update({
+										seq,
+										appliedAt: Date.now(),
+										steps: [{ name: "server", hosts: [{ kind: "reloaded", host: "server", failed: [] }] }],
+										stopped: null,
+										restartNeeded: ["server/index.ts"],
+										comparison: { kind: "compared" },
+									});
+								} else if (nextApplyMode === "failed_host") {
+									await lastApplyWatch.update({
+										seq,
+										appliedAt: Date.now(),
+										steps: [
+											{
+												name: "server",
+												hosts: [
+													{
+														kind: "reloaded",
+														host: "server",
+														failed: [{ plugin: "clickpm.odin", lines: ["syntax error line 10"] }],
+													},
+												],
+											},
+										],
+										stopped: null,
+										restartNeeded: [],
+										comparison: { kind: "compared" },
+									});
+								} else {
+									await lastApplyWatch.update({
+										seq,
+										appliedAt: Date.now(),
+										steps: [],
+										stopped: { step: "build", lines: ["tsc failed"] },
+										restartNeeded: [],
+										comparison: { kind: "compared" },
+									});
+								}
+								return { seq };
+							},
+						});
+					default:
+						throw forbidden(`Denied: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "S2-D Pi",
+		});
+		const abort = new AbortController();
+
+		// 1. L2: files.read returns tooLarge (no binary) for > 1 MiB download, binary for <= 1 MiB download
+		gitLocationMode = "ok";
+		const largeRes = await backend.call("files.read", { session: "ses_1", path: "/repo/big.log" }, abort.signal);
+		assert.equal(largeRes.tooLarge, true);
+		assert.equal(largeRes.binary, undefined);
+		assert.equal(largeRes.size, 1_572_864);
+		const smallBinRes = await backend.call("files.read", { session: "ses_1", path: "/repo/img.png" }, abort.signal);
+		assert.equal(smallBinRes.binary, true);
+		assert.equal(smallBinRes.tooLarge, undefined);
+
+		// 2. L3: Slow directory defers snap while status=="reading", emits on "read", preserves total during subsequent "reading"
+		let slowSnap: unknown;
+		const slowOps: StreamOp[] = [];
+		const subPromise = backend.subscribe(
+			"s_l3_slow",
+			"files.tree",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					slowSnap = d;
+				},
+				emitOps: (o) => slowOps.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(slowSnap, undefined, "L3: Must not emit empty snap while initial directory read is still reading");
+
+		await entriesWatch.update({
+			rows: [{ name: "mod.odin", path: "/repo/mod.odin", kind: "file", size: 42, modified: 1, bucket: 1 }],
+		});
+		await statusWatch.update({ kind: "read", count: 50 });
+		const unsubSlow = await subPromise;
+		assert.deepEqual(slowSnap, {
+			session: "ses_1",
+			path: "/repo",
+			total: 50,
+			entries: [{ name: "mod.odin", path: "/repo/mod.odin", kind: "file", size: 42 }],
+		});
+		// Subsequent re-read (`reading`) must NOT wipe `total` or emit a snapshot dropping `total`
+		const opsBeforeReread = slowOps.length;
+		await statusWatch.update({ kind: "reading" });
+		assert.equal(slowOps.length, opsBeforeReread, "L3: Re-reading must preserve previous total without clearing it");
+		unsubSlow();
+
+		// 2b. L3: Aborting while waiting on slow initial read finishes cleanly and releases refs
+		statusWatch = makeWatchable<TestFolderStatus>({ kind: "reading" });
+		entriesWatch = makeWatchable<TestFolderEntries>({ rows: [] });
+		const cancelAbort = new AbortController();
+		let cancelledSnap: unknown;
+		const cancelPromise = backend.subscribe(
+			"s_l3_cancel",
+			"files.tree",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					cancelledSnap = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			cancelAbort.signal,
+		);
+		await new Promise((r) => setTimeout(r, 15));
+		cancelAbort.abort();
+		const unsubCancelled = await cancelPromise;
+		unsubCancelled();
+		assert.equal(cancelledSnap, undefined, "L3: Cancelled slow directory must not emit snap");
+
+		// 2c. L3: statusWatch failing while waiting finishes cleanly and emits unavailable with error
+		statusWatch = makeWatchable<TestFolderStatus>({ kind: "reading" });
+		entriesWatch = makeWatchable<TestFolderEntries>({ rows: [] });
+		let failedWatchSnap: unknown;
+		const failWatchPromise = backend.subscribe(
+			"s_l3_fail",
+			"files.tree",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					failedWatchSnap = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		await new Promise((r) => setTimeout(r, 15));
+		await statusWatch.fail(new Error("watch dropped"));
+		const unsubFailWatch = await failWatchPromise;
+		assert.deepEqual(failedWatchSnap, {
+			session: "ses_1",
+			path: "/repo",
+			state: "unavailable",
+			error: "watch dropped",
+			entries: [],
+		});
+		unsubFailWatch();
+
+		// 3. L7: git.status distinguishes `reason: "noFolder"` vs machine offline `error`
+		gitLocationMode = "none";
+		allowAgentAndConv = true;
+		let gsNoFolder: GitStatusSnap | undefined;
+		const unsubGs1 = await backend.subscribe(
+			"s_l7_nofolder",
+			"git.status",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					gsNoFolder = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(gsNoFolder?.state, "unavailable");
+		assert.equal(gsNoFolder?.reason, "noFolder");
+		unsubGs1();
+
+		gitLocationMode = "offline";
+		let gsOffline: GitStatusSnap | undefined;
+		const unsubGs2 = await backend.subscribe(
+			"s_l7_offline",
+			"git.status",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					gsOffline = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(gsOffline?.state, "unavailable");
+		assert.equal(gsOffline?.reason, undefined);
+		assert.equal(gsOffline?.error, "daemon offline");
+		unsubGs2();
+
+		// 4. M1: settings.overview omits `providers` when ManagedThingsList unreadable; includes plugin `state` and `locked`
+		allowManagedThings = false;
+		let settingsSnap: SettingsOverviewSnap | undefined;
+		const unsubSet = await backend.subscribe(
+			"s_m1_set",
+			"settings.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					settingsSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(settingsSnap?.providers, undefined, "M1: Must omit providers when ManagedThingsList is unreadable");
+		assert.equal(settingsSnap?.plugins?.length, 4);
+		assert.equal(settingsSnap?.plugins?.[0]?.state, "changed");
+		assert.equal(settingsSnap?.plugins?.[0]?.locked, undefined);
+		assert.equal(settingsSnap?.plugins?.[1]?.state, "loaded");
+		assert.equal(settingsSnap?.plugins?.[1]?.locked, true);
+		assert.equal(settingsSnap?.plugins?.[2]?.state, "off");
+		assert.equal(settingsSnap?.plugins?.[2]?.locked, true);
+		assert.equal(settingsSnap?.plugins?.[3]?.state, "refused");
+		assert.equal(settingsSnap?.plugins?.[3]?.locked, true);
+		unsubSet();
+
+		// 5. M1: home.overview sets `globalThingsState: "unavailable"` when unauthorized
+		allowHomeThings = false;
+		allowManagedThings = false;
+		let homeSnap: HomeOverviewSnap | undefined;
+		const unsubHome = await backend.subscribe(
+			"s_m1_home",
+			"home.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					homeSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(homeSnap?.globalThingsState, "unavailable");
+		unsubHome();
+
+		// 6. M1: session.info sets `state: "unavailable"` when both agent & conversation are unreadable
+		gitLocationMode = "none";
+		allowAgentAndConv = false;
+		let sinfoSnap: SessionInfoSnap | undefined;
+		const unsubSinfo = await backend.subscribe(
+			"s_m1_sinfo",
+			"session.info",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					sinfoSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(sinfoSnap?.state, "unavailable");
+		unsubSinfo();
+
+		// 7. M1: settings.toggle_plugin refusals explain `also`, `blocked`, `required` without auto-switching
+		await assert.rejects(
+			backend.call("settings.toggle_plugin", { id: "plugin.dep", enabled: true }, abort.signal),
+			(err: unknown) => {
+				const msg = (err as Error).message;
+				return msg.includes("plugin.core") && msg.includes("plugin.old");
+			},
+		);
+		await assert.rejects(
+			backend.call("settings.toggle_plugin", { id: "plugin.blocked", enabled: false }, abort.signal),
+			(err: unknown) => {
+				const msg = (err as Error).message;
+				return msg.includes("pi.base") && msg.includes("plugin.mid");
+			},
+		);
+		await assert.rejects(
+			backend.call("settings.toggle_plugin", { id: "pi.backup", enabled: false }, abort.signal),
+			(err: unknown) => (err as Error).message.includes("pi.backup"),
+		);
+
+		// 8. M1: settings.apply_plugins inspects lastApply for failure and restartNeeded
+		nextApplyMode = "ok";
+		assert.deepEqual(await backend.call("settings.apply_plugins", {}, abort.signal), { ok: true });
+		nextApplyMode = "restart";
+		assert.deepEqual(await backend.call("settings.apply_plugins", {}, abort.signal), {
+			ok: true,
+			restartNeeded: true,
+		});
+		nextApplyMode = "failed_host";
+		await assert.rejects(backend.call("settings.apply_plugins", {}, abort.signal), (err: unknown) =>
+			(err as Error).message.includes("clickpm.odin"),
+		);
+		nextApplyMode = "stopped";
+		await assert.rejects(backend.call("settings.apply_plugins", {}, abort.signal), (err: unknown) =>
+			(err as Error).message.includes("tsc failed"),
+		);
+
+		assert.equal(openRefs, 0, "Zero leaked Chord references across L2/L3/L7/M1 tests");
 	});
 });

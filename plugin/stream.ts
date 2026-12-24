@@ -3,6 +3,7 @@
 // and Chord references on `unsub`, replacement `sub`, or WebSocket `close`.
 
 import {
+	type ApplyRecord,
 	ArchivedList,
 	type ArchivedRow,
 	appendedPath,
@@ -32,6 +33,7 @@ import {
 	RequestInbox,
 	type RequestView,
 	SessionId,
+	type SwitchRefusal,
 	sessionOf,
 	type ThingOrWorkspaceId,
 	ThingsList,
@@ -43,9 +45,15 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { CodingApp, Project } from "@earendil-works/pi-roam/v1/coding";
-import { ControlPlugins, type FailingPlugin, type PluginEntry } from "@earendil-works/pi-roam/v1/control";
+import { ControlPlugins, type FailingPlugin, type PluginEntry, recordFailed } from "@earendil-works/pi-roam/v1/control";
 import { type MachineId, Machines } from "@earendil-works/pi-roam/v1/environments";
-import { Files, type FolderEntry, FolderListing, type FolderRead } from "@earendil-works/pi-roam/v1/files";
+import {
+	FILES_TEXT_MAX,
+	Files,
+	type FolderEntry,
+	FolderListing,
+	type FolderRead,
+} from "@earendil-works/pi-roam/v1/files";
 import {
 	type ConversationKey,
 	INPUT_ENTRY,
@@ -1337,11 +1345,18 @@ function mapRequestViewToInboxHistoryItem(row: RequestView): InboxHistoryItem | 
 // 4. `files.tree`
 // ---------------------------------------------------------------------------
 
-async function resolveSessionLocation(
+type ResolvedSessionLocation =
+	| { readonly kind: "found"; readonly location: Location }
+	| { readonly kind: "noFolder" }
+	| { readonly kind: "unavailable"; readonly error?: string };
+
+async function resolveSessionLocationDetail(
 	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	session: SessionId,
-): Promise<Location | null> {
+): Promise<ResolvedSessionLocation> {
+	let lastError: string | undefined;
+	let hadAccessError = false;
 	let thingsListRef: Reference<typeof ThingsList> | undefined;
 	try {
 		thingsListRef = await ctx.get(ThingsList, {
@@ -1357,18 +1372,21 @@ async function resolveSessionLocation(
 			if (agentId !== undefined) {
 				const agentRef = await ctx.get(AgentKind.contract, { workspace: session, thing: agentId });
 				try {
-					if (agentRef.location.value !== null) return agentRef.location.value;
+					if (agentRef.location.value !== null) {
+						return { kind: "found", location: agentRef.location.value };
+					}
 					const convWatch = await agentRef.conversations.watch(subCtx);
 					const convLoc = convWatch.value.rows.find((c) => c.location !== null)?.location ?? null;
 					void convWatch.stop();
-					if (convLoc !== null) return convLoc;
+					if (convLoc !== null) return { kind: "found", location: convLoc };
 				} finally {
 					agentRef.release();
 				}
 			}
 		}
-	} catch {
-		// Fall through to machine home discovery.
+	} catch (error) {
+		hadAccessError = true;
+		if (error instanceof Error && error.message !== "") lastError = error.message;
 	} finally {
 		thingsListRef?.release();
 	}
@@ -1381,21 +1399,39 @@ async function resolveSessionLocation(
 		const usable =
 			mWatch.value.rows.find((r) => r.access === "use") ?? mWatch.value.rows.find((r) => r.access === "read");
 		void mWatch.stop();
-		if (usable === undefined) return null;
+		if (usable === undefined) {
+			return hadAccessError
+				? { kind: "unavailable", ...(lastError !== undefined ? { error: lastError } : {}) }
+				: { kind: "noFolder" };
+		}
 		const filesRef = await ctx.get(Files, { workspace: session, machine: usable.machine });
 		try {
 			const homeWatch = await filesRef.home.watch(subCtx);
 			const home = homeWatch.value;
 			void homeWatch.stop();
-			return home.kind === "found" ? { machine: usable.machine, folder: home.home } : null;
+			if (home.kind === "found") {
+				return { kind: "found", location: { machine: usable.machine, folder: home.home } };
+			}
+			const details = home.details.trim() !== "" ? home.details : undefined;
+			return { kind: "unavailable", ...(details !== undefined ? { error: details } : {}) };
 		} finally {
 			filesRef.release();
 		}
-	} catch {
-		return null;
+	} catch (error) {
+		const errText = error instanceof Error && error.message !== "" ? error.message : lastError;
+		return { kind: "unavailable", ...(errText !== undefined ? { error: errText } : {}) };
 	} finally {
 		machinesRef?.release();
 	}
+}
+
+async function resolveSessionLocation(
+	ctx: Ctx<PiRoamPrincipal>,
+	subCtx: Context,
+	session: SessionId,
+): Promise<Location | null> {
+	const res = await resolveSessionLocationDetail(ctx, subCtx, session);
+	return res.kind === "found" ? res.location : null;
 }
 
 type FilesTreeStatusProjection = {
@@ -1497,6 +1533,7 @@ async function subscribeFilesTree(
 
 		let currentEntries = entriesWatch.value.rows.map(mapFolderEntry);
 		let currentStatus: FilesTreeStatusProjection = projectFolderReadStatus(statusWatch.value);
+		let initialSettled = statusWatch.value.kind !== "reading";
 		let initialEmitted = false;
 		let lastEmittedSnap: FilesTreeSnap | undefined;
 
@@ -1517,30 +1554,48 @@ async function subscribeFilesTree(
 			]);
 		};
 
-		// Single persistent listener on `statusWatch`: resolves initial read wait AND keeps pushing
-		// post-snap status changes (`read`, `failed`, watch `failed`) via `replace_tree`.
+		// L3: Defer initial `snap` until the first directory read settles (`read`, `failed`, watch failure/close),
+		// and preserve previous `state`/`error`/`total` during subsequent `reading` refreshes.
 		let initialWaitResolve: (() => void) | undefined;
+		const resolveInitialWait = (): void => {
+			if (initialWaitResolve !== undefined) {
+				const done = initialWaitResolve;
+				initialWaitResolve = undefined;
+				done();
+			}
+		};
+		bag.add(resolveInitialWait);
+
 		statusWatch.start(async (call) => {
 			if (bag.closed) return;
 			if (call.kind === "failed") {
 				const errText = call.error instanceof Error && call.error.message !== "" ? call.error.message : undefined;
 				currentStatus = { state: "unavailable", ...(errText !== undefined ? { error: errText } : {}) };
-				if (initialWaitResolve !== undefined) {
-					const done = initialWaitResolve;
-					initialWaitResolve = undefined;
-					done();
-				}
+				initialSettled = true;
+				resolveInitialWait();
 				publishIfChanged();
 				return;
 			}
-			currentStatus = projectFolderReadStatus(call.value);
-			if (call.value.kind !== "reading" && initialWaitResolve !== undefined) {
-				const done = initialWaitResolve;
-				initialWaitResolve = undefined;
-				done();
+			if (call.value.kind === "reading") {
+				// Keep previous `state`/`error`/`total` while a subsequent refresh is in flight.
+				return;
 			}
+			currentStatus = projectFolderReadStatus(call.value);
+			initialSettled = true;
+			resolveInitialWait();
 			publishIfChanged();
 		});
+
+		if (statusWatch.closed !== undefined) {
+			void statusWatch.closed.then(() => {
+				if (bag.closed) return;
+				if (!initialSettled) {
+					currentStatus = { state: "unavailable" };
+					initialSettled = true;
+					resolveInitialWait();
+				}
+			});
+		}
 
 		entriesWatch.start(async (call) => {
 			if (bag.closed || call.kind !== "value") return;
@@ -1551,44 +1606,57 @@ async function subscribeFilesTree(
 		// Upstream caches `FolderListing` until `refresh` is called. When opening a new subscription
 		// against a listing that is already `read` or `failed`, trigger one `refresh` so retries and
 		// re-entry see fresh entries.
-		if (statusWatch.value.kind !== "reading" && typeof listingRef.refresh === "function") {
+		const readFolderStatus = (): FolderRead => statusWatch.value;
+		if (readFolderStatus().kind !== "reading" && typeof listingRef.refresh === "function") {
 			try {
 				await listingRef.refresh({}, subCtx);
 				currentEntries = entriesWatch.value.rows.map(mapFolderEntry);
-				currentStatus = projectFolderReadStatus(statusWatch.value);
+				const postStatus = readFolderStatus();
+				if (postStatus.kind === "reading") {
+					initialSettled = false;
+				} else {
+					currentStatus = projectFolderReadStatus(postStatus);
+					initialSettled = true;
+				}
 			} catch (error) {
 				if (!isExpectedUnavailable(error) && !bag.closed) throw error;
-				if (statusWatch.value.kind !== "failed") {
+				if (readFolderStatus().kind !== "failed") {
 					const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
 					currentStatus = { state: "unavailable", ...(errText !== undefined ? { error: errText } : {}) };
 				}
+				initialSettled = true;
 			}
 		}
 
-		// Wait briefly if the machine daemon is still completing its initial directory read.
-		if (statusWatch.value.kind === "reading" && !bag.closed) {
+		// L3: Never emit an empty `snap` while the initial read is still in flight; wait until read/failed/watch-error/abort.
+		if (!initialSettled && !bag.closed && !subCtx.abortSignal?.aborted) {
 			await new Promise<void>((resolve) => {
-				let settled = false;
+				let done = false;
 				const finish = (): void => {
-					if (settled) return;
-					settled = true;
+					if (done) return;
+					done = true;
 					initialWaitResolve = undefined;
-					clearTimeout(timer);
 					subCtx.abortSignal?.removeEventListener("abort", finish);
 					resolve();
 				};
 				initialWaitResolve = finish;
-				const timer = setTimeout(finish, 1_500);
-				timer.unref?.();
+				if (initialSettled || bag.closed || subCtx.abortSignal?.aborted) {
+					finish();
+					return;
+				}
 				subCtx.abortSignal?.addEventListener("abort", finish, { once: true });
 			});
 			currentEntries = entriesWatch.value.rows.map(mapFolderEntry);
-			if (statusWatch.value.kind !== "reading") {
+			if (!initialSettled && statusWatch.value.kind !== "reading") {
 				currentStatus = projectFolderReadStatus(statusWatch.value);
+				initialSettled = true;
 			}
 		}
 
-		if (bag.closed) return bag.dispose;
+		if (bag.closed || subCtx.abortSignal?.aborted) {
+			bag.dispose();
+			return bag.dispose;
+		}
 		const initialSnap = buildFilesTreeSnap(session, targetPath, currentEntries, currentStatus);
 		lastEmittedSnap = initialSnap;
 		initialEmitted = true;
@@ -1658,7 +1726,16 @@ async function subscribeGitStatus(
 	const bag = new DisposerBag();
 	try {
 		const session = asSessionId(params.session);
-		const unavailableSnap: GitStatusSnap = { session, state: "unavailable", changedFiles: [] };
+		const makeUnavailableSnap = (opts?: {
+			readonly reason?: "noFolder";
+			readonly error?: string;
+		}): GitStatusSnap => ({
+			session,
+			state: "unavailable",
+			...(opts?.reason !== undefined ? { reason: opts.reason } : {}),
+			...(opts?.error !== undefined && opts.error !== "" ? { error: opts.error } : {}),
+			changedFiles: [],
+		});
 		const noRepoSnap: GitStatusSnap = { session, state: "noRepository", changedFiles: [] };
 
 		let vcsRef: Reference<typeof Vcs>;
@@ -1666,7 +1743,8 @@ async function subscribeGitStatus(
 			vcsRef = await ctx.get(Vcs, { session });
 		} catch (error) {
 			if (isExpectedUnavailable(error)) {
-				emitter.emitSnap(unavailableSnap);
+				const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
+				emitter.emitSnap(makeUnavailableSnap(errText !== undefined ? { error: errText } : undefined));
 				return bag.dispose;
 			}
 			throw error;
@@ -1674,8 +1752,12 @@ async function subscribeGitStatus(
 		bag.addRef(vcsRef);
 
 		const readGitStatus = async (): Promise<GitStatusSnap> => {
-			const location = await resolveSessionLocation(ctx, subCtx, session);
-			if (location === null) return unavailableSnap;
+			const locRes = await resolveSessionLocationDetail(ctx, subCtx, session);
+			if (locRes.kind === "noFolder") return makeUnavailableSnap({ reason: "noFolder" });
+			if (locRes.kind === "unavailable") {
+				return makeUnavailableSnap(locRes.error !== undefined ? { error: locRes.error } : undefined);
+			}
+			const location = locRes.location;
 			try {
 				const stackRead = await vcsRef.stack({ at: location }, subCtx);
 				if (stackRead.kind === "none") return noRepoSnap;
@@ -1712,7 +1794,10 @@ async function subscribeGitStatus(
 					...(changed.cut === true ? { cut: true } : {}),
 				};
 			} catch (error) {
-				if (isExpectedUnavailable(error)) return unavailableSnap;
+				if (isExpectedUnavailable(error)) {
+					const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
+					return makeUnavailableSnap(errText !== undefined ? { error: errText } : undefined);
+				}
 				throw error;
 			}
 		};
@@ -1738,6 +1823,8 @@ async function subscribeGitStatus(
 							{
 								op: "replace_git",
 								...(nextSnap.state !== undefined ? { state: nextSnap.state } : {}),
+								...(nextSnap.reason !== undefined ? { reason: nextSnap.reason } : {}),
+								...(nextSnap.error !== undefined ? { error: nextSnap.error } : {}),
 								...(nextSnap.branch !== undefined ? { branch: nextSnap.branch } : {}),
 								...(nextSnap.baseBranch !== undefined ? { baseBranch: nextSnap.baseBranch } : {}),
 								changedFiles: nextSnap.changedFiles,
@@ -1766,6 +1853,8 @@ function sameGitSnap(a: GitStatusSnap, b: GitStatusSnap): boolean {
 	const bFolders = b.folders ?? [];
 	return (
 		a.state === b.state &&
+		a.reason === b.reason &&
+		a.error === b.error &&
 		a.branch === b.branch &&
 		a.baseBranch === b.baseBranch &&
 		(a.cut ?? false) === (b.cut ?? false) &&
@@ -1796,13 +1885,15 @@ async function subscribeGitDiff(
 	const bag = new DisposerBag();
 	try {
 		const session = asSessionId(params.session);
-		const unavailableSnap: GitDiffSnap = {
+		const makeUnavailableSnap = (opts?: { readonly reason?: "noFolder"; readonly error?: string }): GitDiffSnap => ({
 			session,
 			state: "unavailable",
+			...(opts?.reason !== undefined ? { reason: opts.reason } : {}),
+			...(opts?.error !== undefined && opts.error !== "" ? { error: opts.error } : {}),
 			...(params.path !== undefined ? { path: params.path } : {}),
 			commits: [],
 			hunks: [],
-		};
+		});
 		const noRepoSnap: GitDiffSnap = {
 			session,
 			state: "noRepository",
@@ -1816,7 +1907,8 @@ async function subscribeGitDiff(
 			vcsRef = await ctx.get(Vcs, { session });
 		} catch (error) {
 			if (isExpectedUnavailable(error)) {
-				emitter.emitSnap(unavailableSnap);
+				const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
+				emitter.emitSnap(makeUnavailableSnap(errText !== undefined ? { error: errText } : undefined));
 				return bag.dispose;
 			}
 			throw error;
@@ -1824,8 +1916,12 @@ async function subscribeGitDiff(
 		bag.addRef(vcsRef);
 
 		const readGitDiff = async (): Promise<GitDiffSnap> => {
-			const location = await resolveSessionLocation(ctx, subCtx, session);
-			if (location === null) return unavailableSnap;
+			const locRes = await resolveSessionLocationDetail(ctx, subCtx, session);
+			if (locRes.kind === "noFolder") return makeUnavailableSnap({ reason: "noFolder" });
+			if (locRes.kind === "unavailable") {
+				return makeUnavailableSnap(locRes.error !== undefined ? { error: locRes.error } : undefined);
+			}
+			const location = locRes.location;
 			try {
 				const stackRead = await vcsRef.stack({ at: location }, subCtx);
 				if (stackRead.kind === "none") return noRepoSnap;
@@ -1875,7 +1971,10 @@ async function subscribeGitDiff(
 					...(truncated ? { truncated: true } : {}),
 				};
 			} catch (error) {
-				if (isExpectedUnavailable(error)) return unavailableSnap;
+				if (isExpectedUnavailable(error)) {
+					const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
+					return makeUnavailableSnap(errText !== undefined ? { error: errText } : undefined);
+				}
 				throw error;
 			}
 		};
@@ -1900,6 +1999,8 @@ async function subscribeGitDiff(
 							{
 								op: "replace_diff",
 								...(nextSnap.state !== undefined ? { state: nextSnap.state } : {}),
+								...(nextSnap.reason !== undefined ? { reason: nextSnap.reason } : {}),
+								...(nextSnap.error !== undefined ? { error: nextSnap.error } : {}),
 								...(nextSnap.path !== undefined ? { path: nextSnap.path } : {}),
 								...(nextSnap.branch !== undefined ? { branch: nextSnap.branch } : {}),
 								...(nextSnap.baseBranch !== undefined ? { baseBranch: nextSnap.baseBranch } : {}),
@@ -1927,6 +2028,8 @@ async function subscribeGitDiff(
 function sameGitDiffSnap(a: GitDiffSnap, b: GitDiffSnap): boolean {
 	if (
 		a.state !== b.state ||
+		a.reason !== b.reason ||
+		a.error !== b.error ||
 		a.path !== b.path ||
 		a.branch !== b.branch ||
 		a.baseBranch !== b.baseBranch ||
@@ -2278,6 +2381,7 @@ async function subscribeSessionInfo(
 		let branch: string | undefined;
 		let tokensLimit: number | undefined;
 		let fallbackPrompt: string | undefined;
+		let readableSources = 0;
 		let initialEmitted = false;
 		let currentSnap: SessionInfoSnap = { session, overview: {}, trace: [], tasks: [] };
 
@@ -2321,8 +2425,8 @@ async function subscribeSessionInfo(
 			}
 		};
 
-		const buildCurrent = (): SessionInfoSnap =>
-			buildSessionInfoSnapshot({
+		const buildCurrent = (): SessionInfoSnap => {
+			const snap = buildSessionInfoSnapshot({
 				session,
 				model,
 				location,
@@ -2334,6 +2438,8 @@ async function subscribeSessionInfo(
 				view,
 				fallbackPrompt,
 			});
+			return readableSources === 0 ? { ...snap, state: "unavailable" } : snap;
+		};
 
 		const publishIfChanged = (): void => {
 			if (!initialEmitted || bag.closed) return;
@@ -2343,6 +2449,7 @@ async function subscribeSessionInfo(
 			emitter.emitOps([
 				{
 					op: "replace_session_info",
+					...(next.state !== undefined ? { state: next.state } : {}),
 					overview: next.overview,
 					trace: next.trace,
 					...(next.prompt !== undefined ? { prompt: next.prompt } : {}),
@@ -2356,6 +2463,7 @@ async function subscribeSessionInfo(
 		try {
 			agentListRef = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "here" });
 			const listWatch = await agentListRef.list.watch(subCtx);
+			readableSources++;
 			const row = listWatch.value.rows[0];
 			void listWatch.stop();
 			if (row !== undefined) {
@@ -2429,6 +2537,7 @@ async function subscribeSessionInfo(
 			if (readable !== undefined) {
 				const viewWatch = await readable.view.watch(subCtx);
 				bag.addWatch(viewWatch);
+				readableSources++;
 				view = viewWatch.value as ConversationView | null;
 				viewWatch.start(async (call) => {
 					if (bag.closed || call.kind !== "value") return;
@@ -2539,12 +2648,14 @@ async function subscribeHomeOverview(
 		const apps = buildHomeApps(resolvedRoot.rootWorkspace);
 		let piName = resolvedRoot.piName;
 		let globalThings: readonly HomeGlobalThing[] = [];
+		let globalThingsUnavailable = false;
 		let initialEmitted = false;
 		let currentSnap: HomeOverviewSnap = { piName, apps, globalThings };
 
 		const buildCurrent = (): HomeOverviewSnap => ({
 			piName,
 			apps,
+			...(globalThingsUnavailable ? { globalThingsState: "unavailable" as const } : {}),
 			globalThings,
 		});
 
@@ -2558,6 +2669,7 @@ async function subscribeHomeOverview(
 					op: "replace_home",
 					piName: next.piName,
 					apps: next.apps,
+					...(next.globalThingsState !== undefined ? { globalThingsState: next.globalThingsState } : {}),
 					globalThings: next.globalThings,
 				},
 			]);
@@ -2616,7 +2728,14 @@ async function subscribeHomeOverview(
 			globalThings = mapGlobalThingRows(listWatch.value.rows);
 			loadedGlobalThings = true;
 			listWatch.start(async (call) => {
-				if (bag.closed || call.kind !== "value") return;
+				if (bag.closed) return;
+				if (call.kind === "failed") {
+					globalThingsUnavailable = true;
+					globalThings = [];
+					publishIfChanged();
+					return;
+				}
+				globalThingsUnavailable = false;
 				globalThings = mapGlobalThingRows(call.value.rows);
 				publishIfChanged();
 			});
@@ -2635,14 +2754,26 @@ async function subscribeHomeOverview(
 				const listWatch = await managedRef.list.watch(subCtx);
 				bag.addWatch(listWatch);
 				globalThings = mapGlobalThingRows(listWatch.value.rows);
+				loadedGlobalThings = true;
 				listWatch.start(async (call) => {
-					if (bag.closed || call.kind !== "value") return;
+					if (bag.closed) return;
+					if (call.kind === "failed") {
+						globalThingsUnavailable = true;
+						globalThings = [];
+						publishIfChanged();
+						return;
+					}
+					globalThingsUnavailable = false;
 					globalThings = mapGlobalThingRows(call.value.rows);
 					publishIfChanged();
 				});
 			} catch (error) {
 				if (!isExpectedUnavailable(error)) throw error;
 			}
+		}
+
+		if (!loadedGlobalThings) {
+			globalThingsUnavailable = true;
 		}
 
 		if (!bag.closed) {
@@ -2660,6 +2791,7 @@ async function subscribeHomeOverview(
 function sameHomeOverviewSnap(a: HomeOverviewSnap, b: HomeOverviewSnap): boolean {
 	return (
 		a.piName === b.piName &&
+		a.globalThingsState === b.globalThingsState &&
 		a.apps.length === b.apps.length &&
 		a.apps.every(
 			(app, i) =>
@@ -2851,6 +2983,7 @@ async function subscribeSettingsOverview(
 	const bag = new DisposerBag();
 	try {
 		let things: readonly SettingsThing[] = [];
+		let managedLoaded = false;
 		let managedProviders: readonly ManagedProviderRow[] = [];
 		const heldProviders = new Map<string, HeldProviderStatus>();
 		const pendingProviders = new Set<string>();
@@ -2879,8 +3012,9 @@ async function subscribeSettingsOverview(
 			return pluginEntries.map((row) => mapControlPluginEntry(row, failingByPlugin));
 		};
 
-		const buildProviders = (): readonly SettingsProvider[] =>
-			managedProviders.map((provider) => {
+		const buildProviders = (): readonly SettingsProvider[] | undefined => {
+			if (!managedLoaded) return undefined;
+			return managedProviders.map((provider) => {
 				const status = heldProviders.get(provider.id)?.status;
 				const count = modelCountsByProvider.get(provider.id);
 				return {
@@ -2891,6 +3025,7 @@ async function subscribeSettingsOverview(
 					...(count !== undefined ? { modelsCount: count } : {}),
 				};
 			});
+		};
 
 		const currentOverview = (): SettingsOverviewSnap => {
 			const plugins = buildPlugins();
@@ -2900,7 +3035,7 @@ async function subscribeSettingsOverview(
 				...(pendingApply !== undefined ? { pendingApply } : {}),
 				things,
 				...(plugins !== undefined ? { plugins } : {}),
-				providers,
+				...(providers !== undefined ? { providers } : {}),
 			};
 		};
 
@@ -3057,11 +3192,20 @@ async function subscribeSettingsOverview(
 				return { things: mappedThings, providers: mappedProviders };
 			};
 			const initial = mapRows(listWatch.value.rows);
+			managedLoaded = true;
 			things = initial.things;
 			managedProviders = initial.providers;
 			listWatch.start(async (call) => {
-				if (bag.closed || call.kind !== "value") return;
+				if (bag.closed) return;
+				if (call.kind === "failed") {
+					managedLoaded = false;
+					managedProviders = [];
+					syncHeldProviders([]);
+					publish();
+					return;
+				}
 				const mapped = mapRows(call.value.rows);
+				managedLoaded = true;
 				things = mapped.things;
 				managedProviders = mapped.providers;
 				syncHeldProviders(managedProviders);
@@ -3186,6 +3330,7 @@ function mapControlPluginEntry(
 		row.state.kind === "off_pending" ||
 		row.state.kind === "changed" ||
 		row.state.kind === "needs_install";
+	const locked = row.switch === null || row.switch.kind !== "free";
 
 	const errors: string[] = [];
 	if (row.state.kind === "refused" || row.state.kind === "refused_running") {
@@ -3200,6 +3345,8 @@ function mapControlPluginEntry(
 		source,
 		enabled,
 		...(pending ? { pending: true } : {}),
+		state: row.state.kind,
+		...(locked ? { locked: true } : {}),
 		...(errors.length > 0 ? { errors } : {}),
 	};
 }
@@ -3619,6 +3766,15 @@ async function callFilesRead(
 	try {
 		const res = await filesRef.read({ path: targetPath }, callCtx);
 		if (res.kind === "download") {
+			if (res.size > FILES_TEXT_MAX) {
+				return {
+					path: params.path,
+					content: "",
+					...(language !== undefined ? { language } : {}),
+					tooLarge: true,
+					size: res.size,
+				};
+			}
 			return {
 				path: params.path,
 				content: "",
@@ -3902,6 +4058,62 @@ async function callTerminalsClose(
 	throw invalid("args", `Terminal ${params.terminal} was not found in session ${session}.`);
 }
 
+function formatSwitchRefusal(refusal: SwitchRefusal): string {
+	switch (refusal.kind) {
+		case "also": {
+			const parts: string[] = [];
+			if (refusal.on.length > 0) parts.push(`turn on ${refusal.on.join(", ")}`);
+			if (refusal.off.length > 0) parts.push(`turn off ${refusal.off.join(", ")}`);
+			return parts.length > 0
+				? `Also requires: ${parts.join("; ")}`
+				: "Requires switching dependent plugins together";
+		}
+		case "blocked": {
+			const via = refusal.through.length > 0 ? ` via ${refusal.through.join(" -> ")}` : "";
+			return `Blocked by ${refusal.plugin}${via} (${refusal.reason.kind})`;
+		}
+		case "required":
+			return `${refusal.plugin} is required (${refusal.why.kind})`;
+		case "locked":
+			return `${refusal.plugin} is locked (${refusal.by.kind})`;
+		case "unknown":
+			return `Unknown plugin ${refusal.name}: ${refusal.why}`;
+		case "identity":
+			return `${refusal.plugin}: ${refusal.words}`;
+	}
+}
+
+function formatApplyRecordFailure(record: ApplyRecord): string {
+	if (record.stopped !== null) {
+		const details = record.stopped.lines
+			.filter((l) => l.trim() !== "")
+			.slice(0, 3)
+			.join("; ");
+		return details !== ""
+			? `Apply stopped at ${record.stopped.step}: ${details}`
+			: `Apply stopped at ${record.stopped.step}.`;
+	}
+	for (const step of record.steps) {
+		for (const host of step.hosts) {
+			if (host.kind === "failed") {
+				const details = host.lines
+					.filter((l) => l.trim() !== "")
+					.slice(0, 3)
+					.join("; ");
+				return details !== "" ? `Apply failed on ${host.host}: ${details}` : `Apply failed on ${host.host}.`;
+			}
+			if (host.kind === "reloaded" && host.failed.length > 0) {
+				const summary = host.failed
+					.map((f) => (f.lines[0] !== undefined ? `${f.plugin}: ${f.lines[0]}` : f.plugin))
+					.slice(0, 3)
+					.join("; ");
+				return `Apply failed on ${host.host}: ${summary}`;
+			}
+		}
+	}
+	return "Apply failed.";
+}
+
 async function callSettingsTogglePlugin(
 	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
@@ -3916,14 +4128,17 @@ async function callSettingsTogglePlugin(
 		const answer = await controlRef.switch({ plugins: [params.id], on: params.enabled }, callCtx);
 		if (answer.kind === "refused") {
 			const first = answer.refusals[0];
+			const details =
+				answer.refusals.length > 0
+					? answer.refusals.map(formatSwitchRefusal).join("; ")
+					: `Plugin switch refused for ${params.id}.`;
 			if (
 				first !== undefined &&
 				(first.kind === "required" || first.kind === "locked" || first.kind === "blocked")
 			) {
-				throw forbidden(`Plugin ${params.id} cannot be toggled (${first.kind}).`);
+				throw forbidden(details);
 			}
-			const reason = first !== undefined ? first.kind : "refused";
-			throw invalid("args", `Plugin switch refused for ${params.id}: ${reason}.`);
+			throw invalid("args", details);
 		}
 		const pendingApply = typeof controlRef.toApply?.value === "number" ? controlRef.toApply.value : undefined;
 		return {
@@ -3944,10 +4159,79 @@ async function callSettingsApplyPlugins(
 	}
 	// `ControlPlugins` enforces owner-only admission (`admitOwner`), throwing `forbidden` for non-owners.
 	const controlRef = await ctx.get(ControlPlugins, {});
+	let lastApplyWatch: Awaited<ReturnType<typeof controlRef.lastApply.watch>> | undefined;
 	try {
-		await controlRef.apply({}, callCtx);
+		let latestRecord: ApplyRecord | null = null;
+		let targetSeq: number | undefined;
+		let waitResolve: (() => void) | undefined;
+
+		if (controlRef.lastApply !== undefined && typeof controlRef.lastApply.watch === "function") {
+			lastApplyWatch = await controlRef.lastApply.watch(callCtx);
+			latestRecord = lastApplyWatch.value;
+			lastApplyWatch.start(async (call) => {
+				if (call.kind === "failed") {
+					const done = waitResolve;
+					waitResolve = undefined;
+					done?.();
+					return;
+				}
+				latestRecord = call.value;
+				if (targetSeq !== undefined && latestRecord !== null && latestRecord.seq >= targetSeq) {
+					const done = waitResolve;
+					waitResolve = undefined;
+					done?.();
+				}
+			});
+		}
+
+		const applied = await controlRef.apply({}, callCtx);
+		targetSeq = applied.seq;
+
+		if (
+			lastApplyWatch !== undefined &&
+			(latestRecord === null || latestRecord.seq < targetSeq) &&
+			!callCtx.abortSignal?.aborted
+		) {
+			await new Promise<void>((resolve) => {
+				let settled = false;
+				const finish = (): void => {
+					if (settled) return;
+					settled = true;
+					waitResolve = undefined;
+					clearTimeout(timer);
+					callCtx.abortSignal?.removeEventListener("abort", finish);
+					resolve();
+				};
+				waitResolve = finish;
+				if (latestRecord !== null && latestRecord.seq >= targetSeq!) {
+					finish();
+					return;
+				}
+				const timer = setTimeout(finish, 5_000);
+				timer.unref?.();
+				callCtx.abortSignal?.addEventListener("abort", finish, { once: true });
+				if (lastApplyWatch?.closed !== undefined) {
+					void lastApplyWatch.closed.then(finish);
+				}
+			});
+		}
+
+		if (latestRecord !== null && latestRecord.seq >= applied.seq) {
+			if (recordFailed(latestRecord)) {
+				throw new ChordError({
+					code: "unavailable",
+					message: formatApplyRecordFailure(latestRecord),
+				});
+			}
+			return {
+				ok: true,
+				...(latestRecord.restartNeeded.length > 0 ? { restartNeeded: true as const } : {}),
+			};
+		}
+
 		return { ok: true };
 	} finally {
+		if (lastApplyWatch !== undefined) void lastApplyWatch.stop();
 		controlRef.release();
 	}
 }

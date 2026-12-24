@@ -23,10 +23,11 @@ import {
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
+import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import { Machines } from "@earendil-works/pi-roam/v1/environments";
 import { Files, FolderListing } from "@earendil-works/pi-roam/v1/files";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
-import { ModelProvider, type ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import { ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import type { InterfaceHolder, Things } from "@earendil-works/pi-roam/v1/server";
 import type { MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
 import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
@@ -36,9 +37,11 @@ import type {
 	FilesTreeSnap,
 	GitDiffSnap,
 	GitStatusSnap,
+	HomeOverviewSnap,
 	InboxListSnap,
 	PreferencesSnap,
 	ResultFrame,
+	SessionInfoSnap,
 	SessionsListSnap,
 	SettingsOverviewSnap,
 	SnapFrame,
@@ -840,5 +843,423 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 		const filesReadFixture = readResultFixtureFrame<"files.read">("files.read.json");
 		assert.equal(filesReadFixture.kind, "result");
 		assert.deepEqual(filesReadResult, filesReadFixture.data);
+	});
+
+	it("matches adapter-generated S2-D fixtures (home.overview, settings.overview.plugins, session.info, files.read.too_large, git.status.unavailable) with zero ref leaks", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(obj: T, granted?: readonly string[]): T => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				...(granted !== undefined ? { granted: new Set(granted) } : {}),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		let mode: "normal" | "unavail" = "normal";
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_s2d_fix",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef({
+							info: makeStaticWatchable({ present: true, workspace: "ws_root", name: "Demo Pi", parent: null }),
+							activity: makeStaticWatchable({
+								touchedAt: 1766563200000,
+								attention: "none",
+								summary: { run: "idle", main: "1" },
+							}),
+						});
+					case ThingsList.name: {
+						if (params?.kind === AgentKind.name) {
+							if (mode === "unavail") throw forbidden("No access");
+							return trackRef({
+								list: makeStaticWatchable({
+									rows: [{ thing: "agt_1", kind: AgentKind.name, name: "Agent" }],
+								}),
+							});
+						}
+						if (mode === "unavail") throw forbidden("No global things");
+						return trackRef({
+							list: makeStaticWatchable({
+								rows: [
+									{
+										thing: "prov_anthropic",
+										kind: "pi.providers.anthropic",
+										name: "Anthropic",
+										hidden: false,
+										available: true,
+										letIn: true,
+										blocked: null,
+									},
+									{
+										thing: "tools_coding",
+										kind: "pi.coding.tools",
+										name: "Coding tools",
+										hidden: false,
+										available: true,
+										letIn: true,
+										blocked: null,
+									},
+								],
+							}),
+						});
+					}
+					case ManagedThingsList.name: {
+						if (mode === "unavail") throw forbidden("No managed things");
+						return trackRef({
+							list: makeStaticWatchable({
+								rows: [
+									{
+										thing: "prov_anthropic",
+										kind: "pi.providers.anthropic",
+										implements: ModelProvider.name,
+										name: "Anthropic",
+										from: "ws_root",
+										hidden: false,
+										available: true,
+										letIn: true,
+										blocked: null,
+									},
+								],
+							}),
+						});
+					}
+					case SessionModels.name:
+						return trackRef(
+							{
+								listed: makeStaticWatchable(1),
+								list: async () => [
+									{
+										provider: "prov_anthropic",
+										name: "Anthropic",
+										providerName: "Anthropic",
+										models: [
+											{
+												model: "claude-opus-5-6",
+												name: "Claude Opus",
+												reasoning: true,
+												contextWindow: 1000000,
+											},
+											{
+												model: "claude-sonnet-5-6",
+												name: "Claude Sonnet",
+												reasoning: true,
+												contextWindow: 1000000,
+											},
+											{
+												model: "claude-haiku-5-6",
+												name: "Claude Haiku",
+												reasoning: false,
+												contextWindow: 200000,
+											},
+										],
+									},
+								],
+							},
+							["worker"],
+						);
+					case ControlPlugins.name:
+						return trackRef({
+							plugins: makeStaticWatchable({
+								rows: [
+									{
+										plugin: "clickpm.odin",
+										root: "/plugins/user",
+										origin: "yours",
+										rootRequired: false,
+										manifest: { name: "clickpm.odin", title: "Pi Roam Remastered" },
+										warnings: 0,
+										needs: 0,
+										state: { kind: "changed" },
+										switch: { kind: "free", on: true, from: "app" },
+									},
+									{
+										plugin: "pi.backup",
+										root: "/plugins/builtin",
+										origin: "earendil",
+										rootRequired: true,
+										manifest: { name: "pi.backup", title: "Backup" },
+										warnings: 0,
+										needs: 0,
+										state: { kind: "loaded" },
+										switch: { kind: "required", why: { kind: "base" } },
+									},
+									{
+										plugin: "pi.translations",
+										root: "/plugins/builtin",
+										origin: "earendil",
+										rootRequired: false,
+										manifest: { name: "pi.translations", title: "Translations" },
+										warnings: 0,
+										needs: 0,
+										state: { kind: "off_pending" },
+										switch: { kind: "free", on: false, from: "app" },
+									},
+								],
+							}),
+							toApply: makeStaticWatchable(1),
+							failing: makeStaticWatchable({
+								rows: [
+									{
+										plugin: "clickpm.odin",
+										hostKey: "server",
+										host: { kind: "server" },
+										lines: ["build warning: check manifest"],
+									},
+								],
+							}),
+						});
+					case AgentKind.contract.name:
+						return trackRef({
+							model: makeStaticWatchable({
+								provider: "prov_anthropic",
+								model: "claude-opus-5-6",
+								thinking: "high",
+							}),
+							location: makeStaticWatchable({ machine: "mach_1", folder: "/repo" }),
+							conversations: makeStaticWatchable({ rows: [] }),
+						});
+					case AgentConversation.name:
+						if (mode === "unavail") throw forbidden("No conv access");
+						return trackRef(
+							{
+								view: makeStaticWatchable({
+									entries: [
+										{
+											id: 1,
+											kind: "pi.user",
+											model: [{ role: "system", content: "You are a helpful coding assistant." }],
+										},
+										{
+											id: 2,
+											kind: "pi.assistant",
+											model: [{ model: "claude-opus-5-6", durationMs: 1450, stopReason: "end_turn" }],
+										},
+										{
+											id: 3,
+											kind: "pi.tool-result",
+											model: [{ toolName: "read", durationMs: 120, isError: false }],
+										},
+									],
+									docs: {
+										"pi.usage": {
+											models: {
+												"claude-opus-5-6": {
+													input: 20000,
+													output: 4800,
+													cacheRead: 0,
+													cacheWrite: 0,
+													totalTokens: 24800,
+													cost: { total: 0.37 },
+												},
+											},
+										},
+										"pi.live": {
+											tools: [{ callId: "1", name: "odin test", status: "running" }],
+										},
+									},
+								}),
+							},
+							["read"],
+						);
+					case Vcs.name:
+						return trackRef({
+							stack: async () => ({
+								kind: "repository",
+								stack: { branch: "feat/s2d", base: null, revisions: [] },
+							}),
+						});
+					case Machines.name:
+						return trackRef({ machines: makeStaticWatchable({ rows: [] }) });
+					case Files.name:
+						return trackRef({
+							read: async () => ({ kind: "download", size: 1572864 }),
+						});
+					default:
+						throw forbidden(`Unhandled: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const asModelProvider: InterfaceHolder<typeof ModelProvider> = async (_target) =>
+			trackRef({
+				info: makeStaticWatchable({
+					providerType: "anthropic",
+					providerName: "Anthropic",
+					method: "api_key" as const,
+					status: "signedIn" as const,
+					catalog: { kind: "listed" as const },
+				}),
+			}) as unknown as Awaited<ReturnType<InterfaceHolder<typeof ModelProvider>>>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => mockCtx,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Demo Pi",
+			asModelProvider,
+		});
+		const abort = new AbortController();
+		await backend.hello(abort.signal);
+
+		// 1. home.overview normal
+		let homeSnap: HomeOverviewSnap | undefined;
+		const unsubHome = await backend.subscribe(
+			"s7",
+			"home.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					homeSnap = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		unsubHome();
+		assert.deepEqual(homeSnap, readFixtureFrame<"home.overview">("home.overview.json").data);
+
+		// 2. settings.overview.plugins
+		let setSnap: SettingsOverviewSnap | undefined;
+		const setOps: unknown[] = [];
+		const unsubSet = await backend.subscribe(
+			"s9",
+			"settings.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					setSnap = d;
+				},
+				emitOps: (ops) => {
+					for (const op of ops) {
+						if (op.op === "replace_settings") {
+							setOps.push(op);
+							setSnap = {
+								...(op.pluginsCount !== undefined ? { pluginsCount: op.pluginsCount } : {}),
+								...(op.pendingApply !== undefined ? { pendingApply: op.pendingApply } : {}),
+								things: op.things,
+								...(op.plugins !== undefined ? { plugins: op.plugins } : {}),
+								...(op.providers !== undefined ? { providers: op.providers } : {}),
+							};
+						}
+					}
+				},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		await new Promise((r) => setTimeout(r, 15));
+		unsubSet();
+		assert.deepEqual(setSnap, readFixtureFrame<"settings.overview">("settings.overview.plugins.json").data);
+		void setOps;
+
+		// 3. session.info normal
+		let sinfoSnap: SessionInfoSnap | undefined;
+		const unsubSinfo = await backend.subscribe(
+			"s10",
+			"session.info",
+			{ session: "ses_alpha_1" },
+			{
+				emitSnap: (d) => {
+					sinfoSnap = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		unsubSinfo();
+		assert.deepEqual(sinfoSnap, readFixtureFrame<"session.info">("session.info.json").data);
+
+		// 4. files.read.too_large
+		const tooLargeRes = await backend.call(
+			"files.read",
+			{ session: "ses_alpha_1", path: "/repo/huge.log" },
+			abort.signal,
+		);
+		assert.deepEqual(tooLargeRes, readResultFixtureFrame<"files.read">("files.read.too_large.json").data);
+
+		// 5. unavailable variants (home.overview.unavailable, session.info.unavailable, git.status.unavailable)
+		mode = "unavail";
+		let homeUnavail: HomeOverviewSnap | undefined;
+		const unsubHU = await backend.subscribe(
+			"s8",
+			"home.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					homeUnavail = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		unsubHU();
+		assert.deepEqual(homeUnavail, readFixtureFrame<"home.overview">("home.overview.unavailable.json").data);
+
+		let sinfoUnavail: SessionInfoSnap | undefined;
+		const unsubSU = await backend.subscribe(
+			"s11",
+			"session.info",
+			{ session: "ses_alpha_1" },
+			{
+				emitSnap: (d) => {
+					sinfoUnavail = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		unsubSU();
+		assert.deepEqual(sinfoUnavail, readFixtureFrame<"session.info">("session.info.unavailable.json").data);
+
+		// git.status.unavailable with reason="noFolder": ThingsList returns empty agent list & Machines returns empty
+		const noFolderCtx = {
+			...mockCtx,
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				if (Type.name === ThingsList.name && params?.kind === AgentKind.name) {
+					return trackRef({ list: makeStaticWatchable({ rows: [] }) });
+				}
+				return mockCtx.get(Type, params as never);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+		const noFolderBackend = createChordStreamBackend(noFolderCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Demo Pi",
+		});
+		let gsUnavail: GitStatusSnap | undefined;
+		const unsubGU = await noFolderBackend.subscribe(
+			"s12",
+			"git.status",
+			{ session: "ses_alpha_1" },
+			{
+				emitSnap: (d) => {
+					gsUnavail = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		unsubGU();
+		assert.deepEqual(gsUnavail, readFixtureFrame<"git.status">("git.status.unavailable.json").data);
+
+		assert.equal(openRefs, 0, "S2-D fixture generation must release all Chord references");
 	});
 });

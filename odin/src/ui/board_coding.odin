@@ -854,8 +854,20 @@ files_parent_path :: proc(cur, root: string) -> string {
 	return parent
 }
 
+// L2: Human-readable file size formatter (uses `context.temp_allocator`).
+@(private)
+format_file_size :: proc(bytes: int) -> string {
+	if bytes < 1024 {
+		return fmt.tprintf("%d B", max(bytes, 0))
+	}
+	if bytes < 1024 * 1024 {
+		return fmt.tprintf("%.1f KB", f64(bytes) / 1024.0)
+	}
+	return fmt.tprintf("%.1f MB", f64(bytes) / (1024.0 * 1024.0))
+}
+
 // ============================================================================
-// ChangesPane (K2, K3, K7: Live git.status + git.diff, per-session scope, virtualized hunks)
+// ChangesPane (K2, K3, K7, L6, L7: Live git.status + git.diff, per-session scope, virtualized hunks)
 // ============================================================================
 
 build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
@@ -866,7 +878,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	gd_error := proto.store_topic_error(store, .Git_Diff)
 
 	// State 1: Disconnected
-	if !store.connected || !store.hello_valid || gs_status == .Disconnected {
+	if !store.connected || !store.hello_valid {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##changes_off_%d", pane_idx),
@@ -874,6 +886,27 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 			shell_tr(sh, .Status_Not_Connected),
 			shell_tr(sh, .Rail_Waiting_Connection),
 			classic_route = classic_target,
+		)
+		return
+	}
+
+	// L6: Connected, but no active session (e.g., Project route)
+	if len(store.active_session_id) == 0 {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##changes_nosess_%d", pane_idx),
+			.Git_Compare, sh.theme.text_muted_color,
+			shell_tr(sh, .Pane_No_Session),
+		)
+		return
+	}
+
+	if gs_status == .Disconnected {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##changes_wait_%d", pane_idx),
+			.Clock, sh.theme.accent_color,
+			shell_tr(sh, .Common_Loading),
 		)
 		return
 	}
@@ -907,13 +940,15 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 		return
 	}
 
-	// Unavailable / offline / no folder (`changes.nowhere`) with Retry
+	// L7: Only `reason == .No_Folder` uses `changes.nowhere`; all other unavailable reasons use `changes.load_failed` + raw error
 	if gs_status == .Ready && store.git_status_state == .Unavailable {
+		is_no_folder := store.git_status_reason == .No_Folder
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##changes_unavail_%d", pane_idx),
 			.Alert_Circle, sh.theme.status_yellow,
-			shell_tr(sh, .Changes_Nowhere),
+			shell_tr(sh, is_no_folder ? .Changes_Nowhere : .Changes_Load_Failed),
+			detail = is_no_folder ? "" : store.git_status_error,
 			retry_topics = {.Git_Status, .Git_Diff},
 			classic_route = classic_target,
 		)
@@ -1213,11 +1248,13 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 			fill_height = false,
 		)
 	} else if store.git_diff_state == .Unavailable {
+		is_no_folder := store.git_diff_reason == .No_Folder
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##diff_unavail_%d", pane_idx),
 			.Alert_Circle, sh.theme.status_yellow,
-			shell_tr(sh, .Changes_Nowhere),
+			shell_tr(sh, is_no_folder ? .Changes_Nowhere : .Changes_Diff_Load_Failed),
+			detail = is_no_folder ? "" : store.git_diff_error,
 			retry_topics = {.Git_Diff},
 			fill_height = false,
 		)
@@ -1298,47 +1335,48 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 					if dl_item.kind == "add" || dl_item.kind == "+" do k = '+'
 					else if dl_item.kind == "del" || dl_item.kind == "-" do k = '-'
 
-					ln := ui_make_box_f(&sh.ui, {.Draw_Background}, "##dln_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
+					ln := ui_make_box_f(&sh.ui, {.Draw_Background}, "##dln_%d_%d", pane_idx, row_idx)
 					ln.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
 					ln.style.direction = .X
-					ln.style.align = {.Start, .Start}
+					ln.style.align = {.Start, .Center}
 					ln.style.background_color = k == '+' ? add_bg : (k == '-' ? del_bg : Color{})
 					ui_push_parent(&sh.ui, ln)
 
-					st := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##dlns_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
+					st := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##dlns_%d_%d", pane_idx, row_idx)
 					st.style.size = {ui_px(2.5), ui_px(row_h, 1.0)}
 					st.style.background_color = k == '+' ? sh.theme.status_green : (k == '-' ? sh.theme.status_red : Color{})
 
-					lo := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlno_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
-					lo.text = dl_item.old_line > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.old_line)) : ""
-					lo.style.size = {ui_px(32.0), ui_px(20.0)}
-					lo.style.padding = {0, 2.0, 6.0, 0}
+					lo := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlno_%d_%d", pane_idx, row_idx)
+					lo.text = (vr.is_first && dl_item.old_line > 0) ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.old_line)) : ""
+					lo.style.size = {ui_px(32.0), ui_px(row_h, 1.0)}
+					lo.style.padding = {0, 0, 6.0, 0}
 					lo.style.font = {size_dp = 10.0, is_mono = true}
 					lo.style.text_color = sh.theme.line_number_color
-					lo.style.text_align = .Top_Right
+					lo.style.text_align = .Center_Right
 
-					lnew := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnn_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
-					lnew.text = dl_item.new_line > 0 ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.new_line)) : ""
-					lnew.style.size = {ui_px(32.0), ui_px(20.0)}
-					lnew.style.padding = {0, 2.0, 6.0, 0}
+					lnew := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnn_%d_%d", pane_idx, row_idx)
+					lnew.text = (vr.is_first && dl_item.new_line > 0) ? ui_frame_string(&sh.ui, fmt.tprintf("%d", dl_item.new_line)) : ""
+					lnew.style.size = {ui_px(32.0), ui_px(row_h, 1.0)}
+					lnew.style.padding = {0, 0, 6.0, 0}
 					lnew.style.font = {size_dp = 10.0, is_mono = true}
 					lnew.style.text_color = sh.theme.line_number_color
-					lnew.style.text_align = .Top_Right
+					lnew.style.text_align = .Center_Right
 
-					pm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnpm_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
-					pm.text = k == '+' ? "+" : (k == '-' ? "−" : " ")
-					pm.style.size = {ui_px(14.0), ui_px(20.0)}
-					pm.style.padding = {0, 2.0, 0, 0}
+					pm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnpm_%d_%d", pane_idx, row_idx)
+					pm.text = vr.is_first ? (k == '+' ? "+" : (k == '-' ? "−" : " ")) : " "
+					pm.style.size = {ui_px(14.0), ui_px(row_h, 1.0)}
 					pm.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
 					pm.style.text_color = k == '+' ? sh.theme.status_green : (k == '-' ? sh.theme.status_red : sh.theme.text_muted_color)
-					pm.style.text_align = .Top_Center
+					pm.style.text_align = .Center
 
-					cd := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##dlnc_%d_%d_%d", pane_idx, vr.hunk_idx, vr.line_idx)
-					cd.text = ui_frame_string(&sh.ui, dl_item.text)
+					seg_txt := dl_item.text[vr.seg_start:vr.seg_end]
+					cd := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnc_%d_%d", pane_idx, row_idx)
+					cd.text = ui_frame_string(&sh.ui, seg_txt)
 					cd.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
-					cd.style.padding = {4.0, 2.0, 8.0, 2.0}
+					cd.style.padding = {4.0, 0, 8.0, 0}
 					cd.style.font = code_font
 					cd.style.text_color = sh.theme.foreground
+					cd.style.text_align = .Center_Left
 					ui_pop_parent(&sh.ui)
 				}
 			}
@@ -1377,7 +1415,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 }
 
 // ============================================================================
-// FilesPane (K2, K4, K7: Live files.tree + files.read, directory nav, virtualized viewer)
+// FilesPane (K2, K4, K7, L2, L4, L5, L6, L7: Live files.tree + files.read, directory nav, virtualized viewer)
 // ============================================================================
 
 build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
@@ -1386,7 +1424,7 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 	ft_error := proto.store_topic_error(store, .Files_Tree)
 
 	// State 1: Disconnected
-	if !store.connected || !store.hello_valid || ft_status == .Disconnected {
+	if !store.connected || !store.hello_valid {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##files_off_%d", pane_idx),
@@ -1398,37 +1436,22 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 		return
 	}
 
-	// State 3: Subscription failure
-	if ft_status == .Failed {
+	// L6: Connected, but no active session (e.g., Project route)
+	if len(store.active_session_id) == 0 {
 		build_pane_state_view(
 			sh, store,
-			fmt.tprintf("##files_err_%d", pane_idx),
-			.Alert_Circle, sh.theme.status_red,
-			shell_tr(sh, .Files_Load_Failed),
-			detail = ft_error,
-			retry_topics = {.Files_Tree},
-			classic_route = classic_target,
+			fmt.tprintf("##files_nosess_%d", pane_idx),
+			.Folder, sh.theme.text_muted_color,
+			shell_tr(sh, .Pane_No_Session),
 		)
 		return
 	}
 
-	// Unavailable (offline / permission denied / folder read failed) with raw error + Retry
-	if ft_status == .Ready && store.files_state == .Unavailable {
-		build_pane_state_view(
-			sh, store,
-			fmt.tprintf("##files_unavail_%d", pane_idx),
-			.Alert_Circle, sh.theme.status_yellow,
-			shell_tr(sh, .Files_Unreachable),
-			detail = store.files_error,
-			retry_topics = {.Files_Tree},
-			classic_route = classic_target,
-		)
-		return
-	}
-
-	// Header Bar (`36dp`): Parent folder button (bounded by working directory) + Path + Refresh + Classic
+	// L4: Always render the Header Bar (`36dp`) so Parent folder, path, Refresh, and Classic stay
+	// accessible even when entering an unreadable or deleted subdirectory (`Failed` or `Unavailable`).
 	cur_path := len(store.files_path) > 0 ? store.files_path : sh.files_browse_path
-	can_up := files_can_go_up(cur_path, store.files_root_path)
+	root_for_session := (len(store.files_root_session) == 0 || store.files_root_session == store.active_session_id) ? store.files_root_path : ""
+	can_up := files_can_go_up(cur_path, root_for_session)
 
 	hdr := ui_make_box_f(&sh.ui, {}, "##files_hdr_%d", pane_idx)
 	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
@@ -1441,7 +1464,7 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 	if can_up {
 		up_sig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##files_up_%d", pane_idx), shell_tr(sh, .Files_Up_Folder), .Chevron_Left, .Ghost, .Small)
 		if up_sig.clicked {
-			parent := files_parent_path(cur_path, store.files_root_path)
+			parent := files_parent_path(cur_path, root_for_session)
 			shell_set_files_browse_path(sh, store, parent)
 		}
 	}
@@ -1472,8 +1495,36 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 	ui_pop_parent(&sh.ui)
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##files_div_%d", pane_idx), true, true)
 
+	// State 3: Subscription failure (content area only — header stays above!)
+	if ft_status == .Failed {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_err_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_red,
+			shell_tr(sh, .Files_Load_Failed),
+			detail = ft_error,
+			retry_topics = {.Files_Tree},
+			classic_route = classic_target,
+		)
+		return
+	}
+
+	// L4 + L7: Unavailable (offline / permission denied / folder read failed) uses `files.load_failed` + raw error
+	if ft_status == .Ready && store.files_state == .Unavailable {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_unavail_%d", pane_idx),
+			.Alert_Circle, sh.theme.status_yellow,
+			shell_tr(sh, .Files_Load_Failed),
+			detail = store.files_error,
+			retry_topics = {.Files_Tree},
+			classic_route = classic_target,
+		)
+		return
+	}
+
 	// State 2: Initial loading
-	if ft_status == .Loading && len(store.files_entries) == 0 {
+	if (ft_status == .Loading || ft_status == .Disconnected) && len(store.files_entries) == 0 {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##files_load_%d", pane_idx),
@@ -1636,7 +1687,18 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 			ui_pop_parent(&sh.ui)
 		}
 
-		if store.open_file_binary {
+		if store.open_file_too_large {
+			// L2: Files exceeding upstream `FILES_TEXT_MAX` (1 MiB) show `files.too_large` + formatted size + Classic entry.
+			size_detail := store.open_file_size > 0 ? fmt.tprintf("%s: %s", shell_tr(sh, .Common_Size), format_file_size(store.open_file_size)) : ""
+			build_pane_state_view(
+				sh, store,
+				fmt.tprintf("##files_large_%d", pane_idx),
+				.File_Text, sh.theme.text_muted_color,
+				shell_tr(sh, .Files_Too_Large),
+				detail = size_detail,
+				classic_route = classic_target,
+			)
+		} else if store.open_file_binary {
 			build_pane_state_view(
 				sh, store,
 				fmt.tprintf("##files_bin_%d", pane_idx),
@@ -1688,11 +1750,11 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 				tsp.style.size = {ui_pct(1.0, 0.0), ui_px(top_h, 1.0)}
 			}
 
-			for li := first_ln; li < last_ln; li += 1 {
-				span := fcache.lines[li]
-				row_h := fcache.y_offsets[li + 1] - fcache.y_offsets[li]
+			for vi := first_ln; vi < last_ln; vi += 1 {
+				span := fcache.lines[vi]
+				row_h := fcache.y_offsets[vi + 1] - fcache.y_offsets[vi]
 				line_txt := store.open_file_content[span.start:span.end]
-				build_code_line(&sh.ui, &sh.theme, pane_idx, li + 1, line_txt, row_h, code_font)
+				build_code_line(&sh.ui, &sh.theme, pane_idx, vi, span.is_first ? int(span.source_line) : 0, line_txt, row_h, code_font)
 			}
 
 			bot_h := total_h - fcache.y_offsets[last_ln]
@@ -1709,27 +1771,28 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 }
 
 @(private)
-build_code_line :: proc(ctx: ^UI_Context, theme: ^Theme, pane_idx, num: int, text: string, row_h: f32, code_font: UI_Font_Spec) {
-	row := ui_make_box_f(ctx, {}, "##cln_%d_%d", pane_idx, num)
+build_code_line :: proc(ctx: ^UI_Context, theme: ^Theme, pane_idx, visual_idx, line_num: int, text: string, row_h: f32, code_font: UI_Font_Spec) {
+	row := ui_make_box_f(ctx, {}, "##cln_%d_%d", pane_idx, visual_idx)
 	row.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
 	row.style.direction = .X
-	row.style.align = {.Start, .Start}
+	row.style.align = {.Start, .Center}
 	ui_push_parent(ctx, row)
 
-	nbox := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##clnn_%d_%d", pane_idx, num)
-	nbox.text = ui_frame_string(ctx, fmt.tprintf("%d", num))
-	nbox.style.size = {ui_px(38.0), ui_px(20.0)}
-	nbox.style.padding = {0, 2.0, 10.0, 0}
+	nbox := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##clnn_%d_%d", pane_idx, visual_idx)
+	nbox.text = line_num > 0 ? ui_frame_string(ctx, fmt.tprintf("%d", line_num)) : ""
+	nbox.style.size = {ui_px(38.0), ui_px(row_h, 1.0)}
+	nbox.style.padding = {0, 0, 10.0, 0}
 	nbox.style.font = {size_dp = 10.5, is_mono = true}
 	nbox.style.text_color = theme.line_number_color
-	nbox.style.text_align = .Top_Right
+	nbox.style.text_align = .Center_Right
 
-	cbox := ui_make_box_f(ctx, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##clnc_%d_%d", pane_idx, num)
+	cbox := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##clnc_%d_%d", pane_idx, visual_idx)
 	cbox.text = ui_frame_string(ctx, text)
 	cbox.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
-	cbox.style.padding = {0, 2.0, 12.0, 2.0}
+	cbox.style.padding = {0, 0, 12.0, 0}
 	cbox.style.font = code_font
 	cbox.style.text_color = theme.foreground
+	cbox.style.text_align = .Center_Left
 	ui_pop_parent(ctx)
 }
 
@@ -1743,7 +1806,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: i
 	tm_error := proto.store_topic_error(store, .Terminals_List)
 
 	// State 1: Disconnected
-	if !store.connected || !store.hello_valid || tm_status == .Disconnected {
+	if !store.connected || !store.hello_valid {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##term_off_%d", pane_idx),
@@ -1755,8 +1818,19 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: i
 		return
 	}
 
+	// L6: Connected, but no active session
+	if len(store.active_session_id) == 0 {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##term_nosess_%d", pane_idx),
+			.Terminal, sh.theme.text_muted_color,
+			shell_tr(sh, .Pane_No_Session),
+		)
+		return
+	}
+
 	// State 2: Loading
-	if tm_status == .Loading && len(store.terminals) == 0 {
+	if (tm_status == .Loading || tm_status == .Disconnected) && len(store.terminals) == 0 {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##term_load_%d", pane_idx),

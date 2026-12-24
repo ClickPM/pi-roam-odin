@@ -439,6 +439,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			pref = .En
 		}
 		ui.shell_set_language_pref(&v.shell, pref)
+		ui.shell_clear_pref_lang_error(&v.shell)
 		if v.surface.width > 0 && v.surface.height > 0 {
 			ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s, advance_clock = false)
 			flush_shell_effects(v)
@@ -448,12 +449,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 	case .Session_Created:
 		proto.store_ensure_created_session(&v.store, ev.created_id, ev.call_target_id)
 		// Account modal sits on top of the underlying page without changing origin.
-		base_route := v.store.route
-		base_kind := v.store.route_kind
-		if v.store.route_kind == .Account_Modal {
-			base_route = proto.route_without_account_modal(v.store.route, context.temp_allocator)
-			base_kind = proto.classify_route(base_route)
-		}
+		base_route, base_kind := proto.effective_base_route(&v.store, context.temp_allocator)
 		still_on_origin := (base_kind == .Start_Project &&
 			proto.extract_new_session_project_id(base_route, v.store.root_workspace) == ev.call_target_id) ||
 			(base_kind == .Coding_Session && len(v.store.active_session_id) == 0 &&
@@ -481,7 +477,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Call_Result:
-		ui.shell_handle_call_result(&v.shell, ev.call_id, ev.call_kind)
+		ui.shell_handle_call_result(&v.shell, ev.call_id, ev.call_kind, ev.call_target_id, ev.call_restart_needed)
 		view_mark_dirty(v)
 
 	case .Sub_Error:
@@ -504,7 +500,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			view_mark_dirty(v)
 			return
 		}
-		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message) {
+		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
 			ui.shell_show_toast(&v.shell, msg)
 		}

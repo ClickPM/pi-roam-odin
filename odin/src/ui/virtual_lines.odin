@@ -4,11 +4,14 @@ import "core:math"
 import "core:strings"
 import proto "../proto"
 
-// K7: Virtualized Visible-Line Layout Cache for large Files & Diffs (up to 512 KiB / 10,000+ lines).
-// - Computes prefix-sum Y offsets across all lines (accounting for `pre-wrap` wrapping of long lines).
-// - Only rebuilds when content revision, available code column width, font size, or DPI scale changes.
-// - Provides O(log N) binary search to find the exact visible row range `[first, last)` for any scroll offset,
-//   so UI_Box creation per frame is strictly O(visible rows) rather than O(total lines).
+// K7 + L1: Virtualized Visible-Line Layout Cache for large Files, Diffs, and Session Info Prompts
+// (up to 512 KiB / 10,000+ lines, including single-line 512 KiB files).
+// - Virtualizes by *wrapped visual row* rather than source line so even a 512 KiB single-line file
+//   or diff creates only O(visible visual rows) UI_Boxes per frame.
+// - Caches wrapped byte spans inside `Virtual_*_Cache`, invalidated strictly on content revision,
+//   available width, font size, or DPI scale; drawing frames do zero re-wrapping.
+// - Shares one `UI_Rune_Width_Cache` across the entire cache sync so files with 10,000+ tabbed lines
+//   measure each distinct rune at most once.
 
 Virtual_Layout_Sig :: struct {
 	win_w:       f32,
@@ -19,11 +22,14 @@ Virtual_Layout_Sig :: struct {
 }
 
 Virtual_File_Line :: struct {
-	start: u32,
-	end:   u32,
+	source_line: u32,  // 1-based source line number (shown only when `is_first` is true)
+	start:       u32,  // byte offset into `content`
+	end:         u32,  // byte offset into `content`
+	is_first:    bool, // true for the first wrapped visual row of a source line
 }
 
 Virtual_File_Cache :: struct {
+	valid:         bool,
 	rev:           u64,
 	avail_w:       f32,
 	font_size:     f32,
@@ -40,12 +46,16 @@ Virtual_Diff_Row_Kind :: enum u8 {
 }
 
 Virtual_Diff_Row :: struct {
-	kind:     Virtual_Diff_Row_Kind,
-	hunk_idx: u32,
-	line_idx: u32,
+	kind:      Virtual_Diff_Row_Kind,
+	hunk_idx:  u32,
+	line_idx:  u32,
+	seg_start: u32,  // byte offset into `hunks[hunk_idx].lines[line_idx].text`
+	seg_end:   u32,  // byte offset into `hunks[hunk_idx].lines[line_idx].text`
+	is_first:  bool, // true for the first wrapped visual row of a diff line
 }
 
 Virtual_Diff_Cache :: struct {
+	valid:         bool,
 	rev:           u64,
 	avail_w:       f32,
 	font_size:     f32,
@@ -66,39 +76,30 @@ virtual_diff_cache_destroy :: proc(c: ^Virtual_Diff_Cache) {
 	delete(c.y_offsets)
 }
 
-// Fast monospace single-line check + exact `ui_wrap_text_lines` fallback for long / non-ASCII lines.
-// Matches `layout_wrap_text_pass` height calculation (`max(font_size * 1.52, 16.0) * wrapped_count + pad_y`).
+// Checks whether a pure-ASCII line (including tabs) fits on a single visual row using `cache`.
 @(private)
-measure_prewrap_row_height :: proc(
+ascii_line_fits_cached :: #force_inline proc(
 	ctx: ^UI_Context,
-	text: string,
-	avail_w: f32,
-	font: UI_Font_Spec,
-	mono_char_w: f32,
-	min_row_h: f32,
-	pad_y: f32,
-) -> f32 {
-	line_h := max(font.size_dp * 1.52, 16.0)
-	if len(text) == 0 {
-		return max(min_row_h, line_h + pad_y)
-	}
-	limit := max(avail_w, 48.0)
-
-	// O(len) fast path for short pure-ASCII lines (avoids allocating wrap slices for 99% of lines).
-	is_ascii_no_tab := true
-	for i := 0; i < len(text); i += 1 {
-		b := text[i]
-		if b >= 0x80 || b == '\t' {
-			is_ascii_no_tab = false
-			break
+	line: string,
+	limit: f32,
+	cache: ^UI_Rune_Width_Cache,
+) -> (fits: bool, is_ascii: bool) {
+	w: f32 = 0
+	for i := 0; i < len(line); i += 1 {
+		b := line[i]
+		if b >= 0x80 {
+			return false, false
+		}
+		if !cache.ascii_has[b] {
+			cache.ascii_w[b] = ui_measure_text(ctx, line[i:i + 1], cache.font)
+			cache.ascii_has[b] = true
+		}
+		w += cache.ascii_w[b]
+		if w > limit {
+			return false, true
 		}
 	}
-	if is_ascii_no_tab && f32(len(text)) * mono_char_w <= limit * 0.90 {
-		return max(min_row_h, line_h + pad_y)
-	}
-
-	wrapped := ui_wrap_text_lines(ctx, text, limit, font)
-	return max(min_row_h, f32(max(len(wrapped), 1)) * line_h + pad_y)
+	return true, true
 }
 
 virtual_file_cache_sync :: proc(
@@ -110,17 +111,18 @@ virtual_file_cache_sync :: proc(
 	font: UI_Font_Spec,
 ) {
 	clamped_w := math.round(max(avail_w, 48.0))
-	if c.rev == rev &&
+	if c.valid &&
+	   c.rev == rev &&
 	   abs(c.avail_w - clamped_w) < 0.5 &&
 	   abs(c.font_size - font.size_dp) < 0.01 &&
 	   abs(c.dpi_scale - ctx.dpi_scale) < 0.01 &&
-	   len(c.y_offsets) == len(c.lines) + 1 &&
-	   (len(content) == 0 || len(c.lines) > 0) {
+	   len(c.y_offsets) == len(c.lines) + 1 {
 		return
 	}
 
 	clear(&c.lines)
 	clear(&c.y_offsets)
+	c.valid = true
 	c.rev = rev
 	c.avail_w = clamped_w
 	c.font_size = font.size_dp
@@ -131,9 +133,14 @@ virtual_file_cache_sync :: proc(
 		return
 	}
 
-	mono_w := max(ui_measure_text(ctx, "M", font), 1.0)
+	row_h := max(20.0, max(font.size_dp * 1.52, 16.0))
+	cache: UI_Rune_Width_Cache
+	ui_rune_width_cache_init(&cache, font, context.temp_allocator)
+	spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
+
 	y: f32 = 0.0
 	pos := 0
+	src_line: u32 = 0
 	for pos <= len(content) {
 		rel := strings.index_byte(content[pos:], '\n')
 		end := rel >= 0 ? pos + rel : len(content)
@@ -142,14 +149,45 @@ virtual_file_cache_sync :: proc(
 			line_end -= 1
 		}
 		// Skip a single trailing empty line after a final '\n' (matching `strings.split_lines_iterator`).
-		if rel < 0 && pos == len(content) && len(c.lines) > 0 {
+		if rel < 0 && pos == len(content) && src_line > 0 {
 			break
 		}
+		src_line += 1
 		line := content[pos:line_end]
-		append(&c.lines, Virtual_File_Line{start = u32(pos), end = u32(line_end)})
-		row_h := measure_prewrap_row_height(ctx, line, clamped_w, font, mono_w, 20.0, 4.0)
-		y += row_h
-		append(&c.y_offsets, y)
+
+		if len(line) == 0 {
+			append(&c.lines, Virtual_File_Line{
+				source_line = src_line,
+				start       = u32(pos),
+				end         = u32(line_end),
+				is_first    = true,
+			})
+			y += row_h
+			append(&c.y_offsets, y)
+		} else if fits, is_ascii := ascii_line_fits_cached(ctx, line, clamped_w, &cache); is_ascii && fits {
+			append(&c.lines, Virtual_File_Line{
+				source_line = src_line,
+				start       = u32(pos),
+				end         = u32(line_end),
+				is_first    = true,
+			})
+			y += row_h
+			append(&c.y_offsets, y)
+		} else {
+			clear(&spans)
+			ui_wrap_para_spans(ctx, line, clamped_w, font, &cache, &spans)
+			for sp, si in spans {
+				append(&c.lines, Virtual_File_Line{
+					source_line = src_line,
+					start       = u32(pos) + sp.start,
+					end         = u32(pos) + sp.end,
+					is_first    = si == 0,
+				})
+				y += row_h
+				append(&c.y_offsets, y)
+			}
+		}
+
 		if rel < 0 {
 			break
 		}
@@ -166,17 +204,18 @@ virtual_diff_cache_sync :: proc(
 	font: UI_Font_Spec,
 ) {
 	clamped_w := math.round(max(avail_w, 48.0))
-	if c.rev == rev &&
+	if c.valid &&
+	   c.rev == rev &&
 	   abs(c.avail_w - clamped_w) < 0.5 &&
 	   abs(c.font_size - font.size_dp) < 0.01 &&
 	   abs(c.dpi_scale - ctx.dpi_scale) < 0.01 &&
-	   len(c.y_offsets) == len(c.rows) + 1 &&
-	   (len(hunks) == 0 || len(c.rows) > 0) {
+	   len(c.y_offsets) == len(c.rows) + 1 {
 		return
 	}
 
 	clear(&c.rows)
 	clear(&c.y_offsets)
+	c.valid = true
 	c.rev = rev
 	c.avail_w = clamped_w
 	c.font_size = font.size_dp
@@ -187,19 +226,56 @@ virtual_diff_cache_sync :: proc(
 		return
 	}
 
-	mono_w := max(ui_measure_text(ctx, "M", font), 1.0)
+	row_h := max(20.0, max(font.size_dp * 1.52, 16.0))
+	cache: UI_Rune_Width_Cache
+	ui_rune_width_cache_init(&cache, font, context.temp_allocator)
+	spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
+
 	y: f32 = 0.0
 	for hunk, hi in hunks {
 		if len(hunk.header) > 0 {
-			append(&c.rows, Virtual_Diff_Row{kind = .Hunk_Header, hunk_idx = u32(hi)})
+			append(&c.rows, Virtual_Diff_Row{kind = .Hunk_Header, hunk_idx = u32(hi), is_first = true})
 			y += 22.0
 			append(&c.y_offsets, y)
 		}
 		for dl_item, ri in hunk.lines {
-			append(&c.rows, Virtual_Diff_Row{kind = .Diff_Line, hunk_idx = u32(hi), line_idx = u32(ri)})
-			row_h := measure_prewrap_row_height(ctx, dl_item.text, clamped_w, font, mono_w, 20.0, 4.0)
-			y += row_h
-			append(&c.y_offsets, y)
+			txt := dl_item.text
+			if len(txt) == 0 {
+				append(&c.rows, Virtual_Diff_Row{
+					kind     = .Diff_Line,
+					hunk_idx = u32(hi),
+					line_idx = u32(ri),
+					is_first = true,
+				})
+				y += row_h
+				append(&c.y_offsets, y)
+			} else if fits, is_ascii := ascii_line_fits_cached(ctx, txt, clamped_w, &cache); is_ascii && fits {
+				append(&c.rows, Virtual_Diff_Row{
+					kind      = .Diff_Line,
+					hunk_idx  = u32(hi),
+					line_idx  = u32(ri),
+					seg_start = 0,
+					seg_end   = u32(len(txt)),
+					is_first  = true,
+				})
+				y += row_h
+				append(&c.y_offsets, y)
+			} else {
+				clear(&spans)
+				ui_wrap_para_spans(ctx, txt, clamped_w, font, &cache, &spans)
+				for sp, si in spans {
+					append(&c.rows, Virtual_Diff_Row{
+						kind      = .Diff_Line,
+						hunk_idx  = u32(hi),
+						line_idx  = u32(ri),
+						seg_start = sp.start,
+						seg_end   = sp.end,
+						is_first  = si == 0,
+					})
+					y += row_h
+					append(&c.y_offsets, y)
+				}
+			}
 		}
 	}
 }

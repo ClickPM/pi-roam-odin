@@ -1,0 +1,10 @@
+{
+	"kind": "result",
+	"callId": "c2",
+	"data": {
+		"path": "/repo/huge.log",
+		"content": "",
+		"tooLarge": true,
+		"size": 1572864
+	}
+}

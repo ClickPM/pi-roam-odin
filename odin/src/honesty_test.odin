@@ -176,9 +176,58 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 	add(out, proto.store_topic_error(store, .Git_Status))
 	add(out, proto.store_topic_error(store, .Git_Diff))
 	add(out, proto.store_topic_error(store, .Terminals_List))
+	add(out, proto.store_topic_error(store, .Session_Info))
+	add(out, proto.store_topic_error(store, .Home_Overview))
+	add(out, proto.store_topic_error(store, .Settings_Overview))
+	add(out, proto.store_topic_error(store, .Preferences))
 	add(out, store.files_path)
 	add(out, store.files_root_path)
 	add(out, store.files_error)
+	add(out, store.git_status_error)
+	add(out, store.git_diff_error)
+	add(out, store.pref_language)
+	for gt in store.home_things {
+		add(out, gt.id)
+		add(out, gt.kind)
+		add(out, gt.title)
+	}
+	for pv in store.settings_providers {
+		add(out, pv.id)
+		add(out, pv.name)
+	}
+	for pl in store.settings_plugins {
+		add(out, pl.id)
+		add(out, pl.title)
+		add(out, pl.errors)
+	}
+	add(out, store.session_info.session)
+	add(out, store.session_info.overview.model)
+	add(out, store.session_info.overview.thinking)
+	add(out, store.session_info.overview.working_dir)
+	add(out, store.session_info.overview.branch)
+	if store.session_info.overview.tokens_used > 0 {
+		add(out, fmt.tprintf("%d", store.session_info.overview.tokens_used))
+	}
+	if store.session_info.overview.cost_usd > 0 {
+		if store.session_info.overview.cost_usd < 0.01 {
+			add(out, fmt.tprintf("$%.4f", store.session_info.overview.cost_usd))
+		} else {
+			add(out, fmt.tprintf("$%.2f", store.session_info.overview.cost_usd))
+		}
+	}
+	if len(store.session_info.prompt) > 0 {
+		piter := store.session_info.prompt
+		for ln in strings.split_lines_iterator(&piter) {
+			add(out, ln)
+		}
+	}
+	for tr in store.session_info.trace {
+		add(out, tr.step)
+	}
+	for tk in store.session_info.tasks {
+		add(out, tk.id)
+		add(out, tk.title)
+	}
 	add(out, store.open_file_path)
 	add(out, store.open_file_language)
 	add(out, store.open_file_error)
@@ -746,6 +795,74 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	collect_store_backend_texts(&pop_store, &pop_backend)
 	pop_store.route_kind = .Coding_Session
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Chat_Error_Banner", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	// M7: Honesty & pseudo-locale audit across ALL new S2-D screens (Home, Providers, Plugins, Preferences, Session Info)
+	proto.store_begin_topic_sub(&pop_store, .Home_Overview, "s7")
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_HOME_OVERVIEW, true)
+	proto.store_begin_topic_sub(&pop_store, .Settings_Overview, "s9")
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_SETTINGS_OVERVIEW_PLUGINS, true)
+	proto.store_begin_topic_sub(&pop_store, .Session_Info, "s10")
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_SESSION_INFO, true)
+	proto.store_begin_topic_sub(&pop_store, .Preferences, "s11")
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"snap","subId":"s11","topic":"preferences","data":{"language":null}}`), true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+
+	// Home (populated, unavailable, empty, loading, failed)
+	pop_store.route_kind = .Home_Launcher
+	run_screen(t, &sh, &pop_store, &tree, "Home/Live_Populated", "board_home", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.home_things_state = .Unavailable
+	run_screen(t, &sh, &pop_store, &tree, "Home/Global_Unavailable", "board_home", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.home_things_state = .Normal
+	pop_store.settings_has_providers = false
+	run_screen(t, &sh, &pop_store, &tree, "Home/Providers_NoAccess", "board_home", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.settings_has_providers = true
+
+	// Settings -> Model Providers (populated, empty, no-access)
+	pop_store.route_kind = .Settings_Center
+	sh.settings_section = .Providers
+	run_screen(t, &sh, &pop_store, &tree, "Settings/Providers_Live", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.settings_has_providers = false
+	run_screen(t, &sh, &pop_store, &tree, "Settings/Providers_NoAccess", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.settings_has_providers = true
+
+	// Plugins (owner populated, confirm-disable-self modal, restart notice, disconnected mid-apply, non-owner)
+	pop_store.route_kind = .Plugins_Page
+	run_screen(t, &sh, &pop_store, &tree, "Plugins/Owner_Populated", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	sh.plugin_confirm_disable_self = true
+	run_screen(t, &sh, &pop_store, &tree, "Plugins/Confirm_Disable_Self", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	sh.plugin_confirm_disable_self = false
+	sh.plugin_restart_needed = true
+	sh.plugin_apply_disconnected = true
+	run_screen(t, &sh, &pop_store, &tree, "Plugins/Restart_And_Disc", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	sh.plugin_restart_needed = false
+	sh.plugin_apply_disconnected = false
+	pop_store.settings_has_plugins = false
+	run_screen(t, &sh, &pop_store, &tree, "Plugins/NonOwner", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.settings_has_plugins = true
+
+	// Account -> Preferences (system, other language, unavailable)
+	pop_store.route_kind = .Account_Modal
+	sh.account_section = .Preferences
+	run_screen(t, &sh, &pop_store, &tree, "Account/Preferences_System", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"ops","subId":"s11","ops":[{"op":"replace_preferences","language":"ja"}]}`), true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+	run_screen(t, &sh, &pop_store, &tree, "Account/Preferences_OtherLang", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Preferences].status = .Failed
+	run_screen(t, &sh, &pop_store, &tree, "Account/Preferences_Unavailable", "board_settings", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.topics[.Preferences].status = .Ready
+
+	// Session Info (all 4 tabs + unavailable + loading + failed)
+	pop_store.route_kind = .Coding_Session
+	clear(&sh.panes.groups[0].tabs)
+	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Session_Info)
+	sh.panes.groups[0].active_tab = .Session_Info
+	for tab in ui.Session_Info_Tab {
+		sh.session_info_tab = tab
+		run_screen(t, &sh, &pop_store, &tree, fmt.tprintf("Coding/SessionInfo_%v", tab), "board_collab", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	}
+	pop_store.session_info.state = .Unavailable
+	run_screen(t, &sh, &pop_store, &tree, "Coding/SessionInfo_Unavailable", "board_collab", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.session_info.state = .Normal
 
 	// Verify NO exemption entry is stale (tables may only shrink, never retain obsolete entries).
 	for ex, ei in FAKE_DATA_EXEMPTIONS {

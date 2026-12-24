@@ -1,0 +1,36 @@
+{
+	"kind": "snap",
+	"subId": "s8",
+	"topic": "home.overview",
+	"data": {
+		"piName": "Demo Pi",
+		"apps": [
+			{
+				"id": "pi.coding.app",
+				"title": "Coding",
+				"description": "Sessions, files, Git review, and terminals",
+				"route": "/?app=pi.coding.app"
+			},
+			{
+				"id": "pi.chrome.inbox",
+				"title": "Inbox",
+				"description": "Waiting approvals, questions, and history",
+				"route": "/-/~inbox?app=pi.coding.app"
+			},
+			{
+				"id": "pi.chrome.settings",
+				"title": "Settings",
+				"description": "Model providers, plugins, and Pi configuration",
+				"route": "/at/w/ws_root/settings"
+			},
+			{
+				"id": "pi.onboarding.app",
+				"title": "Show me around",
+				"description": "Interactive tour of Pi Roam",
+				"route": "/?app=pi.onboarding.app"
+			}
+		],
+		"globalThingsState": "unavailable",
+		"globalThings": []
+	}
+}

@@ -3944,8 +3944,8 @@ test_d5_global_and_session_settings_targets :: proc(t: ^testing.T) {
 	_ = pi_odin_view_key(view, &cmd_comma)
 	testing.expect_value(t, view.store.route, "/at/w/ws_root/settings")
 
-	// Settings fallback card (e.g. Providers) must also target root workspace /at/w/ws_root/settings.
-	view.shell.settings_section = .Providers
+	// Settings fallback card (e.g. Defaults) must also target root workspace /at/w/ws_root/settings.
+	view.shell.settings_section = .Defaults
 	view_mark_dirty(view)
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
 	has_root_settings_route := false
@@ -6558,11 +6558,11 @@ test_k2_coding_pane_five_states_and_unavailable :: proc(t: ^testing.T) {
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 	testing.expect(t, has_text(v, "is not in a repository"), "Changes noRepository must show no_repository copy")
 
-	// unavailable + Retry
-	gs_unavail := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"","baseBranch":"","state":"unavailable","changedFiles":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	// unavailable (reason="noFolder") + Retry
+	gs_unavail := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"","baseBranch":"","state":"unavailable","reason":"noFolder","changedFiles":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
 	pi_odin_view_transport_recv(v, raw_data(gs_unavail), c.size_t(len(gs_unavail)), true)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
-	testing.expect(t, has_text(v, "does not work in a folder"), "Changes unavailable must show nowhere copy")
+	testing.expect(t, has_text(v, "does not work in a folder"), "Changes unavailable (noFolder) must show nowhere copy")
 	clear_sends(&mock)
 	ubtn, uok := find_button(v, "Retry")
 	testing.expect(t, uok, "Changes unavailable must render Retry button")
@@ -6612,7 +6612,7 @@ test_k2_coding_pane_five_states_and_unavailable :: proc(t: ^testing.T) {
 	ft_unavail := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","state":"unavailable","error":"EACCES: denied","entries":[]}}`, proto.store_topic_sub_id(&v.store, .Files_Tree))
 	pi_odin_view_transport_recv(v, raw_data(ft_unavail), c.size_t(len(ft_unavail)), true)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
-	testing.expect(t, has_text(v, "Cannot reach this machine"), "Files unavailable must show unreachable copy")
+	testing.expect(t, has_text(v, "Could not load folder."), "Files unavailable must show load_failed copy (L7)")
 	testing.expect(t, has_text(v, "EACCES: denied"), "Files unavailable must show raw upstream error")
 	clear_sends(&mock)
 	if fb, fok := find_button(v, "Retry"); fok {
@@ -7408,7 +7408,8 @@ test_k7_virtualized_10000_lines_file_and_diff :: proc(t: ^testing.T) {
 	// ---- Part B: 10,000-line Multi-Hunk Diff ----
 	v.shell.panes.groups[1].active_tab = .Changes
 	sync_subscriptions(v)
-	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status), context.temp_allocator)
+	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
+	defer delete(gs_sub)
 	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/big","baseBranch":"main","changedFiles":[{"path":"big.odin","status":"M","additions":10000,"deletions":0}]}}`, gs_sub)
 	pi_odin_view_transport_recv(v, raw_data(gs_snap), c.size_t(len(gs_snap)), true)
 
@@ -7459,4 +7460,1366 @@ test_k7_virtualized_10000_lines_file_and_diff :: proc(t: ^testing.T) {
 	rf_before = mock.request_frame_count
 	testing.expect(t, !pi_odin_view_frame(v, t_now + 0.016), "Settled 10,000-line diff must not render idle frames")
 	testing.expect_value(t, mock.request_frame_count, rf_before)
+}
+
+// ============================================================================
+// S2-D L1: O(N) ui_wrap_text_lines parity, 512 KB single-line File & Diff
+//          virtualization, and 11,000-line tabbed file width change
+// ============================================================================
+
+@(test)
+test_l1_wrap_text_parity_and_linear_measurements :: proc(t: ^testing.T) {
+	// Reference copy of the pre-L1 `ui_wrap_text_lines` algorithm to assert 100% break-point parity.
+	legacy_is_cjk :: proc(r: rune) -> bool {
+		return (r >= 0x2E80 && r <= 0x9FFF) || (r >= 0xF900 && r <= 0xFAFF) || (r >= 0xFF00 && r <= 0xFFEF) || (r >= 0x3000 && r <= 0x303F)
+	}
+	legacy_no_start :: proc(r: rune) -> bool {
+		switch r {
+		case '，', '。', '、', '；', '：', '！', '？', '）', '》', '】', '」', '』', '”', '’',
+		     '.', ',', ';', ':', '!', '?', ')', ']', '}':
+			return true
+		}
+		return false
+	}
+	legacy_no_end :: proc(r: rune) -> bool {
+		switch r {
+		case '（', '《', '【', '「', '『', '“', '‘', '(', '[', '{':
+			return true
+		}
+		return false
+	}
+	legacy_can_break :: proc(prev_prev_r, prev_r, cur_r: rune) -> bool {
+		if legacy_no_start(cur_r) || legacy_no_end(prev_r) do return false
+		if prev_r == ' ' || prev_r == '\t' do return true
+		if prev_r == '/' || prev_r == '·' || prev_r == '，' || prev_r == '。' || prev_r == '、' ||
+		   prev_r == '；' || prev_r == '：' || prev_r == '！' || prev_r == '？' ||
+		   prev_r == '）' || prev_r == '》' || prev_r == '】' || prev_r == '」' || prev_r == '』' {
+			return true
+		}
+		if prev_r == '-' && cur_r != '-' && prev_prev_r != '-' && prev_prev_r != ' ' && prev_prev_r != 0 do return true
+		if legacy_is_cjk(prev_r) || legacy_is_cjk(cur_r) do return true
+		return false
+	}
+	legacy_wrap :: proc(ctx: ^ui.UI_Context, text: string, max_w: f32, font: ui.UI_Font_Spec) -> []string {
+		lines := make([dynamic]string, context.temp_allocator)
+		if len(text) == 0 {
+			append(&lines, "")
+			return lines[:]
+		}
+		limit := max(max_w, 48.0)
+		para_iter := text
+		for para in strings.split_lines_iterator(&para_iter) {
+			if len(para) == 0 {
+				append(&lines, "")
+				continue
+			}
+			if ui.ui_measure_text(ctx, para, font) <= limit {
+				append(&lines, para)
+				continue
+			}
+			start := 0
+			for start < len(para) {
+				if ui.ui_measure_text(ctx, para[start:], font) <= limit {
+					append(&lines, para[start:])
+					break
+				}
+				last_ok := start
+				last_break := start
+				prev_r: rune = 0
+				prev_prev_r: rune = 0
+				cut := len(para)
+				for r, rel_bi in para[start:] {
+					bi := start + rel_bi
+					if bi > start {
+						w := ui.ui_measure_text(ctx, para[start:bi], font)
+						if w <= limit {
+							last_ok = bi
+							if legacy_can_break(prev_prev_r, prev_r, r) {
+								last_break = bi
+							}
+						} else {
+							if last_break > start {
+								cut = last_break
+							} else if last_ok > start {
+								cut = last_ok
+							} else {
+								cut = bi
+							}
+							break
+						}
+					}
+					prev_prev_r = prev_r
+					prev_r = r
+				}
+				if cut == len(para) {
+					if last_break > start {
+						cut = last_break
+					} else if last_ok > start {
+						cut = last_ok
+					}
+				}
+				if cut <= start {
+					for _, rel_bi in para[start:] {
+						if rel_bi > 0 {
+							cut = start + rel_bi
+							break
+						}
+					}
+					if cut <= start do cut = len(para)
+				}
+				append(&lines, strings.trim_right(para[start:cut], " \t"))
+				next_start := cut
+				for next_start < len(para) && (para[next_start] == ' ' || para[next_start] == '\t') {
+					next_start += 1
+				}
+				start = next_start
+			}
+		}
+		if len(lines) == 0 do append(&lines, "")
+		return lines[:]
+	}
+
+	ctx: ui.UI_Context
+	ui.ui_ctx_init(&ctx)
+	defer ui.ui_ctx_destroy(&ctx)
+
+	samples := [?]string{
+		"",
+		"   ",
+		"你好世界，这是一段测试文本！（包含括号、标点与顿号，确保不断在行首或行尾。）",
+		"The quick brown fox jumps over the lazy dog with hyphenated-word -- double-dash and foo/bar/baz.",
+		"在 Pi Roam Remastered 里编辑 odin/src/ui/core.odin，确保 120Hz 流畅运行。",
+		"alpha    beta      gamma   delta     ",
+		"\t\tindented\twith\t\tmultiple\ttabs\t\ttrailing\t",
+		"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+		"🚀🎉🔥Hello世界👍🏽✨🚀🎉🔥Hello世界👍🏽✨end",
+		"line1\n\nline3 with trailing spaces   \nfinal",
+		"          ",
+	}
+	widths := [?]f32{48.0, 90.0, 160.0, 280.0}
+	fonts := [?]ui.UI_Font_Spec{
+		{size_dp = 11.5, weight = 400, is_mono = false},
+		{size_dp = 11.5, weight = 600, is_mono = false},
+		{size_dp = 11.5, weight = 400, is_mono = true},
+	}
+
+	for sample in samples {
+		for w in widths {
+			for f in fonts {
+				old_lines := legacy_wrap(&ctx, sample, w, f)
+				new_lines := ui.ui_wrap_text_lines(&ctx, sample, w, f)
+				testing.expectf(
+					t,
+					len(old_lines) == len(new_lines),
+					"Wrap line count mismatch for width=%.0f mono=%v sample=%q: old=%d new=%d",
+					w, f.is_mono, sample, len(old_lines), len(new_lines),
+				)
+				for i in 0 ..< min(len(old_lines), len(new_lines)) {
+					testing.expectf(
+						t,
+						old_lines[i] == new_lines[i],
+						"Wrap line %d mismatch for width=%.0f mono=%v sample=%q: old=%q new=%q",
+						i, w, f.is_mono, sample, old_lines[i], new_lines[i],
+					)
+				}
+			}
+		}
+	}
+
+	// Linearity check: count total `measure_fn` calls and measured bytes on 4 KB vs 16 KB single line.
+	Measure_Stats :: struct {
+		calls: int,
+		bytes: i64,
+	}
+	counting_measure :: proc(ud: rawptr, text: string, font_size_dp: f32, is_mono: bool, is_bold: bool) -> f32 {
+		st := (^Measure_Stats)(ud)
+		st.calls += 1
+		st.bytes += i64(len(text))
+		return ui.fallback_measure_text(text, font_size_dp, is_mono, is_bold)
+	}
+
+	stats: Measure_Stats
+	ctx.measure_fn = counting_measure
+	ctx.measure_ud = &stats
+
+	make_long_line :: proc(n: int) -> string {
+		b := make([]u8, n)
+		for i in 0 ..< n {
+			b[i] = u8('a' + (i % 26))
+		}
+		return string(b)
+	}
+	s_4k := make_long_line(4096)
+	defer delete(s_4k)
+	s_16k := make_long_line(16384)
+	defer delete(s_16k)
+
+	mono_font := ui.UI_Font_Spec{size_dp = 11.5, is_mono = true}
+	stats = {}
+	_ = ui.ui_wrap_text_lines(&ctx, s_4k, 320.0, mono_font)
+	bytes_4k := stats.bytes
+	calls_4k := stats.calls
+
+	stats = {}
+	_ = ui.ui_wrap_text_lines(&ctx, s_16k, 320.0, mono_font)
+	bytes_16k := stats.bytes
+	calls_16k := stats.calls
+
+	// Must not scale quadratically (on O(N^2) code, 4x length causes ~16x bytes and >16000 calls).
+	testing.expectf(t, calls_16k <= 16384 * 2, "16 KB wrap calls must be <= O(N), got %d", calls_16k)
+	testing.expectf(t, bytes_16k <= 16384 * 4, "16 KB measured bytes must be <= O(N), got %d (4k=%d)", bytes_16k, bytes_4k)
+	_ = calls_4k
+}
+
+@(test)
+test_l1_virtualized_512kb_single_line_and_11k_tabs :: proc(t: ^testing.T) {
+	Measure_Stats :: struct {
+		calls: int,
+		bytes: i64,
+	}
+	counting_measure :: proc(ud: rawptr, text: string, font_size_dp: f32, is_mono: bool, is_bold: bool) -> f32 {
+		st := (^Measure_Stats)(ud)
+		st.calls += 1
+		st.bytes += i64(len(text))
+		return ui.fallback_measure_text(text, font_size_dp, is_mono, is_bold)
+	}
+
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	stats: Measure_Stats
+	v.shell.measure_fn = counting_measure
+	v.shell.measure_ud = &stats
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) do return true
+		}
+		return false
+	}
+	has_exact_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.text == needle do return true
+		}
+		return false
+	}
+	settle_frames :: proc(v: ^View, t_now: ^f64) {
+		for _ in 0 ..< 10 {
+			if !pi_odin_view_frame(v, t_now^) do break
+			t_now^ += 0.1
+		}
+	}
+	find_largest_scroll_box :: proc(v: ^View) -> (^ui.UI_Box, bool) {
+		best: ^ui.UI_Box = nil
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if .Scroll_Y in b.flags {
+				if best == nil || b.view_bounds.y > best.view_bounds.y {
+					best = b
+				}
+			}
+		}
+		return best, best != nil
+	}
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Files
+	sync_subscriptions(v)
+
+	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	ft_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","entries":[{"name":"bundle.min.js","path":"/repo/bundle.min.js","kind":"file","size":524288}]}}`, ft_sub)
+	pi_odin_view_transport_recv(v, raw_data(ft_snap), c.size_t(len(ft_snap)), true)
+
+	// Build a 512 KiB single-line file (no newlines) with distinct start and end markers.
+	make_single_line_payload :: proc(total_bytes: int, prefix, suffix: string) -> string {
+		buf := make([]u8, total_bytes)
+		copy(buf[0:len(prefix)], prefix)
+		body_start := len(prefix)
+		body_end := total_bytes - len(suffix)
+		for i := body_start; i < body_end; i += 1 {
+			buf[i] = (i % 19 == 0) ? ' ' : u8('a' + (i % 26))
+		}
+		copy(buf[body_end:], suffix)
+		return string(buf)
+	}
+
+	// ---- Part A: 512 KiB single-line File ----
+	s_512k := make_single_line_payload(512 * 1024, "START_OF_512KB_FILE ", " END_OF_512KB_FILE")
+	defer delete(s_512k)
+
+	v.store.open_file_status = .Ready
+	delete(v.store.open_file_session); v.store.open_file_session = strings.clone("ses_alpha_1")
+	delete(v.store.open_file_path); v.store.open_file_path = strings.clone("/repo/bundle.min.js")
+	delete(v.store.open_file_content); v.store.open_file_content = strings.clone(s_512k)
+	v.store.open_file_rev += 1
+
+	t_now: f64 = 1.0
+	stats = {}
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+
+	testing.expectf(t, stats.calls < 4000, "512 KB single-line file wrap must not blow up measure calls, got %d", stats.calls)
+	testing.expectf(t, stats.bytes < 512 * 1024, "512 KB single-line file wrap must not re-measure quadratically, got %d bytes", stats.bytes)
+	testing.expectf(t, len(v.shell.ui.box_cache) < 450, "512 KB single-line file must cap UI boxes per frame, got %d", len(v.shell.ui.box_cache))
+	testing.expect(t, has_text(v, "START_OF_512KB_FILE"), "Top of 512 KB single-line file must show start marker")
+	testing.expect(t, has_exact_text(v, "1"), "First visual row of line 1 must show line number 1")
+	testing.expect(t, !has_text(v, "END_OF_512KB_FILE"), "Tail of 512 KB single-line file must not be materialized at top")
+
+	// Scroll to bottom: tail visible, box count capped, line number "1" NOT repeated on continuation rows.
+	viewer_box, vok := find_largest_scroll_box(v)
+	testing.expect(t, vok, "files viewer scroll box must exist")
+	max_scroll := max(0.0, viewer_box.view_bounds.y - ui.rect_h(viewer_box.rect))
+	testing.expect(t, max_scroll > 50000.0, "512 KB single-line file must wrap into thousands of visual rows")
+	viewer_box.scroll.y = max_scroll
+	viewer_box.scroll_target.y = max_scroll
+	stats = {}
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+
+	testing.expectf(t, len(v.shell.ui.box_cache) < 450, "512 KB single-line file at bottom must cap UI boxes, got %d", len(v.shell.ui.box_cache))
+	testing.expect(t, has_text(v, "END_OF_512KB_FILE"), "Scrolling to bottom of 512 KB single-line file must show end marker")
+	testing.expect(t, !has_exact_text(v, "1"), "Continuation visual rows at bottom must not repeat line number 1")
+	// Cache hit during scroll: measured bytes must be tiny (only chrome/labels, never re-wrapping 512 KB)
+	testing.expectf(t, stats.bytes < 16384, "Scrolling 512 KB file must reuse cached wrap spans, got %d measured bytes", stats.bytes)
+
+	// Zero idle frames after settling
+	rf_before := mock.request_frame_count
+	testing.expect(t, !pi_odin_view_frame(v, t_now + 0.016), "Settled 512 KB single-line file must not request idle frames")
+	testing.expect_value(t, mock.request_frame_count, rf_before)
+
+	// ---- Part B: 512 KiB single-line Diff ----
+	v.shell.panes.groups[1].active_tab = .Changes
+	sync_subscriptions(v)
+	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
+	defer delete(gs_sub)
+	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/min","baseBranch":"main","changedFiles":[{"path":"bundle.min.js","status":"M","additions":1,"deletions":0}]}}`, gs_sub)
+	pi_odin_view_transport_recv(v, raw_data(gs_snap), c.size_t(len(gs_snap)), true)
+
+	s_diff_512k := make_single_line_payload(512 * 1024, "START_OF_512KB_DIFF ", " END_OF_512KB_DIFF")
+	defer delete(s_diff_512k)
+
+	proto.store_clear_topic_data(&v.store, .Git_Diff)
+	v.store.topics[.Git_Diff].status = .Ready
+	v.store.git_diff_session = strings.clone("ses_alpha_1")
+	v.store.git_diff_path = strings.clone("bundle.min.js")
+	h: proto.Git_Diff_Hunk
+	h.header = strings.clone("@@ -0,0 +42,1 @@")
+	append(&h.lines, proto.Git_Diff_Line{kind = strings.clone("add"), new_line = 42, text = strings.clone(s_diff_512k)})
+	append(&v.store.git_hunks, h)
+	v.store.git_diff_rev += 1
+
+	stats = {}
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+
+	testing.expectf(t, stats.bytes < 512 * 1024, "512 KB single-line diff must wrap linearly, got %d bytes", stats.bytes)
+	testing.expectf(t, len(v.shell.ui.box_cache) < 500, "512 KB single-line diff must cap UI boxes, got %d", len(v.shell.ui.box_cache))
+	testing.expect(t, has_text(v, "START_OF_512KB_DIFF"), "Top of 512 KB diff must show start marker")
+	testing.expect(t, has_exact_text(v, "42"), "First visual row of diff line 42 must show line number 42")
+	testing.expect(t, !has_text(v, "END_OF_512KB_DIFF"), "Tail of 512 KB diff must not be materialized at top")
+
+	diff_scroll, dok := find_largest_scroll_box(v)
+	testing.expect(t, dok, "diff scroll box must exist")
+	dmax := max(0.0, diff_scroll.view_bounds.y - ui.rect_h(diff_scroll.rect))
+	diff_scroll.scroll.y = dmax
+	diff_scroll.scroll_target.y = dmax
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+
+	testing.expectf(t, len(v.shell.ui.box_cache) < 500, "512 KB single-line diff at bottom must cap UI boxes, got %d", len(v.shell.ui.box_cache))
+	testing.expect(t, has_text(v, "END_OF_512KB_DIFF"), "Scrolling to bottom of 512 KB single-line diff must show end marker")
+	testing.expect(t, !has_exact_text(v, "42"), "Continuation visual rows of diff line 42 must not repeat line number 42")
+
+	rf_before = mock.request_frame_count
+	testing.expect(t, !pi_odin_view_frame(v, t_now + 0.016), "Settled 512 KB single-line diff must not request idle frames")
+	testing.expect_value(t, mock.request_frame_count, rf_before)
+
+	// ---- Part C: 11,000-line file with tabs changing width & DPI ----
+	v.shell.panes.groups[1].active_tab = .Files
+	sync_subscriptions(v)
+
+	tb: strings.Builder
+	strings.builder_init(&tb)
+	defer strings.builder_destroy(&tb)
+	for i in 1 ..= 11000 {
+		fmt.sbprintf(&tb, "\t\tline_%d\tvalue_alpha_beta_gamma_delta_epsilon_zeta_eta\n", i)
+	}
+	delete(v.store.open_file_content)
+	v.store.open_file_content = strings.clone(strings.to_string(tb))
+	v.store.open_file_rev += 1
+
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+	viewer_box, _ = find_largest_scroll_box(v)
+	h_1440 := viewer_box.view_bounds.y
+
+	// Resize narrower: cache rebuilds using shared rune width cache (only ~60 distinct ASCII bytes!)
+	stats = {}
+	pi_odin_view_resize(v, 880, 900, 1.0)
+	settle_frames(v, &t_now)
+	viewer_box, _ = find_largest_scroll_box(v)
+	h_880 := viewer_box.view_bounds.y
+
+	testing.expectf(t, h_880 > h_1440, "11,000 tabbed lines narrower width must wrap taller (1440=%.1f, 880=%.1f)", h_1440, h_880)
+	testing.expectf(t, stats.calls < 5000, "Resizing 11,000 tabbed lines must not measure every line individually, got %d calls", stats.calls)
+
+	// DPI change must invalidate cache cleanly
+	pi_odin_view_resize(v, 880, 900, 2.0)
+	settle_frames(v, &t_now)
+	testing.expectf(t, abs(v.shell.virtual_file[1].dpi_scale - 2.0) < 0.01, "Virtual_File_Cache must track DPI scale")
+}
+
+// ============================================================================
+// S2-D L4, L5, L6: Files error keeps top bar, root path preserved across
+//                  project round-trip & reconnect, no-session pane copy
+// ============================================================================
+
+@(test)
+test_l4_files_unavailable_and_failed_keep_up_button :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) do return true
+		}
+		return false
+	}
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Files
+	sync_subscriptions(v)
+
+	// Root directory snapshot establishes working folder `/repo`
+	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	root_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","entries":[{"name":"secret","path":"/repo/secret","kind":"dir"}]}}`, ft_sub)
+	pi_odin_view_transport_recv(v, raw_data(root_snap), c.size_t(len(root_snap)), true)
+	_ = pi_odin_view_frame(v, 1.0)
+
+	// Enter unreadable subdirectory `/repo/secret`
+	ui.shell_set_files_browse_path(&v.shell, &v.store, "/repo/secret")
+	sync_subscriptions(v)
+	ft_sub2 := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	unavail_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo/secret","state":"unavailable","error":"EACCES: permission denied","entries":[]}}`, ft_sub2)
+	pi_odin_view_transport_recv(v, raw_data(unavail_snap), c.size_t(len(unavail_snap)), true)
+	_ = pi_odin_view_frame(v, 1.1)
+
+	// Header with "Parent folder" button must remain visible when state is unavailable
+	testing.expect(t, has_text(v, "Parent folder"), "L4: Files pane must keep Parent folder button when subdirectory is unavailable")
+	testing.expect(t, has_text(v, "EACCES: permission denied"), "Files pane must still show raw error text")
+	testing.expect(t, has_text(v, "Could not load folder."), "L7: Files unavailable must use files.load_failed title, not unreachable")
+
+	// Also verify subscription `.Failed` keeps the Parent folder button
+	ft_err := tjson_id(`{"kind":"error","subId":"%s","code":"forbidden","message":"folder denied"}`, ft_sub2)
+	pi_odin_view_transport_recv(v, raw_data(ft_err), c.size_t(len(ft_err)), true)
+	_ = pi_odin_view_frame(v, 1.2)
+	testing.expect(t, has_text(v, "Parent folder"), "L4: Files pane must keep Parent folder button when files.tree subscription fails")
+}
+
+@(test)
+test_l5_files_root_preserved_across_project_roundtrip_and_reconnect :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Files
+	sync_subscriptions(v)
+
+	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	root_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","entries":[{"name":"src","path":"/repo/src","kind":"dir"}]}}`, ft_sub)
+	pi_odin_view_transport_recv(v, raw_data(root_snap), c.size_t(len(root_snap)), true)
+	testing.expect_value(t, v.store.files_root_path, "/repo")
+
+	// Browse into `/repo/src`
+	ui.shell_set_files_browse_path(&v.shell, &v.store, "/repo/src")
+	sync_subscriptions(v)
+	ft_sub_src := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	src_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo/src","entries":[{"name":"main.odin","path":"/repo/src/main.odin","kind":"file"}]}}`, ft_sub_src)
+	pi_odin_view_transport_recv(v, raw_data(src_snap), c.size_t(len(src_snap)), true)
+	testing.expect_value(t, v.store.files_root_path, "/repo")
+
+	// Case 1: Visit Project route, then return to ses_alpha_1
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/proj_alpha?app=pi.coding.app"}`))
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
+	ft_sub_ret := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	ret_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo/src","entries":[{"name":"main.odin","path":"/repo/src/main.odin","kind":"file"}]}}`, ft_sub_ret)
+	pi_odin_view_transport_recv(v, raw_data(ret_snap), c.size_t(len(ret_snap)), true)
+	testing.expect_value(t, v.store.files_root_path, "/repo")
+	testing.expect(t, ui.files_can_go_up(v.store.files_path, v.store.files_root_path), "L5: Must still be able to go up after returning from Project route")
+
+	// Case 2: Disconnect & reconnect while in `/repo/src` must never overwrite working folder with `/repo/src`
+	pi_odin_view_transport_closed(v, 1006)
+	pi_odin_view_transport_open(v)
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	ft_sub_rec := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	rec_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo/src","entries":[{"name":"main.odin","path":"/repo/src/main.odin","kind":"file"}]}}`, ft_sub_rec)
+	pi_odin_view_transport_recv(v, raw_data(rec_snap), c.size_t(len(rec_snap)), true)
+	testing.expect_value(t, v.store.files_root_path, "/repo")
+	testing.expect(t, ui.files_can_go_up(v.store.files_path, v.store.files_root_path), "L5: Must still be able to go up after reconnect in subdirectory")
+}
+
+@(test)
+test_l6_panes_without_session_do_not_say_not_connected :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) do return true
+		}
+		return false
+	}
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+
+	// Navigate to Project route (connected, but NO active session)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/proj_alpha?app=pi.coding.app"}`))
+	testing.expect_value(t, v.store.active_session_id, "")
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	tabs := [?]ui.Pane_Kind{.Changes, .Files, .Terminals}
+	for tab, idx in tabs {
+		v.shell.panes.groups[1].active_tab = tab
+		sync_subscriptions(v)
+		view_mark_dirty(v)
+		_ = pi_odin_view_frame(v, 1.0 + f64(idx) * 0.1)
+		testing.expectf(t, !has_text(v, "Not connected"), "L6: Pane %v must not say Not connected when connected on project route", tab)
+		testing.expectf(t, has_text(v, "Open a session"), "L6: Pane %v must show no-session guidance", tab)
+	}
+}
+
+@(test)
+test_l2_and_l7_too_large_file_and_changes_error_reasons :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) do return true
+		}
+		return false
+	}
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
+
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Files
+	sync_subscriptions(v)
+
+	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
+	ft_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo","entries":[{"name":"huge.log","path":"/repo/huge.log","kind":"file","size":1572864}]}}`, ft_sub)
+	pi_odin_view_transport_recv(v, raw_data(ft_snap), c.size_t(len(ft_snap)), true)
+
+	// L2: files.read returns `tooLarge: true` (no `binary`) -> shows `files.too_large` + size + Open in Classic, NOT binary!
+	read_call := proto.build_call_files_read(&v.store, "ses_alpha_1", "/repo/huge.log")
+	defer delete(read_call)
+	call_id := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
+	res_too_large := tjson_id(`{"kind":"result","callId":"%s","data":{"path":"/repo/huge.log","content":"","tooLarge":true,"size":1572864}}`, call_id)
+	pi_odin_view_transport_recv(v, raw_data(res_too_large), c.size_t(len(res_too_large)), true)
+	_ = pi_odin_view_frame(v, 1.0)
+
+	testing.expect(t, has_text(v, "This file cannot be displayed here."), "L2: Too-large file must display files.too_large")
+	testing.expect(t, has_text(v, "1.5 MB"), "L2: Too-large file must show human-readable size")
+	testing.expect(t, !has_text(v, "Binary file"), "L2: Too-large text file must NOT say Binary file")
+	testing.expect(t, has_text(v, "Open in Classic"), "L2: Too-large file must offer Classic fallback")
+
+	// L7: Changes unavailable WITHOUT reason="noFolder" -> shows changes.load_failed + raw error, NOT changes.nowhere
+	v.shell.panes.groups[1].active_tab = .Changes
+	sync_subscriptions(v)
+	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
+	defer delete(gs_sub)
+	gs_offline := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"session":"ses_alpha_1","state":"unavailable","error":"machine offline","changedFiles":[]}}`, gs_sub)
+	pi_odin_view_transport_recv(v, raw_data(gs_offline), c.size_t(len(gs_offline)), true)
+	_ = pi_odin_view_frame(v, 1.1)
+
+	testing.expect(t, has_text(v, "Could not load changes."), "L7: Offline Changes must use changes.load_failed")
+	testing.expect(t, has_text(v, "machine offline"), "L7: Offline Changes must display raw error text")
+	testing.expect(t, !has_text(v, "does not work in a folder"), "L7: Offline Changes must NOT say no folder")
+
+	// L7: Changes unavailable WITH reason="noFolder" -> shows changes.nowhere
+	gs_nofolder := tjson_id(`{"kind":"ops","subId":"%s","ops":[{"op":"replace_git","state":"unavailable","reason":"noFolder","changedFiles":[]}]}`, gs_sub)
+	pi_odin_view_transport_recv(v, raw_data(gs_nofolder), c.size_t(len(gs_nofolder)), true)
+	_ = pi_odin_view_frame(v, 1.2)
+	testing.expect(t, has_text(v, "does not work in a folder"), "L7: noFolder Changes must show changes.nowhere")
+}
+
+// ============================================================================
+// M1 / M3 / M4 / M5 / M6 / M7: Cross-end S2-D Fixtures & Live Screens Tests
+// ============================================================================
+
+SHARED_FIXTURE_HOME_OVERVIEW             :: #load("../../plugin/test/fixtures/home.overview.json")
+SHARED_FIXTURE_HOME_OVERVIEW_UNAVAIL     :: #load("../../plugin/test/fixtures/home.overview.unavailable.json")
+SHARED_FIXTURE_SETTINGS_OVERVIEW_PLUGINS :: #load("../../plugin/test/fixtures/settings.overview.plugins.json")
+SHARED_FIXTURE_SESSION_INFO              :: #load("../../plugin/test/fixtures/session.info.json")
+SHARED_FIXTURE_SESSION_INFO_UNAVAIL      :: #load("../../plugin/test/fixtures/session.info.unavailable.json")
+SHARED_FIXTURE_FILES_READ_TOO_LARGE      :: #load("../../plugin/test/fixtures/files.read.too_large.json")
+SHARED_FIXTURE_GIT_STATUS_UNAVAIL        :: #load("../../plugin/test/fixtures/git.status.unavailable.json")
+
+@(test)
+test_m1_shared_s2d_fixtures_parsing :: proc(t: ^testing.T) {
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	// 1. home.overview (normal)
+	proto.store_begin_topic_sub(&store, .Home_Overview, "s7")
+	ev_h := proto.parse_stream_frame(&store, SHARED_FIXTURE_HOME_OVERVIEW, true)
+	testing.expect_value(t, ev_h.kind, proto.Stream_Event_Kind.Home_Updated)
+	testing.expect_value(t, store.home_pi_name, "Demo Pi")
+	testing.expect_value(t, store.home_things_state, proto.Home_Things_State.Normal)
+	testing.expect_value(t, len(store.home_things), 2)
+	testing.expect_value(t, store.home_things[0].title, "Anthropic")
+
+	// 2. home.overview (unavailable)
+	proto.store_begin_topic_sub(&store, .Home_Overview, "s8")
+	ev_hu := proto.parse_stream_frame(&store, SHARED_FIXTURE_HOME_OVERVIEW_UNAVAIL, true)
+	testing.expect_value(t, ev_hu.kind, proto.Stream_Event_Kind.Home_Updated)
+	testing.expect_value(t, store.home_things_state, proto.Home_Things_State.Unavailable)
+	testing.expect_value(t, len(store.home_things), 0)
+
+	// 3. settings.overview.plugins (providers, state, locked, errors)
+	proto.store_begin_topic_sub(&store, .Settings_Overview, "s9")
+	ev_s := proto.parse_stream_frame(&store, SHARED_FIXTURE_SETTINGS_OVERVIEW_PLUGINS, true)
+	testing.expect_value(t, ev_s.kind, proto.Stream_Event_Kind.Settings_Updated)
+	testing.expect(t, store.settings_has_plugins, "settings.overview.plugins must set settings_has_plugins")
+	testing.expect(t, store.settings_has_providers, "settings.overview.plugins must set settings_has_providers")
+	testing.expect_value(t, store.settings_pending_apply, 1)
+	testing.expect_value(t, len(store.settings_providers), 1)
+	testing.expect_value(t, store.settings_providers[0].status, proto.Provider_Sign_In_Status.Signed_In)
+	testing.expect_value(t, store.settings_providers[0].models_count, 3)
+	testing.expect_value(t, len(store.settings_plugins), 3)
+	testing.expect_value(t, store.settings_plugins[0].id, "clickpm.odin")
+	testing.expect_value(t, store.settings_plugins[0].state, "changed")
+	testing.expect(t, !store.settings_plugins[0].locked, "clickpm.odin must not be locked")
+	testing.expect(t, strings.contains(store.settings_plugins[0].errors, "build warning"), "plugin errors array must be parsed")
+	testing.expect_value(t, store.settings_plugins[1].id, "pi.backup")
+	testing.expect(t, store.settings_plugins[1].locked, "pi.backup must be locked")
+	testing.expect_value(t, store.settings_plugins[2].state, "off_pending")
+
+	// 4. session.info (normal)
+	proto.store_begin_topic_sub(&store, .Session_Info, "s10")
+	ev_si := proto.parse_stream_frame(&store, SHARED_FIXTURE_SESSION_INFO, true)
+	testing.expect_value(t, ev_si.kind, proto.Stream_Event_Kind.Session_Info_Updated)
+	testing.expect_value(t, store.session_info.state, proto.Session_Info_Read_State.Normal)
+	testing.expect_value(t, store.session_info.overview.model, "claude-opus-5-6")
+	testing.expect_value(t, store.session_info.overview.tokens_used, 24800)
+	testing.expect_value(t, store.session_info.overview.tokens_limit, 1000000)
+	testing.expect_value(t, len(store.session_info.trace), 3)
+	testing.expect_value(t, store.session_info.trace[0].ms, 0)
+	testing.expect_value(t, store.session_info.trace[1].ms, 1450)
+	testing.expect_value(t, store.session_info.prompt, "You are a helpful coding assistant.")
+	testing.expect_value(t, len(store.session_info.tasks), 1)
+
+	// 5. session.info (unavailable)
+	proto.store_begin_topic_sub(&store, .Session_Info, "s11")
+	ev_siu := proto.parse_stream_frame(&store, SHARED_FIXTURE_SESSION_INFO_UNAVAIL, true)
+	testing.expect_value(t, ev_siu.kind, proto.Stream_Event_Kind.Session_Info_Updated)
+	testing.expect_value(t, store.session_info.state, proto.Session_Info_Read_State.Unavailable)
+
+	// 6. files.read.too_large
+	req := proto.build_call_files_read(&store, "ses_alpha_1", "/repo/huge.log")
+	defer delete(req)
+	cid := strings.clone(store.pending_calls[len(store.pending_calls) - 1].call_id, context.temp_allocator)
+	tl_frame, _ := strings.replace(string(SHARED_FIXTURE_FILES_READ_TOO_LARGE), `"callId": "c2"`, fmt.tprintf(`"callId": "%s"`, cid), 1, context.temp_allocator)
+	ev_tl := proto.parse_stream_frame(&store, transmute([]u8)tl_frame, true)
+	testing.expect_value(t, ev_tl.kind, proto.Stream_Event_Kind.File_Content_Loaded)
+	testing.expect(t, store.open_file_too_large, "files.read.too_large fixture must set open_file_too_large")
+	testing.expect(t, !store.open_file_binary, "files.read.too_large fixture must NOT set open_file_binary")
+	testing.expect_value(t, store.open_file_size, 1572864)
+
+	// 7. git.status.unavailable (reason="noFolder")
+	proto.store_begin_topic_sub(&store, .Git_Status, "s12")
+	ev_gu := proto.parse_stream_frame(&store, SHARED_FIXTURE_GIT_STATUS_UNAVAIL, true)
+	testing.expect_value(t, ev_gu.kind, proto.Stream_Event_Kind.Git_Updated)
+	testing.expect_value(t, store.git_status_state, proto.Git_Read_State.Unavailable)
+	testing.expect_value(t, store.git_status_reason, proto.Git_Unavailable_Reason.No_Folder)
+}
+
+@(test)
+test_m3_home_and_providers_all_states :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 820, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) do return true
+		}
+		return false
+	}
+	find_btn :: proc(v: ^View, exact: string) -> (ui.Rect, bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.role == .Button && b.text == exact do return b.rect, true
+		}
+		return {}, false
+	}
+
+	t_now := 1.0
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/?app=pi.home.app"}`))
+
+	// 1. Disconnected
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Not connected"), "Home disconnected must show Not connected")
+
+	// 2. Connected + Hello -> Loading
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Loading"), "Home loading must show Loading")
+
+	// 3. Failed + Retry on both home.overview and settings.overview
+	ho_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Home_Overview))
+	defer delete(ho_sub)
+	so_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Settings_Overview))
+	defer delete(so_sub)
+	err_h := tjson_id(`{"kind":"error","subId":"%s","code":"unavailable","message":"home backend down"}`, ho_sub)
+	pi_odin_view_transport_recv(v, raw_data(err_h), c.size_t(len(err_h)), true)
+	err_s := tjson_id(`{"kind":"error","subId":"%s","code":"unavailable","message":"settings backend down"}`, so_sub)
+	pi_odin_view_transport_recv(v, raw_data(err_s), c.size_t(len(err_s)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "home backend down"), "Home failed must display raw home error")
+	testing.expect(t, has_text(v, "settings backend down"), "Home providers failed must display raw settings error")
+	for s in mock.transport_sends do delete(s)
+	clear(&mock.transport_sends)
+	if rb, ok := find_btn(v, "Retry"); ok {
+		click_at(v, (rb.x0 + rb.x1) * 0.5, (rb.y0 + rb.y1) * 0.5, t_now); t_now += 0.1
+	}
+	sub_manager_request_retry(&v.subs, {.Home_Overview, .Settings_Overview})
+	sync_subscriptions(v)
+	testing.expect(t, len(mock.transport_sends) >= 1, "Retry must re-subscribe failed overview topics")
+
+	// 4. No permission: home.overview unavailable & settings.overview omits providers
+	ho_sub2 := strings.clone(proto.store_topic_sub_id(&v.store, .Home_Overview))
+	defer delete(ho_sub2)
+	so_sub2 := strings.clone(proto.store_topic_sub_id(&v.store, .Settings_Overview))
+	defer delete(so_sub2)
+	hu_f, _ := strings.replace(string(SHARED_FIXTURE_HOME_OVERVIEW_UNAVAIL), `"subId": "s8"`, fmt.tprintf(`"subId": "%s"`, ho_sub2), 1, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(hu_f), c.size_t(len(hu_f)), true)
+	so_noprov := tjson_id(`{"kind":"snap","subId":"%s","topic":"settings.overview","data":{"things":[]}}`, so_sub2)
+	pi_odin_view_transport_recv(v, raw_data(so_noprov), c.size_t(len(so_noprov)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "You do not have permission to view global things."), "Home global unavailable must show no_access")
+	testing.expect(t, has_text(v, "You do not have permission to view model providers."), "Home providers omitted must show no_access")
+
+	// 5. Empty
+	ho_empty := tjson_id(`{"kind":"snap","subId":"%s","topic":"home.overview","data":{"piName":"Demo Pi","apps":[],"globalThings":[]}}`, ho_sub2)
+	pi_odin_view_transport_recv(v, raw_data(ho_empty), c.size_t(len(ho_empty)), true)
+	so_empty := tjson_id(`{"kind":"snap","subId":"%s","topic":"settings.overview","data":{"things":[],"providers":[]}}`, so_sub2)
+	pi_odin_view_transport_recv(v, raw_data(so_empty), c.size_t(len(so_empty)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "No global things yet."), "Home empty global must show empty copy")
+	testing.expect(t, has_text(v, "No model providers configured yet."), "Home empty providers must show empty copy")
+
+	// 6. Content (normal): signedIn, signInAgain, omitted status (never guessed), models count, global count
+	ho_ok, _ := strings.replace(string(SHARED_FIXTURE_HOME_OVERVIEW), `"subId": "s7"`, fmt.tprintf(`"subId": "%s"`, ho_sub2), 1, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(ho_ok), c.size_t(len(ho_ok)), true)
+	so_rich := tjson_id(`{"kind":"snap","subId":"%s","topic":"settings.overview","data":{"things":[],"providers":[{"id":"p1","name":"Anthropic","connected":true,"status":"signedIn","modelsCount":3},{"id":"p2","name":"OpenAI","connected":true,"status":"signInAgain","modelsCount":1},{"id":"p3","name":"Local Ollama","connected":true}]}}`, so_sub2)
+	pi_odin_view_transport_recv(v, raw_data(so_rich), c.size_t(len(so_rich)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "2 things"), "Home global must show real things count")
+	testing.expect(t, has_text(v, "Coding tools"), "Home global must show real thing title")
+	testing.expect(t, has_text(v, "Anthropic"), "Home providers must show Anthropic")
+	testing.expect(t, has_text(v, "3 models"), "Home providers must show models count")
+	testing.expect(t, has_text(v, "Signed in"), "Home providers must show Signed in badge")
+	testing.expect(t, has_text(v, "Sign in again"), "Home providers must show Sign in again badge")
+	testing.expect(t, has_text(v, "Local Ollama"), "Home providers must show provider without status")
+
+	// 7. Settings Center -> Model Providers shares the exact same live data
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ws_root/settings"}`))
+	v.shell.settings_section = .Providers
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Anthropic"), "Settings Providers must display same live provider data")
+	testing.expect(t, has_text(v, "Sign in again"), "Settings Providers must display login status badges")
+	testing.expect(t, has_text(v, "Open in Classic"), "Settings Providers must link to Classic for adding/signing in")
+}
+
+@(test)
+test_m4_plugins_states_toggles_apply_and_disable_self :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 840, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) do return true
+		}
+		return false
+	}
+	find_box_by_role_label :: proc(v: ^View, role: ui.UI_Role, label: string) -> (^ui.UI_Box, bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.role == role && b.aria.label == label do return b, true
+		}
+		return nil, false
+	}
+	clear_sends :: proc(m: ^Mock_Host_State) {
+		for s in m.transport_sends do delete(s)
+		clear(&m.transport_sends)
+	}
+
+	t_now := 1.0
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/?app=pi.chrome.plugins"}`))
+
+	// 1. Disconnected
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Not connected"), "Plugins disconnected must show Not connected")
+
+	// 2. Loading
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Loading"), "Plugins loading must show Loading")
+
+	// 3. Failed + Retry
+	so_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Settings_Overview))
+	defer delete(so_sub)
+	err_p := tjson_id(`{"kind":"error","subId":"%s","code":"unavailable","message":"plugins watch failed"}`, so_sub)
+	pi_odin_view_transport_recv(v, raw_data(err_p), c.size_t(len(err_p)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Could not load plugins."), "Plugins failed must show error title")
+	testing.expect(t, has_text(v, "plugins watch failed"), "Plugins failed must show raw error")
+	sub_manager_request_retry(&v.subs, {.Settings_Overview})
+	sync_subscriptions(v)
+	so_sub2 := proto.store_topic_sub_id(&v.store, .Settings_Overview)
+
+	// 4. Non-owner (`plugins` omitted)
+	so_sub2_owned := strings.clone(so_sub2)
+	defer delete(so_sub2_owned)
+	non_owner := tjson_id(`{"kind":"snap","subId":"%s","topic":"settings.overview","data":{"things":[],"providers":[]}}`, so_sub2_owned)
+	pi_odin_view_transport_recv(v, raw_data(non_owner), c.size_t(len(non_owner)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Only the Pi owner can manage plugins."), "Non-owner must see owner_only copy")
+	testing.expect(t, has_text(v, "Open in Classic"), "Non-owner must have Classic fallback")
+
+	// 5. Empty (`plugins: []`)
+	empty_p := tjson_id(`{"kind":"snap","subId":"%s","topic":"settings.overview","data":{"pluginsCount":0,"pendingApply":0,"things":[],"providers":[],"plugins":[]}}`, so_sub2_owned)
+	pi_odin_view_transport_recv(v, raw_data(empty_p), c.size_t(len(empty_p)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "No plugins installed."), "Empty plugins must show empty copy")
+	testing.expect(t, !has_text(v, "Apply "), "Apply button must NOT appear when pendingApply == 0")
+
+	// 6. Owner populated from shared fixture (`settings.overview.plugins.json`)
+	pop_p, _ := strings.replace(string(SHARED_FIXTURE_SETTINGS_OVERVIEW_PLUGINS), `"subId": "s9"`, fmt.tprintf(`"subId": "%s"`, so_sub2_owned), 1, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(pop_p), c.size_t(len(pop_p)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Yours"), "Plugins must group user plugins under Yours")
+	testing.expect(t, has_text(v, "Earendil"), "Plugins must group builtin plugins under Earendil")
+	testing.expect(t, has_text(v, "Changed"), "Changed plugin must display Changed badge")
+	testing.expect(t, has_text(v, "Turning off"), "off_pending plugin must display Turning off badge")
+	testing.expect(t, has_text(v, "Always on"), "Locked enabled plugin must show Always on")
+	testing.expect(t, has_text(v, "build warning: check manifest"), "Raw plugin error must be visible")
+	testing.expect(t, has_text(v, "Apply 1 change"), "Apply banner must appear when pendingApply > 0")
+
+	// 7. Locked switch (`Backup`) is disabled and clicking sends NO RPC
+	clear_sends(&mock)
+	backup_sw, b_ok := find_box_by_role_label(v, .Switch, "Backup")
+	testing.expect(t, b_ok, "Backup switch must exist")
+	if b_ok {
+		testing.expect(t, backup_sw.aria.disabled, "Locked plugin switch must be disabled")
+		click_at(v, (backup_sw.rect.x0 + backup_sw.rect.x1) * 0.5, (backup_sw.rect.y0 + backup_sw.rect.y1) * 0.5, t_now); t_now += 0.1
+	}
+	testing.expect_value(t, len(mock.transport_sends), 0)
+
+	// 8. Toggle normal plugin (`Translations`): sends RPC, disabled while in-flight, handles refusals (`also`, `blocked`, `required`)
+	clear_sends(&mock)
+	tr_sw, tr_ok := find_box_by_role_label(v, .Switch, "Translations")
+	testing.expect(t, tr_ok, "Translations switch must exist")
+	if tr_ok {
+		click_at(v, (tr_sw.rect.x0 + tr_sw.rect.x1) * 0.5, (tr_sw.rect.y0 + tr_sw.rect.y1) * 0.5, t_now); t_now += 0.1
+	}
+	testing.expect_value(t, len(mock.transport_sends), 1)
+	testing.expect(t, strings.contains(mock.transport_sends[0], `"method":"settings.toggle_plugin"`), "Switch must send settings.toggle_plugin")
+	testing.expect(t, strings.contains(mock.transport_sends[0], `"id":"pi.translations"`), "Switch must send real plugin id")
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	if tr_sw2, ok := find_box_by_role_label(v, .Switch, "Translations"); ok {
+		testing.expect(t, tr_sw2.aria.disabled, "In-flight toggle switch must be disabled")
+	}
+
+	// Refusal error (`also` / `blocked` / `required`) clears pending and displays inline on that row
+	for refusal_msg in ([?]string{
+		"Requires also toggling: pi.other",
+		"Blocked by: pi.blocker",
+		"Required by: base",
+	}) {
+		if len(v.store.pending_calls) == 0 {
+			ui.shell_toggle_plugin(&v.shell, &v.store, "pi.translations", true)
+			flush_shell_effects(v)
+		}
+		cid := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
+		err_f := strings.concatenate({`{"kind":"error","callId":"`, cid, `","code":"invalid","message":"`, refusal_msg, `"}`}, context.temp_allocator)
+		pi_odin_view_transport_recv(v, raw_data(err_f), c.size_t(len(err_f)), true)
+		_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+		testing.expectf(t, has_text(v, refusal_msg), "Refusal reason %q must display inline on plugin row", refusal_msg)
+		testing.expect(t, !("pi.translations" in v.shell.plugin_pending_toggles), "Pending state must clear on refusal")
+	}
+
+	// Toggle success clears row error and pending state
+	clear_sends(&mock)
+	ui.shell_toggle_plugin(&v.shell, &v.store, "pi.translations", true)
+	flush_shell_effects(v)
+	cid_ok := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
+	res_ok := strings.concatenate({`{"kind":"result","callId":"`, cid_ok, `","data":{"id":"pi.translations","enabled":true}}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(res_ok), c.size_t(len(res_ok)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, !("pi.translations" in v.shell.plugin_pending_toggles), "Pending state must clear on success")
+	testing.expect(t, !has_text(v, "Required by: base"), "Row error must clear after successful toggle")
+
+	// 9. Self-disable `clickpm.odin`: opens confirmation modal with default focus on Cancel; Enter cancels without sending RPC
+	clear_sends(&mock)
+	self_sw, self_ok := find_box_by_role_label(v, .Switch, "Pi Roam Remastered")
+	testing.expect(t, self_ok, "clickpm.odin switch must exist")
+	if self_ok {
+		click_at(v, (self_sw.rect.x0 + self_sw.rect.x1) * 0.5, (self_sw.rect.y0 + self_sw.rect.y1) * 0.5, t_now); t_now += 0.1
+	}
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	testing.expect(t, v.shell.plugin_confirm_disable_self, "Toggling clickpm.odin off must open confirmation modal")
+	testing.expect(t, v.shell.plugin_confirm_focus_cancel, "Default focus must be on Cancel")
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Disable Remastered plugin?"), "Confirmation modal title must be rendered")
+
+	// Pressing Enter immediately activates Cancel (default focus) and sends NO RPC
+	enter_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 13}
+	_ = pi_odin_view_key(v, &enter_k)
+	testing.expect(t, !v.shell.plugin_confirm_disable_self, "Enter with default focus on Cancel must dismiss modal")
+	testing.expect_value(t, len(mock.transport_sends), 0)
+
+	// Re-open confirmation and click "Disable plugin" -> sends settings.toggle_plugin(clickpm.odin, false)
+	if self_ok {
+		click_at(v, (self_sw.rect.x0 + self_sw.rect.x1) * 0.5, (self_sw.rect.y0 + self_sw.rect.y1) * 0.5, t_now); t_now += 0.1
+	}
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	cfm_btn, cfm_ok := find_box_by_role_label(v, .Button, "Disable plugin")
+	testing.expect(t, cfm_ok, "Disable plugin confirm button must exist")
+	if cfm_ok {
+		click_at(v, (cfm_btn.rect.x0 + cfm_btn.rect.x1) * 0.5, (cfm_btn.rect.y0 + cfm_btn.rect.y1) * 0.5, t_now); t_now += 0.1
+	}
+	testing.expect(t, !v.shell.plugin_confirm_disable_self, "Confirm button must close modal")
+	testing.expect_value(t, len(mock.transport_sends), 1)
+	testing.expect(t, strings.contains(mock.transport_sends[0], `"id":"clickpm.odin"`), "Confirm must send toggle for clickpm.odin")
+	testing.expect(t, strings.contains(mock.transport_sends[0], `"enabled":false`), "Confirm must send enabled=false")
+
+	// Clear pending toggle via result so Apply can be tested
+	cid_self := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
+	res_self := strings.concatenate({`{"kind":"result","callId":"`, cid_self, `","data":{"id":"clickpm.odin","enabled":false}}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(res_self), c.size_t(len(res_self)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+
+	// 10. Apply: click Apply -> in-flight disabled -> restartNeeded -> error -> disconnect mid-Apply
+	clear_sends(&mock)
+	apply_btn, ap_ok := find_box_by_role_label(v, .Button, "Apply 1 change")
+	testing.expect(t, ap_ok, "Apply button must exist")
+	if ap_ok {
+		click_at(v, (apply_btn.rect.x0 + apply_btn.rect.x1) * 0.5, (apply_btn.rect.y0 + apply_btn.rect.y1) * 0.5, t_now); t_now += 0.1
+	}
+	testing.expect(t, v.shell.plugin_applying, "Clicking Apply must enter plugin_applying state")
+	testing.expect_value(t, len(mock.transport_sends), 1)
+	testing.expect(t, strings.contains(mock.transport_sends[0], `"method":"settings.apply_plugins"`), "Must send settings.apply_plugins")
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Applying…"), "Applying state must show Applying…")
+
+	// Result with restartNeeded: true
+	cid_ap1 := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
+	res_ap1 := strings.concatenate({`{"kind":"result","callId":"`, cid_ap1, `","data":{"applied":true,"restartNeeded":true}}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(res_ap1), c.size_t(len(res_ap1)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, !v.shell.plugin_applying, "Apply result must clear plugin_applying")
+	testing.expect(t, v.shell.plugin_restart_needed, "restartNeeded result must set plugin_restart_needed")
+	testing.expect(t, has_text(v, "Restart the server in Classic"), "restartNeeded must display restart notice")
+
+	// Apply error (failed record)
+	ui.shell_apply_plugins(&v.shell, &v.store)
+	flush_shell_effects(v)
+	cid_ap2 := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
+	err_ap2 := strings.concatenate({`{"kind":"error","callId":"`, cid_ap2, `","code":"internal","message":"Plugin apply failed (build): syntax error"}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(err_ap2), c.size_t(len(err_ap2)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, !v.shell.plugin_applying, "Apply error must clear plugin_applying")
+	testing.expect(t, has_text(v, "Plugin apply failed (build): syntax error"), "Apply error must render inline")
+
+	// Disconnect mid-Apply & mid-Toggle -> neither stuck spinning, neutral disconnect notice (no false success or error)
+	ui.shell_toggle_plugin(&v.shell, &v.store, "pi.translations", false)
+	ui.shell_apply_plugins(&v.shell, &v.store)
+	flush_shell_effects(v)
+	pi_odin_view_transport_closed(v, 1006)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, !v.shell.plugin_applying, "Disconnect must clear plugin_applying")
+	testing.expect_value(t, len(v.shell.plugin_pending_toggles), 0)
+	testing.expect(t, v.shell.plugin_apply_disconnected, "Disconnect mid-Apply must set neutral disconnect notice")
+	testing.expect_value(t, v.shell.plugin_apply_error, "")
+	testing.expect(t, has_text(v, "Connection lost while applying changes."), "Neutral disconnect notice must render")
+}
+
+@(test)
+test_m5_account_preferences_theme_and_language :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 840, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) do return true
+		}
+		return false
+	}
+	clear_sends :: proc(m: ^Mock_Host_State) {
+		for s in m.transport_sends do delete(s)
+		clear(&m.transport_sends)
+	}
+
+	t_now := 1.0
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/?app=pi.home.app&modal=pi.chrome.me"}`))
+	v.shell.account_section = .Preferences
+
+	// 1. Disconnected -> Language dropdown disabled
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Not connected"), "Disconnected Preferences must disable language selector")
+
+	// 2. Connect + Hello -> Loading, then Ready with system language (null)
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Loading"), "Loading Preferences must show Loading")
+
+	pref_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Preferences))
+	defer delete(pref_sub)
+	pref_sys := tjson_id(`{"kind":"snap","subId":"%s","topic":"preferences","data":{"language":null}}`, pref_sub)
+	pi_odin_view_transport_recv(v, raw_data(pref_sys), c.size_t(len(pref_sys)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "System language") || has_text(v, "系统语言"), "Null language must show localized System language")
+
+	// 3. Test all 3 language selections (zh-Hans, en, null) — never optimistically flips before server push!
+	for tc in ([?]struct{ lang: string, expected_json: string }{
+		{"zh-Hans", `"language":"zh-Hans"`},
+		{"en", `"language":"en"`},
+		{"", `"language":null`},
+	}) {
+		clear_sends(&mock)
+		ui.shell_set_language_preference(&v.shell, &v.store, tc.lang)
+		flush_shell_effects(v)
+		testing.expect(t, v.shell.pref_lang_saving, "Sending set_language must set pref_lang_saving")
+		testing.expect_value(t, len(mock.transport_sends), 1)
+		testing.expect(t, strings.contains(mock.transport_sends[0], `"method":"preferences.set_language"`), "Must call preferences.set_language")
+		testing.expect(t, strings.contains(mock.transport_sends[0], tc.expected_json), "Must serialize exact language param")
+		cid := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
+		lang_val := len(tc.lang) == 0 ? "null" : strings.concatenate({`"`, tc.lang, `"`}, context.temp_allocator)
+		res := strings.concatenate({`{"kind":"result","callId":"`, cid, `","data":{"language":`, lang_val, `}}`}, context.temp_allocator)
+		pi_odin_view_transport_recv(v, raw_data(res), c.size_t(len(res)), true)
+		testing.expect(t, !v.shell.pref_lang_saving, "Result must clear pref_lang_saving")
+	}
+
+	// 4. Failure: shows error inline, re-enables selector, keeps server's authoritative value
+	clear_sends(&mock)
+	ui.shell_set_language_preference(&v.shell, &v.store, "zh-Hans")
+	flush_shell_effects(v)
+	cid_fail := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
+	err_f := strings.concatenate({`{"kind":"error","callId":"`, cid_fail, `","code":"unavailable","message":"preferences store read-only"}`}, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(err_f), c.size_t(len(err_f)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, !v.shell.pref_lang_saving, "Error must clear pref_lang_saving")
+	testing.expect(t, has_text(v, "preferences store read-only"), "Language save error must render inline")
+	testing.expect_value(t, v.store.pref_language, "")
+
+	// 5. External change pushed from Classic (`ops` `replace_preferences` -> "zh-Hans") updates UI immediately!
+	ext_zh := tjson_id(`{"kind":"ops","subId":"%s","ops":[{"op":"replace_preferences","language":"zh-Hans"}]}`, pref_sub)
+	pi_odin_view_transport_recv(v, raw_data(ext_zh), c.size_t(len(ext_zh)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect_value(t, v.shell.i18n.locale, ui.Locale.Zh_Hans)
+	testing.expect(t, has_text(v, "简体中文"), "External zh-Hans push must update UI to Chinese")
+
+	// 6. Other upstream language tag ("ja"): displays English UI + "Other (ja)" without writing back!
+	clear_sends(&mock)
+	ext_ja := tjson_id(`{"kind":"ops","subId":"%s","ops":[{"op":"replace_preferences","language":"ja"}]}`, pref_sub)
+	pi_odin_view_transport_recv(v, raw_data(ext_ja), c.size_t(len(ext_ja)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect_value(t, v.shell.i18n.locale, ui.Locale.En)
+	testing.expect(t, has_text(v, "Other (ja)"), "Unsupported upstream language must show raw tag without rewriting")
+	testing.expect_value(t, len(mock.transport_sends), 0)
+
+	// 7. Unavailable / Failed preferences topic -> disabled + unavailable message
+	err_pref := tjson_id(`{"kind":"error","subId":"%s","code":"unavailable","message":"prefs unavailable"}`, pref_sub)
+	pi_odin_view_transport_recv(v, raw_data(err_pref), c.size_t(len(err_pref)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "prefs unavailable"), "Failed preferences must display error message")
+
+	// 8. Disconnect mid-save clears pref_lang_saving
+	v.shell.pref_lang_saving = true
+	pi_odin_view_transport_closed(v, 1006)
+	testing.expect(t, !v.shell.pref_lang_saving, "Disconnect must clear pref_lang_saving")
+
+	// 9. Theme change in Account Preferences stays 100% synced with Settings Appearance
+	if len(v.shell.catalog.palettes) >= 2 {
+		target_pal := v.shell.catalog.palettes[1]
+		ui.shell_apply_theme(&v.shell, target_pal)
+		testing.expect_value(t, v.shell.theme.id, target_pal.id)
+		pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ws_root/settings"}`))
+		v.shell.settings_section = .Appearance
+		_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+		testing.expect_value(t, v.shell.theme.id, target_pal.id)
+	}
+}
+
+@(test)
+test_m6_session_info_tabs_and_64kb_prompt_virtualization :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 840, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	has_text :: proc(v: ^View, needle: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if strings.contains(b.text, needle) do return true
+		}
+		return false
+	}
+
+	t_now := 1.0
+	v.shell.panes.split_count = 2
+	v.shell.panes.groups[0].active_tab = .Chat
+	v.shell.panes.groups[1].active_tab = .Session_Info
+
+	// 1. Disconnected
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Not connected"), "Session Info disconnected must show Not connected")
+
+	// 2. Connected, no active session (project route)
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/proj_alpha?app=pi.coding.app"}`))
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Open a session"), "Session Info with no session must show pane.no_session")
+
+	// 3. Active session -> Loading
+	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Loading"), "Session Info loading must show Loading")
+
+	// 4. Failed + Retry
+	si_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Session_Info))
+	defer delete(si_sub)
+	err_si := tjson_id(`{"kind":"error","subId":"%s","code":"internal","message":"session info failed"}`, si_sub)
+	pi_odin_view_transport_recv(v, raw_data(err_si), c.size_t(len(err_si)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Could not load session info."), "Session Info failed must show error title")
+	testing.expect(t, has_text(v, "session info failed"), "Session Info failed must show raw error")
+	sub_manager_request_retry(&v.subs, {.Session_Info})
+	sync_subscriptions(v)
+	si_sub2 := proto.store_topic_sub_id(&v.store, .Session_Info)
+
+	// 5. No access (`session.info.unavailable.json`)
+	si_sub2_owned := strings.clone(si_sub2)
+	defer delete(si_sub2_owned)
+	siu, _ := strings.replace(string(SHARED_FIXTURE_SESSION_INFO_UNAVAIL), `"subId": "s11"`, fmt.tprintf(`"subId": "%s"`, si_sub2_owned), 1, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(siu), c.size_t(len(siu)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "You do not have permission to view this session's info."), "Session Info unavailable must show no_access")
+
+	// 6. Populated (`session.info.json`) across all 4 tabs
+	si_ok, _ := strings.replace(string(SHARED_FIXTURE_SESSION_INFO), `"subId": "s10"`, fmt.tprintf(`"subId": "%s"`, si_sub2_owned), 1, context.temp_allocator)
+	pi_odin_view_transport_recv(v, raw_data(si_ok), c.size_t(len(si_ok)), true)
+
+	// Overview tab: cumulative tokens shown, never divided by tokensLimit, NO Context/Data tabs
+	v.shell.session_info_tab = .Overview
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "Overview") && has_text(v, "Trace") && has_text(v, "Prompt") && has_text(v, "Tasks"), "All 4 tabs must render")
+	testing.expect(t, !has_text(v, "Context") && !has_text(v, "Data"), "Context and Data tabs must NOT exist")
+	testing.expect(t, has_text(v, "Cumulative tokens"), "tokensUsed must be labeled Cumulative tokens")
+	testing.expect(t, has_text(v, "24800"), "tokensUsed value must render")
+	testing.expect(t, !has_text(v, "1000000"), "tokensLimit must NOT be divided or displayed as context ratio")
+	testing.expect(t, has_text(v, "$0.37"), "Estimated cost must render")
+
+	// Trace tab: 1450 ms -> 1.45 s, 120 ms -> 120 ms, 0 ms -> HIDDEN!
+	v.shell.session_info_tab = .Trace
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "1.45 s"), "1450ms trace step must format as 1.45 s")
+	testing.expect(t, has_text(v, "120 ms"), "120ms trace step must format as 120 ms")
+	has_zero_ms := false
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched != v.shell.ui.frame_index do continue
+		if b.text == "0 ms" do has_zero_ms = true
+	}
+	testing.expect(t, !has_zero_ms, "0ms trace step must NEVER render '0 ms'")
+
+	// Tasks tab: renders task title + localized status
+	v.shell.session_info_tab = .Tasks
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "odin test"), "Tasks tab must render live task title")
+	testing.expect(t, has_text(v, "Running"), "Tasks tab must map running status to i18n")
+
+	// Prompt tab with 64 KB prompt: virtualized bounded boxes, scroll to bottom sees tail, zero idle frames!
+	pb: strings.Builder
+	strings.builder_init(&pb)
+	defer strings.builder_destroy(&pb)
+	for i in 0 ..< 1100 {
+		fmt.sbprintf(&pb, "System rule line %04d: keep responses concise and verifiable. ", i)
+	}
+	strings.write_string(&pb, "PROMPT_TAIL_SENTINEL_64KB")
+	long_prompt := strings.to_string(pb)
+	testing.expect(t, len(long_prompt) >= 64 * 1024, "test prompt must be >= 64 KB")
+
+	if len(v.store.session_info.prompt) > 0 do delete(v.store.session_info.prompt)
+	v.store.session_info.prompt = strings.clone(long_prompt)
+	v.store.session_info.prompt_rev += 1
+	v.shell.session_info_tab = .Prompt
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+
+	active_boxes := 0
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched == v.shell.ui.frame_index do active_boxes += 1
+	}
+	testing.expectf(t, active_boxes < 220, "M6: 64KB prompt must virtualize to bounded boxes, got %d", active_boxes)
+	testing.expect(t, len(v.shell.virtual_prompt[1].lines) > 400, "64KB prompt must wrap into hundreds of virtual rows")
+
+	// Scroll to bottom -> tail sentinel visible!
+	prompt_scroll: ^ui.UI_Box
+	best_h: f32 = 0
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched != v.shell.ui.frame_index do continue
+		if .Scroll_Y in b.flags && b.view_bounds.y > best_h {
+			best_h = b.view_bounds.y
+			prompt_scroll = b
+		}
+	}
+	testing.expect(t, prompt_scroll != nil, "prompt scroll box must exist")
+	if prompt_scroll != nil {
+		pmax := max(0.0, prompt_scroll.view_bounds.y - ui.rect_h(prompt_scroll.rect))
+		prompt_scroll.scroll.y = pmax
+		prompt_scroll.scroll_target.y = pmax
+	}
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "PROMPT_TAIL_SENTINEL_64KB"), "Scrolling 64KB prompt to bottom must render final tail text")
+
+	// Zero idle frames at rest!
+	_ = pi_odin_view_frame(v, t_now + 0.5)
+	req_before := mock.request_frame_count
+	testing.expect(t, !pi_odin_view_frame(v, t_now + 1.0), "64KB prompt at rest must return false (zero idle frames)")
+	testing.expect_value(t, mock.request_frame_count, req_before)
 }
