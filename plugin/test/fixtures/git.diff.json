@@ -1,0 +1,54 @@
+{
+	"kind": "snap",
+	"subId": "s5",
+	"topic": "git.diff",
+	"data": {
+		"session": "ses_alpha_1",
+		"path": "plugin/stream.ts",
+		"branch": "feat/s2b",
+		"baseBranch": "main",
+		"commits": [
+			{
+				"hash": "rev_work",
+				"title": "Working tree",
+				"author": "Operator",
+				"at": 1766563200000
+			},
+			{
+				"hash": "abc1234",
+				"title": "Add change scope support",
+				"author": "Operator",
+				"at": 1766563100000
+			}
+		],
+		"hunks": [
+			{
+				"header": "@@ -10,2 +10,3 @@",
+				"lines": [
+					{
+						"kind": "ctx",
+						"oldLine": 10,
+						"newLine": 10,
+						"text": "const scope = params.scope;"
+					},
+					{
+						"kind": "del",
+						"oldLine": 11,
+						"text": "return allRange;"
+					},
+					{
+						"kind": "add",
+						"newLine": 11,
+						"text": "return selectVcsRange(revisions, scope);"
+					},
+					{
+						"kind": "add",
+						"newLine": 12,
+						"text": "// uncommitted returns empty when clean"
+					}
+				]
+			}
+		],
+		"truncated": true
+	}
+}

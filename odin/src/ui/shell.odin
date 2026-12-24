@@ -157,6 +157,7 @@ Shell :: struct {
 	thinking_expanded:   bool,
 	selected_file_name:  string,
 	files_browse_path:   string,
+	git_scope:           proto.Git_Scope,
 	git_diff_path:       string,
 	git_diff_commit:     string,
 	active_terminal_idx: int,
@@ -208,10 +209,12 @@ Shell :: struct {
 	menu:                Menu_State,
 	palette:             Command_Palette,
 
-	composer:            ime.Text_Buffer,
-	ime_comp:            ime.Composition,
-	composer_focused:    bool,
-	composer_draw:       Text_Input_Draw_Data,
+	composer:               ime.Text_Buffer,
+	ime_comp:               ime.Composition,
+	window_focused:         bool,
+	composer_focused:       bool,
+	composer_restore_focus: bool,
+	composer_draw:          Text_Input_Draw_Data,
 	live_caret:          ime.Caret_Rect,
 	last_caret:          ime.Caret_Rect,
 	last_cursor:         Ui_Cursor_Kind,
@@ -250,6 +253,7 @@ shell_init :: proc(sh: ^Shell, w, h, scale: f32) {
 	sh.win_h = max(h, 1.0)
 	sh.dpi_scale = scale > 0 ? scale : 1.0
 	sh.rail_width = RAIL_DEFAULT_W_DP
+	sh.window_focused = true
 	sh.composer_focused = true
 
 	panes_init(&sh.panes)
@@ -544,14 +548,17 @@ shell_composer_is_empty :: proc(sh: ^Shell) -> bool {
 @(private)
 current_composer_target :: proc(store: ^proto.Stream_Store) -> (valid: bool, is_new: bool, target_id: string) {
 	if store.route_kind == .Coding_Session {
-		if len(store.active_session_id) > 0 {
-			return true, false, store.active_session_id
+		rt := proto.resolve_coding_route_target(store)
+		switch rt.kind {
+		case .Session, .Unresolved_Id:
+			return true, false, rt.id
+		case .Project_Workspace:
+			return true, true, rt.id
+		case .Root_New_Session:
+			return true, true, ""
+		case .None:
+			return false, false, ""
 		}
-		if route_sid := proto.extract_coding_route_session_id(store.route, store.root_workspace); len(route_sid) > 0 {
-			return true, false, route_sid
-		}
-		// Sessionless Coding ("/") shares the root draft with root `~new` because both create a root session.
-		return true, true, ""
 	}
 	if store.route_kind == .Start_Project {
 		return true, true, current_start_project_id(store)
@@ -603,28 +610,56 @@ draft_destroy_entry :: proc(d: ^Composer_Draft) {
 	delete(d.restored)
 }
 
-@(private)
-migrate_draft_key_to_root :: proc(sh: ^Shell, old_key: string) {
-	if len(old_key) == 0 || old_key == "new:" do return
-	if sh.active_draft_key == old_key {
+// Migrates `old_key` into `new_key`, preserving BOTH sides (joined with '\n') when both have text.
+shell_migrate_draft_key :: proc(sh: ^Shell, old_key, new_key: string) {
+	if len(old_key) == 0 || len(new_key) == 0 || old_key == new_key do return
+	was_on_old := sh.active_draft_key == old_key
+	was_on_new := sh.active_draft_key == new_key
+	if was_on_old || was_on_new {
 		save_live_composer_to_draft(sh)
+	}
+	if was_on_old {
 		delete(sh.active_draft_key)
-		sh.active_draft_key = strings.clone("new:")
+		sh.active_draft_key = strings.clone(new_key)
 	}
 	if _, exists := sh.drafts[old_key]; !exists do return
 	k_owned, old_val := delete_key(&sh.drafts, old_key)
 	delete(k_owned)
-	if dst, has_dst := &sh.drafts["new:"]; has_dst {
-		// Prefer non-empty text from the migrated slot when root slot is empty or when we are actively on it.
-		if sh.active_draft_key == "new:" || (len(dst.text) == 0 && len(old_val.text) > 0) {
+	if dst, has_dst := &sh.drafts[new_key]; has_dst {
+		dst.next_send_seq = max(dst.next_send_seq, old_val.next_send_seq)
+		if len(dst.text) > 0 && len(old_val.text) > 0 {
+			merged := strings.concatenate({dst.text, "\n", old_val.text})
+			delete(dst.text)
+			dst.text = merged
+			dst.cursor = len(dst.text)
+			dst.anchor = len(dst.text)
+			dst.scroll_x = 0
+			draft_clear_restored(dst)
+			draft_destroy_entry(&old_val)
+		} else if len(dst.text) == 0 && len(old_val.text) > 0 {
 			draft_destroy_entry(dst)
 			dst^ = old_val
 		} else {
 			draft_destroy_entry(&old_val)
 		}
+		if sh.active_draft_key == new_key {
+			load_draft_to_live_composer(sh, dst)
+			sh.effects.dirty = true
+		}
 	} else {
-		sh.drafts[strings.clone("new:")] = old_val
+		sh.drafts[strings.clone(new_key)] = old_val
+		if sh.active_draft_key == new_key {
+			if dst_new, ok := &sh.drafts[new_key]; ok {
+				load_draft_to_live_composer(sh, dst_new)
+				sh.effects.dirty = true
+			}
+		}
 	}
+}
+
+@(private)
+migrate_draft_key_to_root :: proc(sh: ^Shell, old_key: string) {
+	shell_migrate_draft_key(sh, old_key, "new:")
 }
 
 // Normalizes pre-hello draft keys that referenced `root_workspace` explicitly (e.g. `/-/~new/ws_root`)
@@ -808,8 +843,52 @@ shell_record_failed_draft :: proc(
 	}
 }
 
+Active_Text_Target :: enum u8 {
+	None = 0,
+	Menu_Search,
+	Palette,
+	Composer,
+}
+
+shell_composer_visible :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
+	if store == nil do return false
+	if sh.palette.open || (sh.menu.open && sh.menu.show_search) do return false
+	if store.route_kind == .Start_Project do return true
+	if store.route_kind == .Coding_Session {
+		vp := panes_visible(&sh.panes, sh.win_w)
+		return .Chat in vp.mask
+	}
+	return false
+}
+
+shell_active_text_target :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> Active_Text_Target {
+	if sh.menu.open && sh.menu.show_search do return .Menu_Search
+	if sh.palette.open do return .Palette
+	if shell_composer_visible(sh, store) do return .Composer
+	return .None
+}
+
+shell_sync_composer_visibility :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	vis := shell_composer_visible(sh, store)
+	if !vis {
+		if sh.composer_focused {
+			sh.composer_focused = false
+			sh.composer_restore_focus = true
+		}
+		if shell_active_text_target(sh, store) == .None {
+			ime.composition_destroy(&sh.ime_comp)
+		}
+	} else {
+		if sh.composer_restore_focus && sh.window_focused {
+			sh.composer_focused = true
+			sh.composer_restore_focus = false
+		}
+	}
+}
+
 shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	shell_sync_composer_draft(sh, store)
+	shell_sync_composer_visibility(sh, store)
 }
 
 // Reclaims accessibility node IDs of sessions that disappeared from `store.sessions`.
@@ -1211,6 +1290,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 
 	// Cancel pending/not-sent decline if the request already left the waiting list, and sync selection by id.
 	shell_sync_composer_draft(sh, store)
+	shell_sync_composer_visibility(sh, store)
 	shell_cancel_decline_if_gone(sh, store)
 	shell_sync_inbox_selection(sh, store)
 
@@ -1639,6 +1719,7 @@ build_pane_group_column :: proc(
 		if sig.clicked {
 			sh.panes.groups[tab_g].active_tab = tk
 			sh.panes.active_group = tab_g
+			shell_sync_composer_visibility(sh, store)
 			sh.effects.dirty = true
 		}
 
@@ -1965,6 +2046,66 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		slist.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Sessions))
 		slist.a11y_id = a11y.NODE_SESSION_LIST
 
+		sess_status := proto.store_topic_status(store, .Sessions_List)
+		sess_error := proto.store_topic_error(store, .Sessions_List)
+
+		build_rail_sessions_error_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, id_prefix: string, err_detail: string, now_s: f64) {
+			card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "%s_box", id_prefix)
+			card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+			card.style.direction = .Y
+			card.style.align = {.Start, .Start}
+			card.style.padding = {10.0, 8.0, 10.0, 8.0}
+			card.style.gap = 6.0
+			card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+			card.style.background_color = color_with_alpha(sh.theme.status_red, 0.10)
+			card.style.border_color = color_with_alpha(sh.theme.status_red, 0.30)
+			card.style.border_width = 1.0
+			ui_push_parent(&sh.ui, card)
+
+			hdr := ui_make_box_f(&sh.ui, {}, "%s_hdr", id_prefix)
+			hdr.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+			hdr.style.direction = .X
+			hdr.style.align = {.Start, .Center}
+			hdr.style.gap = 6.0
+			ui_push_parent(&sh.ui, hdr)
+
+			eic := ui_make_box_f(&sh.ui, {.No_Touchy}, "%s_ic", id_prefix)
+			eic.icon = .Alert_Circle
+			eic.icon_size = 13.0
+			eic.icon_color = sh.theme.status_red
+			eic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+			et := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s_title", id_prefix)
+			et.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Load_Failed))
+			et.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
+			et.style.font = {size_dp = 11.0, weight = 600}
+			et.style.text_color = sh.theme.text_color
+			ui_pop_parent(&sh.ui)
+
+			if len(err_detail) > 0 {
+				ed := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "%s_detail", id_prefix)
+				ed.text = ui_frame_string(&sh.ui, err_detail)
+				ed.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+				ed.style.font = {size_dp = 10.5}
+				ed.style.text_color = sh.theme.text_muted_color
+			}
+
+			rsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("%s_retry", id_prefix), shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Small)
+			if rsig.clicked {
+				if !store.connected || !store.hello_valid {
+					shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
+				} else {
+					shell_request_topic_retry(sh, .Sessions_List)
+				}
+				sh.effects.dirty = true
+			}
+			ui_pop_parent(&sh.ui)
+		}
+
+		if sess_status == .Failed && len(store.sessions) > 0 {
+			build_rail_sessions_error_box(sh, store, "##rail_sess_err_inline", sess_error, now_s)
+		}
+
 		// Pinned Group
 		has_pinned := false
 		for row in store.sessions {
@@ -2052,12 +2193,30 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		if has_ungrouped || len(store.sessions) == 0 {
 			_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_sessions", shell_tr(sh, .Rail_Sessions))
 			if len(store.sessions) == 0 {
-				empty := ui_make_box_s(&sh.ui, "##rail_empty_msg", {.Draw_Text, .No_Touchy})
-				empty.text = ui_frame_string(&sh.ui, store.connected ? shell_tr(sh, .Rail_Empty_Sessions) : shell_tr(sh, .Rail_Waiting_Connection))
-				empty.style.size = {ui_pct(1.0, 0.0), ui_px(28.0)}
-				empty.style.padding = {10.0, 4.0, 8.0, 4.0}
-				empty.style.font = {size_dp = 11.0}
-				empty.style.text_color = sh.theme.text_muted_color
+				if sess_status == .Failed {
+					build_rail_sessions_error_box(sh, store, "##rail_sess_err_empty", sess_error, now_s)
+				} else if !store.connected || !store.hello_valid || sess_status == .Disconnected {
+					empty := ui_make_box_s(&sh.ui, "##rail_empty_msg", {.Draw_Text, .Text_Wrap, .No_Touchy})
+					empty.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Waiting_Connection))
+					empty.style.size = {ui_pct(1.0, 0.0), ui_text_sz(8.0, 1.0)}
+					empty.style.padding = {10.0, 4.0, 8.0, 4.0}
+					empty.style.font = {size_dp = 11.0}
+					empty.style.text_color = sh.theme.text_muted_color
+				} else if sess_status == .Loading {
+					empty := ui_make_box_s(&sh.ui, "##rail_loading_msg", {.Draw_Text, .No_Touchy})
+					empty.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Loading))
+					empty.style.size = {ui_pct(1.0, 0.0), ui_px(28.0)}
+					empty.style.padding = {10.0, 4.0, 8.0, 4.0}
+					empty.style.font = {size_dp = 11.0}
+					empty.style.text_color = sh.theme.text_muted_color
+				} else {
+					empty := ui_make_box_s(&sh.ui, "##rail_empty_msg", {.Draw_Text, .Text_Wrap, .No_Touchy})
+					empty.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Empty_Sessions))
+					empty.style.size = {ui_pct(1.0, 0.0), ui_text_sz(8.0, 1.0)}
+					empty.style.padding = {10.0, 4.0, 8.0, 4.0}
+					empty.style.font = {size_dp = 11.0}
+					empty.style.text_color = sh.theme.text_muted_color
+				}
 			} else {
 				for row, idx in store.sessions {
 					if row.pinned || row.archived || len(row.project_id) > 0 do continue
@@ -2628,7 +2787,8 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		}
 	}
 
-	if sh.composer_focused && (store.route_kind == .Coding_Session || store.route_kind == .Start_Project) {
+	shell_sync_composer_visibility(sh, store)
+	if sh.composer_focused && shell_composer_visible(sh, store) {
 		if primary_mod && is_a {
 			ime.text_buffer_select_all(&sh.composer)
 			sh.effects.dirty = true
@@ -2693,47 +2853,56 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 
 shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: string) {
 	if len(utf8_text) == 0 do return
-	if sh.menu.open && sh.menu.show_search {
+	switch shell_active_text_target(sh, store) {
+	case .Menu_Search:
 		next_q := strings.concatenate({sh.menu.search_query, utf8_text}, context.temp_allocator)
 		menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
-		return
-	}
-	if sh.palette.open {
+	case .Palette:
 		ime.text_buffer_insert(&sh.palette.query, utf8_text)
 		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
-		return
-	}
-	if store.route_kind == .Coding_Session || store.route_kind == .Start_Project {
+	case .Composer:
 		shell_sync_composer_draft(sh, store)
 		sh.composer_focused = true
+		sh.composer_restore_focus = false
 		ime.text_buffer_insert(&sh.composer, utf8_text)
 		sh.effects.dirty = true
+	case .None:
 	}
 }
 
-shell_ime_compose :: proc(sh: ^Shell, marked_utf8: string, sel_start, sel_len: i32) {
+shell_ime_compose :: proc(sh: ^Shell, store: ^proto.Stream_Store, marked_utf8: string, sel_start, sel_len: i32) {
+	if shell_active_text_target(sh, store) == .None {
+		ime.composition_destroy(&sh.ime_comp)
+		return
+	}
 	ime.composition_set(&sh.ime_comp, marked_utf8, sel_start, sel_len)
 	sh.effects.dirty = true
 }
 
 shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8: string) {
-	if sh.menu.open && sh.menu.show_search {
+	switch shell_active_text_target(sh, store) {
+	case .Menu_Search:
 		ime.composition_destroy(&sh.ime_comp)
 		if len(committed_utf8) > 0 {
 			next_q := strings.concatenate({sh.menu.search_query, committed_utf8}, context.temp_allocator)
 			menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		}
-	} else if sh.palette.open {
+		sh.effects.dirty = true
+	case .Palette:
 		ime.composition_commit(&sh.ime_comp, &sh.palette.query, committed_utf8)
 		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
-	} else {
+		sh.effects.dirty = true
+	case .Composer:
 		shell_sync_composer_draft(sh, store)
 		sh.composer_focused = true
+		sh.composer_restore_focus = false
 		ime.composition_commit(&sh.ime_comp, &sh.composer, committed_utf8)
+		sh.effects.dirty = true
+	case .None:
+		ime.composition_destroy(&sh.ime_comp)
 	}
-	sh.effects.dirty = true
 }
 
 shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id: u64, action: a11y.Action_Kind) {
@@ -2764,9 +2933,14 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 	case a11y.NODE_BTN_BACKDROP:
 		cycle_backdrop(sh, store.host_ctx.platform, now_s)
 	case a11y.NODE_COMPOSER_INPUT:
-		sh.composer_focused = true
+		if shell_composer_visible(sh, store) {
+			sh.composer_focused = true
+			sh.composer_restore_focus = false
+		}
 	case a11y.NODE_BTN_SEND:
-		submit_composer(sh, store, now_s)
+		if shell_composer_visible(sh, store) {
+			submit_composer(sh, store, now_s)
+		}
 	case a11y.NODE_BTN_STOP:
 		if len(store.active_session_id) > 0 {
 			_ = shell_send_write_call(sh, store, Write_Call{kind = .Transcript_Stop, session_id = store.active_session_id})
@@ -2887,16 +3061,20 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 	case .Open_Pane_View:
 		navigate_to_coding(sh, store)
 		panes_open_tab(&sh.panes, act.pane)
+		shell_sync_composer_visibility(sh, store)
 	case .Split_Pane_Right:
 		navigate_to_coding(sh, store)
 		panes_split_right(&sh.panes, .Session_Info)
+		shell_sync_composer_visibility(sh, store)
 	case .Toggle_Zoom_Pane:
 		if store.route_kind == .Coding_Session && (sh.panes.split_count > 1 || sh.panes.zoomed) {
 			panes_toggle_zoom(&sh.panes)
+			shell_sync_composer_visibility(sh, store)
 		}
 	case .Close_Active_Pane:
 		if store.route_kind == .Coding_Session {
 			_ = panes_close_right_pane(&sh.panes)
+			shell_sync_composer_visibility(sh, store)
 		}
 	case .Pin_Session:
 		_ = shell_send_write_call(sh, store, Write_Call{kind = .Sessions_Pin, session_id = act.arg_str, flag = act.arg_bool})
@@ -3001,6 +3179,7 @@ open_session_settings_for_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, ses
 	}
 	shell_on_route_or_session_changed(sh, store)
 	panes_open_tab(&sh.panes, .Session_Settings)
+	shell_sync_composer_visibility(sh, store)
 }
 
 navigate_to_settings :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
@@ -3134,9 +3313,44 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	if len(txt) == 0 do return
 	owned := strings.clone(txt, context.temp_allocator)
 
-	is_session_send := len(store.active_session_id) > 0 && store.route_kind == .Coding_Session
-	proj_id := store.route_kind == .Start_Project ? current_start_project_id(store) : ""
-	target_key := draft_key_for_target(!is_session_send, is_session_send ? store.active_session_id : proj_id, context.temp_allocator)
+	is_session_send := false
+	session_id := ""
+	proj_id := ""
+
+	if store.route_kind == .Coding_Session {
+		rt := proto.resolve_coding_route_target(store)
+		switch rt.kind {
+		case .Session:
+			is_session_send = true
+			session_id = rt.id
+		case .Project_Workspace:
+			is_session_send = false
+			proj_id = rt.id
+		case .Root_New_Session:
+			is_session_send = false
+			proj_id = ""
+		case .Unresolved_Id:
+			// Cannot confirm whether route ID is a session or project until sessions.list is ready: keep draft, do not send.
+			if !store.connected || !store.hello_valid {
+				shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
+			} else if proto.store_topic_status(store, .Sessions_List) == .Failed {
+				shell_show_toast(sh, shell_tr(sh, .Rail_Load_Failed), now_s)
+			} else {
+				shell_show_toast(sh, shell_tr(sh, .Status_Sessions_Loading), now_s)
+			}
+			sh.effects.dirty = true
+			return
+		case .None:
+			return
+		}
+	} else if store.route_kind == .Start_Project {
+		is_session_send = false
+		proj_id = current_start_project_id(store)
+	} else {
+		return
+	}
+
+	target_key := draft_key_for_target(!is_session_send, is_session_send ? session_id : proj_id, context.temp_allocator)
 
 	send_seq: u64 = 0
 	if store.connected && store.hello_valid && len(target_key) > 0 {
@@ -3149,7 +3363,7 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	if is_session_send {
 		sent = shell_send_write_call(sh, store, Write_Call{
 			kind       = .Transcript_Send,
-			session_id = store.active_session_id,
+			session_id = session_id,
 			text       = owned,
 			mode       = sh.send_mode,
 			send_seq   = send_seq,

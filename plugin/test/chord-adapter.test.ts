@@ -16,6 +16,7 @@ import {
 	ManagedThingsList,
 	MyMarks,
 	type PiRoamPrincipal,
+	PluginError,
 	Question,
 	type Reference,
 	Request,
@@ -27,16 +28,19 @@ import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import { Machines } from "@earendil-works/pi-roam/v1/environments";
 import { Files, FolderListing } from "@earendil-works/pi-roam/v1/files";
-import { ModelProvider, SessionModels } from "@earendil-works/pi-roam/v1/providers";
-import type { Things } from "@earendil-works/pi-roam/v1/server";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
+import { ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import type { InterfaceHolder, Things } from "@earendil-works/pi-roam/v1/server";
 import type { MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
 import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { Vcs } from "@earendil-works/pi-roam/v1/vcs";
 import { OdinBridge, STREAM_ROUTE } from "../contract.ts";
 import type {
 	GitDiffSnap,
+	GitStatusSnap,
 	HomeOverviewSnap,
 	InboxListSnap,
+	PreferencesSnap,
 	SessionInfoSnap,
 	SettingsOverviewSnap,
 	StreamOp,
@@ -943,6 +947,14 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			status: () => "ready",
 		};
 
+		const providerInfoWatch = makeWatchable({
+			providerType: "anthropic",
+			providerName: "Anthropic",
+			method: "api_key" as const,
+			status: "signedIn" as const,
+			catalog: { kind: "listed" as const },
+		});
+
 		const backend = createChordStreamBackend(mockCtx, {
 			things: {
 				pi: async () => "ws_root",
@@ -953,6 +965,9 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 					ticks: ["use"],
 				}),
 			} as unknown as Reference<typeof Things>,
+			asModelProvider: (async () => trackRef({ info: providerInfoWatch }) as never) as InterfaceHolder<
+				typeof ModelProvider
+			>,
 			serverCtx: () => mockCtx,
 			machineKeep: () => fakeKeep,
 			fallbackPiName: () => "Fallback Pi",
@@ -1350,7 +1365,13 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			},
 			abort.signal,
 		);
-		assert.deepEqual(diffSnap, { session: "ses_1", path: "README.md", commits: [], hunks: [] });
+		assert.deepEqual(diffSnap, {
+			session: "ses_1",
+			state: "unavailable",
+			path: "README.md",
+			commits: [],
+			hunks: [],
+		});
 		unsubDiff();
 
 		let infoSnap: SessionInfoSnap | undefined;
@@ -1595,5 +1616,618 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		unsubHome();
 
 		assert.equal(openRefs, 0, "Zero leaked Chord references across all B1-B4 tests");
+	});
+
+	it("supports P1/P2 git scope (default/branch/uncommitted/commit override), noRepository, unavailable, folders, cut, and truncated with zero leaks", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		type StackMode = "with_working" | "no_working" | "none" | "offline";
+		let stackMode: StackMode = "with_working";
+		let patchCut = false;
+		let bigPatch = false;
+		let filesCut = false;
+		let includeFolders = false;
+		const sessionActivity = makeWatchable({
+			touchedAt: 1000,
+			attention: "none",
+			summary: { run: "idle", main: "1" },
+		});
+
+		const recordedFileRanges: Array<{ from: string; to: string }> = [];
+		const recordedPatchCalls: Array<{ range: { from: string; to: string }; path: string }> = [];
+
+		const workingPatch = [
+			"diff --git a/working.ts b/working.ts",
+			"--- a/working.ts",
+			"+++ b/working.ts",
+			"@@ -1,1 +1,2 @@",
+			" keep",
+			"+dirty",
+		].join("\n");
+		const branchPatch = [
+			"diff --git a/branch.ts b/branch.ts",
+			"--- a/branch.ts",
+			"+++ b/branch.ts",
+			"@@ -1,1 +1,2 @@",
+			" base",
+			"+committed",
+		].join("\n");
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef(
+							{
+								info: makeWatchable({
+									present: true,
+									workspace: "ses_1",
+									name: "Session 1",
+									parent: "ws_root",
+								}),
+								activity: sessionActivity,
+							},
+							["present"],
+						);
+					case ThingsList.name:
+						return trackRef({
+							list: makeWatchable({
+								rows: [{ thing: "ag_1", kind: AgentKind.name, implements: "", name: "Agent" }],
+							}),
+						});
+					case AgentKind.contract.name:
+						return trackRef({
+							location: makeWatchable(stackMode === "offline" ? null : { machine: "mach_1", folder: "/repo" }),
+							conversations: makeWatchable({ rows: [] }),
+						});
+					case Vcs.name:
+						return trackRef({
+							stack: async () => {
+								if (stackMode === "none") return { kind: "none" };
+								const revisions =
+									stackMode === "with_working"
+										? [
+												{
+													revision: "rev_work",
+													kind: "working",
+													short: "",
+													title: "",
+													author: "Alice",
+													at: 2000,
+												},
+												{
+													revision: "rev_c2",
+													kind: "commit",
+													short: "c2c2c2c",
+													title: "Commit 2",
+													author: "Alice",
+													at: 1500,
+												},
+												{
+													revision: "rev_c1",
+													kind: "commit",
+													short: "c1c1c1c",
+													title: "Commit 1",
+													author: "Alice",
+													at: 1000,
+												},
+											]
+										: [
+												{
+													revision: "rev_c2",
+													kind: "commit",
+													short: "c2c2c2c",
+													title: "Commit 2",
+													author: "Alice",
+													at: 1500,
+												},
+												{
+													revision: "rev_c1",
+													kind: "commit",
+													short: "c1c1c1c",
+													title: "Commit 1",
+													author: "Alice",
+													at: 1000,
+												},
+											];
+								return {
+									kind: "repository",
+									stack: {
+										root: "/repo",
+										backend: "git",
+										branch: "feat/s2b",
+										base: { name: "main", revision: "rev_base" },
+										revisions,
+										cut: false,
+									},
+								};
+							},
+							files: async ({ range }: { range: { from: string; to: string } }) => {
+								recordedFileRanges.push(range);
+								const isWorkingOnly = range.from === "rev_work" && range.to === "rev_work";
+								return {
+									files: isWorkingOnly
+										? [{ path: "working.ts", status: "modified", additions: 1, deletions: 0, binary: false }]
+										: [
+												{
+													path: "branch.ts",
+													status: "modified",
+													additions: 5,
+													deletions: 2,
+													binary: false,
+												},
+												{
+													path: "working.ts",
+													status: "modified",
+													additions: 1,
+													deletions: 0,
+													binary: false,
+												},
+											],
+									folders: includeFolders ? [{ path: "dist/generated", files: 142 }] : [],
+									cut: filesCut,
+								};
+							},
+							patch: async ({ range, path }: { range: { from: string; to: string }; path: string }) => {
+								recordedPatchCalls.push({ range, path });
+								if (bigPatch) {
+									const manyLines = Array.from({ length: 4_050 }, (_, i) => `+line_${i}`).join("\n");
+									return {
+										text: `diff --git a/${path} b/${path}\n@@ -1,1 +1,4050 @@\n${manyLines}\n`,
+										cut: false,
+									};
+								}
+								const text = path === "working.ts" ? workingPatch : branchPatch;
+								return { text, cut: patchCut };
+							},
+						});
+					default:
+						throw forbidden(`Unhandled contract: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+
+		const abort = new AbortController();
+
+		// 1. Default scope (omitted) & explicit "branch" use full branch range [rev_c1..rev_work].
+		let defaultSnap: GitStatusSnap | undefined;
+		const unsubDef = await backend.subscribe(
+			"s_def",
+			"git.status",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					defaultSnap = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		assert.deepEqual(recordedFileRanges.at(-1), { from: "rev_c1", to: "rev_work" });
+		assert.equal(defaultSnap?.state, undefined);
+		assert.equal(defaultSnap?.changedFiles.length, 2);
+		unsubDef();
+
+		let branchSnap: GitStatusSnap | undefined;
+		const unsubBr = await backend.subscribe(
+			"s_br",
+			"git.status",
+			{ session: "ses_1", scope: "branch" },
+			{
+				emitSnap: (d) => {
+					branchSnap = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		assert.deepEqual(recordedFileRanges.at(-1), { from: "rev_c1", to: "rev_work" });
+		assert.equal(branchSnap?.changedFiles.length, 2);
+		unsubBr();
+
+		// 2. scope: "uncommitted" picks ONLY working revision [rev_work..rev_work] and carries folders/cut.
+		includeFolders = true;
+		filesCut = true;
+		let uncommSnap: GitStatusSnap | undefined;
+		const statusOps: StreamOp[] = [];
+		const unsubUnc = await backend.subscribe(
+			"s_unc",
+			"git.status",
+			{ session: "ses_1", scope: "uncommitted" },
+			{
+				emitSnap: (d) => {
+					uncommSnap = d;
+				},
+				emitOps: (ops) => statusOps.push(...ops),
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		assert.deepEqual(recordedFileRanges.at(-1), { from: "rev_work", to: "rev_work" });
+		assert.equal(uncommSnap?.state, undefined);
+		assert.deepEqual(
+			uncommSnap?.changedFiles.map((f) => f.path),
+			["working.ts"],
+		);
+		assert.deepEqual(uncommSnap?.folders, [{ path: "dist/generated", files: 142 }]);
+		assert.equal(uncommSnap?.cut, true);
+
+		// 3. No uncommitted changes (no working revision): returns empty list without falling back to branch!
+		//    Also verifies sameGitSnap emits replace_git when folders/cut/state change!
+		stackMode = "no_working";
+		includeFolders = false;
+		filesCut = false;
+		await sessionActivity.update({ touchedAt: 2000, attention: "none", summary: { run: "idle", main: "1" } });
+		const emptyUncOp = statusOps.at(-1);
+		assert.equal(emptyUncOp?.op, "replace_git");
+		if (emptyUncOp?.op === "replace_git") {
+			assert.equal(emptyUncOp.state, undefined);
+			assert.deepEqual(emptyUncOp.changedFiles, []);
+			assert.equal(emptyUncOp.folders, undefined);
+			assert.equal(emptyUncOp.cut, undefined);
+		}
+
+		// 4. Non-repository -> state: "noRepository"; Offline -> state: "unavailable".
+		stackMode = "none";
+		await sessionActivity.update({ touchedAt: 3000, attention: "none", summary: { run: "idle", main: "1" } });
+		const noRepoOp = statusOps.at(-1);
+		assert.equal(noRepoOp?.op, "replace_git");
+		if (noRepoOp?.op === "replace_git") assert.equal(noRepoOp.state, "noRepository");
+
+		stackMode = "offline";
+		await sessionActivity.update({ touchedAt: 4000, attention: "none", summary: { run: "idle", main: "1" } });
+		const offlineOp = statusOps.at(-1);
+		assert.equal(offlineOp?.op, "replace_git");
+		if (offlineOp?.op === "replace_git") assert.equal(offlineOp.state, "unavailable");
+		unsubUnc();
+
+		// 5. git.diff: scope="uncommitted" without path auto-selects working.ts; commit overrides scope;
+		//    upstream patch.cut and line-limit both set truncated: true; state transitions push replace_diff.
+		stackMode = "with_working";
+		patchCut = true;
+		let diffSnap: GitDiffSnap | undefined;
+		const diffOps: StreamOp[] = [];
+		const unsubDiffUnc = await backend.subscribe(
+			"s_d_unc",
+			"git.diff",
+			{ session: "ses_1", scope: "uncommitted" },
+			{
+				emitSnap: (d) => {
+					diffSnap = d;
+				},
+				emitOps: (ops) => diffOps.push(...ops),
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		assert.equal(diffSnap?.path, "working.ts");
+		assert.equal(diffSnap?.truncated, true);
+		assert.deepEqual(recordedPatchCalls.at(-1)?.range, { from: "rev_work", to: "rev_work" });
+
+		// Switching truncated true -> false pushes replace_diff (sameGitDiffSnap compares truncated).
+		patchCut = false;
+		await sessionActivity.update({ touchedAt: 5000, attention: "none", summary: { run: "idle", main: "1" } });
+		const untruncOp = diffOps.at(-1);
+		assert.equal(untruncOp?.op, "replace_diff");
+		if (untruncOp?.op === "replace_diff") assert.equal(untruncOp.truncated, undefined);
+
+		// Plugin line-cap (>4000 lines) sets truncated: true.
+		bigPatch = true;
+		await sessionActivity.update({ touchedAt: 6000, attention: "none", summary: { run: "idle", main: "1" } });
+		const bigOp = diffOps.at(-1);
+		assert.equal(bigOp?.op, "replace_diff");
+		if (bigOp?.op === "replace_diff") assert.equal(bigOp.truncated, true);
+		bigPatch = false;
+
+		// Non-repo & offline states on git.diff
+		stackMode = "none";
+		await sessionActivity.update({ touchedAt: 7000, attention: "none", summary: { run: "idle", main: "1" } });
+		const diffNoRepo = diffOps.at(-1);
+		assert.equal(diffNoRepo?.op, "replace_diff");
+		if (diffNoRepo?.op === "replace_diff") assert.equal(diffNoRepo.state, "noRepository");
+
+		stackMode = "offline";
+		await sessionActivity.update({ touchedAt: 8000, attention: "none", summary: { run: "idle", main: "1" } });
+		const diffOffline = diffOps.at(-1);
+		assert.equal(diffOffline?.op, "replace_diff");
+		if (diffOffline?.op === "replace_diff") assert.equal(diffOffline.state, "unavailable");
+		unsubDiffUnc();
+
+		// commit + scope="uncommitted" together -> commit takes precedence!
+		stackMode = "with_working";
+		let diffCommitSnap: GitDiffSnap | undefined;
+		const unsubDiffCommit = await backend.subscribe(
+			"s_d_commit",
+			"git.diff",
+			{ session: "ses_1", scope: "uncommitted", commit: "c1c1c1c", path: "branch.ts" },
+			{
+				emitSnap: (d) => {
+					diffCommitSnap = d;
+				},
+				emitOps: () => {},
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+		assert.deepEqual(recordedPatchCalls.at(-1), { range: { from: "rev_c1", to: "rev_c1" }, path: "branch.ts" });
+		assert.equal(diffCommitSnap?.path, "branch.ts");
+		unsubDiffCommit();
+
+		assert.equal(openRefs, 0, "Zero leaked Chord references across P1/P2 tests");
+	});
+
+	it("reads P3 provider sign-in status via thingAs, pushes live status changes, omits status on permission/uninstalled, and releases all refs", async () => {
+		let openRefs = 0;
+		const releasedProviders: string[] = [];
+		const trackRef = <T extends Record<string, unknown>>(obj: T, label?: string): T & { release(): void } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+						if (label !== undefined) releasedProviders.push(label);
+					}
+				},
+			};
+		};
+
+		const anthropicInfo = makeWatchable({
+			providerType: "anthropic",
+			providerName: "Anthropic",
+			method: "oauth" as const,
+			status: "signedIn" as "signedIn" | "signInAgain",
+			catalog: { kind: "listed" as const },
+		});
+		const managedThings = makeWatchable({
+			rows: [
+				{
+					thing: "prov_ok",
+					kind: "pi.providers.anthropic",
+					implements: ModelProvider.name,
+					name: "Anthropic",
+					from: null,
+					hidden: false,
+					available: true,
+					letIn: true,
+					blocked: null,
+				},
+				{
+					thing: "prov_denied",
+					kind: "pi.providers.openai",
+					implements: ModelProvider.name,
+					name: "OpenAI (No Read)",
+					from: null,
+					hidden: false,
+					available: true,
+					letIn: true,
+					blocked: null,
+				},
+				{
+					thing: "prov_uninstalled",
+					kind: "pi.providers.custom",
+					implements: ModelProvider.name,
+					name: "Removed Plugin Provider",
+					from: null,
+					hidden: false,
+					available: true,
+					letIn: true,
+					blocked: null,
+				},
+			],
+		});
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract) => {
+				if (Type.name === ManagedThingsList.name) return trackRef({ list: managedThings });
+				throw forbidden(`Denied: ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const asModelProvider: InterfaceHolder<typeof ModelProvider> = async ({ thing }) => {
+			if (thing === ("prov_ok" as ProviderId)) {
+				return trackRef({ info: anthropicInfo }, "prov_ok") as never;
+			}
+			if (thing === ("prov_denied" as ProviderId)) {
+				throw forbidden("No Read tick on provider");
+			}
+			throw new PluginError("pi.things.uninstalled", "kind not installed");
+		};
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			asModelProvider,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+
+		const abort = new AbortController();
+		let snap: SettingsOverviewSnap | undefined;
+		const ops: StreamOp[] = [];
+		const unsub = await backend.subscribe(
+			"s_p3",
+			"settings.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					snap = d;
+				},
+				emitOps: (o) => ops.push(...o),
+				emitError: () => {},
+			},
+			abort.signal,
+		);
+
+		assert.deepEqual(snap?.providers, [
+			{ id: "prov_ok", name: "Anthropic", connected: true, status: "signedIn" },
+			{ id: "prov_denied", name: "OpenAI (No Read)", connected: false },
+			{ id: "prov_uninstalled", name: "Removed Plugin Provider", connected: false },
+		]);
+
+		// Live sign-in expiration pushes replace_settings with status: "signInAgain", connected: false!
+		await anthropicInfo.update({ ...anthropicInfo.value, status: "signInAgain" });
+		const lastOp = ops.at(-1);
+		assert.equal(lastOp?.op, "replace_settings");
+		if (lastOp?.op === "replace_settings") {
+			assert.deepEqual(lastOp.providers?.[0], {
+				id: "prov_ok",
+				name: "Anthropic",
+				connected: false,
+				status: "signInAgain",
+			});
+		}
+
+		// Removing prov_ok from ManagedThingsList immediately releases its held ModelProvider ref!
+		assert.deepEqual(releasedProviders, []);
+		await managedThings.update({ rows: [managedThings.value.rows[1]!] });
+		assert.deepEqual(releasedProviders, ["prov_ok"]);
+
+		unsub();
+		assert.equal(openRefs, 0, "Every ManagedThingsList and ModelProvider ref must be released");
+	});
+
+	it("supports P4 preferences subscription, live updates, set_language validation/versioning, and version 0 unavailable with zero leaks", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(obj: T): T & { release(): void } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		const currentPref = makeWatchable<{ version: number; value: unknown }>({ version: 2, value: null });
+		const setCalls: Array<{ version: number; value: unknown }> = [];
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params: Record<string, unknown>) => {
+				if (Type.name === MyPreferences.name) {
+					assert.equal(params.key, "pi.chrome.language");
+					return trackRef({
+						current: currentPref,
+						set: async (args: { version: number; value: unknown }) => {
+							setCalls.push(args);
+							await currentPref.update({ version: args.version, value: args.value });
+							return null;
+						},
+					});
+				}
+				throw forbidden(`Unhandled contract: ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+
+		const abort = new AbortController();
+
+		// 1. Subscribe -> receives initial null, then live push when Classic updates to "zh-Hans" and "de".
+		let prefSnap: PreferencesSnap | undefined;
+		const prefOps: StreamOp[] = [];
+		const prefErrors: Array<{ code: string; message: string }> = [];
+		const unsubPref = await backend.subscribe(
+			"s_pref",
+			"preferences",
+			{},
+			{
+				emitSnap: (d) => {
+					prefSnap = d;
+				},
+				emitOps: (o) => prefOps.push(...o),
+				emitError: (code, message) => prefErrors.push({ code, message }),
+			},
+			abort.signal,
+		);
+		assert.deepEqual(prefSnap, { language: null });
+
+		await currentPref.update({ version: 2, value: "zh-Hans" });
+		assert.deepEqual(prefOps.at(-1), { op: "replace_preferences", language: "zh-Hans" });
+
+		await currentPref.update({ version: 2, value: "de" });
+		assert.deepEqual(prefOps.at(-1), { op: "replace_preferences", language: "de" });
+
+		// 2. Write via preferences.set_language uses current.version (2) and updates value cleanly.
+		const setRes = await backend.call("preferences.set_language", { language: "en" }, abort.signal);
+		assert.deepEqual(setRes, { ok: true });
+		assert.deepEqual(setCalls.at(-1), { version: 2, value: "en" });
+		assert.deepEqual(prefOps.at(-1), { op: "replace_preferences", language: "en" });
+
+		const setNullRes = await backend.call("preferences.set_language", { language: null }, abort.signal);
+		assert.deepEqual(setNullRes, { ok: true });
+		assert.deepEqual(setCalls.at(-1), { version: 2, value: null });
+		unsubPref();
+
+		// 3. Unregistered preference (`version: 0`) -> BOTH subscribe and set_language return `unavailable` (never null)!
+		await currentPref.update({ version: 0, value: null });
+		await assert.rejects(
+			backend.subscribe(
+				"s_pref_unreg",
+				"preferences",
+				{},
+				{ emitSnap: () => {}, emitOps: () => {}, emitError: () => {} },
+				abort.signal,
+			),
+			(err: unknown) => (err as { code?: string }).code === "unavailable",
+		);
+		await assert.rejects(
+			backend.call("preferences.set_language", { language: "zh-Hans" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "unavailable",
+		);
+
+		assert.equal(openRefs, 0, "Zero leaked Chord references across P4 preferences tests");
 	});
 });

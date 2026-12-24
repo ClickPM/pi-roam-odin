@@ -155,6 +155,8 @@ view_set_active :: proc(v: ^View, active: bool) {
 		}
 	} else {
 		v.was_animating = false
+		// Leaving Remastered for Classic clears pending navigate tracking so Classic jumps are always followed.
+		proto.store_clear_pending_navigates(&v.store)
 		// Switching to Classic mode or hiding the window immediately flushes any pending delayed decline.
 		ui.shell_flush_pending_decline(&v.shell, &v.store)
 		flush_shell_effects(v)
@@ -274,9 +276,14 @@ view_handle_page_message :: proc(v: ^View, msg_json: string) {
 		view_mark_dirty(v)
 
 	case .Route_Changed:
-		matched := proto.match_session_from_route(&v.store)
-		if len(matched) > 0 && matched != v.store.active_session_id {
-			proto.store_set_active_session(&v.store, matched)
+		if v.store.route_kind == .Coding_Session {
+			rt := proto.resolve_coding_route_target(&v.store)
+			if rt.kind == .Session {
+				proto.store_set_active_session(&v.store, rt.id)
+			} else {
+				// Route explicitly points elsewhere (unresolved ID, project, or root): never retain stale active session.
+				proto.store_set_active_session(&v.store, "")
+			}
 		}
 		ui.shell_on_route_or_session_changed(&v.shell, &v.store)
 		sync_subscriptions(v)
@@ -302,7 +309,19 @@ view_handle_page_message :: proc(v: ^View, msg_json: string) {
 // Data Plane (`/x/clickpm.odin/stream`)
 // ============================================================================
 
+@(private)
+view_teardown_transport :: proc(v: ^View) {
+	ui.shell_handle_transport_closed(&v.shell, &v.store)
+	sub_manager_on_disconnect(&v.subs)
+	proto.store_reset_transport(&v.store, connected = false)
+}
+
 view_handle_transport_open :: proc(v: ^View) {
+	// Hosts replace WebSocket connections on reload without reporting the old socket closed
+	// (macOS `HostTransport.start(..., notify: false)`, Windows `OdinTransport.Connect`).
+	if v.store.connected || v.store.hello_received || v.store.hello_valid || len(v.store.pending_calls) > 0 || sub_manager_has_active(&v.subs) {
+		view_teardown_transport(v)
+	}
 	proto.store_reset_transport(&v.store, connected = true)
 	host_log(v, 1, "Stream transport opened; awaiting hello handshake")
 	view_mark_dirty(v)
@@ -310,9 +329,7 @@ view_handle_transport_open :: proc(v: ^View) {
 
 view_handle_transport_closed :: proc(v: ^View, close_code: c.int32_t) {
 	v.last_close_code = close_code
-	ui.shell_handle_transport_closed(&v.shell, &v.store)
-	sub_manager_on_disconnect(&v.subs)
-	proto.store_reset_transport(&v.store, connected = false)
+	view_teardown_transport(v)
 	host_log(v, 2, fmt.tprintf("Stream transport closed (code=%d)", close_code))
 	view_mark_dirty(v)
 }
@@ -337,16 +354,42 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Sessions_Updated:
-		// If route matches a session (or no session is active yet and composer is empty), select it.
-		matched := proto.match_session_from_route(&v.store)
-		if len(matched) > 0 && matched != v.store.active_session_id {
-			proto.store_set_active_session(&v.store, matched)
-			ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+		if v.store.route_kind == .Coding_Session {
+			rt := proto.resolve_coding_route_target(&v.store)
+			switch rt.kind {
+			case .Session:
+				if rt.id != v.store.active_session_id {
+					proto.store_set_active_session(&v.store, rt.id)
+					ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+				}
+			case .Project_Workspace:
+				if len(v.store.active_session_id) > 0 {
+					proto.store_set_active_session(&v.store, "")
+				}
+				old_key := fmt.tprintf("session:%s", rt.id)
+				new_key := fmt.tprintf("new:%s", rt.id)
+				ui.shell_migrate_draft_key(&v.shell, old_key, new_key)
+				ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+			case .Root_New_Session:
+				if len(v.store.sessions) > 0 && ui.shell_composer_is_empty(&v.shell) {
+					for row in v.store.sessions {
+						if !row.archived && len(row.id) > 0 {
+							proto.store_set_active_session(&v.store, row.id)
+							ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+							break
+						}
+					}
+				}
+			case .Unresolved_Id, .None:
+				if len(v.store.active_session_id) > 0 {
+					proto.store_set_active_session(&v.store, "")
+					ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+				}
+			}
 		} else if len(v.store.active_session_id) == 0 && len(v.store.sessions) > 0 && ui.shell_composer_is_empty(&v.shell) {
 			for row in v.store.sessions {
 				if !row.archived && len(row.id) > 0 {
 					proto.store_set_active_session(&v.store, row.id)
-					ui.shell_on_route_or_session_changed(&v.shell, &v.store)
 					break
 				}
 			}
@@ -365,6 +408,23 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		.Git_Updated, .Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated:
 		view_mark_dirty(v)
 
+	case .Preferences_Updated:
+		pref: ui.Language_Pref = .En
+		if len(v.store.pref_language) == 0 {
+			pref = .System
+		} else if v.store.pref_language == "zh-Hans" {
+			pref = .Zh_Hans
+		} else {
+			// English or any unsupported upstream language tag displays English without writing back.
+			pref = .En
+		}
+		ui.shell_set_language_pref(&v.shell, pref)
+		if v.surface.width > 0 && v.surface.height > 0 {
+			ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s, advance_clock = false)
+			flush_shell_effects(v)
+		}
+		view_mark_dirty(v)
+
 	case .Session_Created:
 		proto.store_ensure_created_session(&v.store, ev.created_id, ev.call_target_id)
 		// Account modal sits on top of the underlying page without changing origin.
@@ -376,7 +436,9 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		}
 		still_on_origin := (base_kind == .Start_Project &&
 			proto.extract_new_session_project_id(base_route, v.store.root_workspace) == ev.call_target_id) ||
-			(len(ev.call_target_id) == 0 && base_kind == .Coding_Session && len(v.store.active_session_id) == 0)
+			(base_kind == .Coding_Session && len(v.store.active_session_id) == 0 &&
+				((len(ev.call_target_id) == 0 && len(proto.extract_coding_route_session_id(base_route, v.store.root_workspace)) == 0) ||
+					(len(ev.call_target_id) > 0 && proto.extract_coding_route_session_id(base_route, v.store.root_workspace) == ev.call_target_id)))
 		if still_on_origin {
 			if len(ev.created_route) > 0 {
 				proto.store_set_route_text(&v.store, ev.created_route)
@@ -387,6 +449,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 				host_page_send(v, nav)
 			}
 			if len(ev.created_id) > 0 {
+				ui.panes_open_tab(&v.shell.panes, .Chat, 0)
 				proto.store_set_active_session(&v.store, ev.created_id)
 				ui.shell_on_route_or_session_changed(&v.shell, &v.store)
 				sync_subscriptions(v)
@@ -463,7 +526,7 @@ view_insert_text :: proc(v: ^View, text: string) {
 }
 
 view_set_ime_composition :: proc(v: ^View, marked: string, sel_start, sel_len: c.int32_t) {
-	ui.shell_ime_compose(&v.shell, marked, i32(sel_start), i32(sel_len))
+	ui.shell_ime_compose(&v.shell, &v.store, marked, i32(sel_start), i32(sel_len))
 	flush_shell_effects(v)
 }
 
@@ -474,7 +537,11 @@ view_commit_ime_text :: proc(v: ^View, text: string) {
 
 view_set_focus :: proc(v: ^View, focused: bool) {
 	v.focused = focused
-	v.shell.composer_focused = focused && (v.store.route_kind == .Coding_Session || v.store.route_kind == .Start_Project)
+	v.shell.window_focused = focused
+	v.shell.composer_focused = focused && ui.shell_composer_visible(&v.shell, &v.store)
+	if !focused {
+		v.shell.composer_restore_focus = false
+	}
 	view_mark_dirty(v)
 }
 

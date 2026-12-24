@@ -90,6 +90,15 @@ export type FilesTreeSnap = {
 	readonly entries: readonly FileTreeEntry[];
 };
 
+export type GitScope = "uncommitted" | "branch";
+
+export type GitReadState = "noRepository" | "unavailable";
+
+export type GitChangedFolder = {
+	readonly path: string;
+	readonly files: number;
+};
+
 export type GitChangedFile = {
 	readonly path: string;
 	readonly status: string;
@@ -99,9 +108,12 @@ export type GitChangedFile = {
 
 export type GitStatusSnap = {
 	readonly session: string;
+	readonly state?: GitReadState;
 	readonly branch?: string;
 	readonly baseBranch?: string;
 	readonly changedFiles: readonly GitChangedFile[];
+	readonly folders?: readonly GitChangedFolder[];
+	readonly cut?: boolean;
 };
 
 export type GitCommitSummary = {
@@ -125,11 +137,13 @@ export type GitDiffHunk = {
 
 export type GitDiffSnap = {
 	readonly session: string;
+	readonly state?: GitReadState;
 	readonly path?: string;
 	readonly branch?: string;
 	readonly baseBranch?: string;
 	readonly commits: readonly GitCommitSummary[];
 	readonly hunks: readonly GitDiffHunk[];
+	readonly truncated?: boolean;
 };
 
 export type SessionInfoOverview = {
@@ -210,10 +224,13 @@ export type SettingsPlugin = {
 	readonly errors?: readonly string[];
 };
 
+export type ProviderSignInStatus = "signedIn" | "signInAgain";
+
 export type SettingsProvider = {
 	readonly id: string;
 	readonly name: string;
 	readonly connected: boolean;
+	readonly status?: ProviderSignInStatus;
 	readonly modelsCount?: number;
 };
 
@@ -224,6 +241,12 @@ export type SettingsOverviewSnap = {
 	readonly plugins?: readonly SettingsPlugin[];
 	readonly providers?: readonly SettingsProvider[];
 };
+
+export type PreferencesSnap = {
+	readonly language: string | null;
+};
+
+export type SupportedLanguageChoice = "zh-Hans" | "en" | null;
 
 export type TopicSnapMap = {
 	readonly "sessions.list": SessionsListSnap;
@@ -236,6 +259,7 @@ export type TopicSnapMap = {
 	readonly "home.overview": HomeOverviewSnap;
 	readonly "terminals.list": TerminalsListSnap;
 	readonly "settings.overview": SettingsOverviewSnap;
+	readonly preferences: PreferencesSnap;
 };
 
 export type TopicName = keyof TopicSnapMap;
@@ -244,12 +268,18 @@ export type SessionsListParams = { readonly workspace?: string };
 export type TranscriptEntriesParams = { readonly session: string; readonly conversation?: string };
 export type InboxListParams = Record<string, never>;
 export type FilesTreeParams = { readonly session: string; readonly path?: string };
-export type GitStatusParams = { readonly session: string };
-export type GitDiffParams = { readonly session: string; readonly path?: string; readonly commit?: string };
+export type GitStatusParams = { readonly session: string; readonly scope?: GitScope };
+export type GitDiffParams = {
+	readonly session: string;
+	readonly path?: string;
+	readonly commit?: string;
+	readonly scope?: GitScope;
+};
 export type SessionInfoParams = { readonly session: string };
 export type HomeOverviewParams = Record<string, never>;
 export type TerminalsListParams = { readonly session: string };
 export type SettingsOverviewParams = Record<string, never>;
+export type PreferencesParams = Record<string, never>;
 
 export type TopicParamsMap = {
 	readonly "sessions.list": SessionsListParams;
@@ -262,6 +292,7 @@ export type TopicParamsMap = {
 	readonly "home.overview": HomeOverviewParams;
 	readonly "terminals.list": TerminalsListParams;
 	readonly "settings.overview": SettingsOverviewParams;
+	readonly preferences: PreferencesParams;
 };
 
 export type SessionsOp =
@@ -289,18 +320,23 @@ export type FilesTreeOp = {
 
 export type GitStatusOp = {
 	readonly op: "replace_git";
+	readonly state?: GitReadState;
 	readonly branch?: string;
 	readonly baseBranch?: string;
 	readonly changedFiles: readonly GitChangedFile[];
+	readonly folders?: readonly GitChangedFolder[];
+	readonly cut?: boolean;
 };
 
 export type GitDiffOp = {
 	readonly op: "replace_diff";
+	readonly state?: GitReadState;
 	readonly path?: string;
 	readonly branch?: string;
 	readonly baseBranch?: string;
 	readonly commits: readonly GitCommitSummary[];
 	readonly hunks: readonly GitDiffHunk[];
+	readonly truncated?: boolean;
 };
 
 export type SessionInfoOp = {
@@ -331,6 +367,11 @@ export type SettingsOverviewOp = {
 	readonly providers?: readonly SettingsProvider[];
 };
 
+export type PreferencesOp = {
+	readonly op: "replace_preferences";
+	readonly language: string | null;
+};
+
 export type StreamOp =
 	| SessionsOp
 	| TranscriptOp
@@ -341,7 +382,8 @@ export type StreamOp =
 	| SessionInfoOp
 	| HomeOverviewOp
 	| TerminalsOp
-	| SettingsOverviewOp;
+	| SettingsOverviewOp
+	| PreferencesOp;
 
 export type TranscriptSendMode = "steer" | "follow-up" | "chat";
 
@@ -392,6 +434,9 @@ export type CallParamsMap = {
 		readonly enabled: boolean;
 	};
 	readonly "settings.apply_plugins": Record<string, never>;
+	readonly "preferences.set_language": {
+		readonly language: SupportedLanguageChoice;
+	};
 };
 
 export type CallResultMap = {
@@ -413,6 +458,7 @@ export type CallResultMap = {
 	readonly "terminals.close": { readonly ok: true };
 	readonly "settings.toggle_plugin": { readonly ok: true; readonly pendingApply?: number };
 	readonly "settings.apply_plugins": { readonly ok: true };
+	readonly "preferences.set_language": { readonly ok: true };
 };
 
 export type CallMethod = keyof CallParamsMap;
@@ -490,6 +536,7 @@ const TOPICS: ReadonlySet<string> = new Set<TopicName>([
 	"home.overview",
 	"terminals.list",
 	"settings.overview",
+	"preferences",
 ]);
 
 const METHODS: ReadonlySet<string> = new Set<CallMethod>([
@@ -505,6 +552,7 @@ const METHODS: ReadonlySet<string> = new Set<CallMethod>([
 	"terminals.close",
 	"settings.toggle_plugin",
 	"settings.apply_plugins",
+	"preferences.set_language",
 ]);
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -661,6 +709,7 @@ function validateTopicParams(
 		case "inbox.list":
 		case "home.overview":
 		case "settings.overview":
+		case "preferences":
 			return { ok: true, params: {} };
 		case "files.tree": {
 			const session = nonEmptyString(params.session, 200);
@@ -672,22 +721,38 @@ function validateTopicParams(
 				params: path.value !== undefined && path.value !== "" ? { session, path: path.value } : { session },
 			};
 		}
+		case "git.status": {
+			const session = nonEmptyString(params.session, 200);
+			if (session === undefined) return bad("git.status: session is required.");
+			const scope = params.scope;
+			if (scope !== undefined && scope !== "uncommitted" && scope !== "branch") {
+				return bad('git.status: scope must be "uncommitted" or "branch" when provided.');
+			}
+			return {
+				ok: true,
+				params: scope !== undefined ? { session, scope } : { session },
+			};
+		}
 		case "git.diff": {
 			const session = nonEmptyString(params.session, 200);
 			if (session === undefined) return bad("git.diff: session is required.");
 			const path = optionalString(params.path, 4096);
 			const commit = optionalString(params.commit, 200);
 			if (!path.valid || !commit.valid) return bad("git.diff: path and commit must be strings when provided.");
+			const scope = params.scope;
+			if (scope !== undefined && scope !== "uncommitted" && scope !== "branch") {
+				return bad('git.diff: scope must be "uncommitted" or "branch" when provided.');
+			}
 			return {
 				ok: true,
 				params: {
 					session,
 					...(path.value !== undefined && path.value !== "" ? { path: path.value } : {}),
 					...(commit.value !== undefined && commit.value !== "" ? { commit: commit.value } : {}),
+					...(scope !== undefined ? { scope } : {}),
 				},
 			};
 		}
-		case "git.status":
 		case "session.info":
 		case "terminals.list": {
 			const session = nonEmptyString(params.session, 200);
@@ -811,6 +876,13 @@ function validateCallParams(
 		}
 		case "settings.apply_plugins":
 			return { ok: true, params: {} };
+		case "preferences.set_language": {
+			const lang = params.language;
+			if (lang !== "zh-Hans" && lang !== "en" && lang !== null) {
+				return bad('preferences.set_language: language must be "zh-Hans", "en", or null.');
+			}
+			return { ok: true, params: { language: lang } };
+		}
 	}
 }
 
@@ -984,10 +1056,14 @@ const UNIFIED_HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/;
 
 /**
  * Parses one file's unified diff (as returned by `@earendil-works/pi-roam/v1/vcs`'s `Vcs.patch`) into
- * structured `GitDiffHunk[]` rows, capped at `maxLines` so frames stay well below Chord's 1 MiB limit.
+ * structured `GitDiffHunk[]` rows, capped at `maxLines` so frames stay well below Chord's 1 MiB limit,
+ * and reports whether lines were truncated by `maxLines`.
  */
-export function parseUnifiedDiffHunks(patchText: string, maxLines = 4_000): GitDiffHunk[] {
-	if (patchText === "") return [];
+export function parseUnifiedDiffHunksWithStatus(
+	patchText: string,
+	maxLines = 4_000,
+): { readonly hunks: GitDiffHunk[]; readonly truncated: boolean } {
+	if (patchText === "") return { hunks: [], truncated: false };
 	const rawLines = patchText.split("\n");
 	if (rawLines.at(-1) === "") rawLines.pop();
 
@@ -997,6 +1073,7 @@ export function parseUnifiedDiffHunks(patchText: string, maxLines = 4_000): GitD
 	let oldLine = 0;
 	let newLine = 0;
 	let totalLines = 0;
+	let truncated = false;
 
 	const flush = (): void => {
 		if (currentHeader !== undefined) {
@@ -1020,9 +1097,14 @@ export function parseUnifiedDiffHunks(patchText: string, maxLines = 4_000): GitD
 		}
 		if (currentHeader === undefined) continue;
 		if (raw.startsWith("\\")) continue;
-		if (totalLines >= maxLines) break;
-
 		const prefix = raw[0];
+		const isDiffLine = prefix === "+" || prefix === "-" || prefix === " " || raw === "";
+		if (!isDiffLine) continue;
+		if (totalLines >= maxLines) {
+			truncated = true;
+			break;
+		}
+
 		const text = raw.slice(1);
 		if (prefix === "+") {
 			currentLines.push({ kind: "add", newLine: newLine++, text });
@@ -1030,13 +1112,21 @@ export function parseUnifiedDiffHunks(patchText: string, maxLines = 4_000): GitD
 		} else if (prefix === "-") {
 			currentLines.push({ kind: "del", oldLine: oldLine++, text });
 			totalLines++;
-		} else if (prefix === " " || raw === "") {
+		} else {
 			currentLines.push({ kind: "ctx", oldLine: oldLine++, newLine: newLine++, text });
 			totalLines++;
 		}
 	}
 	flush();
-	return hunks;
+	return { hunks, truncated };
+}
+
+/**
+ * Parses one file's unified diff (as returned by `@earendil-works/pi-roam/v1/vcs`'s `Vcs.patch`) into
+ * structured `GitDiffHunk[]` rows, capped at `maxLines` so frames stay well below Chord's 1 MiB limit.
+ */
+export function parseUnifiedDiffHunks(patchText: string, maxLines = 4_000): GitDiffHunk[] {
+	return parseUnifiedDiffHunksWithStatus(patchText, maxLines).hunks;
 }
 
 function sameTerminalRow(a: TerminalListItem, b: TerminalListItem): boolean {

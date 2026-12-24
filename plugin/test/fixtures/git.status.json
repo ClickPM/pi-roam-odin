@@ -1,0 +1,25 @@
+{
+	"kind": "snap",
+	"subId": "s4",
+	"topic": "git.status",
+	"data": {
+		"session": "ses_alpha_1",
+		"branch": "feat/s2b",
+		"baseBranch": "main",
+		"changedFiles": [
+			{
+				"path": "plugin/stream.ts",
+				"status": "modified",
+				"additions": 18,
+				"deletions": 4
+			}
+		],
+		"folders": [
+			{
+				"path": "dist/generated",
+				"files": 142
+			}
+		],
+		"cut": true
+	}
+}

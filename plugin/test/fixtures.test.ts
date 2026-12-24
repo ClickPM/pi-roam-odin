@@ -14,16 +14,31 @@ import {
 	type Contract,
 	type Ctx,
 	forbidden,
+	ManagedThingsList,
 	type PiRoamPrincipal,
 	Question,
 	type Reference,
 	RequestInbox,
+	ThingsList,
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
-import type { Things } from "@earendil-works/pi-roam/v1/server";
-import { AgentConversation, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import type { InboxListSnap, SessionsListSnap, SnapFrame, TopicName, TranscriptEntriesSnap } from "../protocol.ts";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
+import { ModelProvider, type ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import type { InterfaceHolder, Things } from "@earendil-works/pi-roam/v1/server";
+import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { Vcs } from "@earendil-works/pi-roam/v1/vcs";
+import type {
+	GitDiffSnap,
+	GitStatusSnap,
+	InboxListSnap,
+	PreferencesSnap,
+	SessionsListSnap,
+	SettingsOverviewSnap,
+	SnapFrame,
+	TopicName,
+	TranscriptEntriesSnap,
+} from "../protocol.ts";
 import { createChordStreamBackend } from "../stream.ts";
 
 const FIXTURES_DIR = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
@@ -312,14 +327,151 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 						});
 					case AgentConversation.name:
 						return trackRef({ view: conversationView }, ["read"]);
+					case ThingsList.name:
+						if (params.kind === AgentKind.name) {
+							return trackRef({
+								list: makeStaticWatchable({
+									rows: [{ thing: "ag_1", kind: AgentKind.name, implements: "", name: "Agent" }],
+								}),
+							});
+						}
+						return trackRef({ list: makeStaticWatchable({ rows: [] }) });
+					case AgentKind.contract.name:
+						return trackRef({
+							location: makeStaticWatchable({ machine: "mach_1", folder: "/repo" }),
+							conversations: makeStaticWatchable({ rows: [] }),
+						});
+					case Vcs.name:
+						return trackRef({
+							stack: async () => ({
+								kind: "repository",
+								stack: {
+									root: "/repo",
+									backend: "git",
+									branch: "feat/s2b",
+									base: { name: "main", revision: "rev_base" },
+									revisions: [
+										{
+											revision: "rev_work",
+											kind: "working",
+											short: "",
+											title: "",
+											author: "Operator",
+											at: 1766563200000,
+										},
+										{
+											revision: "rev_commit_1",
+											kind: "commit",
+											short: "abc1234",
+											title: "Add change scope support",
+											author: "Operator",
+											at: 1766563100000,
+										},
+									],
+									cut: false,
+								},
+							}),
+							files: async () => ({
+								files: [
+									{ path: "plugin/stream.ts", status: "modified", additions: 18, deletions: 4, binary: false },
+								],
+								folders: [{ path: "dist/generated", files: 142 }],
+								cut: true,
+							}),
+							patch: async () => ({
+								text: [
+									"diff --git a/plugin/stream.ts b/plugin/stream.ts",
+									"--- a/plugin/stream.ts",
+									"+++ b/plugin/stream.ts",
+									"@@ -10,2 +10,3 @@",
+									" const scope = params.scope;",
+									"-return allRange;",
+									"+return selectVcsRange(revisions, scope);",
+									"+// uncommitted returns empty when clean",
+								].join("\n"),
+								cut: true,
+							}),
+						});
+					case ManagedThingsList.name:
+						return trackRef({
+							list: makeStaticWatchable({
+								rows: [
+									{
+										thing: "prov_anthropic",
+										kind: "pi.providers.anthropic",
+										implements: ModelProvider.name,
+										name: "Anthropic",
+										from: null,
+										hidden: false,
+										available: true,
+										letIn: true,
+										blocked: null,
+									},
+									{
+										thing: "prov_openai",
+										kind: "pi.providers.openai",
+										implements: ModelProvider.name,
+										name: "OpenAI",
+										from: null,
+										hidden: false,
+										available: true,
+										letIn: true,
+										blocked: null,
+									},
+									{
+										thing: "prov_private",
+										kind: "pi.providers.google",
+										implements: ModelProvider.name,
+										name: "Google",
+										from: null,
+										hidden: false,
+										available: true,
+										letIn: true,
+										blocked: null,
+									},
+								],
+							}),
+						});
+					case MyPreferences.name:
+						return trackRef({
+							current: makeStaticWatchable({ version: 1, value: "zh-Hans" }),
+							set: async () => null,
+						});
 					default:
 						throw forbidden(`Unhandled contract in fixture test: ${Type.name}`);
 				}
 			},
 		} as unknown as Ctx<PiRoamPrincipal>;
 
+		const asModelProvider: InterfaceHolder<typeof ModelProvider> = async ({ thing }) => {
+			if (thing === ("prov_anthropic" as ProviderId)) {
+				return trackRef({
+					info: makeStaticWatchable({
+						providerType: "anthropic",
+						providerName: "Anthropic",
+						method: "oauth" as const,
+						status: "signedIn" as const,
+						catalog: { kind: "listed" as const },
+					}),
+				}) as never;
+			}
+			if (thing === ("prov_openai" as ProviderId)) {
+				return trackRef({
+					info: makeStaticWatchable({
+						providerType: "openai",
+						providerName: "OpenAI",
+						method: "api_key" as const,
+						status: "signInAgain" as const,
+						catalog: { kind: "listed" as const },
+					}),
+				}) as never;
+			}
+			throw forbidden("No Read tick");
+		};
+
 		const backend = createChordStreamBackend(mockCtx, {
 			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			asModelProvider,
 			serverCtx: () => undefined,
 			machineKeep: () => undefined,
 			fallbackPiName: () => "Demo Pi",
@@ -382,6 +534,78 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 		);
 		unsubTranscript();
 
+		let gitStatusSnap: GitStatusSnap | undefined;
+		const unsubGitStatus = await backend.subscribe(
+			"s4",
+			"git.status",
+			{ session: "ses_alpha_1", scope: "uncommitted" },
+			{
+				emitSnap: (d) => {
+					gitStatusSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubGitStatus();
+
+		let gitDiffSnap: GitDiffSnap | undefined;
+		const unsubGitDiff = await backend.subscribe(
+			"s5",
+			"git.diff",
+			{ session: "ses_alpha_1", scope: "uncommitted" },
+			{
+				emitSnap: (d) => {
+					gitDiffSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubGitDiff();
+
+		let settingsSnap: SettingsOverviewSnap | undefined;
+		const unsubSettings = await backend.subscribe(
+			"s6",
+			"settings.overview",
+			{},
+			{
+				emitSnap: (d) => {
+					settingsSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubSettings();
+
+		let preferencesSnap: PreferencesSnap | undefined;
+		const unsubPreferences = await backend.subscribe(
+			"s7",
+			"preferences",
+			{},
+			{
+				emitSnap: (d) => {
+					preferencesSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubPreferences();
+
 		assert.equal(openRefs, 0, "Fixture generation must release all Chord references");
 
 		const sessionsFixture = readFixtureFrame<"sessions.list">("sessions.list.json");
@@ -398,5 +622,25 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 		assert.equal(transcriptFixture.kind, "snap");
 		assert.equal(transcriptFixture.topic, "transcript.entries");
 		assert.deepEqual(transcriptSnap, transcriptFixture.data);
+
+		const gitStatusFixture = readFixtureFrame<"git.status">("git.status.json");
+		assert.equal(gitStatusFixture.kind, "snap");
+		assert.equal(gitStatusFixture.topic, "git.status");
+		assert.deepEqual(gitStatusSnap, gitStatusFixture.data);
+
+		const gitDiffFixture = readFixtureFrame<"git.diff">("git.diff.json");
+		assert.equal(gitDiffFixture.kind, "snap");
+		assert.equal(gitDiffFixture.topic, "git.diff");
+		assert.deepEqual(gitDiffSnap, gitDiffFixture.data);
+
+		const settingsFixture = readFixtureFrame<"settings.overview">("settings.overview.json");
+		assert.equal(settingsFixture.kind, "snap");
+		assert.equal(settingsFixture.topic, "settings.overview");
+		assert.deepEqual(settingsSnap, settingsFixture.data);
+
+		const preferencesFixture = readFixtureFrame<"preferences">("preferences.json");
+		assert.equal(preferencesFixture.kind, "snap");
+		assert.equal(preferencesFixture.topic, "preferences");
+		assert.deepEqual(preferencesSnap, preferencesFixture.data);
 	});
 });

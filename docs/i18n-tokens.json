@@ -2752,6 +2752,14 @@
     "inbox.history_empty": {
       "en": "No past requests yet",
       "zh-Hans": "暂无历史请求"
+    },
+    "rail.load_failed": {
+      "en": "Could not load sessions.",
+      "zh-Hans": "无法加载会话。"
+    },
+    "status.sessions_loading": {
+      "en": "Loading sessions… Try again in a moment.",
+      "zh-Hans": "正在加载会话列表，请稍候再试。"
     }
   }
 }

@@ -124,7 +124,7 @@
 | `transcript.entries` | `{ session: string, conversation?: string }` | `{ session, conversation, run, entries: Array<{ id, role: "user"\|"assistant"\|"tool"\|"system", text, thinking?, toolName?, toolStatus?, createdAt }> }` | `append_text`, `append_thinking`, `upsert_entry`, `set_run` |
 | `inbox.list` | `{}` | `{ waiting: Array<{ id, sessionId, sessionTitle, kind, title, summary?, createdAt }>, unreadCount }` | `upsert_inbox`, `remove_inbox` |
 | `files.tree` | `{ session: string, path?: string }` | `{ session, path, entries: Array<{ name, path, kind: "file"\|"dir", size? }> }` | `replace_tree` |
-| `git.status` | `{ session: string }` | `{ session, branch?, baseBranch?, changedFiles: Array<{ path, status, additions?, deletions? }> }` | `replace_git` |
+| `git.status` | `{ session: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", branch?, baseBranch?, changedFiles: Array<{ path, status, additions?, deletions? }>, folders?: Array<{ path, files }>, cut?: boolean }` | `replace_git` |
 | `terminals.list` | `{ session: string }` | `{ session, rows: Array<{ id, title, running }> }` | `upsert_terminal`, `remove_terminal` |
 | `settings.overview` | `{}` | `{ pluginsCount?, pendingApply?, things: Array<{ id, kind, title, enabled? }> }` | `replace_settings` |
 
@@ -141,10 +141,24 @@
 | 主题 (`topic`) | 订阅参数 (`params`) | `snap.data` 结构 | 支持的 `ops` 操作 |
 | :--- | :--- | :--- | :--- |
 | `inbox.list`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `history: Array<{ id, sessionId, sessionTitle, kind, title, decision: "approved"\|"rejected", resolvedAt }>` | `upsert_inbox`, `remove_inbox`, `upsert_history` |
-| `git.diff` | `{ session: string, path?: string, commit?: string }` | `{ session, path?, branch?, baseBranch?, commits: Array<{ hash, title, author?, at? }>, hunks: Array<{ header, lines: Array<{ kind: "ctx"\|"add"\|"del", oldLine?, newLine?, text }> }> }` | `replace_diff` |
+| `git.diff` | `{ session: string, path?: string, commit?: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", path?, branch?, baseBranch?, commits: Array<{ hash, title, author?, at? }>, hunks: Array<{ header, lines: Array<{ kind: "ctx"\|"add"\|"del", oldLine?, newLine?, text }> }>, truncated?: boolean }` | `replace_diff` |
 | `session.info` | `{ session: string }` | `{ session, overview: { model?, thinking?, tokensUsed?, tokensLimit?, costUsd?, workingDir?, branch? }, trace: Array<{ id, step, ms, status }>, prompt?: string, tasks: Array<{ id, title, status }> }` | `replace_session_info` |
 | `home.overview` | `{}` | `{ piName, apps: Array<{ id, title, description, route }>, globalThings: Array<{ id, kind, title, status? }> }` | `replace_home` |
-| `settings.overview`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `plugins: Array<{ id, title, source: "yours"\|"builtin", enabled, pending?, errors? }>`, `providers: Array<{ id, name, connected, modelsCount? }>` | `replace_settings` |
+| `settings.overview`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `plugins: Array<{ id, title, source: "yours"\|"builtin", enabled, pending?, errors? }>`, `providers: Array<{ id, name, connected, status?: "signedIn"\|"signInAgain", modelsCount? }>` | `replace_settings` |
+| `preferences` | `{}` | `{ language: string \| null }` | `replace_preferences` |
+
+**Phase 3 / S2-B 扩展字段与上游来源**：
+- **`git.status` / `git.diff` 的 `scope`**（上游 `@earendil-works/pi-roam/v1/vcs` 的 `Vcs.stack` → `Stack.revisions`）：
+  - `scope?: "uncommitted" | "branch"`。缺省与 `"branch"` 保持现有行为（取整段 `revisions`）；`"uncommitted"` 只取 `revisions` 中 `kind: "working"` 的一项（`from` 与 `to` 均为该项），没有该项时返回空列表且不回退到分支范围。`git.diff` 同时带 `commit` 时以 `commit` 为准；未带 `path` 时自动选中的文件按同一范围读取。
+- **`git.status` / `git.diff` 的 `state`、`folders`、`cut`、`truncated`**（上游 `Vcs.stack` → `StackRead`、`Vcs.files` → `ChangedFiles`、`Vcs.patch` → `FilePatch`）：
+  - `state?: "noRepository" | "unavailable"`：正常仓库省略该字段；目录不在仓库内（`StackRead.kind === "none"`）时为 `"noRepository"`；VCS 不可用、无权限或机器离线时为 `"unavailable"`。
+  - `git.status` 的 `folders?: Array<{ path: string, files: number }>` 来自 `ChangedFiles.folders`（`NewFolder`，单个新建目录含 100+ 新增文件时合并为一项），`cut?: boolean` 来自 `ChangedFiles.cut`。
+  - `git.diff` 的 `truncated?: boolean` 在上游 `FilePatch.cut === true`、插件字节上限（`512 KiB`）或 hunk 行数上限（`4000` 行）触发时置为 `true`。
+  - `replace_git` 同步携带 `state`、`folders`、`cut`；`replace_diff` 同步携带 `state`、`truncated`。
+- **`settings.overview` 的 `providers[].status`**（上游 `@earendil-works/pi-roam/v1/providers` 的 `ModelProvider.info.status`，通过 `@earendil-works/pi-roam/v1/server` 的 `thingAs` 以当前用户身份持有）：
+  - `status?: "signedIn" | "signInAgain"`，`connected` 等于 `status === "signedIn"`。无读取权限、kind 未安装或不可读取时省略 `status`（`connected` 为 `false`），不猜测登录状态。
+- **`preferences` 与 `preferences.set_language`**（上游 `@earendil-works/pi-roam/v1/preferences` 的 `MyPreferences`，键 `pi.chrome.language`，以当前用户身份访问）：
+  - `snap.data` 与 `replace_preferences` 为 `{ language: string | null }`（`null` 表示跟随系统，其他语言标签原样下发）。若 `current.version === 0`（偏好未注册），订阅与写入均返回 `error`（`code: "unavailable"`），不当成跟随系统。
 
 **Phase 3 扩展动作方法 (`call.method`)**：
 - `files.read`: `{ session: string, path: string }` -> `{ path: string, content: string, language?: string, binary?: boolean, size?: number }`
@@ -153,3 +167,4 @@
 - `inbox.undo`（**已弃用**）: `{ id: string }` -> 始终返回 `error`（`code: "unavailable"`）。上游 `Request` 结算后不可撤回，保留方法名与参数校验仅用于向旧客户端返回明确错误
 - `settings.toggle_plugin`: `{ id: string, enabled: boolean }` -> `{ ok: true, pendingApply?: number }`
 - `settings.apply_plugins`: `{}` -> `{ ok: true }`
+- `preferences.set_language`: `{ language: "zh-Hans" | "en" | null }` -> `{ ok: true }`（其余值返回 `invalid_params`；写入使用刚读到的 `current.version`，`version === 0` 返回 `unavailable`）

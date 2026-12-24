@@ -113,7 +113,7 @@ describe("parseClientFrame", () => {
 		);
 		assert.equal(okTranscript.ok, true);
 
-		for (const topic of ["inbox.list", "home.overview", "settings.overview"] as const) {
+		for (const topic of ["inbox.list", "home.overview", "settings.overview", "preferences"] as const) {
 			const parsed = parseClientFrame(JSON.stringify({ kind: "sub", subId: `sub_${topic}`, topic }));
 			assert.equal(parsed.ok, true);
 		}
@@ -132,15 +132,29 @@ describe("parseClientFrame", () => {
 			}
 		}
 
-		const okGitDiffFull = parseClientFrame(
-			JSON.stringify({
-				kind: "sub",
-				subId: "s_diff",
-				topic: "git.diff",
-				params: { session: "ses_1", path: "plugin/stream.ts", commit: "abc1234" },
-			}),
-		);
-		assert.equal(okGitDiffFull.ok, true);
+		for (const scope of ["uncommitted", "branch"] as const) {
+			const okStatus = parseClientFrame(
+				JSON.stringify({ kind: "sub", subId: "s_gs", topic: "git.status", params: { session: "ses_1", scope } }),
+			);
+			assert.equal(okStatus.ok, true);
+			const okDiff = parseClientFrame(
+				JSON.stringify({
+					kind: "sub",
+					subId: "s_gd",
+					topic: "git.diff",
+					params: { session: "ses_1", path: "plugin/stream.ts", commit: "abc1234", scope },
+				}),
+			);
+			assert.equal(okDiff.ok, true);
+		}
+
+		for (const topic of ["git.status", "git.diff"] as const) {
+			const badScope = parseClientFrame(
+				JSON.stringify({ kind: "sub", subId: "s_bad_scope", topic, params: { session: "ses_1", scope: "all" } }),
+			);
+			assert.equal(badScope.ok, false);
+			if (!badScope.ok) assert.equal(badScope.error.code, "invalid_params");
+		}
 
 		const badGitDiff = parseClientFrame(
 			JSON.stringify({
@@ -185,6 +199,9 @@ describe("parseClientFrame", () => {
 				params: { id: "clickpm.odin", enabled: true },
 			},
 			{ kind: "call", callId: "c12", method: "settings.apply_plugins", params: {} },
+			{ kind: "call", callId: "c13", method: "preferences.set_language", params: { language: "zh-Hans" } },
+			{ kind: "call", callId: "c14", method: "preferences.set_language", params: { language: "en" } },
+			{ kind: "call", callId: "c15", method: "preferences.set_language", params: { language: null } },
 		];
 		for (const raw of validCalls) {
 			const res = parseClientFrame(JSON.stringify(raw));
@@ -202,6 +219,10 @@ describe("parseClientFrame", () => {
 			{ kind: "call", callId: "c_tc", method: "terminals.close", params: { session: "s1" } },
 			{ kind: "call", callId: "c_iu", method: "inbox.undo", params: {} },
 			{ kind: "call", callId: "c_tp", method: "settings.toggle_plugin", params: { id: "p", enabled: "yes" } },
+			{ kind: "call", callId: "c_lang_de", method: "preferences.set_language", params: { language: "de" } },
+			{ kind: "call", callId: "c_lang_empty", method: "preferences.set_language", params: { language: "" } },
+			{ kind: "call", callId: "c_lang_missing", method: "preferences.set_language", params: {} },
+			{ kind: "call", callId: "c_lang_num", method: "preferences.set_language", params: { language: 42 } },
 		];
 		for (const raw of invalidCalls) {
 			const res = parseClientFrame(JSON.stringify(raw));

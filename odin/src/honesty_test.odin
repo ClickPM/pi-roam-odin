@@ -169,6 +169,7 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 		if len(s) > 0 do m[s] = true
 	}
 	add(out, store.pi_name)
+	add(out, proto.store_topic_error(store, .Sessions_List))
 	add(out, proto.store_topic_error(store, .Transcript_Entries))
 	add(out, proto.store_topic_error(store, .Inbox_List))
 	for p in store.projects {
@@ -607,7 +608,9 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	run_screen(t, &sh, &pop_store, &tree, "Inbox/History_Fixture", "board_inbox", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 	sh.inbox_history_tab = false
 
-	// E9: Verify populated Inbox and Chat subscription-error banners + Retry buttons use i18n keys cleanly.
+	// E9 + H4: Verify populated Inbox, Chat, and Sidebar Sessions subscription-error banners + Retry buttons use i18n keys cleanly.
+	err_sess := `{"kind":"error","subId":"s1","code":"unavailable","message":"__test_err_sess__"}`
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)err_sess, true)
 	err_inb := `{"kind":"error","subId":"s2","code":"unavailable","message":"__test_err_inb__"}`
 	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)err_inb, true)
 	collect_store_backend_texts(&pop_store, &pop_backend)

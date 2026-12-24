@@ -13,6 +13,7 @@ ENABLED_TOPICS :: proto.Topic_Set{
 	.Sessions_List,
 	.Inbox_List,
 	.Transcript_Entries,
+	.Preferences,
 }
 
 ALL_TOPICS :: proto.Topic_Set{
@@ -26,14 +27,16 @@ ALL_TOPICS :: proto.Topic_Set{
 	.Session_Info,
 	.Home_Overview,
 	.Settings_Overview,
+	.Preferences,
 }
 
 Topic_Params :: struct {
-	workspace:    string, // sessions.list
-	session:      string, // transcript.entries, files.tree, git.status, git.diff, terminals.list, session.info
-	conversation: string, // transcript.entries (optional; newly learned main_conversation does not resubscribe)
-	path:         string, // files.tree, git.diff
-	commit:       string, // git.diff
+	workspace:    string,          // sessions.list
+	session:      string,          // transcript.entries, files.tree, git.status, git.diff, terminals.list, session.info
+	conversation: string,          // transcript.entries (optional; newly learned main_conversation does not resubscribe)
+	path:         string,          // files.tree, git.diff
+	commit:       string,          // git.diff
+	scope:        proto.Git_Scope, // git.status, git.diff (defaults to .Uncommitted)
 }
 
 Desired_Topic :: struct {
@@ -76,6 +79,13 @@ sub_manager_on_disconnect :: proc(m: ^Subscription_Manager) {
 		clear_active_sub(&m.active[tk])
 	}
 	m.retry_needed = {}
+}
+
+sub_manager_has_active :: proc(m: ^Subscription_Manager) -> bool {
+	for tk in proto.Topic_Kind {
+		if m.active[tk].subscribed do return true
+	}
+	return false
 }
 
 // Immediately emits `unsub` for an errored subscription because `plugin/stream.ts`'s `emitError`
@@ -123,11 +133,22 @@ derive_desired_subscriptions :: proc(
 		}
 	}
 
-	has_session := len(store.active_session_id) > 0
+	if .Preferences in enabled {
+		desired[.Preferences] = Desired_Topic{
+			wanted = true,
+		}
+	}
+
+	active_session := store.active_session_id
+	if store.route_kind == .Coding_Session {
+		rt := proto.resolve_coding_route_target(store)
+		active_session = rt.kind == .Session ? rt.id : ""
+	}
+	has_session := len(active_session) > 0
 	if has_session && (.Transcript_Entries in enabled) {
 		conv := ""
 		for row in store.sessions {
-			if row.id == store.active_session_id {
+			if row.id == active_session {
 				conv = row.main_conversation
 				break
 			}
@@ -135,7 +156,7 @@ derive_desired_subscriptions :: proc(
 		desired[.Transcript_Entries] = Desired_Topic{
 			wanted = true,
 			params = Topic_Params{
-				session      = store.active_session_id,
+				session      = active_session,
 				conversation = conv,
 			},
 		}
@@ -147,7 +168,7 @@ derive_desired_subscriptions :: proc(
 			desired[.Files_Tree] = Desired_Topic{
 				wanted = true,
 				params = Topic_Params{
-					session = store.active_session_id,
+					session = active_session,
 					path    = sh.files_browse_path,
 				},
 			}
@@ -156,7 +177,8 @@ derive_desired_subscriptions :: proc(
 			desired[.Git_Status] = Desired_Topic{
 				wanted = true,
 				params = Topic_Params{
-					session = store.active_session_id,
+					session = active_session,
+					scope   = sh.git_scope,
 				},
 			}
 		}
@@ -164,9 +186,10 @@ derive_desired_subscriptions :: proc(
 			desired[.Git_Diff] = Desired_Topic{
 				wanted = true,
 				params = Topic_Params{
-					session = store.active_session_id,
+					session = active_session,
 					path    = sh.git_diff_path,
 					commit  = sh.git_diff_commit,
+					scope   = sh.git_scope,
 				},
 			}
 		}
@@ -174,7 +197,7 @@ derive_desired_subscriptions :: proc(
 			desired[.Terminals_List] = Desired_Topic{
 				wanted = true,
 				params = Topic_Params{
-					session = store.active_session_id,
+					session = active_session,
 				},
 			}
 		}
@@ -182,7 +205,7 @@ derive_desired_subscriptions :: proc(
 			desired[.Session_Info] = Desired_Topic{
 				wanted = true,
 				params = Topic_Params{
-					session = store.active_session_id,
+					session = active_session,
 				},
 			}
 		}
@@ -207,7 +230,7 @@ topic_params_changed :: proc(tk: proto.Topic_Kind, prev, next: Topic_Params) -> 
 	switch tk {
 	case .Sessions_List:
 		return prev.workspace != next.workspace
-	case .Inbox_List, .Home_Overview, .Settings_Overview:
+	case .Inbox_List, .Home_Overview, .Settings_Overview, .Preferences:
 		return false
 	case .Transcript_Entries:
 		if prev.session != next.session do return true
@@ -218,10 +241,12 @@ topic_params_changed :: proc(tk: proto.Topic_Kind, prev, next: Topic_Params) -> 
 		return false
 	case .Files_Tree:
 		return prev.session != next.session || prev.path != next.path
-	case .Git_Status, .Terminals_List, .Session_Info:
+	case .Git_Status:
+		return prev.session != next.session || prev.scope != next.scope
+	case .Terminals_List, .Session_Info:
 		return prev.session != next.session
 	case .Git_Diff:
-		return prev.session != next.session || prev.path != next.path || prev.commit != next.commit
+		return prev.session != next.session || prev.path != next.path || prev.commit != next.commit || prev.scope != next.scope
 	}
 	return false
 }
@@ -318,9 +343,9 @@ build_sub_for_topic :: proc(store: ^proto.Stream_Store, tk: proto.Topic_Kind, p:
 	case .Files_Tree:
 		return proto.build_sub_files_tree(store, p.session, p.path)
 	case .Git_Status:
-		return proto.build_sub_git_status(store, p.session)
+		return proto.build_sub_git_status(store, p.session, p.scope)
 	case .Git_Diff:
-		return proto.build_sub_git_diff(store, p.session, p.path, p.commit)
+		return proto.build_sub_git_diff(store, p.session, p.path, p.commit, p.scope)
 	case .Terminals_List:
 		return proto.build_sub_terminals_list(store, p.session)
 	case .Session_Info:
@@ -329,6 +354,8 @@ build_sub_for_topic :: proc(store: ^proto.Stream_Store, tk: proto.Topic_Kind, p:
 		return proto.build_sub_home_overview(store)
 	case .Settings_Overview:
 		return proto.build_sub_settings_overview(store)
+	case .Preferences:
+		return proto.build_sub_preferences(store)
 	}
 	return ""
 }
@@ -351,6 +378,7 @@ free_topic_params :: proc(p: ^Topic_Params) {
 	replace_owned_str(&p.conversation, "")
 	replace_owned_str(&p.path, "")
 	replace_owned_str(&p.commit, "")
+	p.scope = .Uncommitted
 }
 
 @(private = "file")
@@ -360,6 +388,7 @@ clone_topic_params :: proc(dst: ^Topic_Params, src: Topic_Params) {
 	replace_owned_str(&dst.conversation, src.conversation)
 	replace_owned_str(&dst.path, src.path)
 	replace_owned_str(&dst.commit, src.commit)
+	dst.scope = src.scope
 }
 
 @(private = "file")

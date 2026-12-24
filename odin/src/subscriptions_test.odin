@@ -59,7 +59,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			enabled         = ALL_TOPICS,
 			expected_topics = {},
 		},
-		// Row 1: Hello with no active session on Start_Project -> sessions.list & inbox.list only
+		// Row 1: Hello with no active session on Start_Project -> sessions.list, inbox.list, preferences
 		{
 			name            = "hello_no_session_start",
 			connected       = true,
@@ -72,10 +72,10 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Preferences},
 			expected_ws     = "ws_root",
 		},
-		// Row 2: Coding + Chat + Changes visible (wide split) -> transcript + git.status + git.diff
+		// Row 2: Coding + Chat + Changes visible (wide split) -> transcript + git.status + git.diff + preferences
 		{
 			name            = "coding_chat_and_changes",
 			connected       = true,
@@ -92,7 +92,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			diff_path       = "src/main.odin",
 			diff_commit     = "abc123",
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Preferences},
 			expected_ws     = "ws_root",
 			expected_conv   = "conv_1",
 		},
@@ -111,7 +111,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			right_tab       = .Files,
 			files_path      = "odin/src",
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 4: Coding + Terminals visible -> terminals.list
@@ -128,7 +128,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 5: Coding + Session_Info visible -> session.info
@@ -145,7 +145,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Session_Info,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Session_Info},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Session_Info, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 6: Zoomed left (Chat) hides right Changes pane -> NO git.status / git.diff!
@@ -163,7 +163,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 7: Zoomed right (Files) shows Files -> files.tree wanted!
@@ -181,7 +181,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Files,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 8: Narrow 800dp window focused on left Chat -> right Terminals hidden!
@@ -198,7 +198,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 9: Narrow 800dp window focused on right Terminals -> terminals.list wanted!
@@ -215,7 +215,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 10: Home route -> home.overview (and transcript still kept when active_session set)
@@ -231,7 +231,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Home_Overview},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Home_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 11: Settings_Center -> settings.overview (pane topics NOT subscribed)
@@ -247,7 +247,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Settings_Overview},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 12: Plugins_Page -> settings.overview
@@ -263,12 +263,12 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Settings_Overview},
+			expected_topics = {.Sessions_List, .Inbox_List, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
-		// Row 13: Default S2-A ENABLED_TOPICS gate -> only sessions.list, inbox.list, transcript.entries!
+		// Row 13: S2-B ENABLED_TOPICS gate -> sessions.list, inbox.list, transcript.entries, preferences (git.status/git.diff stay gated)
 		{
-			name            = "s2a_enabled_gate_only_first_three",
+			name            = "s2b_enabled_gate_only_first_three_and_preferences",
 			connected       = true,
 			hello_valid     = true,
 			root_workspace  = "ws_root",
@@ -279,7 +279,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ENABLED_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences},
 			expected_ws     = "ws_root",
 		},
 	}
@@ -340,8 +340,11 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 		if .Files_Tree in tc.expected_topics {
 			testing.expectf(t, got[.Files_Tree].params.session == tc.active_session && got[.Files_Tree].params.path == tc.files_path, "case %s: files.tree params mismatch", tc.name)
 		}
+		if .Git_Status in tc.expected_topics {
+			testing.expectf(t, got[.Git_Status].params.session == tc.active_session && got[.Git_Status].params.scope == .Uncommitted, "case %s: git.status default scope must be Uncommitted", tc.name)
+		}
 		if .Git_Diff in tc.expected_topics {
-			testing.expectf(t, got[.Git_Diff].params.session == tc.active_session && got[.Git_Diff].params.path == tc.diff_path && got[.Git_Diff].params.commit == tc.diff_commit, "case %s: git.diff params mismatch", tc.name)
+			testing.expectf(t, got[.Git_Diff].params.session == tc.active_session && got[.Git_Diff].params.path == tc.diff_path && got[.Git_Diff].params.commit == tc.diff_commit && got[.Git_Diff].params.scope == .Uncommitted, "case %s: git.diff params mismatch", tc.name)
 		}
 	}
 
@@ -451,6 +454,9 @@ sim_server_apply_frames :: proc(t: ^testing.T, srv: ^Sim_Server, frames: []strin
 					if v, ok := po["conversation"].(json.String); ok do p.conversation = strings.clone(string(v))
 					if v, ok := po["path"].(json.String); ok do p.path = strings.clone(string(v))
 					if v, ok := po["commit"].(json.String); ok do p.commit = strings.clone(string(v))
+					if v, ok := po["scope"].(json.String); ok {
+						p.scope = string(v) == "branch" ? .Branch : .Uncommitted
+					}
 				}
 			}
 			srv.active[strings.clone(sid)] = Sim_Server_Sub{topic = tk, params = p}
@@ -510,33 +516,34 @@ test_e7_e10_e11_sim_server_full_lifecycle_and_idempotency :: proc(t: ^testing.T)
 		return n
 	}
 
-	// 1. Connect + hello -> server gets sessions.list & inbox.list (1 each).
+	// 1. Connect + hello -> server gets sessions.list, inbox.list, and preferences (1 each).
 	pi_odin_view_transport_open(view)
 	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
 	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
 	sent_hello := drain_to_server(t, &mock, &srv)
-	testing.expect_value(t, sent_hello, 2)
+	testing.expect_value(t, sent_hello, 3)
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, ALL_TOPICS), "after_hello")
 
 	// Repeated reconcile with unchanged state MUST send 0 frames!
 	sync_subscriptions(view)
 	testing.expect_value(t, len(mock.transport_sends), 0)
 
-	// 2. Route to ses_1 BEFORE sessions.list reveals mainConversation -> subscribes with empty conversation.
+	// 2. sessions.list arrives with ses_1 initially lacking mainConversation -> route to ses_1 subscribes with empty conversation.
+	sess_sub := proto.store_topic_sub_id(&view.store, .Sessions_List)
+	snap_s := strings.concatenate({`{"kind":"snap","subId":"`, sess_sub, `","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"S1","run":"idle","updatedAt":1766563300000},{"id":"ses_2","title":"S2","run":"idle","updatedAt":1766563200000,"mainConversation":"conv_2"},{"id":"ses_3","title":"S3","run":"idle","updatedAt":1766563100000,"mainConversation":"conv_3"}]}}`})
+	defer delete(snap_s)
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
 	route_1 := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
 	pi_odin_view_page_message(view, string_to_str(route_1))
-	proto.store_set_active_session(&view.store, "ses_1")
-	sync_subscriptions(view)
 	_ = drain_to_server(t, &mock, &srv)
 	sub_tr_before_conv := strings.clone(proto.store_topic_sub_id(&view.store, .Transcript_Entries))
 	defer delete(sub_tr_before_conv)
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, ALL_TOPICS), "ses_1_before_conv")
 
-	// sessions.list arrives with mainConversation="conv_1" for ses_1 -> MUST NOT resubscribe transcript.entries!
-	sess_sub := proto.store_topic_sub_id(&view.store, .Sessions_List)
-	snap_s := strings.concatenate({`{"kind":"snap","subId":"`, sess_sub, `","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"S1","run":"idle","updatedAt":1766563300000,"mainConversation":"conv_1"},{"id":"ses_2","title":"S2","run":"idle","updatedAt":1766563200000,"mainConversation":"conv_2"},{"id":"ses_3","title":"S3","run":"idle","updatedAt":1766563100000,"mainConversation":"conv_3"}]}}`})
-	defer delete(snap_s)
-	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+	// upsert_session subsequently reveals mainConversation="conv_1" for ses_1 -> MUST NOT resubscribe transcript.entries!
+	ops_conv := strings.concatenate({`{"kind":"ops","subId":"`, sess_sub, `","ops":[{"op":"upsert_session","row":{"id":"ses_1","title":"S1","run":"idle","updatedAt":1766563300000,"mainConversation":"conv_1"}}]}`})
+	defer delete(ops_conv)
+	pi_odin_view_transport_recv(view, raw_data(ops_conv), c.size_t(len(ops_conv)), true)
 	testing.expect_value(t, len(mock.transport_sends), 0)
 	testing.expect_value(t, proto.store_topic_sub_id(&view.store, .Transcript_Entries), sub_tr_before_conv)
 
@@ -581,6 +588,13 @@ test_e7_e10_e11_sim_server_full_lifecycle_and_idempotency :: proc(t: ^testing.T)
 	pi_odin_view_resize(view, 1440, 900, 1.0)
 	_ = drain_to_server(t, &mock, &srv)
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, ALL_TOPICS), "back_wide_coding")
+
+	// 4b. P1/P5: Changing git_scope from .Uncommitted -> .Branch resubscribes git.status & git.diff (unsub before sub).
+	view.shell.git_scope = .Branch
+	sync_subscriptions(view)
+	n_scope_frames := drain_to_server(t, &mock, &srv)
+	testing.expect_value(t, n_scope_frames, 4) // 2 unsubs + 2 subs
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, ALL_TOPICS), "git_scope_branch")
 
 	// 5. Error + retry on transcript.entries: emitError does not kill server sub, so client sends unsub immediately, then retry sends fresh sub.
 	tr_sub_err := strings.clone(proto.store_topic_sub_id(&view.store, .Transcript_Entries))
@@ -651,6 +665,7 @@ test_e8_all_topics_strict_subid_and_param_change_clearing :: proc(t: ^testing.T)
 		`{"kind":"snap","subId":"stale","topic":"session.info","data":{"session":"s1","overview":{"tokensUsed":99}}}`,
 		`{"kind":"snap","subId":"stale","topic":"home.overview","data":{"piName":"X","apps":[{"id":"a1","title":"App","description":"","route":"/"}]}}`,
 		`{"kind":"snap","subId":"stale","topic":"settings.overview","data":{"pluginsCount":2,"plugins":[{"id":"p1","title":"P","source":"yours","enabled":true}]}}`,
+		`{"kind":"snap","subId":"stale","topic":"preferences","data":{"language":"zh-Hans"}}`,
 	}
 	for s in stale_snaps {
 		ev := proto.parse_stream_frame(&store, transmute([]u8)s, true)

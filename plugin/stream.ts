@@ -25,6 +25,7 @@ import {
 	NAME_MAX,
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
+	PluginError,
 	Question,
 	type Reference,
 	Request,
@@ -54,12 +55,14 @@ import {
 	type ModelChoice,
 	saidParts,
 } from "@earendil-works/pi-roam/v1/harness";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { InstructionsKind } from "@earendil-works/pi-roam/v1/prompt";
-import { ModelProvider, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import {
 	type AssistantMessage,
 	callerOfPrincipal,
 	type EntryRecord,
+	type InterfaceHolder,
 	type LiveState,
 	type Things,
 	type UsageState,
@@ -86,7 +89,7 @@ import {
 	type WhenBusy,
 } from "@earendil-works/pi-roam/v1/sessions";
 import { TerminalId } from "@earendil-works/pi-roam/v1/terminals";
-import { Vcs, type VcsRange } from "@earendil-works/pi-roam/v1/vcs";
+import { type Revision, Vcs, type VcsRange } from "@earendil-works/pi-roam/v1/vcs";
 import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
 import {
 	type CallMethod,
@@ -100,8 +103,10 @@ import {
 	type FilesTreeSnap,
 	type FileTreeEntry,
 	type GitChangedFile,
+	type GitChangedFolder,
 	type GitCommitSummary,
 	type GitDiffSnap,
+	type GitScope,
 	type GitStatusSnap,
 	type HomeAppEntry,
 	type HomeGlobalThing,
@@ -112,8 +117,10 @@ import {
 	makeErrorFrame,
 	P4_TARGET_RANGE,
 	PROTOCOL_VERSION,
+	type PreferencesSnap,
+	type ProviderSignInStatus,
 	parseClientFrame,
-	parseUnifiedDiffHunks,
+	parseUnifiedDiffHunksWithStatus,
 	type RunKind,
 	type ServerFrame,
 	type SessionInfoOverview,
@@ -167,6 +174,7 @@ export interface StreamBackend {
 
 /** Max buffered bytes before we stop pushing frames to a stalled receiver. */
 const PINNED_MARK_NAME = "pi.coding.pinned";
+const LANGUAGE_PREFERENCE_KEY = "pi.chrome.language";
 const TERMINALS_POLL_MS = 5_000;
 /** Max UTF-8 bytes returned by `files.read` so JSON frames remain safely under Chord's 1 MiB limit. */
 export const FILES_READ_MAX_BYTES = 512 * 1024;
@@ -340,6 +348,7 @@ function decodeFrameText(data: Buffer | ArrayBuffer | Buffer[] | string): string
 
 export type ChordServerDeps = {
 	readonly things: Reference<typeof Things>;
+	readonly asModelProvider?: InterfaceHolder<typeof ModelProvider>;
 	readonly serverCtx: () => Ctx<PiRoamPrincipal> | undefined;
 	readonly machineKeep: () => MachineKeep | undefined;
 	readonly fallbackPiName: () => string;
@@ -457,6 +466,8 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 					);
 				case "settings.overview":
 					return subscribeSettingsOverview(ctx, subCtx, deps, emitter as SubscriptionEmitter<"settings.overview">);
+				case "preferences":
+					return subscribePreferences(ctx, subCtx, emitter as SubscriptionEmitter<"preferences">);
 			}
 		},
 
@@ -539,6 +550,12 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 					)) as CallResultMap[M];
 				case "settings.apply_plugins":
 					return (await callSettingsApplyPlugins(ctx, callCtx)) as CallResultMap[M];
+				case "preferences.set_language":
+					return (await callPreferencesSetLanguage(
+						ctx,
+						callCtx,
+						params as CallParamsMap["preferences.set_language"],
+					)) as CallResultMap[M];
 			}
 		},
 	};
@@ -1503,6 +1520,27 @@ function sameFileEntries(a: readonly FileTreeEntry[], b: readonly FileTreeEntry[
 // 5. `git.status`
 // ---------------------------------------------------------------------------
 
+function selectVcsRange(
+	revisions: readonly Revision[],
+	scope: GitScope | undefined,
+	commit?: string,
+): VcsRange | undefined {
+	if (commit !== undefined && commit !== "") {
+		const matched = revisions.find((rev) => rev.revision === commit || (rev.short !== "" && rev.short === commit));
+		const revId = matched?.revision ?? commit;
+		return { from: revId, to: revId };
+	}
+	if (scope === "uncommitted") {
+		const working = revisions.find((rev) => rev.kind === "working");
+		if (working === undefined) return undefined;
+		return { from: working.revision, to: working.revision };
+	}
+	const newest = revisions[0];
+	const oldest = revisions.at(-1);
+	if (newest === undefined || oldest === undefined) return undefined;
+	return { from: oldest.revision, to: newest.revision };
+}
+
 async function subscribeGitStatus(
 	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
@@ -1512,14 +1550,15 @@ async function subscribeGitStatus(
 	const bag = new DisposerBag();
 	try {
 		const session = asSessionId(params.session);
-		const emptySnap: GitStatusSnap = { session, changedFiles: [] };
+		const unavailableSnap: GitStatusSnap = { session, state: "unavailable", changedFiles: [] };
+		const noRepoSnap: GitStatusSnap = { session, state: "noRepository", changedFiles: [] };
 
 		let vcsRef: Reference<typeof Vcs>;
 		try {
 			vcsRef = await ctx.get(Vcs, { session });
 		} catch (error) {
 			if (isExpectedUnavailable(error)) {
-				emitter.emitSnap(emptySnap);
+				emitter.emitSnap(unavailableSnap);
 				return bag.dispose;
 			}
 			throw error;
@@ -1528,16 +1567,15 @@ async function subscribeGitStatus(
 
 		const readGitStatus = async (): Promise<GitStatusSnap> => {
 			const location = await resolveSessionLocation(ctx, subCtx, session);
-			if (location === null) return emptySnap;
+			if (location === null) return unavailableSnap;
 			try {
 				const stackRead = await vcsRef.stack({ at: location }, subCtx);
-				if (stackRead.kind === "none") return emptySnap;
+				if (stackRead.kind === "none") return noRepoSnap;
 				const { stack } = stackRead;
 				const branch = stack.branch !== "" ? stack.branch : undefined;
 				const baseBranch = stack.base !== null ? stack.base.name : undefined;
-				const newest = stack.revisions[0];
-				const oldest = stack.revisions.at(-1);
-				if (newest === undefined || oldest === undefined) {
+				const range = selectVcsRange(stack.revisions, params.scope);
+				if (range === undefined) {
 					return {
 						session,
 						...(branch !== undefined ? { branch } : {}),
@@ -1545,24 +1583,27 @@ async function subscribeGitStatus(
 						changedFiles: [],
 					};
 				}
-				const changed = await vcsRef.files(
-					{ at: location, range: { from: oldest.revision, to: newest.revision } },
-					subCtx,
-				);
+				const changed = await vcsRef.files({ at: location, range }, subCtx);
 				const changedFiles: GitChangedFile[] = changed.files.map((file) => ({
 					path: file.path,
 					status: file.status,
 					additions: file.additions,
 					deletions: file.deletions,
 				}));
+				const folders: GitChangedFolder[] = changed.folders.map((folder) => ({
+					path: folder.path,
+					files: folder.files,
+				}));
 				return {
 					session,
 					...(branch !== undefined ? { branch } : {}),
 					...(baseBranch !== undefined ? { baseBranch } : {}),
 					changedFiles,
+					...(folders.length > 0 ? { folders } : {}),
+					...(changed.cut === true ? { cut: true } : {}),
 				};
 			} catch (error) {
-				if (isExpectedUnavailable(error)) return emptySnap;
+				if (isExpectedUnavailable(error)) return unavailableSnap;
 				throw error;
 			}
 		};
@@ -1587,9 +1628,12 @@ async function subscribeGitStatus(
 						emitter.emitOps([
 							{
 								op: "replace_git",
+								...(nextSnap.state !== undefined ? { state: nextSnap.state } : {}),
 								...(nextSnap.branch !== undefined ? { branch: nextSnap.branch } : {}),
 								...(nextSnap.baseBranch !== undefined ? { baseBranch: nextSnap.baseBranch } : {}),
 								changedFiles: nextSnap.changedFiles,
+								...(nextSnap.folders !== undefined ? { folders: nextSnap.folders } : {}),
+								...(nextSnap.cut === true ? { cut: true } : {}),
 							},
 						]);
 					} catch {
@@ -1609,9 +1653,13 @@ async function subscribeGitStatus(
 }
 
 function sameGitSnap(a: GitStatusSnap, b: GitStatusSnap): boolean {
+	const aFolders = a.folders ?? [];
+	const bFolders = b.folders ?? [];
 	return (
+		a.state === b.state &&
 		a.branch === b.branch &&
 		a.baseBranch === b.baseBranch &&
+		(a.cut ?? false) === (b.cut ?? false) &&
 		a.changedFiles.length === b.changedFiles.length &&
 		a.changedFiles.every(
 			(file, idx) =>
@@ -1619,7 +1667,9 @@ function sameGitSnap(a: GitStatusSnap, b: GitStatusSnap): boolean {
 				file.status === b.changedFiles[idx]!.status &&
 				file.additions === b.changedFiles[idx]!.additions &&
 				file.deletions === b.changedFiles[idx]!.deletions,
-		)
+		) &&
+		aFolders.length === bFolders.length &&
+		aFolders.every((folder, idx) => folder.path === bFolders[idx]!.path && folder.files === bFolders[idx]!.files)
 	);
 }
 
@@ -1636,8 +1686,16 @@ async function subscribeGitDiff(
 	const bag = new DisposerBag();
 	try {
 		const session = asSessionId(params.session);
-		const emptySnap: GitDiffSnap = {
+		const unavailableSnap: GitDiffSnap = {
 			session,
+			state: "unavailable",
+			...(params.path !== undefined ? { path: params.path } : {}),
+			commits: [],
+			hunks: [],
+		};
+		const noRepoSnap: GitDiffSnap = {
+			session,
+			state: "noRepository",
 			...(params.path !== undefined ? { path: params.path } : {}),
 			commits: [],
 			hunks: [],
@@ -1648,7 +1706,7 @@ async function subscribeGitDiff(
 			vcsRef = await ctx.get(Vcs, { session });
 		} catch (error) {
 			if (isExpectedUnavailable(error)) {
-				emitter.emitSnap(emptySnap);
+				emitter.emitSnap(unavailableSnap);
 				return bag.dispose;
 			}
 			throw error;
@@ -1657,10 +1715,10 @@ async function subscribeGitDiff(
 
 		const readGitDiff = async (): Promise<GitDiffSnap> => {
 			const location = await resolveSessionLocation(ctx, subCtx, session);
-			if (location === null) return emptySnap;
+			if (location === null) return unavailableSnap;
 			try {
 				const stackRead = await vcsRef.stack({ at: location }, subCtx);
-				if (stackRead.kind === "none") return emptySnap;
+				if (stackRead.kind === "none") return noRepoSnap;
 				const { stack } = stackRead;
 				const branch = stack.branch !== "" ? stack.branch : undefined;
 				const baseBranch = stack.base !== null ? stack.base.name : undefined;
@@ -1671,20 +1729,7 @@ async function subscribeGitDiff(
 					...(rev.at > 0 ? { at: rev.at } : {}),
 				}));
 
-				let range: VcsRange | undefined;
-				if (params.commit !== undefined && params.commit !== "") {
-					const matched = stack.revisions.find(
-						(rev) => rev.revision === params.commit || (rev.short !== "" && rev.short === params.commit),
-					);
-					const revId = matched?.revision ?? params.commit;
-					range = { from: revId, to: revId };
-				} else {
-					const newest = stack.revisions[0];
-					const oldest = stack.revisions.at(-1);
-					if (newest !== undefined && oldest !== undefined) {
-						range = { from: oldest.revision, to: newest.revision };
-					}
-				}
+				const range = selectVcsRange(stack.revisions, params.scope, params.commit);
 
 				let targetPath = params.path;
 				if (range !== undefined && (targetPath === undefined || targetPath === "")) {
@@ -1705,8 +1750,10 @@ async function subscribeGitDiff(
 				}
 
 				const patch = await vcsRef.patch({ at: location, range, path: targetPath }, subCtx);
-				const boundedPatch = truncateUtf8(patch.text, GIT_DIFF_MAX_PATCH_BYTES);
-				const hunks = parseUnifiedDiffHunks(boundedPatch);
+				const patchOverBytes = Buffer.byteLength(patch.text, "utf8") > GIT_DIFF_MAX_PATCH_BYTES;
+				const boundedPatch = patchOverBytes ? truncateUtf8(patch.text, GIT_DIFF_MAX_PATCH_BYTES) : patch.text;
+				const parsed = parseUnifiedDiffHunksWithStatus(boundedPatch);
+				const truncated = patch.cut === true || patchOverBytes || parsed.truncated;
 
 				return {
 					session,
@@ -1714,10 +1761,11 @@ async function subscribeGitDiff(
 					...(branch !== undefined ? { branch } : {}),
 					...(baseBranch !== undefined ? { baseBranch } : {}),
 					commits,
-					hunks,
+					hunks: parsed.hunks,
+					...(truncated ? { truncated: true } : {}),
 				};
 			} catch (error) {
-				if (isExpectedUnavailable(error)) return emptySnap;
+				if (isExpectedUnavailable(error)) return unavailableSnap;
 				throw error;
 			}
 		};
@@ -1741,11 +1789,13 @@ async function subscribeGitDiff(
 						emitter.emitOps([
 							{
 								op: "replace_diff",
+								...(nextSnap.state !== undefined ? { state: nextSnap.state } : {}),
 								...(nextSnap.path !== undefined ? { path: nextSnap.path } : {}),
 								...(nextSnap.branch !== undefined ? { branch: nextSnap.branch } : {}),
 								...(nextSnap.baseBranch !== undefined ? { baseBranch: nextSnap.baseBranch } : {}),
 								commits: nextSnap.commits,
 								hunks: nextSnap.hunks,
+								...(nextSnap.truncated === true ? { truncated: true } : {}),
 							},
 						]);
 					} catch {
@@ -1765,7 +1815,15 @@ async function subscribeGitDiff(
 }
 
 function sameGitDiffSnap(a: GitDiffSnap, b: GitDiffSnap): boolean {
-	if (a.path !== b.path || a.branch !== b.branch || a.baseBranch !== b.baseBranch) return false;
+	if (
+		a.state !== b.state ||
+		a.path !== b.path ||
+		a.branch !== b.branch ||
+		a.baseBranch !== b.baseBranch ||
+		(a.truncated ?? false) !== (b.truncated ?? false)
+	) {
+		return false;
+	}
 	if (a.commits.length !== b.commits.length || a.hunks.length !== b.hunks.length) return false;
 	for (let i = 0; i < a.commits.length; i++) {
 		const ca = a.commits[i]!;
@@ -2654,6 +2712,23 @@ function parseKeptTerminalTag(
 // 7. `settings.overview` (extended with `plugins` and `providers`)
 // ---------------------------------------------------------------------------
 
+type ManagedProviderRow = {
+	readonly id: string;
+	readonly name: string;
+	readonly workspace: WorkspaceId;
+	readonly readable: boolean;
+};
+
+type HeldProviderStatus = {
+	readonly workspace: WorkspaceId;
+	status: ProviderSignInStatus;
+	readonly stop: () => void;
+};
+
+function isExpectedProviderRefusal(error: unknown): boolean {
+	return isExpectedUnavailable(error) || error instanceof PluginError;
+}
+
 async function subscribeSettingsOverview(
 	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
@@ -2663,13 +2738,22 @@ async function subscribeSettingsOverview(
 	const bag = new DisposerBag();
 	try {
 		let things: readonly SettingsThing[] = [];
-		let managedProviders: readonly SettingsProvider[] = [];
+		let managedProviders: readonly ManagedProviderRow[] = [];
+		const heldProviders = new Map<string, HeldProviderStatus>();
+		const pendingProviders = new Set<string>();
 		let modelCountsByProvider = new Map<string, number>();
 		let pluginsCount: number | undefined;
 		let pendingApply: number | undefined;
 		let pluginEntries: readonly PluginEntry[] | undefined;
 		let failingRows: readonly FailingPlugin[] = [];
 		let initialEmitted = false;
+
+		bag.add(() => {
+			for (const entry of [...heldProviders.values()]) {
+				entry.stop();
+			}
+			heldProviders.clear();
+		});
 
 		const buildPlugins = (): readonly SettingsPlugin[] | undefined => {
 			if (pluginEntries === undefined) return undefined;
@@ -2684,8 +2768,15 @@ async function subscribeSettingsOverview(
 
 		const buildProviders = (): readonly SettingsProvider[] =>
 			managedProviders.map((provider) => {
+				const status = heldProviders.get(provider.id)?.status;
 				const count = modelCountsByProvider.get(provider.id);
-				return count !== undefined ? { ...provider, modelsCount: count } : provider;
+				return {
+					id: provider.id,
+					name: provider.name,
+					connected: status === "signedIn",
+					...(status !== undefined ? { status } : {}),
+					...(count !== undefined ? { modelsCount: count } : {}),
+				};
 			});
 
 		const currentOverview = (): SettingsOverviewSnap => {
@@ -2713,6 +2804,77 @@ async function subscribeSettingsOverview(
 					...(snap.providers !== undefined ? { providers: snap.providers } : {}),
 				},
 			]);
+		};
+
+		const syncHeldProviders = async (rows: readonly ManagedProviderRow[]): Promise<void> => {
+			const holder = deps.asModelProvider;
+			const desired = new Map<string, ManagedProviderRow>();
+			for (const row of rows) {
+				if (row.readable) desired.set(row.id, row);
+			}
+
+			// Release providers that disappeared, became unreadable, or moved workspace.
+			for (const [id, held] of [...heldProviders.entries()]) {
+				const next = desired.get(id);
+				if (next === undefined || next.workspace !== held.workspace) {
+					held.stop();
+				}
+			}
+
+			if (holder === undefined || bag.closed) return;
+
+			const opens: Promise<void>[] = [];
+			for (const row of desired.values()) {
+				if (heldProviders.has(row.id) || pendingProviders.has(row.id)) continue;
+				pendingProviders.add(row.id);
+				opens.push(
+					(async () => {
+						let ref: Awaited<ReturnType<InterfaceHolder<typeof ModelProvider>>> | undefined;
+						try {
+							ref = await holder({ workspace: row.workspace, thing: row.id as ProviderId }, ctx);
+							if (bag.closed || !desired.has(row.id) || heldProviders.has(row.id)) {
+								ref.release();
+								return;
+							}
+							const infoWatch = await ref.info.watch(subCtx);
+							if (bag.closed || !desired.has(row.id) || heldProviders.has(row.id)) {
+								void infoWatch.stop();
+								ref.release();
+								return;
+							}
+							const heldRef = ref;
+							let stopped = false;
+							const stop = (): void => {
+								if (stopped) return;
+								stopped = true;
+								heldProviders.delete(row.id);
+								void infoWatch.stop();
+								heldRef.release();
+							};
+							const entry: HeldProviderStatus = {
+								workspace: row.workspace,
+								status: infoWatch.value.status,
+								stop,
+							};
+							heldProviders.set(row.id, entry);
+							infoWatch.start(async (call) => {
+								if (bag.closed || stopped || call.kind !== "value") return;
+								const nextStatus = call.value.status;
+								if (entry.status === nextStatus) return;
+								entry.status = nextStatus;
+								publish();
+							});
+						} catch (error) {
+							ref?.release();
+							// Lack of Read tick or uninstalled kind leaves `status` omitted without guessing.
+							if (!isExpectedProviderRefusal(error) && !bag.closed) throw error;
+						} finally {
+							pendingProviders.delete(row.id);
+						}
+					})(),
+				);
+			}
+			if (opens.length > 0) await Promise.all(opens);
 		};
 
 		const refreshProviderModelCounts = async (): Promise<void> => {
@@ -2747,15 +2909,20 @@ async function subscribeSettingsOverview(
 			bag.addWatch(listWatch);
 			const mapRows = (
 				rows: typeof listWatch.value.rows,
-			): { readonly things: SettingsThing[]; readonly providers: SettingsProvider[] } => {
+			): { readonly things: SettingsThing[]; readonly providers: ManagedProviderRow[] } => {
 				const mappedThings: SettingsThing[] = [];
-				const mappedProviders: SettingsProvider[] = [];
+				const mappedProviders: ManagedProviderRow[] = [];
 				for (const row of rows) {
 					const enabled = !row.hidden && row.available && row.blocked === null;
 					const title = typeof row.name === "string" && row.name !== "" ? row.name : row.kind;
 					mappedThings.push({ id: row.thing, kind: row.kind, title, enabled });
 					if (row.implements === ModelProvider.name || row.kind.startsWith("pi.providers.")) {
-						mappedProviders.push({ id: row.thing, name: title, connected: enabled });
+						mappedProviders.push({
+							id: row.thing,
+							name: title,
+							workspace: row.from ?? PI_WORKSPACE,
+							readable: row.available !== false && row.letIn !== false,
+						});
 					}
 				}
 				return { things: mappedThings, providers: mappedProviders };
@@ -2763,12 +2930,13 @@ async function subscribeSettingsOverview(
 			const initial = mapRows(listWatch.value.rows);
 			things = initial.things;
 			managedProviders = initial.providers;
+			await syncHeldProviders(managedProviders);
 			listWatch.start(async (call) => {
 				if (bag.closed || call.kind !== "value") return;
 				const mapped = mapRows(call.value.rows);
 				things = mapped.things;
 				managedProviders = mapped.providers;
-				await refreshProviderModelCounts();
+				await Promise.all([syncHeldProviders(managedProviders), refreshProviderModelCounts()]);
 				publish();
 			});
 		} catch (error) {
@@ -2904,6 +3072,83 @@ function mapControlPluginEntry(
 		...(pending ? { pending: true } : {}),
 		...(errors.length > 0 ? { errors } : {}),
 	};
+}
+
+// ---------------------------------------------------------------------------
+// 8. `preferences` (`pi.chrome.language` via `MyPreferences`)
+// ---------------------------------------------------------------------------
+
+function normalizeLanguageValue(raw: unknown): string | null {
+	return typeof raw === "string" && raw !== "" ? raw : null;
+}
+
+async function subscribePreferences(
+	ctx: Ctx<PiRoamPrincipal>,
+	subCtx: Context,
+	emitter: SubscriptionEmitter<"preferences">,
+): Promise<() => void> {
+	const bag = new DisposerBag();
+	try {
+		const prefRef = await ctx.get(MyPreferences, { key: LANGUAGE_PREFERENCE_KEY });
+		bag.addRef(prefRef);
+		const currentWatch = await prefRef.current.watch(subCtx);
+		bag.addWatch(currentWatch);
+
+		if (currentWatch.value.version === 0) {
+			throw new ChordError({
+				code: "unavailable",
+				message: `Preference ${LANGUAGE_PREFERENCE_KEY} is not registered.`,
+			});
+		}
+
+		let currentLanguage = normalizeLanguageValue(currentWatch.value.value);
+		const initialSnap: PreferencesSnap = { language: currentLanguage };
+		emitter.emitSnap(initialSnap);
+
+		currentWatch.start(async (call) => {
+			if (bag.closed || call.kind !== "value") return;
+			if (call.value.version === 0) {
+				emitter.emitError("unavailable", `Preference ${LANGUAGE_PREFERENCE_KEY} is not registered.`);
+				return;
+			}
+			const nextLanguage = normalizeLanguageValue(call.value.value);
+			if (nextLanguage === currentLanguage) return;
+			currentLanguage = nextLanguage;
+			emitter.emitOps([{ op: "replace_preferences", language: nextLanguage }]);
+		});
+
+		return bag.dispose;
+	} catch (error) {
+		bag.dispose();
+		throw error;
+	}
+}
+
+async function callPreferencesSetLanguage(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["preferences.set_language"],
+): Promise<CallResultMap["preferences.set_language"]> {
+	const prefRef = await ctx.get(MyPreferences, { key: LANGUAGE_PREFERENCE_KEY });
+	try {
+		const currentWatch = await prefRef.current.watch(callCtx);
+		let version: number;
+		try {
+			version = currentWatch.value.version;
+		} finally {
+			void currentWatch.stop();
+		}
+		if (version === 0) {
+			throw new ChordError({
+				code: "unavailable",
+				message: `Preference ${LANGUAGE_PREFERENCE_KEY} is not registered.`,
+			});
+		}
+		await prefRef.set({ version, value: params.language }, callCtx);
+		return { ok: true };
+	} finally {
+		prefRef.release();
+	}
 }
 
 // ---------------------------------------------------------------------------

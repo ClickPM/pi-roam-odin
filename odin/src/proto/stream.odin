@@ -68,6 +68,7 @@ Topic_Kind :: enum u8 {
 	Session_Info,
 	Home_Overview,
 	Settings_Overview,
+	Preferences,
 }
 
 Topic_Set :: bit_set[Topic_Kind]
@@ -98,6 +99,7 @@ topic_name :: proc(tk: Topic_Kind) -> string {
 	case .Session_Info:       return "session.info"
 	case .Home_Overview:      return "home.overview"
 	case .Settings_Overview:  return "settings.overview"
+	case .Preferences:        return "preferences"
 	}
 	return ""
 }
@@ -114,6 +116,7 @@ topic_kind_from_name :: proc(name: string) -> (tk: Topic_Kind, ok: bool) {
 	case "session.info":       return .Session_Info, true
 	case "home.overview":      return .Home_Overview, true
 	case "settings.overview":  return .Settings_Overview, true
+	case "preferences":        return .Preferences, true
 	}
 	return .Sessions_List, false
 }
@@ -194,6 +197,33 @@ File_Entry :: struct {
 	size: int,
 }
 
+Git_Scope :: enum u8 {
+	Uncommitted = 0,
+	Branch,
+}
+
+git_scope_to_protocol :: proc(scope: Git_Scope) -> string {
+	switch scope {
+	case .Uncommitted: return "uncommitted"
+	case .Branch:      return "branch"
+	}
+	return "uncommitted"
+}
+
+Git_Read_State :: enum u8 {
+	Normal = 0,
+	No_Repository,
+	Unavailable,
+}
+
+parse_git_read_state :: proc(s: string) -> Git_Read_State {
+	switch s {
+	case "noRepository": return .No_Repository
+	case "unavailable":  return .Unavailable
+	}
+	return .Normal
+}
+
 Git_Changed_File :: struct {
 	path:      string,
 	status:    string,
@@ -201,11 +231,17 @@ Git_Changed_File :: struct {
 	deletions: int,
 }
 
+Git_Changed_Folder :: struct {
+	path:  string,
+	files: int,
+}
+
 Git_Commit :: struct {
 	hash:   string,
 	title:  string,
 	author: string,
 	at:     string,
+	at_ms:  i64,
 }
 
 Git_Diff_Line :: struct {
@@ -287,10 +323,25 @@ Settings_Plugin_Item :: struct {
 	errors:  string,
 }
 
+Provider_Sign_In_Status :: enum u8 {
+	Unknown = 0,
+	Signed_In,
+	Sign_In_Again,
+}
+
+parse_provider_status :: proc(s: string) -> Provider_Sign_In_Status {
+	switch s {
+	case "signedIn":    return .Signed_In
+	case "signInAgain": return .Sign_In_Again
+	}
+	return .Unknown
+}
+
 Settings_Provider_Item :: struct {
 	id:           string,
 	name:         string,
 	connected:    bool,
+	status:       Provider_Sign_In_Status,
 	models_count: int,
 }
 
@@ -307,6 +358,7 @@ Pending_Call_Kind :: enum {
 	Terminals_Close,
 	Settings_Toggle_Plugin,
 	Settings_Apply_Plugins,
+	Preferences_Set_Language,
 }
 
 Pending_Call :: struct {
@@ -357,6 +409,7 @@ Stream_Event_Kind :: enum {
 	Session_Info_Updated,
 	Home_Updated,
 	Settings_Updated,
+	Preferences_Updated,
 	Call_Result,
 	Call_Error,
 	Sub_Error,
@@ -387,10 +440,11 @@ Stream_Store :: struct {
 	host_ctx:          Host_Context,
 	areas:             Safe_Areas,
 	page_live:         bool,
-	route:             string,
-	route_kind:        Route_Kind,
-	pending_navigates: [dynamic]string,
-	theme_resolved:    string,
+	route:              string,
+	route_kind:         Route_Kind,
+	pending_navigates:  [dynamic]string,
+	pending_nav_cursor: int,
+	theme_resolved:     string,
 	painted_count:     int,
 
 	// Transport & handshake state
@@ -430,10 +484,15 @@ Stream_Store :: struct {
 	open_file_content:    string,
 	open_file_language:   string,
 
+	git_status_state:     Git_Read_State,
 	git_branch:           string,
 	git_base_branch:      string,
-	git_diff_path:        string,
 	git_changed_files:    [dynamic]Git_Changed_File,
+	git_changed_folders:  [dynamic]Git_Changed_Folder,
+	git_status_cut:       bool,
+	git_diff_state:       Git_Read_State,
+	git_diff_path:        string,
+	git_diff_truncated:   bool,
 	git_commits:          [dynamic]Git_Commit,
 	git_hunks:            [dynamic]Git_Diff_Hunk,
 
@@ -449,6 +508,9 @@ Stream_Store :: struct {
 	settings_things:        [dynamic]Settings_Thing_Item,
 	settings_plugins:       [dynamic]Settings_Plugin_Item,
 	settings_providers:     [dynamic]Settings_Provider_Item,
+
+	pref_language_known:    bool,
+	pref_language:          string, // "" == null (system language)
 }
 
 store_init :: proc(s: ^Stream_Store) {
@@ -493,6 +555,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.git_base_branch)
 	free_str(&s.git_diff_path)
 	free_str(&s.home_pi_name)
+	free_str(&s.pref_language)
 
 	clear_projects(s)
 	delete(s.projects)
@@ -508,6 +571,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	delete(s.files_entries)
 	clear_git_changed(s)
 	delete(s.git_changed_files)
+	delete(s.git_changed_folders)
 	clear_git_diff(s)
 	delete(s.git_commits)
 	delete(s.git_hunks)
@@ -591,10 +655,14 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		free_str(&s.open_file_language)
 	case .Git_Status:
 		clear_git_changed(s)
+		s.git_status_state = .Normal
+		s.git_status_cut = false
 		free_str(&s.git_branch)
 		free_str(&s.git_base_branch)
 	case .Git_Diff:
 		clear_git_diff(s)
+		s.git_diff_state = .Normal
+		s.git_diff_truncated = false
 		free_str(&s.git_diff_path)
 	case .Terminals_List:
 		clear_terminals(s)
@@ -607,6 +675,9 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		clear_settings(s)
 		s.settings_plugins_count = 0
 		s.settings_pending_apply = 0
+	case .Preferences:
+		s.pref_language_known = false
+		free_str(&s.pref_language)
 	}
 }
 
@@ -625,15 +696,6 @@ store_set_active_session :: proc(s: ^Stream_Store, session_id: string) {
 		store_clear_transcript_state(s)
 	}
 	replace_str(&s.active_session_id, session_id)
-}
-
-store_switch_session_offline :: proc(s: ^Stream_Store, session_id: string) {
-	if len(session_id) == 0 do return
-	if s.active_session_id != session_id {
-		store_clear_transcript_state(s)
-		store_clear_topic_sub(s, .Transcript_Entries, .Disconnected)
-		replace_str(&s.active_session_id, session_id)
-	}
 }
 
 store_ensure_created_session :: proc(s: ^Stream_Store, session_id, project_id: string) {
@@ -713,13 +775,26 @@ store_clear_pending_navigates :: proc(s: ^Stream_Store) {
 		free_str(&p)
 	}
 	clear(&s.pending_navigates)
+	s.pending_nav_cursor = 0
 }
 
 store_record_pending_navigate :: proc(s: ^Stream_Store, entry: string) {
 	if len(entry) == 0 do return
+	// Trim entries strictly before the monotonic cursor (they can never be matched again),
+	// keeping the confirmed entry at `pending_nav_cursor` so its second expanded-URL echo is still recognized.
+	if s.pending_nav_cursor > 0 && s.pending_nav_cursor < len(s.pending_navigates) {
+		for i := 0; i < s.pending_nav_cursor; i += 1 {
+			free_str(&s.pending_navigates[i])
+		}
+		remove_range(&s.pending_navigates, 0, s.pending_nav_cursor)
+		s.pending_nav_cursor = 0
+	}
 	if len(s.pending_navigates) >= 32 {
 		free_str(&s.pending_navigates[0])
 		ordered_remove(&s.pending_navigates, 0)
+		if s.pending_nav_cursor > 0 {
+			s.pending_nav_cursor -= 1
+		}
 	}
 	append(&s.pending_navigates, strings.clone(entry))
 }
@@ -879,7 +954,9 @@ extract_new_session_project_id :: proc(route, root_workspace: string) -> string 
 		ws = ws[:slash]
 	}
 	if len(ws) == 0 do return ""
-	if len(root_workspace) > 0 && ws == root_workspace do return ""
+	if len(root_workspace) > 0 {
+		return ws == root_workspace ? "" : ws
+	}
 
 	// Before `hello` supplies `root_workspace`, `/at/w/<root>/-/~new/<root>` and
 	// single-segment `/w/<root>/-/~new/<root>` already identify the root workspace.
@@ -962,29 +1039,33 @@ parse_page_message :: proc(s: ^Stream_Store, msg_json: string) -> Page_Event {
 
 	case "live":
 		s.page_live = true
+		store_clear_pending_navigates(s)
 		ev.kind = .Live
 
 	case "route":
 		entry := get_str(obj, "entry")
 		if len(s.pending_navigates) > 0 {
 			last_idx := len(s.pending_navigates) - 1
+			start := clamp(s.pending_nav_cursor, 0, last_idx)
 			matched_idx := -1
-			for p, i in s.pending_navigates {
-				if routes_same_target(p, entry) {
+			for i := start; i <= last_idx; i += 1 {
+				if routes_same_target(s.pending_navigates[i], entry) {
 					matched_idx = i
 					break
 				}
 			}
-			if matched_idx >= 0 && matched_idx < last_idx {
-				// Stale route report for an earlier navigate: drop up through matched_idx and ignore.
-				for i := 0; i <= matched_idx; i += 1 {
-					free_str(&s.pending_navigates[i])
+			if matched_idx >= 0 {
+				s.pending_nav_cursor = matched_idx
+				if matched_idx < last_idx {
+					// Stale route report (arrival or expanded URL) for an earlier navigate: ignore.
+					return ev
 				}
-				remove_range(&s.pending_navigates, 0, matched_idx + 1)
-				return ev
+				// Matched the latest navigate: accept route, keep entry at `pending_nav_cursor == last_idx`
+				// so its expanded-URL echo is still matched if the user navigates again.
+			} else {
+				// Unmatched: user navigated in Classic -> accept & clear pending history.
+				store_clear_pending_navigates(s)
 			}
-			// Either matched the latest pending navigate or matched none (user navigated in Classic).
-			store_clear_pending_navigates(s)
 		}
 		replace_str(&s.route, entry)
 		s.route_kind = classify_route(s.route)
@@ -1272,6 +1353,61 @@ routes_same_target :: proc(a, b: string) -> bool {
 	return false
 }
 
+Coding_Route_Target_Kind :: enum u8 {
+	None,
+	Root_New_Session,
+	Project_Workspace,
+	Session,
+	Unresolved_Id,
+}
+
+Coding_Route_Target :: struct {
+	kind: Coding_Route_Target_Kind,
+	id:   string,
+}
+
+store_is_known_project :: proc(s: ^Stream_Store, id: string) -> bool {
+	if len(id) == 0 do return false
+	for p in s.projects {
+		if len(p.id) > 0 && p.id == id do return true
+	}
+	return false
+}
+
+store_is_known_session :: proc(s: ^Stream_Store, id: string) -> bool {
+	if len(id) == 0 do return false
+	for row in s.sessions {
+		if len(row.id) > 0 && row.id == id do return true
+	}
+	return false
+}
+
+// Single source of truth for Coding route targets (H5).
+// Draft key, send target, and `transcript.entries` subscription all derive from this.
+resolve_coding_route_target :: proc(s: ^Stream_Store) -> Coding_Route_Target {
+	if s == nil || s.route_kind != .Coding_Session {
+		return {kind = .None}
+	}
+	route_ws := extract_coding_route_session_id(s.route, s.root_workspace)
+	if len(route_ws) > 0 {
+		if store_is_known_session(s, route_ws) {
+			return {kind = .Session, id = route_ws}
+		}
+		if store_is_known_project(s, route_ws) {
+			return {kind = .Project_Workspace, id = route_ws}
+		}
+		if s.topics[.Sessions_List].status == .Ready {
+			// List is ready and route_ws is not a known project: treat as session and let subscription decide access.
+			return {kind = .Session, id = route_ws}
+		}
+		return {kind = .Unresolved_Id, id = route_ws}
+	}
+	if len(s.active_session_id) > 0 {
+		return {kind = .Session, id = s.active_session_id}
+	}
+	return {kind = .Root_New_Session}
+}
+
 match_session_from_route :: proc(s: ^Stream_Store) -> string {
 	if len(s.route) == 0 {
 		return ""
@@ -1386,6 +1522,9 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		case .Settings_Overview:
 			apply_settings_snap(s, data_obj)
 			ev.kind = .Settings_Updated
+		case .Preferences:
+			apply_preferences_snap(s, data_obj)
+			ev.kind = .Preferences_Updated
 		}
 		s.topics[tk].status = .Ready
 		free_str(&s.topics[tk].error_code)
@@ -1593,8 +1732,10 @@ apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
 @(private)
 apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_git_changed(s)
-	if b := get_str(data, "branch"); len(b) > 0 do replace_str(&s.git_branch, b)
-	if bb := get_str(data, "baseBranch"); len(bb) > 0 do replace_str(&s.git_base_branch, bb)
+	s.git_status_state = parse_git_read_state(get_str(data, "state"))
+	s.git_status_cut = get_bool(data, "cut")
+	replace_str(&s.git_branch, get_str(data, "branch"))
+	replace_str(&s.git_base_branch, get_str(data, "baseBranch"))
 	if fv, has_f := data["changedFiles"]; has_f {
 		if arr, is_arr := fv.(json.Array); is_arr {
 			for item in arr {
@@ -1609,11 +1750,25 @@ apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
 			}
 		}
 	}
+	if flv, has_fl := data["folders"]; has_fl {
+		if arr, is_arr := flv.(json.Array); is_arr {
+			for item in arr {
+				if flo, is_o := item.(json.Object); is_o {
+					append(&s.git_changed_folders, Git_Changed_Folder{
+						path  = strings.clone(get_str(flo, "path")),
+						files = get_int(flo, "files"),
+					})
+				}
+			}
+		}
+	}
 }
 
 @(private)
 apply_git_diff_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_git_diff(s)
+	s.git_diff_state = parse_git_read_state(get_str(data, "state"))
+	s.git_diff_truncated = get_bool(data, "truncated")
 	if b := get_str(data, "branch"); len(b) > 0 do replace_str(&s.git_branch, b)
 	if bb := get_str(data, "baseBranch"); len(bb) > 0 do replace_str(&s.git_base_branch, bb)
 	replace_str(&s.git_diff_path, get_str(data, "path"))
@@ -1627,6 +1782,7 @@ apply_git_diff_snap :: proc(s: ^Stream_Store, data: json.Object) {
 						title  = strings.clone(get_str(co, "title")),
 						author = strings.clone(get_str(co, "author")),
 						at     = strings.clone(get_str(co, "at")),
+						at_ms  = get_i64(co, "at"),
 					})
 				}
 			}
@@ -1799,12 +1955,25 @@ apply_settings_snap :: proc(s: ^Stream_Store, data: json.Object) {
 						id           = strings.clone(get_str(pro, "id")),
 						name         = strings.clone(get_str(pro, "name")),
 						connected    = get_bool(pro, "connected"),
+						status       = parse_provider_status(get_str(pro, "status")),
 						models_count = get_int(pro, "modelsCount"),
 					})
 				}
 			}
 		}
 	}
+}
+
+@(private)
+apply_preferences_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	s.pref_language_known = true
+	if lv, has_l := data["language"]; has_l {
+		if ls, is_s := lv.(json.String); is_s && len(ls) > 0 {
+			replace_str(&s.pref_language, string(ls))
+			return
+		}
+	}
+	free_str(&s.pref_language)
 }
 
 @(private)
@@ -1970,6 +2139,11 @@ apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stre
 			if tk != .Settings_Overview do continue
 			apply_settings_snap(s, unwrap_data_obj(op_obj))
 			result = .Settings_Updated
+
+		case "replace_preferences":
+			if tk != .Preferences do continue
+			apply_preferences_snap(s, unwrap_data_obj(op_obj))
+			result = .Preferences_Updated
 		}
 	}
 	return result
@@ -2053,7 +2227,7 @@ build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string 
 	return strings.to_string(b)
 }
 
-build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
+build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, scope: Git_Scope = .Uncommitted, allocator := context.allocator) -> string {
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Git_Status, sub_id)
 
@@ -2063,11 +2237,13 @@ build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, allocator := 
 	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"git.status","params":{"session":`)
 	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"scope":`)
+	write_json_string(&b, git_scope_to_protocol(scope))
 	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
 }
 
-build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = "", commit: string = "", allocator := context.allocator) -> string {
+build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = "", commit: string = "", scope: Git_Scope = .Uncommitted, allocator := context.allocator) -> string {
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Git_Diff, sub_id)
 
@@ -2085,6 +2261,8 @@ build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = 
 		strings.write_string(&b, `,"commit":`)
 		write_json_string(&b, commit)
 	}
+	strings.write_string(&b, `,"scope":`)
+	write_json_string(&b, git_scope_to_protocol(scope))
 	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
 }
@@ -2138,6 +2316,18 @@ build_sub_settings_overview :: proc(s: ^Stream_Store, allocator := context.alloc
 	strings.write_string(&b, `{"kind":"sub","subId":`)
 	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"settings.overview","params":{}}`)
+	return strings.to_string(b)
+}
+
+build_sub_preferences :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Preferences, sub_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, sub_id)
+	strings.write_string(&b, `,"topic":"preferences","params":{}}`)
 	return strings.to_string(b)
 }
 
@@ -2333,6 +2523,24 @@ build_call_settings_apply_plugins :: proc(s: ^Stream_Store, allocator := context
 	strings.write_string(&b, `{"kind":"call","callId":`)
 	write_json_string(&b, call_id)
 	strings.write_string(&b, `,"method":"settings.apply_plugins","params":{}}`)
+	return strings.to_string(b)
+}
+
+build_call_preferences_set_language :: proc(s: ^Stream_Store, language: string, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Preferences_Set_Language)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"preferences.set_language","params":{"language":`)
+	if len(language) == 0 {
+		strings.write_string(&b, "null")
+	} else {
+		write_json_string(&b, language)
+	}
+	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
 }
 
@@ -2760,6 +2968,10 @@ clear_git_changed :: proc(s: ^Stream_Store) {
 		free_str(&f.status)
 	}
 	clear(&s.git_changed_files)
+	for &fl in s.git_changed_folders {
+		free_str(&fl.path)
+	}
+	clear(&s.git_changed_folders)
 }
 
 @(private)

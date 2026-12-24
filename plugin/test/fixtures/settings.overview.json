@@ -1,0 +1,46 @@
+{
+	"kind": "snap",
+	"subId": "s6",
+	"topic": "settings.overview",
+	"data": {
+		"things": [
+			{
+				"id": "prov_anthropic",
+				"kind": "pi.providers.anthropic",
+				"title": "Anthropic",
+				"enabled": true
+			},
+			{
+				"id": "prov_openai",
+				"kind": "pi.providers.openai",
+				"title": "OpenAI",
+				"enabled": true
+			},
+			{
+				"id": "prov_private",
+				"kind": "pi.providers.google",
+				"title": "Google",
+				"enabled": true
+			}
+		],
+		"providers": [
+			{
+				"id": "prov_anthropic",
+				"name": "Anthropic",
+				"connected": true,
+				"status": "signedIn"
+			},
+			{
+				"id": "prov_openai",
+				"name": "OpenAI",
+				"connected": false,
+				"status": "signInAgain"
+			},
+			{
+				"id": "prov_private",
+				"name": "Google",
+				"connected": false
+			}
+		]
+	}
+}

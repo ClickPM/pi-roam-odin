@@ -94,6 +94,7 @@ I18n_Key :: enum u16 {
 	Rail_Inbox_Unread_Other,
 	Rail_Empty_Sessions,
 	Rail_Waiting_Connection,
+	Rail_Load_Failed,
 	Rail_Toggle_Things,
 	Rail_Open_Settings,
 	Rail_Open_Inbox,
@@ -264,6 +265,7 @@ I18n_Key :: enum u16 {
 	Status_Thinking_Changed,
 	Status_Not_Connected,
 	Status_Disconnected_In_Flight,
+	Status_Sessions_Loading,
 }
 
 I18N_KEY_NAMES := [I18n_Key]string{
@@ -325,6 +327,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Rail_Inbox_Unread_Other     = "rail.inbox_unread.other",
 	.Rail_Empty_Sessions         = "rail.empty_sessions",
 	.Rail_Waiting_Connection     = "rail.waiting_connection",
+	.Rail_Load_Failed            = "rail.load_failed",
 	.Rail_Toggle_Things          = "rail.toggle_things",
 	.Rail_Open_Settings          = "rail.open_settings",
 	.Rail_Open_Inbox             = "rail.open_inbox",
@@ -476,6 +479,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Status_Thinking_Changed     = "status.thinking_changed",
 	.Status_Not_Connected        = "status.not_connected",
 	.Status_Disconnected_In_Flight = "status.disconnected_in_flight",
+	.Status_Sessions_Loading     = "status.sessions_loading",
 }
 
 I18n_State :: struct {

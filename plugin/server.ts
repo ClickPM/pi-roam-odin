@@ -14,7 +14,8 @@ import {
 	type PiRoamPrincipal,
 	untilAborted,
 } from "@earendil-works/pi-roam/v1";
-import { Http, LinkOpened, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import { Http, LinkOpened, ServerRuntime, Things, thingAs } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, type MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { OdinBridge, STREAM_ROUTE } from "./contract.ts";
@@ -45,6 +46,7 @@ export default defineFacet((host) => {
 
 	contribute(host, odinPlugin.id("stream-socket"), (part) => {
 		const things = part.get(Things, {});
+		const asModelProvider = thingAs(part, ModelProvider);
 		const runtime = part.registry(ServerRuntime);
 		const linkOpened = part.registry(LinkOpened);
 		const machineKeep = part.registry(MachineConnections);
@@ -90,6 +92,7 @@ export default defineFacet((host) => {
 					}
 					const backend = createChordStreamBackend(ctx as Ctx<PiRoamPrincipal>, {
 						things,
+						asModelProvider,
 						serverCtx: () => liveServerCtx,
 						machineKeep: readMachineKeep,
 						fallbackPiName,

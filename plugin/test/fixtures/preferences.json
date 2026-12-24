@@ -1,0 +1,8 @@
+{
+	"kind": "snap",
+	"subId": "s7",
+	"topic": "preferences",
+	"data": {
+		"language": "zh-Hans"
+	}
+}
