@@ -99,16 +99,18 @@ build_start_project_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	h.style.text_color = sh.theme.text_color
 	h.style.text_align = .Center
 
-	// Project Selector Pill (`Work on pi-roam-odin ▾`)
-	proj_lbl := len(sh.start_project_name) > 0 ? fmt.tprintf("Work on %s", sh.start_project_name) : "Work without a project"
+	// Project Selector Pill (derived from `~new/<workspace>` route; project name looked up from store)
+	proj_id := current_start_project_id(store)
+	proj_name := find_project_name(store, proj_id)
+	proj_lbl := len(proj_name) > 0 ? shell_tr_fmt(sh, .Start_Work_On, {{key = "place", value = proj_name}}) : shell_tr(sh, .Start_Work_Without_Project)
 	psig := ui_dropdown_trigger(&sh.ui, &sh.theme, "##start_proj_sel", proj_lbl, .Folder, sh.dropdown.open && sh.dropdown.kind == .Project, true)
 	if psig.clicked {
-		dropdown_open(&sh.dropdown, .Project, psig.box.rect, sh.win_w, sh.win_h, now_s, sh.start_project_name)
+		dropdown_open(&sh.dropdown, .Project, psig.box.rect, sh.win_w, sh.win_h, now_s, proj_id, store, &sh.i18n)
 		sh.effects.dirty = true
 	}
 
 	// Machine / Path / Branch Context Badges
-	if len(sh.start_project_name) > 0 {
+	if len(proj_name) > 0 {
 		brow := ui_make_box_s(&sh.ui, "##start_ctx_row", {})
 		brow.style.size = {ui_children_sum(1.0), ui_px(24.0)}
 		brow.style.direction = .X
@@ -118,7 +120,7 @@ build_start_project_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 
 		badges := [?]struct{ ic: Icon_Kind, t: string }{
 			{.Laptop, "This device"},
-			{.Folder, fmt.tprintf("~/Projects/%s", sh.start_project_name)},
+			{.Folder, fmt.tprintf("~/Projects/%s", proj_name)},
 			{.Git_Branch, "feat/glass-menu"},
 		}
 		for b, bi in badges {
@@ -177,7 +179,7 @@ build_start_project_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	asig := ui_signal_from_box(&sh.ui, ar)
 	ar.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, asig.hovered ? 0.08 : 0.02)
 	if asig.clicked {
-		store.route_kind = .Home_Launcher
+		navigate_to_route(sh, store, proto.route_home())
 		sh.effects.dirty = true
 	}
 	ui_push_parent(&sh.ui, ar)
@@ -359,7 +361,7 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 				sq.icon_size = 18.0
 				sq.icon_color = sig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
 				if sig.clicked {
-					store.route_kind = .Settings_Center
+					navigate_to_settings(sh, store, now_s)
 					sh.effects.dirty = true
 				}
 			} else {
@@ -521,7 +523,7 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	aps := ui_signal_from_box(&sh.ui, allp)
 	allp.style.background_color = aps.hovered ? color_with_alpha(sh.theme.overlay_tint_color, 0.07) : Color{}
 	if aps.clicked {
-		store.route_kind = .Settings_Center
+		navigate_to_settings(sh, store, now_s)
 		sh.effects.dirty = true
 	}
 	ui_push_parent(&sh.ui, allp)
@@ -565,7 +567,11 @@ build_home_app_tile :: proc(sh: ^Shell, store: ^proto.Stream_Store, id, title, d
 	sig := ui_signal_from_box(&sh.ui, t)
 	t.style.border_color = sig.hovered ? sh.theme.divider_color : sh.theme.hairline_color
 	if sig.clicked {
-		store.route_kind = is_coding ? .Coding_Session : .Start_Project
+		if is_coding {
+			navigate_to_coding(sh, store)
+		} else {
+			navigate_to_route(sh, store, proto.route_new_session(store.root_workspace, ""))
+		}
 		sh.effects.dirty = true
 	}
 	ui_push_parent(&sh.ui, t)

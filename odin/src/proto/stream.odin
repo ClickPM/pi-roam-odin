@@ -31,6 +31,21 @@ Run_State :: enum {
 	Stopped,
 }
 
+Send_Mode :: enum u8 {
+	Steer = 0,
+	Follow_Up,
+	Chat,
+}
+
+send_mode_to_protocol :: proc(mode: Send_Mode) -> string {
+	switch mode {
+	case .Steer:     return "steer"
+	case .Follow_Up: return "follow-up"
+	case .Chat:      return "chat"
+	}
+	return "steer"
+}
+
 Route_Kind :: enum {
 	Coding_Session,
 	Inbox,
@@ -77,18 +92,18 @@ Session_Row :: struct {
 	archived:          bool,
 	run:               Run_State,
 	unread:            bool,
-	updated_at:        string,
+	updated_at_ms:     i64,
 	main_conversation: string,
 }
 
 Transcript_Entry :: struct {
-	id:          string,
-	role:        string, // "user" | "assistant" | "tool" | "system"
-	text:        string,
-	thinking:    string,
-	tool_name:   string,
-	tool_status: string,
-	created_at:  string,
+	id:            string,
+	role:          string, // "user" | "assistant" | "tool" | "system"
+	text:          string,
+	thinking:      string,
+	tool_name:     string,
+	tool_status:   string,
+	created_at_ms: i64,
 }
 
 Inbox_Item :: struct {
@@ -98,17 +113,17 @@ Inbox_Item :: struct {
 	kind:          string,
 	title:         string,
 	summary:       string,
-	created_at:    string,
+	created_at_ms: i64,
 }
 
 Inbox_History_Item :: struct {
-	id:            string,
-	session_id:    string,
-	session_title: string,
-	kind:          string,
-	title:         string,
-	decision:      string, // "approved" | "rejected"
-	resolved_at:   string,
+	id:             string,
+	session_id:     string,
+	session_title:  string,
+	kind:           string,
+	title:          string,
+	decision:       string, // "approved" | "rejected"
+	resolved_at_ms: i64,
 }
 
 File_Entry :: struct {
@@ -226,7 +241,6 @@ Pending_Call_Kind :: enum {
 	Pin_Session,
 	Archive_Session,
 	Inbox_Respond,
-	Inbox_Undo,
 	Files_Read,
 	Terminals_Create,
 	Terminals_Close,
@@ -286,6 +300,7 @@ Stream_Event :: struct {
 	kind:          Stream_Event_Kind,
 	reason:        string,
 	call_id:       string,
+	call_kind:     Pending_Call_Kind,
 	created_id:    string,
 	created_route: string,
 	error_code:    string,
@@ -484,6 +499,145 @@ next_call_id :: proc(s: ^Stream_Store, kind: Pending_Call_Kind) -> string {
 	return id
 }
 
+last_pending_call_id :: proc(s: ^Stream_Store) -> string {
+	if len(s.pending_calls) == 0 do return ""
+	return s.pending_calls[len(s.pending_calls) - 1].call_id
+}
+
+store_set_route_text :: proc(s: ^Stream_Store, entry: string) {
+	replace_str(&s.route, entry)
+}
+
+// ============================================================================
+// Canonical Classic-Mode Route Builders (`docs/iterations.md` Appendix B)
+// ============================================================================
+
+route_session :: proc(session_id: string, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("/at/w/%s?app=pi.coding.app", session_id, allocator = allocator)
+}
+
+route_session_entry :: proc(session_id, conversation: string, entry_index: int, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("/at/w/%s/-/~c/%s/~entry/%d?app=pi.coding.app", session_id, conversation, entry_index, allocator = allocator)
+}
+
+route_inbox :: proc(allocator := context.temp_allocator) -> string {
+	return strings.clone("/-/~inbox?app=pi.coding.app", allocator)
+}
+
+route_inbox_request :: proc(request_id: string, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("/-/~inbox/%s?app=pi.coding.app", request_id, allocator = allocator)
+}
+
+route_new_session :: proc(root_workspace, workspace: string, allocator := context.temp_allocator) -> string {
+	root := len(root_workspace) > 0 ? root_workspace : "root"
+	ws := len(workspace) > 0 ? workspace : root
+	return fmt.aprintf("/at/w/%s/-/~new/%s?app=pi.coding.app", root, ws, allocator = allocator)
+}
+
+route_settings :: proc(workspace: string, allocator := context.temp_allocator) -> string {
+	ws := len(workspace) > 0 ? workspace : "root"
+	return fmt.aprintf("/at/w/%s/settings", ws, allocator = allocator)
+}
+
+route_home :: proc(allocator := context.temp_allocator) -> string {
+	return strings.clone("/?app=pi.home.app", allocator)
+}
+
+route_plugins :: proc(allocator := context.temp_allocator) -> string {
+	return strings.clone("/?app=pi.chrome.plugins", allocator)
+}
+
+// Appends `modal=pi.chrome.me` as the LAST query parameter on `current_route` (before any `#hash`).
+route_with_account_modal :: proc(current_route: string, allocator := context.temp_allocator) -> string {
+	base := len(current_route) > 0 ? current_route : "/"
+	cleaned := route_without_account_modal(base, context.temp_allocator)
+
+	hash_part := ""
+	before_hash := cleaned
+	if hi := strings.index_byte(cleaned, '#'); hi >= 0 {
+		before_hash = cleaned[:hi]
+		hash_part = cleaned[hi:]
+	}
+
+	if strings.index_byte(before_hash, '?') >= 0 {
+		if strings.has_suffix(before_hash, "?") || strings.has_suffix(before_hash, "&") {
+			return fmt.aprintf("%smodal=pi.chrome.me%s", before_hash, hash_part, allocator = allocator)
+		}
+		return fmt.aprintf("%s&modal=pi.chrome.me%s", before_hash, hash_part, allocator = allocator)
+	}
+	return fmt.aprintf("%s?modal=pi.chrome.me%s", before_hash, hash_part, allocator = allocator)
+}
+
+// Removes any `modal=pi.chrome.me` (or `modal=pi.chrome.me/...`) query parameter from `current_route`.
+route_without_account_modal :: proc(current_route: string, allocator := context.temp_allocator) -> string {
+	if len(current_route) == 0 {
+		return ""
+	}
+	hash_part := ""
+	before_hash := current_route
+	if hi := strings.index_byte(current_route, '#'); hi >= 0 {
+		before_hash = current_route[:hi]
+		hash_part = current_route[hi:]
+	}
+
+	qi := strings.index_byte(before_hash, '?')
+	if qi < 0 {
+		return strings.clone(current_route, allocator)
+	}
+	path := before_hash[:qi]
+	query := before_hash[qi + 1:]
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, path)
+
+	wrote_q := false
+	rest := query
+	for len(rest) > 0 {
+		part: string
+		if amp := strings.index_byte(rest, '&'); amp >= 0 {
+			part = rest[:amp]
+			rest = rest[amp + 1:]
+		} else {
+			part = rest
+			rest = ""
+		}
+		if len(part) == 0 do continue
+		if part == "modal=pi.chrome.me" || strings.has_prefix(part, "modal=pi.chrome.me/") {
+			continue
+		}
+		strings.write_byte(&b, wrote_q ? '&' : '?')
+		strings.write_string(&b, part)
+		wrote_q = true
+	}
+
+	if len(hash_part) > 0 {
+		strings.write_string(&b, hash_part)
+	}
+	return strings.to_string(b)
+}
+
+// Extracts `<workspace>` from `~new/<workspace>` in `route`.
+// Returns "" when the workspace is empty or equals `root_workspace` (meaning no project selected).
+extract_new_session_project_id :: proc(route, root_workspace: string) -> string {
+	if len(route) == 0 do return ""
+	path := route
+	if hi := strings.index_byte(path, '#'); hi >= 0 do path = path[:hi]
+	if qi := strings.index_byte(path, '?'); qi >= 0 do path = path[:qi]
+
+	marker :: "~new/"
+	idx := strings.index(path, marker)
+	if idx < 0 do return ""
+	ws := path[idx + len(marker):]
+	if slash := strings.index_byte(ws, '/'); slash >= 0 {
+		ws = ws[:slash]
+	}
+	if len(ws) == 0 do return ""
+	if len(root_workspace) > 0 && ws == root_workspace do return ""
+	if len(root_workspace) == 0 && ws == "root" do return ""
+	return ws
+}
+
 // ============================================================================
 // Control Plane Parsing (`pi_odin_view_page_message`)
 // ============================================================================
@@ -593,26 +747,40 @@ classify_route :: proc(entry: string) -> Route_Kind {
 	if len(entry) == 0 || entry == "/" {
 		return .Coding_Session
 	}
+	// Check `modal=` before stripping query params so modal overlays work on any underlying route.
 	if strings.contains(entry, "modal=pi.chrome.me") || strings.contains(entry, "~account") {
 		return .Account_Modal
 	}
-	if strings.contains(entry, "pi.chrome.plugins") || strings.contains(entry, "~plugins") {
+
+	before_hash := entry
+	if hi := strings.index_byte(before_hash, '#'); hi >= 0 {
+		before_hash = before_hash[:hi]
+	}
+	path := before_hash
+	query := ""
+	if qi := strings.index_byte(before_hash, '?'); qi >= 0 {
+		path = before_hash[:qi]
+		query = before_hash[qi + 1:]
+	}
+
+	if strings.contains(query, "pi.chrome.plugins") || strings.contains(path, "~plugins") {
 		return .Plugins_Page
 	}
-	if strings.contains(entry, "~settings") {
-		return .Settings_Center
-	}
-	if strings.contains(entry, "pi.home.app") || strings.contains(entry, "~home") || entry == "/home" {
+	if strings.contains(query, "pi.home.app") || strings.contains(path, "~home") || path == "/home" {
 		return .Home_Launcher
 	}
-	if strings.contains(entry, "~start") || strings.has_suffix(entry, "/start") || strings.has_suffix(entry, "/new") {
+	if strings.contains(query, "pi.onboarding.app") || strings.contains(path, "~fallback") || strings.contains(path, "~unknown") {
+		return .Fallback_Classic
+	}
+	if strings.has_suffix(path, "/settings") || strings.contains(path, "~settings") {
+		return .Settings_Center
+	}
+	if strings.contains(path, "~new/") || strings.has_suffix(path, "/~new") ||
+	   strings.contains(path, "~start") || strings.has_suffix(path, "/start") || strings.has_suffix(path, "/new") {
 		return .Start_Project
 	}
-	if strings.contains(entry, "~inbox") || strings.has_suffix(entry, "/inbox") || strings.contains(entry, "/inbox?") {
+	if strings.contains(path, "~inbox") || strings.has_suffix(path, "/inbox") {
 		return .Inbox
-	}
-	if strings.contains(entry, "pi.onboarding.app") || strings.contains(entry, "~fallback") || strings.contains(entry, "~unknown") {
-		return .Fallback_Classic
 	}
 	return .Coding_Session
 }
@@ -734,7 +902,8 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		call_id := get_str(obj, "callId")
 		call_kind := pop_pending_call(s, call_id)
 		ev.kind = .Call_Result
-		ev.call_id = call_id
+		ev.call_id = strings.clone(call_id, context.temp_allocator)
+		ev.call_kind = call_kind
 		if data_v, has_data := obj["data"]; has_data {
 			if data_obj, is_obj := data_v.(json.Object); is_obj {
 				#partial switch call_kind {
@@ -766,13 +935,14 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "error":
 		call_id := get_str(obj, "callId")
-		_ = pop_pending_call(s, call_id)
+		call_kind := pop_pending_call(s, call_id)
 		code := get_str(obj, "code")
 		message := get_str(obj, "message")
 		err_str := fmt.tprintf("%s: %s", code, message)
 		replace_str(&s.last_error, err_str)
 		ev.kind = .Call_Error
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
+		ev.call_kind = call_kind
 		ev.error_code = strings.clone(code, context.temp_allocator)
 		ev.error_message = strings.clone(message, context.temp_allocator)
 	}
@@ -1421,7 +1591,7 @@ build_unsub :: proc(sub_id: string, allocator := context.allocator) -> string {
 	return strings.to_string(b)
 }
 
-build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, mode: string = "chat", allocator := context.allocator) -> string {
+build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, mode: Send_Mode, allocator := context.allocator) -> string {
 	call_id := next_call_id(s, .Send_Message)
 	defer delete(call_id)
 
@@ -1433,10 +1603,8 @@ build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, m
 	write_json_string(&b, session_id)
 	strings.write_string(&b, `,"text":`)
 	write_json_string(&b, text)
-	if len(mode) > 0 {
-		strings.write_string(&b, `,"mode":`)
-		write_json_string(&b, mode)
-	}
+	strings.write_string(&b, `,"mode":`)
+	write_json_string(&b, send_mode_to_protocol(mode))
 	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
 }
@@ -1529,20 +1697,6 @@ build_call_inbox_respond :: proc(s: ^Stream_Store, item_id, decision: string, no
 		strings.write_string(&b, `,"note":`)
 		write_json_string(&b, note)
 	}
-	strings.write_string(&b, `}}`)
-	return strings.to_string(b)
-}
-
-build_call_inbox_undo :: proc(s: ^Stream_Store, item_id: string, allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Inbox_Undo)
-	defer delete(call_id)
-
-	b: strings.Builder
-	strings.builder_init(&b, allocator)
-	strings.write_string(&b, `{"kind":"call","callId":`)
-	write_json_string(&b, call_id)
-	strings.write_string(&b, `,"method":"inbox.undo","params":{"id":`)
-	write_json_string(&b, item_id)
 	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
 }
@@ -1762,7 +1916,7 @@ parse_session_obj :: proc(o: json.Object) -> Session_Row {
 		archived          = get_bool(o, "archived"),
 		run               = parse_run_state(get_str(o, "run")),
 		unread            = get_bool(o, "unread"),
-		updated_at        = strings.clone(get_str(o, "updatedAt")),
+		updated_at_ms     = get_i64(o, "updatedAt"),
 		main_conversation = strings.clone(get_str(o, "mainConversation")),
 	}
 }
@@ -1770,13 +1924,13 @@ parse_session_obj :: proc(o: json.Object) -> Session_Row {
 @(private)
 parse_entry_obj :: proc(o: json.Object) -> Transcript_Entry {
 	return Transcript_Entry{
-		id          = strings.clone(get_str(o, "id")),
-		role        = strings.clone(get_str(o, "role")),
-		text        = strings.clone(get_str(o, "text")),
-		thinking    = strings.clone(get_str(o, "thinking")),
-		tool_name   = strings.clone(get_str(o, "toolName")),
-		tool_status = strings.clone(get_str(o, "toolStatus")),
-		created_at  = strings.clone(get_str(o, "createdAt")),
+		id            = strings.clone(get_str(o, "id")),
+		role          = strings.clone(get_str(o, "role")),
+		text          = strings.clone(get_str(o, "text")),
+		thinking      = strings.clone(get_str(o, "thinking")),
+		tool_name     = strings.clone(get_str(o, "toolName")),
+		tool_status   = strings.clone(get_str(o, "toolStatus")),
+		created_at_ms = get_i64(o, "createdAt"),
 	}
 }
 
@@ -1789,20 +1943,20 @@ parse_inbox_obj :: proc(o: json.Object) -> Inbox_Item {
 		kind          = strings.clone(get_str(o, "kind")),
 		title         = strings.clone(get_str(o, "title")),
 		summary       = strings.clone(get_str(o, "summary")),
-		created_at    = strings.clone(get_str(o, "createdAt")),
+		created_at_ms = get_i64(o, "createdAt"),
 	}
 }
 
 @(private)
 parse_inbox_history_obj :: proc(o: json.Object) -> Inbox_History_Item {
 	return Inbox_History_Item{
-		id            = strings.clone(get_str(o, "id")),
-		session_id    = strings.clone(get_str(o, "sessionId")),
-		session_title = strings.clone(get_str(o, "sessionTitle")),
-		kind          = strings.clone(get_str(o, "kind")),
-		title         = strings.clone(get_str(o, "title")),
-		decision      = strings.clone(get_str(o, "decision")),
-		resolved_at   = strings.clone(get_str(o, "resolvedAt")),
+		id             = strings.clone(get_str(o, "id")),
+		session_id     = strings.clone(get_str(o, "sessionId")),
+		session_title  = strings.clone(get_str(o, "sessionTitle")),
+		kind           = strings.clone(get_str(o, "kind")),
+		title          = strings.clone(get_str(o, "title")),
+		decision       = strings.clone(get_str(o, "decision")),
+		resolved_at_ms = get_i64(o, "resolvedAt"),
 	}
 }
 
@@ -2120,7 +2274,6 @@ free_session_row :: proc(r: ^Session_Row) {
 	free_str(&r.title)
 	free_str(&r.project_id)
 	free_str(&r.project_name)
-	free_str(&r.updated_at)
 	free_str(&r.main_conversation)
 }
 
@@ -2132,7 +2285,6 @@ free_transcript_entry :: proc(e: ^Transcript_Entry) {
 	free_str(&e.thinking)
 	free_str(&e.tool_name)
 	free_str(&e.tool_status)
-	free_str(&e.created_at)
 }
 
 @(private)
@@ -2143,7 +2295,6 @@ free_inbox_item :: proc(it: ^Inbox_Item) {
 	free_str(&it.kind)
 	free_str(&it.title)
 	free_str(&it.summary)
-	free_str(&it.created_at)
 }
 
 @(private)
@@ -2154,7 +2305,6 @@ free_inbox_history_item :: proc(it: ^Inbox_History_Item) {
 	free_str(&it.kind)
 	free_str(&it.title)
 	free_str(&it.decision)
-	free_str(&it.resolved_at)
 }
 
 @(private)
@@ -2198,6 +2348,19 @@ get_int :: proc(o: json.Object, key: string) -> int {
 	#partial switch n in v {
 	case json.Integer: return int(n)
 	case json.Float:   return int(n)
+	}
+	return 0
+}
+
+@(private)
+get_i64 :: proc(o: json.Object, key: string) -> i64 {
+	v, ok := o[key]
+	if !ok do return 0
+	#partial switch n in v {
+	case json.Integer:
+		return n > 0 ? i64(n) : 0
+	case json.Float:
+		return n > 0 ? i64(n) : 0
 	}
 	return 0
 }

@@ -139,6 +139,7 @@ final class OdinSurfaceNSView: NSView {
 	var markedSelection: NSRange = NSRange(location: 0, length: 0)
 	private var currentCursor: OdinCursor = .default
 	private var engineActive = false
+	private var lastWindowShown: Bool?
 	private var lastResize: (width: Float, height: Float, scale: Float)?
 	private var lastRejectedKeyEquivalent: (timestamp: TimeInterval, keyCode: UInt16)?
 
@@ -214,6 +215,7 @@ final class OdinSurfaceNSView: NSView {
 		odinView = nil
 		accessibilityCache = nil
 		accessibilityFocusedElement = nil
+		lastWindowShown = nil
 		lastResize = nil
 	}
 
@@ -243,12 +245,18 @@ final class OdinSurfaceNSView: NSView {
 	}
 
 	private func updateGate() {
-		guard let frameLoop else { return }
 		let visible = window?.occlusionState.contains(.visible) ?? true
+		let miniaturized = window?.isMiniaturized ?? false
+		let windowShown = visible && !miniaturized
+		if let prev = lastWindowShown, prev != windowShown, engineActive {
+			odinView?.setActive(windowShown)
+		}
+		lastWindowShown = windowShown
+		guard let frameLoop else { return }
 		frameLoop.gate = FrameGate(
 			active: engineActive,
 			windowVisible: visible,
-			miniaturized: window?.isMiniaturized ?? false,
+			miniaturized: miniaturized,
 			size: bounds.size)
 	}
 

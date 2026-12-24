@@ -3,10 +3,15 @@ package pi_odin
 import "base:runtime"
 import "core:c"
 import "core:encoding/json"
+import "core:fmt"
 import "core:math"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:thread"
+import "core:time"
+import "core:time/datetime"
+import "core:time/timezone"
 import a11y "a11y"
 import gpu "gpu"
 import ime "ime"
@@ -173,6 +178,7 @@ test_classic_mode_zero_gpu_and_ondemand_frames :: proc(t: ^testing.T) {
 	view := pi_odin_view_create(eng, &desc)
 	testing.expect(t, view != nil, "headless view creation should succeed")
 	defer pi_odin_view_destroy(view)
+	view_set_language_pref(view, .En)
 
 	// Classic mode (`active == false`): MUST render 0 frames and return false
 	testing.expect(t, !pi_odin_view_frame(view, 1.0), "inactive view must return false")
@@ -452,6 +458,7 @@ test_safe_triangle_and_wakeup :: proc(t: ^testing.T) {
 	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
 	view := pi_odin_view_create(eng, &desc)
 	defer pi_odin_view_destroy(view)
+	view_set_language_pref(view, .En)
 	pi_odin_view_set_active(view, true)
 
 	// Open frosted glass cascading menu via right-click at (200, 100)
@@ -495,6 +502,7 @@ test_hit_test_titlebar_ime_and_a11y :: proc(t: ^testing.T) {
 	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
 	view := pi_odin_view_create(eng, &desc)
 	defer pi_odin_view_destroy(view)
+	view_set_language_pref(view, .En)
 	pi_odin_view_set_active(view, true)
 
 	host_msg := `{"type":"host","platform":"windows","dark":true,"backdrop":"mica"}`
@@ -646,6 +654,7 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
 	view := pi_odin_view_create(eng, &desc)
 	defer pi_odin_view_destroy(view)
+	view_set_language_pref(view, .En)
 	pi_odin_view_set_active(view, true)
 
 	good_hello := `{"kind":"hello","v":1,"p4":"1.10.0"}`
@@ -653,10 +662,12 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 	pi_odin_view_transport_recv(view, raw_data(good_hello), c.size_t(len(good_hello)), true)
 
 	// §2.4 topics: inbox.list (waiting + history), files.tree, git.status, git.diff, terminals.list, session.info, home.overview, settings.overview
-	snap_inbox := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"waiting":[{"id":"in1","kind":"approval","title":"Run cargo test","summary":"cargo test --workspace","sessionTitle":"Glass Renderer","workspacePath":"~/pi-roam-odin","author":"agent","createdAt":"2m ago"}],"history":[{"id":"in0","kind":"question","title":"Pick blur radius","decision":"8dp chosen","resolvedAt":"1h ago"}],"unreadCount":1}}`
+	snap_inbox := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"waiting":[{"id":"in1","sessionId":"ses_1","sessionTitle":"Glass Renderer","kind":"pi.things.elevation","title":"Run cargo test","summary":"cargo test --workspace","createdAt":1766560000000}],"history":[{"id":"in0","sessionId":"ses_1","sessionTitle":"Glass Renderer","kind":"pi.things.question","title":"Pick blur radius","decision":"approved","resolvedAt":1766556400000}],"unreadCount":1}}`
 	pi_odin_view_transport_recv(view, raw_data(snap_inbox), c.size_t(len(snap_inbox)), true)
 	testing.expect_value(t, len(view.store.inbox_waiting), 1)
 	testing.expect_value(t, len(view.store.inbox_history), 1)
+	testing.expect_value(t, view.store.inbox_waiting[0].created_at_ms, i64(1766560000000))
+	testing.expect_value(t, view.store.inbox_history[0].resolved_at_ms, i64(1766556400000))
 
 	snap_files := `{"kind":"snap","subId":"s4","topic":"files.tree","data":{"session":"ses_1","path":"odin/src","entries":[{"path":"odin/src/ui/shell.odin","name":"shell.odin","kind":"file","size":42000}]}}`
 	pi_odin_view_transport_recv(view, raw_data(snap_files), c.size_t(len(snap_files)), true)
@@ -690,10 +701,6 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 	proto.store_init(&local_store)
 	defer proto.store_destroy(&local_store)
 
-	rpc_undo := proto.build_call_inbox_undo(&local_store, "in1")
-	defer delete(rpc_undo)
-	testing.expect(t, strings.contains(rpc_undo, `"method":"inbox.undo"`), "inbox.undo RPC must serialize")
-
 	rpc_plg := proto.build_call_settings_toggle_plugin(&local_store, "pl1", false)
 	defer delete(rpc_plg)
 	testing.expect(t, strings.contains(rpc_plg, `"method":"settings.toggle_plugin"`), "settings.toggle_plugin RPC must serialize")
@@ -702,6 +709,7 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 	sh: ui.Shell
 	ui.shell_init(&sh, 1440, 900, 1.0)
 	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
 
 	// Board 2: 3-level cascading menu (Root_Board2 -> Switch Theme [idx 5] -> Dark 28 palettes [idx 5])
 	ui.menu_open_quick(&sh.menu, {240, 80}, 1440, 900, 2.0, sh.theme.id, sh.backdrop, false, &sh.catalog, true)
@@ -743,6 +751,7 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	sh: ui.Shell
 	ui.shell_init(&sh, 1440, 900, 1.0)
 	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
 
 	store: proto.Stream_Store
 	proto.store_init(&store)
@@ -866,7 +875,7 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	add_btn_w: f32 = 0
 	for _, b in sh.ui.box_cache {
 		if b.last_frame_touched != sh.ui.frame_index do continue
-		if b.aria.label == "Add view" && b.rect.x0 > 800.0 {
+		if b.aria.label == "Add a view" && b.rect.x0 > 800.0 {
 			vis := ui.rect_intersect(b.rect, b.scissor_rect)
 			add_btn_w = ui.rect_w(vis)
 		}
@@ -899,12 +908,13 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	testing.expect(t, found_nav_a11y, "Settings nav rows must expose A11y nodes (M-43)")
 	testing.expect(t, found_pal_a11y, "Settings palette cards must expose A11y button nodes (M-43)")
 
-	// Outside click dismisses Settings without leaking click to underlying sidebar!
+	// Outside click dismisses Settings (no return route & no active session -> falls back to Home) without leaking click to underlying sidebar!
 	_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 1, button = 1, x = 20, y = 20, timestamp_s = 5.05})
 	_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 2, button = 1, x = 20, y = 20, timestamp_s = 5.08})
-	testing.expect_value(t, store.route_kind, proto.Route_Kind.Coding_Session)
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Home_Launcher)
 
 	// Narrow 480dp macOS window with 329dp native toolbar -> Chat tab on Row 2 (`y >= 52`), Classic unclipped (`x1 <= 480`)!
+	store.route_kind = .Coding_Session
 	store.host_ctx = proto.Host_Context{platform = .MacOS, dark = true, backdrop = .Vibrancy, received = true}
 	store.areas = proto.Safe_Areas{inset_top = 52, inset_left = 78, titlebar_x = 329, titlebar_y = 0, titlebar_w = 151, titlebar_h = 52, dpr = 2, received = true}
 	sh.win_w = 480
@@ -948,5 +958,697 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	for _ in 0 ..< 4 {
 		ui.shell_handle_a11y_action(&sh, &store, a11y.NODE_BTN_BACKDROP, .Press)
 		testing.expect(t, sh.backdrop != .Mica, "macOS backdrop cycle must never select Mica")
+	}
+}
+
+// ============================================================================
+// 11. S1-A10: i18n Token Catalog Invariants, Locale Selection, Placeholders & Switching
+// ============================================================================
+
+@(private)
+extract_placeholders :: proc(s: string, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	i := 0
+	for i < len(s) {
+		if s[i] == '{' {
+			rel := strings.index_byte(s[i + 1:], '}')
+			if rel > 0 {
+				name := s[i + 1 : i + 1 + rel]
+				dup := false
+				for existing in out {
+					if existing == name { dup = true; break }
+				}
+				if !dup do append(&out, name)
+				i += rel + 2
+				continue
+			}
+		}
+		i += 1
+	}
+	slice.sort(out[:])
+	return out[:]
+}
+
+@(test)
+test_i18n_catalog_integrity :: proc(t: ^testing.T) {
+	val, err := json.parse_string(ui.I18N_TOKENS_JSON)
+	testing.expect_value(t, err, json.Error.None)
+	if err != .None do return
+	defer json.destroy_value(val)
+
+	root, ok_root := val.(json.Object)
+	testing.expect(t, ok_root, "i18n-tokens.json root must be a JSON object")
+	if !ok_root do return
+
+	tokens_v, has_tokens := root["tokens"]
+	testing.expect(t, has_tokens, "i18n-tokens.json must contain tokens object")
+	tokens_obj, ok_tokens := tokens_v.(json.Object)
+	testing.expect(t, ok_tokens, "tokens must be an object")
+	if !ok_tokens do return
+
+	// 1. Both locales non-empty, matching placeholder sets, paired .one / .other
+	for key_name, entry_v in tokens_obj {
+		entry_obj, ok_e := entry_v.(json.Object)
+		testing.expectf(t, ok_e, "token %q must be an object", key_name)
+		if !ok_e do continue
+
+		en_s, zh_s: string
+		if v, ok := entry_obj["en"]; ok {
+			if s, is_s := v.(json.String); is_s do en_s = string(s)
+		}
+		if v, ok := entry_obj["zh-Hans"]; ok {
+			if s, is_s := v.(json.String); is_s do zh_s = string(s)
+		}
+		testing.expectf(t, len(en_s) > 0, "token %q must have non-empty en text", key_name)
+		testing.expectf(t, len(zh_s) > 0, "token %q must have non-empty zh-Hans text", key_name)
+
+		en_ph := extract_placeholders(en_s)
+		zh_ph := extract_placeholders(zh_s)
+		testing.expectf(t, len(en_ph) == len(zh_ph), "token %q placeholder count mismatch (en=%v zh=%v)", key_name, en_ph, zh_ph)
+		if len(en_ph) == len(zh_ph) {
+			for idx in 0 ..< len(en_ph) {
+				testing.expectf(t, en_ph[idx] == zh_ph[idx], "token %q placeholder set mismatch (en=%v zh=%v)", key_name, en_ph, zh_ph)
+			}
+		}
+
+		if strings.has_suffix(key_name, ".one") {
+			other_key := strings.concatenate({key_name[:len(key_name) - 4], ".other"}, context.temp_allocator)
+			_, has_other := tokens_obj[other_key]
+			testing.expectf(t, has_other, "plural token %q missing paired %q", key_name, other_key)
+		} else if strings.has_suffix(key_name, ".other") {
+			one_key := strings.concatenate({key_name[:len(key_name) - 6], ".one"}, context.temp_allocator)
+			_, has_one := tokens_obj[one_key]
+			testing.expectf(t, has_one, "plural token %q missing paired %q", key_name, one_key)
+		}
+	}
+
+	// 2. Every I18n_Key enum variant exists in JSON and loads into both locales
+	state: ui.I18n_State
+	ui.i18n_init(&state)
+	defer ui.i18n_destroy(&state)
+	for k in ui.I18n_Key {
+		name := ui.I18N_KEY_NAMES[k]
+		_, exists := tokens_obj[name]
+		testing.expectf(t, exists, "I18n_Key.%v (%q) missing from docs/i18n-tokens.json", k, name)
+		testing.expectf(t, len(state.entries[k][.En]) > 0, "I18n_Key.%v en entry empty", k)
+		testing.expectf(t, len(state.entries[k][.Zh_Hans]) > 0, "I18n_Key.%v zh-Hans entry empty", k)
+	}
+}
+
+@(test)
+test_i18n_locale_selection_and_placeholders :: proc(t: ^testing.T) {
+	// Language preference resolution
+	testing.expect_value(t, ui.resolve_preferred_locale([]string{"zh-Hans-CN"}), ui.Locale.Zh_Hans)
+	testing.expect_value(t, ui.resolve_preferred_locale([]string{"zh-CN"}), ui.Locale.Zh_Hans)
+	testing.expect_value(t, ui.resolve_preferred_locale([]string{"en-US"}), ui.Locale.En)
+	testing.expect_value(t, ui.resolve_preferred_locale([]string{"fr-FR", "zh-Hans"}), ui.Locale.Zh_Hans)
+	testing.expect_value(t, ui.resolve_preferred_locale([]string{"fr-FR"}), ui.Locale.En)
+	testing.expect_value(t, ui.resolve_preferred_locale([]string{}), ui.Locale.En)
+	testing.expect_value(t, ui.resolve_preferred_locale(nil), ui.Locale.En)
+
+	// Placeholder substitution & Han-adjacent space collapsing
+	testing.expect_value(t, ui.i18n_format_template("关闭 {view}", {{key = "view", value = "更改"}}), "关闭更改")
+	testing.expect_value(t, ui.i18n_format_template("关闭 {view}", {{key = "view", value = "README.md"}}), "关闭 README.md")
+	testing.expect_value(t, ui.i18n_format_template("在 {place} 中工作", {{key = "place", value = "主项目"}}), "在主项目中工作")
+	testing.expect_value(t, ui.i18n_format_template("在 {place} 中工作", {{key = "place", value = "pi-roam-odin"}}), "在 pi-roam-odin 中工作")
+	testing.expect_value(t, ui.i18n_format_template("在 {place} 中工作", {{key = "place", value = "项目 A"}}), "在项目 A 中工作")
+	testing.expect_value(t, ui.i18n_format_template("在 {place} 中工作", {{key = "place", value = "Pi 项目"}}), "在 Pi 项目中工作")
+	testing.expect_value(t, ui.i18n_format_template("Close {view}", {{key = "view", value = "Changes"}}), "Close Changes")
+	testing.expect_value(t, ui.i18n_format_template("Theme: {name}", {{key = "name", value = ""}}), "Theme: ")
+
+	// Plural helper
+	state: ui.I18n_State
+	ui.i18n_init(&state)
+	defer ui.i18n_destroy(&state)
+	ui.i18n_set_pref(&state, .En)
+	testing.expect_value(t, ui.i18n_tr_count(&state, .Rail_Inbox_Unread_One, .Rail_Inbox_Unread_Other, 1), "Inbox, 1 request waiting")
+	testing.expect_value(t, ui.i18n_tr_count(&state, .Rail_Inbox_Unread_One, .Rail_Inbox_Unread_Other, 3), "Inbox, 3 requests waiting")
+	ui.i18n_set_pref(&state, .Zh_Hans)
+	testing.expect_value(t, ui.i18n_tr_count(&state, .Rail_Inbox_Unread_One, .Rail_Inbox_Unread_Other, 1), "收件箱，1 个请求待处理")
+}
+
+@(test)
+test_i18n_language_switch_updates_ui_a11y_and_idles :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := pi_odin_engine_create(&cb)
+	defer pi_odin_engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+	view := pi_odin_view_create(eng, &desc)
+	defer pi_odin_view_destroy(view)
+	pi_odin_view_set_active(view, true)
+
+	read_a11y :: proc(v: ^View) -> string {
+		needed := pi_odin_view_a11y_snapshot(v, nil, 0)
+		buf := make([]u8, int(needed))
+		_ = pi_odin_view_a11y_snapshot(v, raw_data(buf), needed)
+		return string(buf)
+	}
+
+	view_set_language_pref(view, .En)
+	_ = pi_odin_view_frame(view, 1.0)
+	en_a11y := read_a11y(view)
+	defer delete(en_a11y)
+	testing.expect(t, strings.contains(en_a11y, "New session"), "English a11y tree must contain 'New session'")
+	testing.expect(t, strings.contains(en_a11y, "Projects and sessions"), "English a11y tree must contain sidebar label")
+
+	// Switch to Simplified Chinese -> UI + a11y update, then settle back to zero idle frames
+	prev_a11y_count := mock.a11y_changed_count
+	view_set_language_pref(view, .Zh_Hans)
+	_ = pi_odin_view_frame(view, 1.1)
+	zh_a11y := read_a11y(view)
+	defer delete(zh_a11y)
+	testing.expect(t, mock.a11y_changed_count > prev_a11y_count, "language switch must notify host a11y_changed")
+	testing.expect(t, strings.contains(zh_a11y, "新建会话"), "Chinese a11y tree must contain '新建会话'")
+	testing.expect(t, strings.contains(zh_a11y, "项目和会话"), "Chinese a11y tree must contain Chinese sidebar label")
+
+	// Verify drawn text also switched to Chinese ("新建", "等待数据流连接…")
+	found_zh_draw := false
+	for cmd in view.shell.draw_list.cmds {
+		if cmd.kind != .Text do continue
+		if ui.draw_list_text_slice(&view.shell.draw_list, cmd.text) == "新建" {
+			found_zh_draw = true
+			break
+		}
+	}
+	testing.expect(t, found_zh_draw, "drawn UI text must switch to Chinese")
+
+	// Subsequent frame must settle cleanly to zero idle frames
+	testing.expect(t, !pi_odin_view_frame(view, 1.2), "view must return to zero idle frames after language switch")
+}
+
+// ============================================================================
+// 12. S1-A1 & A2: Send Modes and New Session Project Routing
+// ============================================================================
+
+@(test)
+test_send_modes_and_new_session_project :: proc(t: ^testing.T) {
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	// All 3 Send_Mode protocol payloads
+	m_steer := proto.build_call_transcript_send(&store, "ses_1", "hello", .Steer)
+	defer delete(m_steer)
+	testing.expect(t, strings.contains(m_steer, `"mode":"steer"`), "Steer must serialize mode=steer")
+
+	m_fu := proto.build_call_transcript_send(&store, "ses_1", "next", .Follow_Up)
+	defer delete(m_fu)
+	testing.expect(t, strings.contains(m_fu, `"mode":"follow-up"`), "Follow_Up must serialize mode=follow-up")
+
+	m_chat := proto.build_call_transcript_send(&store, "ses_1", "note", .Chat)
+	defer delete(m_chat)
+	testing.expect(t, strings.contains(m_chat, `"mode":"chat"`), "Chat must serialize mode=chat")
+
+	// Default shell send mode is Steer, and Chat mode updates button label even when idle
+	sh: ui.Shell
+	ui.shell_init(&sh, 1280, 800, 1.0)
+	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
+	testing.expect_value(t, sh.send_mode, proto.Send_Mode.Steer)
+
+	tree: a11y.Tree
+	defer a11y.tree_destroy(&tree)
+	sh.send_mode = .Chat
+	store.route_kind = .Coding_Session
+	store.transcript_run = .Idle
+	ui.shell_layout_and_build(&sh, &store, &tree, 1.0)
+	send_btn_label := ""
+	for _, b in sh.ui.box_cache {
+		if b.last_frame_touched == sh.ui.frame_index && b.a11y_id == a11y.NODE_BTN_SEND {
+			send_btn_label = b.text
+			break
+		}
+	}
+	testing.expect_value(t, send_btn_label, "Chat")
+
+	// sessions.create with and without projectId
+	c_with := proto.build_call_sessions_create(&store, "proj_alpha", "", "Build it")
+	defer delete(c_with)
+	testing.expect(t, strings.contains(c_with, `"projectId":"proj_alpha"`), "sessions.create with project must include projectId")
+	testing.expect(t, strings.contains(c_with, `"text":"Build it"`), "sessions.create must include text")
+
+	c_without := proto.build_call_sessions_create(&store, "", "", "Scratch task")
+	defer delete(c_without)
+	testing.expect(t, !strings.contains(c_without, `"projectId"`), "sessions.create without project must omit projectId")
+
+	// Route-based project selection on Start_Project (`~new/<workspace>`)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)hello, true)
+	snap_s := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"proj_a","name":"Alpha"},{"id":"proj_b","name":"Beta","archived":true}],"rows":[]}}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)snap_s, true)
+
+	// Navigate to ~new/proj_a -> submit composer includes projectId="proj_a"
+	ui.navigate_to_route(&sh, &store, proto.route_new_session(store.root_workspace, "proj_a"))
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Start_Project)
+	testing.expect_value(t, ui.current_start_project_id(&store), "proj_a")
+	ui.shell_effects_clear(&sh.effects)
+	ui.shell_insert_text(&sh, &store, "Start in Alpha")
+	ui.submit_composer(&sh, &store, 2.0)
+	testing.expect_value(t, len(sh.effects.transport_messages), 1)
+	testing.expect(t, strings.contains(sh.effects.transport_messages[0], `"projectId":"proj_a"`), "Start composer must send selected projectId")
+
+	// Navigate to ~new/<root> -> treated as no project -> omits projectId
+	ui.navigate_to_route(&sh, &store, proto.route_new_session(store.root_workspace, ""))
+	testing.expect_value(t, ui.current_start_project_id(&store), "")
+	ui.shell_effects_clear(&sh.effects)
+	ui.shell_insert_text(&sh, &store, "Start without project")
+	ui.submit_composer(&sh, &store, 2.5)
+	testing.expect_value(t, len(sh.effects.transport_messages), 1)
+	testing.expect(t, !strings.contains(sh.effects.transport_messages[0], `"projectId"`), "root workspace on ~new/ must omit projectId")
+}
+
+// ============================================================================
+// 13. S1-A3: Millisecond Timestamps, Zero, Same-Day, Cross-Day & Timezone Conversion
+// ============================================================================
+
+@(test)
+test_timestamp_parsing_and_formatting :: proc(t: ^testing.T) {
+	// Parse numeric ms timestamps (and reject string / 0 gracefully)
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	snap := `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"s1","title":"One","run":"idle","updatedAt":1766563200000},{"id":"s2","title":"Zero","run":"idle","updatedAt":0},{"id":"s3","title":"Legacy","run":"idle","updatedAt":"2m ago"}]}}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)snap, true)
+	testing.expect_value(t, store.sessions[0].updated_at_ms, i64(1766563200000))
+	testing.expect_value(t, store.sessions[1].updated_at_ms, i64(0))
+	testing.expect_value(t, store.sessions[2].updated_at_ms, i64(0))
+
+	// Construct fixed deterministic TZ_Region: UTC+8 (`Asia/Shanghai`) and UTC-5 (`America/New_York`)
+	tz_plus8 := datetime.TZ_Region{
+		name  = "UTC+8",
+		rrule = datetime.TZ_RRule{std_offset = 8 * 3600, has_dst = false},
+	}
+	tz_minus5 := datetime.TZ_Region{
+		name  = "UTC-5",
+		rrule = datetime.TZ_RRule{std_offset = -5 * 3600, has_dst = false},
+	}
+
+	// Reference now: 2026-12-24 10:00:00 UTC -> 18:00 in UTC+8, 05:00 in UTC-5
+	now_dt, _ := datetime.components_to_datetime(2026, 12, 24, 10, 0, 0)
+	now_utc, _ := time.datetime_to_time(now_dt)
+
+	// 0 ms or nil tz -> empty string (never 1970, never fake UTC)
+	testing.expect_value(t, ui.format_timestamp_ms(0, now_utc, &tz_plus8), "")
+	testing.expect_value(t, ui.format_timestamp_ms(1766563200000, now_utc, nil), "")
+
+	// Same day in UTC+8: 2026-12-24 06:30:00 UTC = 2026-12-24 14:30 in UTC+8
+	same_dt, _ := datetime.components_to_datetime(2026, 12, 24, 6, 30, 0)
+	same_t, _ := time.datetime_to_time(same_dt)
+	same_ms := time.time_to_unix(same_t) * 1000
+	testing.expect_value(t, ui.format_timestamp_ms(same_ms, now_utc, &tz_plus8), "14:30")
+	// Same instant in UTC-5 is 01:30 on 2026-12-24 (also same day in UTC-5)
+	testing.expect_value(t, ui.format_timestamp_ms(same_ms, now_utc, &tz_minus5), "01:30")
+
+	// Timezone day-boundary test: 2026-12-24 02:15:00 UTC
+	// In UTC+8: 2026-12-24 10:15 (same day -> "10:15")
+	// In UTC-5: 2026-12-23 21:15 (previous day -> "12-23")
+	edge_dt, _ := datetime.components_to_datetime(2026, 12, 24, 2, 15, 0)
+	edge_t, _ := time.datetime_to_time(edge_dt)
+	edge_ms := time.time_to_unix(edge_t) * 1000
+	testing.expect_value(t, ui.format_timestamp_ms(edge_ms, now_utc, &tz_plus8), "10:15")
+	testing.expect_value(t, ui.format_timestamp_ms(edge_ms, now_utc, &tz_minus5), "12-23")
+
+	// Cross-day in UTC+8: 2026-12-22 10:00:00 UTC -> "12-22"
+	prev_dt, _ := datetime.components_to_datetime(2026, 12, 22, 10, 0, 0)
+	prev_t, _ := time.datetime_to_time(prev_dt)
+	prev_ms := time.time_to_unix(prev_t) * 1000
+	testing.expect_value(t, ui.format_timestamp_ms(prev_ms, now_utc, &tz_plus8), "12-22")
+
+	// Also verify local timezone loads cleanly on this OS without leaking
+	if local_tz, ok := timezone.region_load("local"); ok {
+		defer timezone.region_destroy(local_tz)
+		res := ui.format_timestamp_ms(same_ms, now_utc, local_tz)
+		testing.expect(t, len(res) == 5, "local timezone formatted timestamp must be HH:MM or MM-DD")
+	}
+}
+
+// ============================================================================
+// 14. S1-A4: Appendix B Route Classification, Deduplication, Settings & Account Open/Close
+// ============================================================================
+
+@(test)
+test_routes_appendix_b_and_settings_account_lifecycle :: proc(t: ^testing.T) {
+	// Every route from docs/iterations.md Appendix B
+	testing.expect_value(t, proto.classify_route("/at/w/ses_123?app=pi.coding.app"), proto.Route_Kind.Coding_Session)
+	testing.expect_value(t, proto.classify_route("/at/w/ses_123/-/~c/conv_1/~entry/4?app=pi.coding.app"), proto.Route_Kind.Coding_Session)
+	testing.expect_value(t, proto.classify_route("/-/~inbox?app=pi.coding.app"), proto.Route_Kind.Inbox)
+	testing.expect_value(t, proto.classify_route("/-/~inbox/req_9?app=pi.coding.app"), proto.Route_Kind.Inbox)
+	testing.expect_value(t, proto.classify_route("/at/w/ws_root/-/~new/ws_proj?app=pi.coding.app"), proto.Route_Kind.Start_Project)
+	testing.expect_value(t, proto.classify_route("/at/w/ws_proj/settings"), proto.Route_Kind.Settings_Center)
+	testing.expect_value(t, proto.classify_route("/at/w/ws_proj/settings?tab=tools"), proto.Route_Kind.Settings_Center)
+	testing.expect_value(t, proto.classify_route("/?app=pi.home.app"), proto.Route_Kind.Home_Launcher)
+	testing.expect_value(t, proto.classify_route("/?app=pi.chrome.plugins"), proto.Route_Kind.Plugins_Page)
+	testing.expect_value(t, proto.classify_route("/at/w/ses_123?app=pi.coding.app&modal=pi.chrome.me"), proto.Route_Kind.Account_Modal)
+	testing.expect_value(t, proto.classify_route("/at/w/ws_proj/settings?modal=pi.chrome.me"), proto.Route_Kind.Account_Modal)
+	testing.expect_value(t, proto.classify_route("/?app=pi.home.app&modal=pi.chrome.me"), proto.Route_Kind.Account_Modal)
+
+	// Account modal query parameter placement (always LAST) & removal
+	testing.expect_value(t, proto.route_with_account_modal("/at/w/ses_1?app=pi.coding.app"), "/at/w/ses_1?app=pi.coding.app&modal=pi.chrome.me")
+	testing.expect_value(t, proto.route_without_account_modal("/at/w/ses_1?app=pi.coding.app&modal=pi.chrome.me"), "/at/w/ses_1?app=pi.coding.app")
+	testing.expect_value(t, proto.route_without_account_modal("/at/w/ses_1?modal=pi.chrome.me&app=pi.coding.app"), "/at/w/ses_1?app=pi.coding.app")
+	testing.expect_value(t, proto.route_without_account_modal("/?modal=pi.chrome.me"), "/")
+
+	sh: ui.Shell
+	ui.shell_init(&sh, 1280, 800, 1.0)
+	defer ui.shell_destroy(&sh)
+
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	// Deduplication: navigating twice to the same route emits only ONE navigate message
+	ui.navigate_to_route(&sh, &store, proto.route_inbox())
+	ui.navigate_to_route(&sh, &store, proto.route_inbox())
+	testing.expect_value(t, len(sh.effects.page_messages), 1)
+	testing.expect(t, strings.contains(sh.effects.page_messages[0], `/-/`) && strings.contains(sh.effects.page_messages[0], `~inbox?app=pi.coding.app`), "inbox route must match Appendix B")
+
+	// Open Settings from Inbox -> Close Settings returns to Inbox!
+	ui.shell_effects_clear(&sh.effects)
+	ui.navigate_to_settings(&sh, &store, 1.0)
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Settings_Center)
+	testing.expect(t, strings.has_suffix(store.route, "/settings"), "settings route must end with /settings")
+
+	ui.close_settings(&sh, &store)
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Inbox)
+	testing.expect_value(t, store.route, "/-/~inbox?app=pi.coding.app")
+
+	// Open Account on Inbox -> appends modal=pi.chrome.me at end; Close Account strips it back to Inbox
+	ui.open_account_modal(&sh, &store, 2.0)
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Account_Modal)
+	testing.expect_value(t, store.route, "/-/~inbox?app=pi.coding.app&modal=pi.chrome.me")
+	ui.close_account_modal(&sh, &store)
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Inbox)
+	testing.expect_value(t, store.route, "/-/~inbox?app=pi.coding.app")
+
+	// Close Settings with no saved return route falls back to active session, then Home
+	_ = proto.parse_page_message(&store, `{"type":"route","entry":"/at/w/ws_1/settings"}`)
+	store.active_session_id = strings.clone("ses_active")
+	ui.close_settings(&sh, &store)
+	testing.expect_value(t, store.route, "/at/w/ses_active?app=pi.coding.app")
+
+	_ = proto.parse_page_message(&store, `{"type":"route","entry":"/at/w/ws_1/settings"}`)
+	delete(store.active_session_id)
+	store.active_session_id = ""
+	ui.close_settings(&sh, &store)
+	testing.expect_value(t, store.route, "/?app=pi.home.app")
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Home_Launcher)
+
+	// open_in_classic sends navigate first, then toggle
+	ui.shell_effects_clear(&sh.effects)
+	ui.open_in_classic(&sh, &store, "/-/~inbox/req_7?app=pi.coding.app")
+	testing.expect_value(t, len(sh.effects.page_messages), 2)
+	testing.expect(t, strings.contains(sh.effects.page_messages[0], `"type":"navigate"`), "open_in_classic must send navigate first")
+	testing.expect_value(t, sh.effects.page_messages[1], `{"type":"toggle"}`)
+}
+
+// ============================================================================
+// 15. S1-A5 & A6: Delayed Decline State Machine, Unified Wakeup, Zero-Idle & No Approve A11y
+// ============================================================================
+
+@(test)
+test_delayed_decline_full_lifecycle_and_no_approve_a11y :: proc(t: ^testing.T) {
+	setup_inbox_view :: proc(mock: ^Mock_Host_State) -> (^Engine, ^View) {
+		cb := make_mock_callbacks(mock)
+		eng := pi_odin_engine_create(&cb)
+		desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 800, scale = 1.0}
+		view := pi_odin_view_create(eng, &desc)
+		view_set_language_pref(view, .En)
+		pi_odin_view_set_active(view, true)
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":2,"waiting":[{"id":"req_1","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.question","title":"Q1","createdAt":0},{"id":"req_2","sessionId":"ses_1","sessionTitle":"S1","kind":"pi.things.elevation","title":"E2","createdAt":0}]}}`
+		pi_odin_view_transport_recv(view, raw_data(snap), c.size_t(len(snap)), true)
+		route := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+		pi_odin_view_page_message(view, string_to_str(route))
+		_ = pi_odin_view_frame(view, 1.0)
+		return eng, view
+	}
+
+	count_reject_calls :: proc(sends: []string, item_id: string = "") -> int {
+		n := 0
+		for msg in sends {
+			if strings.contains(msg, `"method":"inbox.respond"`) && strings.contains(msg, `"decision":"reject"`) {
+				if len(item_id) == 0 || strings.contains(msg, item_id) {
+					n += 1
+				}
+			}
+		}
+		return n
+	}
+
+	clear_mock_msgs :: proc(m: ^Mock_Host_State) {
+		for s in m.page_sends do delete(s)
+		clear(&m.page_sends)
+		for s in m.transport_sends do delete(s)
+		clear(&m.transport_sends)
+	}
+
+	// Case 1: Fires once at 5s deadline, zero idle frames during wait, zero idle after completion, AND no approve node in a11y tree.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup_inbox_view(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		// A6: Verify no a11y node in Inbox can trigger approve (no NODE_INBOX_APPROVE_BASE range 2000..2999).
+		needed := pi_odin_view_a11y_snapshot(view, nil, 0)
+		buf := make([]u8, int(needed))
+		defer delete(buf)
+		_ = pi_odin_view_a11y_snapshot(view, raw_data(buf), needed)
+		parsed, err := json.parse(buf)
+		testing.expect_value(t, err, json.Error.None)
+		defer json.destroy_value(parsed)
+		if root, ok := parsed.(json.Object); ok {
+			if nodes_v, has_n := root["nodes"]; has_n {
+				if arr, is_arr := nodes_v.(json.Array); is_arr {
+					for nv in arr {
+						if no, is_o := nv.(json.Object); is_o {
+							if id_v, has_id := no["id"]; has_id {
+								if id_n, is_i := id_v.(json.Integer); is_i {
+									testing.expect(t, id_n < 2000 || id_n >= 3000, "a11y tree must not contain any approve node IDs (2000..2999)")
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Calling legacy approve node id (2000) via a11y action must do NOTHING!
+		clear_mock_msgs(&mock)
+		pi_odin_view_a11y_action(view, 2000, c.int32_t(a11y.Action_Kind.Press))
+		testing.expect_value(t, len(mock.transport_sends), 0)
+
+		// Trigger decline via a11y after long idle pause (last_now_s = 1.0, trigger at 61.0 -> full 5.0s until 66.0!)
+		clear_mock_msgs(&mock)
+		pi_odin_view_a11y_action(view, a11y.NODE_INBOX_REJECT_BASE + 0, c.int32_t(a11y.Action_Kind.Press))
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Pending)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+
+		// First frame at 61.0s arms deadline = 66.0s and emits wakeup(5000ms)
+		_ = pi_odin_view_frame(view, 61.0)
+		testing.expect(t, math.abs(view.shell.decline.deadline_s - 66.0) < 0.001, "a11y decline after idle must arm full 5s from first frame")
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+
+		// After toast 150ms reveal completes (61.25s), waiting period MUST NOT keep requesting frames!
+		_ = pi_odin_view_frame(view, 61.25)
+		testing.expect(t, !pi_odin_view_frame(view, 61.30), "waiting during 5s decline must return false (zero idle frames)")
+		testing.expect(t, !pi_odin_view_frame(view, 65.90), "still before deadline: must not fire early or spin frames")
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+
+		// At deadline (66.0s): fires EXACTLY ONCE!
+		_ = pi_odin_view_frame(view, 66.0)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:], "req_1"), 1)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Sending)
+
+		// Extra frames do not resend
+		_ = pi_odin_view_frame(view, 66.2)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:], "req_1"), 1)
+
+		// Result arrives -> transitions to Declined toast, then settles to zero idle frames
+		cid := view.shell.decline.call_id
+		res_frame := strings.concatenate({`{"kind":"result","callId":"`, cid, `","data":{"ok":true}}`})
+		defer delete(res_frame)
+		pi_odin_view_transport_recv(view, raw_data(res_frame), c.size_t(len(res_frame)), true)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.None)
+		testing.expect_value(t, view.shell.toast_msg, "Declined")
+		_ = pi_odin_view_frame(view, 66.3)
+		_ = pi_odin_view_frame(view, 66.5)
+		testing.expect(t, !pi_odin_view_frame(view, 66.6), "after decline result toast reveal, view must return to zero idle frames")
+
+		// Error result on req_2 -> shows inbox.decline_failed with server reason & restores item
+		clear_mock_msgs(&mock)
+		view_start_inbox_decline(view, "req_2")
+		_ = pi_odin_view_frame(view, 70.0)
+		_ = pi_odin_view_frame(view, 75.0)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_2"), ui.Inbox_Decline_State.Sending)
+		err_cid := view.shell.decline.call_id
+		err_frame := strings.concatenate({`{"kind":"error","callId":"`, err_cid, `","code":"forbidden","message":"policy denied"}`})
+		defer delete(err_frame)
+		pi_odin_view_transport_recv(view, raw_data(err_frame), c.size_t(len(err_frame)), true)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_2"), ui.Inbox_Decline_State.None)
+		testing.expect(t, strings.contains(view.shell.toast_msg, "Could not decline that request."), "error toast must use inbox.decline_failed")
+		testing.expect(t, strings.contains(view.shell.toast_msg, "policy denied"), "error toast must include server reason")
+	}
+
+	// Case 2: Undo cancels without sending
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup_inbox_view(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		clear_mock_msgs(&mock)
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		view_undo_inbox_decline(view)
+		_ = pi_odin_view_frame(view, 8.0)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.None)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+	}
+
+	// Case 3: Menu 200ms wakeup overrides host timer, then after menu fires, remaining decline wakeup is re-emitted!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup_inbox_view(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		clear_mock_msgs(&mock)
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 10.0) // deadline = 15.0, emits wakeup(5000ms)
+
+		// Open menu and trigger 200ms safe triangle at t = 10.5 -> emits wakeup(200ms)
+		rclick := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 200, y = 100, timestamp_sec = 10.5}
+		_ = pi_odin_view_pointer(view, &rclick)
+		mv_theme := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 240, y = 100 + 5 + 24 * 2 + 9 + 12, timestamp_sec = 10.55}
+		_ = pi_odin_view_pointer(view, &mv_theme)
+		clear_mock_msgs(&mock)
+		mv_diag := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 320, y = 100 + 5 + 24 * 3 + 9 + 12, timestamp_sec = 10.60}
+		_ = pi_odin_view_pointer(view, &mv_diag)
+		saw_short := false
+		for m in mock.page_sends {
+			if strings.contains(m, `"type":"wakeup"`) && strings.contains(m, `"delayMs":200`) do saw_short = true
+		}
+		testing.expect(t, saw_short, "menu safe triangle must schedule 200ms wakeup")
+
+		// Menu wakeup fires at 10.85 -> menu switches sibling, and remaining ~4150ms decline wakeup MUST be re-emitted!
+		clear_mock_msgs(&mock)
+		_ = pi_odin_view_frame(view, 10.85)
+		saw_remaining := false
+		for m in mock.page_sends {
+			if strings.contains(m, `"type":"wakeup"`) && !strings.contains(m, `"delayMs":200`) {
+				saw_remaining = true
+			}
+		}
+		testing.expect(t, saw_remaining, "after menu 200ms wakeup completes, remaining decline wakeup must be rescheduled")
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+
+		// Decline still fires on time at 15.0!
+		_ = pi_odin_view_frame(view, 15.0)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:], "req_1"), 1)
+	}
+
+	// Case 4: Switching to Classic mode (`view_set_active(false)`) flushes pending decline immediately!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup_inbox_view(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		clear_mock_msgs(&mock)
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+
+		pi_odin_view_set_active(view, false)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:], "req_1"), 1)
+	}
+
+	// Case 5: Disconnected -> marks Not_Sent, does NOT send on reconnect, succeeds on manual Retry!
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup_inbox_view(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		clear_mock_msgs(&mock)
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+
+		// Transport drops before 5s expiry
+		pi_odin_view_transport_closed(view, 1006)
+		_ = pi_odin_view_frame(view, 7.5)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Not_Sent)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+
+		// Reconnect & hello -> MUST NOT auto-resend!
+		pi_odin_view_transport_open(view)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
+		pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+		_ = pi_odin_view_frame(view, 8.0)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Not_Sent)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+
+		// Manual Retry sends immediately
+		view_retry_inbox_decline(view)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.Sending)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:], "req_1"), 1)
+	}
+
+	// Case 6: Declining a second item flushes the first immediately; repeating same item is ignored.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup_inbox_view(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		clear_mock_msgs(&mock)
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+		// Repeat click on req_1 -> ignored
+		view_start_inbox_decline(view, "req_1")
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
+
+		// Decline req_2 -> flushes req_1 immediately and arms req_2
+		view_start_inbox_decline(view, "req_2")
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:], "req_1"), 1)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:], "req_2"), 0)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_2"), ui.Inbox_Decline_State.Pending)
+
+		_ = pi_odin_view_frame(view, 3.0)
+		_ = pi_odin_view_frame(view, 8.0)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:], "req_2"), 1)
+	}
+
+	// Case 7: Request disappears from waiting list mid-countdown -> cancels without sending.
+	{
+		mock: Mock_Host_State
+		defer mock_host_destroy(&mock)
+		eng, view := setup_inbox_view(&mock)
+		defer pi_odin_engine_destroy(eng)
+		defer pi_odin_view_destroy(view)
+
+		clear_mock_msgs(&mock)
+		view_start_inbox_decline(view, "req_1")
+		_ = pi_odin_view_frame(view, 2.0)
+
+		rm := `{"kind":"ops","subId":"s2","ops":[{"op":"remove_inbox","id":"req_1"}]}`
+		pi_odin_view_transport_recv(view, raw_data(rm), c.size_t(len(rm)), true)
+		testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_1"), ui.Inbox_Decline_State.None)
+
+		_ = pi_odin_view_frame(view, 8.0)
+		testing.expect_value(t, count_reject_calls(mock.transport_sends[:]), 0)
 	}
 }

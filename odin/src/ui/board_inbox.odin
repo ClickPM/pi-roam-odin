@@ -82,7 +82,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 			for h, hi in store.inbox_history {
 				ok := h.decision == "approved"
 				dec_lbl := ok ? "Approved" : "Rejected"
-				build_inbox_history_row(sh, hi, "Pi", h.session_title, h.title, dec_lbl, h.resolved_at, ok, hi == sh.inbox_selected_idx)
+				build_inbox_history_row(sh, hi, "Pi", h.session_title, h.title, dec_lbl, shell_format_time(sh, h.resolved_at_ms), ok, hi == sh.inbox_selected_idx)
 			}
 		}
 	}
@@ -134,7 +134,16 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 
 	oc_sig := ui_button(&sh.ui, &sh.theme, "##inb_open_conv", "Open conversation", .Message_Square, .Ghost, .Default)
 	if oc_sig.clicked {
-		store.route_kind = .Coding_Session
+		if !sh.inbox_history_tab && len(store.inbox_waiting) > 0 {
+			sel := clamp(sh.inbox_selected_idx, 0, len(store.inbox_waiting) - 1)
+			if len(store.inbox_waiting[sel].session_id) > 0 {
+				select_session_by_id(sh, store, store.inbox_waiting[sel].session_id)
+			} else {
+				navigate_to_coding(sh, store)
+			}
+		} else {
+			navigate_to_coding(sh, store)
+		}
 		sh.effects.dirty = true
 	}
 	ui_pop_parent(&sh.ui) // dhdr
@@ -189,7 +198,14 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		au.style.font = {size_dp = 11.0, weight = 600}
 		au.style.text_color = sh.theme.text_color
 		sm := ui_make_box_s(&sh.ui, "##inb_det_sess", {.Draw_Text, .Text_Truncate, .No_Touchy})
-		sm.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · %s", item.session_title, len(item.created_at) > 0 ? item.created_at : "now"))
+		det_ts := shell_format_time(sh, item.created_at_ms)
+		if len(item.session_title) > 0 && len(det_ts) > 0 {
+			sm.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · %s", item.session_title, det_ts))
+		} else if len(item.session_title) > 0 {
+			sm.text = ui_frame_string(&sh.ui, item.session_title)
+		} else {
+			sm.text = ui_frame_string(&sh.ui, det_ts)
+		}
 		sm.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
 		sm.style.font = {size_dp = 10.5}
 		sm.style.text_color = sh.theme.text_muted_color
@@ -231,7 +247,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 			ui_push_parent(&sh.ui, acts)
 			dsig := ui_button(&sh.ui, &sh.theme, "##inb_decline_p", "Decline", .X, .Danger, .Large, false, {}, a11y.NODE_INBOX_REJECT_BASE + u64(sel))
 			if dsig.clicked {
-				inbox_reject_with_undo(sh, store, item.id, now_s)
+				shell_start_inbox_decline(sh, store, item.id)
 			}
 			ssig := ui_button(&sh.ui, &sh.theme, "##inb_allow_sess", "Allow for this session", .None, .Secondary, .Large)
 			if ssig.clicked {
@@ -239,7 +255,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 				shell_show_toast(sh, "已允许此会话执行 / Allowed for session", now_s)
 				sh.effects.dirty = true
 			}
-			asig := ui_button(&sh.ui, &sh.theme, "##inb_allow_once", "Allow once", .Check, .Primary, .Large, false, {}, a11y.NODE_INBOX_APPROVE_BASE + u64(sel))
+			asig := ui_button(&sh.ui, &sh.theme, "##inb_allow_once", "Allow once", .Check, .Primary, .Large)
 			if asig.clicked {
 				emit_transport_msg(sh, proto.build_call_inbox_respond(store, item.id, "approve", "once"))
 				shell_show_toast(sh, "已批准请求 / Allowed once", now_s)
@@ -292,9 +308,9 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 			ui_push_parent(&sh.ui, acts)
 			dsig := ui_button(&sh.ui, &sh.theme, "##inb_decline_q", "Decline", .X, .Danger, .Large, false, {}, a11y.NODE_INBOX_REJECT_BASE + u64(sel))
 			if dsig.clicked {
-				inbox_reject_with_undo(sh, store, item.id, now_s)
+				shell_start_inbox_decline(sh, store, item.id)
 			}
-			ssig := ui_button(&sh.ui, &sh.theme, "##inb_submit_q", "Submit", .Check, .Primary, .Large, false, {}, a11y.NODE_INBOX_APPROVE_BASE + u64(sel))
+			ssig := ui_button(&sh.ui, &sh.theme, "##inb_submit_q", "Submit", .Check, .Primary, .Large)
 			if ssig.clicked {
 				emit_transport_msg(sh, proto.build_call_inbox_respond(store, item.id, "approve", opts[sh.inbox_radio_pick][0]))
 				shell_show_toast(sh, "已提交回答 / Answer submitted", now_s)
@@ -317,7 +333,11 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		cs := ui_signal_from_box(&sh.ui, cbtn)
 		cbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, cs.hovered ? 0.08 : 0.03)
 		if cs.clicked {
-			store.route_kind = .Coding_Session
+			if len(item.session_id) > 0 {
+				select_session_by_id(sh, store, item.session_id)
+			} else {
+				navigate_to_coding(sh, store)
+			}
 			sh.effects.dirty = true
 		}
 		ui_push_parent(&sh.ui, cbtn)
@@ -444,14 +464,17 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	if sig.hovered {
 		qrej := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##inb_qrej_%d", idx), .Ellipsis, "Quick reject", 20.0)
 		if qrej.clicked {
-			inbox_reject_with_undo(sh, store, item.id, now_s)
+			shell_start_inbox_decline(sh, store, item.id)
 		}
 	} else {
-		tm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##inb_wtm_%d", idx)
-		tm.text = ui_frame_string(&sh.ui, len(item.created_at) > 0 ? item.created_at : "now")
-		tm.style.size = {ui_text_sz(0, 1.0), ui_px(16.0)}
-		tm.style.font = {size_dp = 9.5}
-		tm.style.text_color = sh.theme.text_muted_color
+		row_ts := shell_format_time(sh, item.created_at_ms)
+		if len(row_ts) > 0 {
+			tm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##inb_wtm_%d", idx)
+			tm.text = ui_frame_string(&sh.ui, row_ts)
+			tm.style.size = {ui_text_sz(0, 1.0), ui_px(16.0)}
+			tm.style.font = {size_dp = 9.5}
+			tm.style.text_color = sh.theme.text_muted_color
+		}
 	}
 	ui_pop_parent(&sh.ui)
 
@@ -491,7 +514,7 @@ build_inbox_history_row :: proc(sh: ^Shell, idx: int, who, sess, title, decision
 	ui_push_parent(&sh.ui, card)
 
 	m := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##inb_hm_%d", idx)
-	m.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · %s · %s", who, sess, at))
+	m.text = ui_frame_string(&sh.ui, len(at) > 0 ? fmt.tprintf("%s · %s · %s", who, sess, at) : fmt.tprintf("%s · %s", who, sess))
 	m.style.size = {ui_pct(1.0, 0.0), ui_px(16.0)}
 	m.style.font = {size_dp = 9.5}
 	m.style.text_color = sh.theme.text_muted_color
@@ -504,10 +527,4 @@ build_inbox_history_row :: proc(sh: ^Shell, idx: int, who, sess, title, decision
 
 	_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_hp_%d", idx), decision, ok ? .Green : .Neutral)
 	ui_pop_parent(&sh.ui)
-}
-
-inbox_reject_with_undo :: proc(sh: ^Shell, store: ^proto.Stream_Store, item_id: string, now_s: f64) {
-	emit_transport_msg(sh, proto.build_call_inbox_respond(store, item_id, "reject"))
-	shell_show_undo_toast(sh, "已拒绝请求 / Declined", item_id, now_s)
-	sh.effects.dirty = true
 }

@@ -114,6 +114,7 @@ Menu_Action_Kind :: enum u8 {
 	Set_Model,
 	Set_Thinking,
 	Set_Send_Mode,
+	Set_Start_Project,
 	Open_Pane_View,
 	Split_Pane_Right,
 	Toggle_Zoom_Pane,
@@ -124,11 +125,12 @@ Menu_Action_Kind :: enum u8 {
 }
 
 Menu_Action :: struct {
-	kind:     Menu_Action_Kind,
-	arg_str:  string,
-	arg_bool: bool,
-	pane:     Pane_Kind,
-	backdrop: proto.Backdrop_Kind,
+	kind:      Menu_Action_Kind,
+	arg_str:   string,
+	arg_bool:  bool,
+	pane:      Pane_Kind,
+	backdrop:  proto.Backdrop_Kind,
+	send_mode: proto.Send_Mode,
 }
 
 Menu_Submenu_Id :: enum u64 {
@@ -1154,22 +1156,54 @@ Dropdown_State :: struct {
 	options:     [dynamic]Dropdown_Option,
 }
 
+@(private)
+dropdown_clear_options :: proc(dd: ^Dropdown_State) {
+	for &opt in dd.options {
+		if len(opt.label) > 0 do delete(opt.label)
+		if len(opt.note) > 0 do delete(opt.note)
+		if len(opt.shortcut) > 0 do delete(opt.shortcut)
+		if len(opt.action.arg_str) > 0 do delete(opt.action.arg_str)
+	}
+	clear(&dd.options)
+}
+
+@(private)
+dropdown_append_opt :: proc(dd: ^Dropdown_State, opt: Dropdown_Option) {
+	owned := opt
+	if len(opt.label) > 0 do owned.label = strings.clone(opt.label)
+	if len(opt.note) > 0 do owned.note = strings.clone(opt.note)
+	if len(opt.shortcut) > 0 do owned.shortcut = strings.clone(opt.shortcut)
+	if len(opt.action.arg_str) > 0 do owned.action.arg_str = strings.clone(opt.action.arg_str)
+	append(&dd.options, owned)
+}
+
 dropdown_destroy :: proc(dd: ^Dropdown_State) {
+	dropdown_clear_options(dd)
 	delete(dd.options)
 }
 
 dropdown_close :: proc(dd: ^Dropdown_State) {
 	dd.open = false
 	dd.kind = .None
-	clear(&dd.options)
+	dropdown_clear_options(dd)
 }
 
-dropdown_open :: proc(dd: ^Dropdown_State, kind: Dropdown_Kind, anchor_rect: Rect, win_w, win_h: f32, now_s: f64, active_val: string) {
+dropdown_open :: proc(
+	dd: ^Dropdown_State,
+	kind: Dropdown_Kind,
+	anchor_rect: Rect,
+	win_w, win_h: f32,
+	now_s: f64,
+	active_val: string,
+	store: ^proto.Stream_Store = nil,
+	i18n: ^I18n_State = nil,
+	active_mode: proto.Send_Mode = .Steer,
+) {
 	if dd.open && dd.kind == kind {
 		dropdown_close(dd)
 		return
 	}
-	clear(&dd.options)
+	dropdown_clear_options(dd)
 	dd.open = true
 	dd.kind = kind
 	dd.open_time_s = now_s
@@ -1178,32 +1212,47 @@ dropdown_open :: proc(dd: ^Dropdown_State, kind: Dropdown_Kind, anchor_rect: Rec
 	switch kind {
 	case .None:
 	case .Model:
-		append(&dd.options,
-			Dropdown_Option{label = "Claude Opus 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Opus 5.5", action = {kind = .Set_Model, arg_str = "Claude Opus 5.5"}},
-			Dropdown_Option{label = "Claude Sonnet 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Sonnet 5.5", action = {kind = .Set_Model, arg_str = "Claude Sonnet 5.5"}},
-			Dropdown_Option{label = "Claude Haiku 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Haiku 5.5", action = {kind = .Set_Model, arg_str = "Claude Haiku 5.5"}},
-			Dropdown_Option{label = "GPT-5", note = "400K", icon = .Cpu, selected = active_val == "GPT-5", action = {kind = .Set_Model, arg_str = "GPT-5"}},
-			Dropdown_Option{label = "Gemini 2.5 Pro", note = "1M", icon = .Cpu, selected = active_val == "Gemini 2.5 Pro", action = {kind = .Set_Model, arg_str = "Gemini 2.5 Pro"}},
-		)
+		dropdown_append_opt(dd, Dropdown_Option{label = "Claude Opus 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Opus 5.5", action = {kind = .Set_Model, arg_str = "Claude Opus 5.5"}})
+		dropdown_append_opt(dd, Dropdown_Option{label = "Claude Sonnet 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Sonnet 5.5", action = {kind = .Set_Model, arg_str = "Claude Sonnet 5.5"}})
+		dropdown_append_opt(dd, Dropdown_Option{label = "Claude Haiku 5.5", note = "200K", icon = .Cpu, selected = active_val == "Claude Haiku 5.5", action = {kind = .Set_Model, arg_str = "Claude Haiku 5.5"}})
+		dropdown_append_opt(dd, Dropdown_Option{label = "GPT-5", note = "400K", icon = .Cpu, selected = active_val == "GPT-5", action = {kind = .Set_Model, arg_str = "GPT-5"}})
+		dropdown_append_opt(dd, Dropdown_Option{label = "Gemini 2.5 Pro", note = "1M", icon = .Cpu, selected = active_val == "Gemini 2.5 Pro", action = {kind = .Set_Model, arg_str = "Gemini 2.5 Pro"}})
 	case .Thinking:
 		for lvl in ([5]string{"Off", "Low", "Medium", "High", "Max"}) {
-			append(&dd.options, Dropdown_Option{label = lvl, icon = .Brain, selected = active_val == lvl, action = {kind = .Set_Thinking, arg_str = lvl}})
+			dropdown_append_opt(dd, Dropdown_Option{label = lvl, icon = .Brain, selected = active_val == lvl, action = {kind = .Set_Thinking, arg_str = lvl}})
 		}
 	case .Send_Mode:
-		append(&dd.options,
-			Dropdown_Option{label = "Steer", note = "插入当前回合", shortcut = "⏎", icon = .Send, selected = active_val == "Steer", action = {kind = .Set_Send_Mode, arg_str = "Steer"}},
-			Dropdown_Option{label = "Follow-up", note = "排队到本回合后", shortcut = "⌥⏎", icon = .Clock, selected = active_val == "Follow-up", action = {kind = .Set_Send_Mode, arg_str = "Follow-up"}},
-			Dropdown_Option{label = "Chat", note = "发给成员，不触发 Pi", shortcut = "⇧⌘⏎", icon = .Users, selected = active_val == "Chat", action = {kind = .Set_Send_Mode, arg_str = "Chat"}},
-		)
+		steer_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Steer) : "Steer"
+		steer_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Steer_Desc) : "Steer the current turn"
+		fu_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up) : "Queue"
+		fu_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up_Desc) : "Queue for after this turn"
+		chat_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat) : "Chat"
+		chat_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat_Desc) : "Send to people without waking Pi"
+		dropdown_append_opt(dd, Dropdown_Option{label = steer_lbl, note = steer_desc, shortcut = "⏎", icon = .Send, selected = active_mode == .Steer, action = {kind = .Set_Send_Mode, send_mode = .Steer}})
+		dropdown_append_opt(dd, Dropdown_Option{label = fu_lbl, note = fu_desc, icon = .Clock, selected = active_mode == .Follow_Up, action = {kind = .Set_Send_Mode, send_mode = .Follow_Up}})
+		dropdown_append_opt(dd, Dropdown_Option{label = chat_lbl, note = chat_desc, icon = .Users, selected = active_mode == .Chat, action = {kind = .Set_Send_Mode, send_mode = .Chat}})
 	case .Project:
-		append(&dd.options,
-			Dropdown_Option{label = "pi-roam-odin", note = "~/Projects/pi-roam-odin", icon = .Folder, selected = active_val == "pi-roam-odin"},
-			Dropdown_Option{label = "glass-renderer", note = "~/Projects/glass-renderer", icon = .Folder, selected = active_val == "glass-renderer"},
-			Dropdown_Option{label = "Work without a project", icon = .Message_Square, selected = len(active_val) == 0},
-		)
+		if store != nil {
+			for proj in store.projects {
+				if proj.archived do continue
+				dropdown_append_opt(dd, Dropdown_Option{
+					label    = len(proj.name) > 0 ? proj.name : proj.id,
+					icon     = .Folder,
+					selected = len(active_val) > 0 && active_val == proj.id,
+					action   = {kind = .Set_Start_Project, arg_str = proj.id},
+				})
+			}
+		}
+		no_proj_lbl := i18n != nil ? i18n_tr(i18n, .Start_No_Project) : "No project"
+		dropdown_append_opt(dd, Dropdown_Option{
+			label    = no_proj_lbl,
+			icon     = .Message_Square,
+			selected = len(active_val) == 0,
+			action   = {kind = .Set_Start_Project, arg_str = ""},
+		})
 	}
 
-	w := max(rect_w(anchor_rect), 210.0)
+	w := max(rect_w(anchor_rect), 240.0)
 	h := MENU_PADDING_DP * 2.0 + f32(len(dd.options)) * 26.0
 	x := clamp(anchor_rect.x0, 8.0, max(8.0, win_w - w - 8.0))
 	y := anchor_rect.y1 + 4.0
@@ -1262,6 +1311,9 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 		if sig.clicked {
 			chosen = true
 			act = opt.action
+			if len(act.arg_str) > 0 {
+				act.arg_str = strings.clone(act.arg_str, context.temp_allocator)
+			}
 		}
 
 		ui_push_parent(ctx, row)

@@ -125,21 +125,21 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### S1-A 公共底座（先合并，其余各线以它为基线）
 
-独占文件：`odin/src/proto/stream.odin`、`odin/src/engine.odin`、`odin/src/ui/shell.odin`、`odin/src/ui/widgets.odin`、`odin/src/engine_test.odin`、`odin/src/craft_test.odin`、`odin/tools/visual_review/main.odin`，以及新增的 `odin/src/ui/i18n.odin`、`odin/src/honesty_test.odin`
+独占文件：`odin/src/proto/stream.odin`、`odin/src/engine.odin`、`odin/src/ui/shell.odin`、`odin/src/ui/widgets.odin`、`odin/src/engine_test.odin`、`odin/src/craft_test.odin`、`odin/tools/visual_review/main.odin`，以及新增的 `odin/src/ui/i18n.odin`、`odin/src/ui/locale_{darwin,windows,other}.odin`、`odin/src/honesty_test.odin`
 
-- [ ] **A1 发送模式**：新增 `Send_Mode :: enum {Steer, Follow_Up, Chat}` 替换字符串；`build_call_transcript_send` 的 `mode` 去掉默认值，改为必传。
-- [ ] **A2 新建会话**：`create_new_session` 传入选中的 `project_id`；没有选中项目时不带该字段。
-- [ ] **A3 时间戳**：`updatedAt`、`createdAt`、`resolvedAt` 按毫秒整数解析，字段改为 `*_ms: i64`；界面显示绝对时间（当天 `HH:MM`，否则 `MM-DD`），避免相对时间定时刷新。
-- [ ] **A4 路由**：
+- [x] **A1 发送模式**：新增 `Send_Mode :: enum {Steer, Follow_Up, Chat}` 替换字符串；`build_call_transcript_send` 的 `mode` 去掉默认值，改为必传。
+- [x] **A2 新建会话**：`create_new_session` 传入选中的 `project_id`；没有选中项目时不带该字段。
+- [x] **A3 时间戳**：`updatedAt`、`createdAt`、`resolvedAt` 按毫秒整数解析，字段改为 `*_ms: i64`；界面显示绝对时间（当天 `HH:MM`，否则 `MM-DD`），避免相对时间定时刷新。
+- [x] **A4 路由**：
   - `classify_route` 识别 `~new/<ws>` 与以 `/settings` 结尾的 Settings 地址；
   - 新增 `open_in_classic(entry)`：先发 `navigate`，再发 `toggle`；
   - `odin/src/ui/` 里约 30 处直接写 `store.route_kind` 的跳转改走 `navigate_to_route`，地址见[附录 B](#附录-b经典模式地址)。
-- [ ] **A5 延迟拒绝**：`Decline` 点击后先挂起 5 秒再发 `inbox.respond`，期间可撤销。到点唤醒用现有的 `wakeup` 消息。切到经典模式时立即发出；断线时标为"未发送"并允许重试。
-- [ ] **A6 删除无答案的批准入口**：无障碍动作只保留 `Decline`，并走 A5 的同一条路径。
-- [ ] **A7 清理 `shell.odin` 的假数据**：`shell_init` 里的模型、思考深度、文件名、项目名、`plugins_pending_count = 1`；Rail 的假 Things；Changes 标签的兜底计数 `"3"`。
-- [ ] **A8 诚实性测试**：新增 `odin/src/honesty_test.odin`，用空 `Stream_Store` 遍历全部路由、Settings 分区、pane 与 Session Info 标签，断言绘制文本不含[附录 C](#附录-c诚实性测试的禁用文本) 的字符串。初始带一份按画板列出的豁免表，其他各线完成后删除自己的条目。同一次遍历还要用"伪语言"（每条文字都加标记）找出没有走键的界面文字，豁免按画板记录。
-- [ ] **A9 fixture 纠正**：测试与 `visual_review` 的数据改用插件真实的字段类型。
-- [ ] **A10 双语底座**：新增 `odin/src/ui/i18n.odin`，编译期嵌入 `i18n-tokens.json`，提供按键取文字与占位符替换（对照表里占位符与中文之间统一留空格，代入的值以汉字相接时去掉该空格）；语言按系统偏好顺序取第一个支持的（`zh*` 用简体中文，`en*` 用英文），都没有时用英文；`shell.odin`、`widgets.odin` 以及 A1–A9 新增或改到的文字全部改用键。S1 只跟随系统语言，切换入口在 S2。
+- [x] **A5 延迟拒绝**：`Decline` 点击后先挂起 5 秒再发 `inbox.respond`，期间可撤销。到点唤醒用现有的 `wakeup` 消息。切到经典模式时立即发出；断线时标为"未发送"并允许重试。
+- [x] **A6 删除无答案的批准入口**：无障碍动作只保留 `Decline`，并走 A5 的同一条路径。
+- [x] **A7 清理 `shell.odin` 的假数据**：`shell_init` 里的模型、思考深度、文件名、项目名、`plugins_pending_count = 1`；Rail 的假 Things；Changes 标签的兜底计数 `"3"`。
+- [x] **A8 诚实性测试**：新增 `odin/src/honesty_test.odin`，用空 `Stream_Store` 遍历全部路由、Settings 分区、pane 与 Session Info 标签，断言绘制文本不含[附录 C](#附录-c诚实性测试的禁用文本) 的字符串。初始带一份按画板列出的豁免表，其他各线完成后删除自己的条目。同一次遍历还要用"伪语言"（每条文字都加标记）找出没有走键的界面文字，豁免按画板记录。
+- [x] **A9 fixture 纠正**：测试与 `visual_review` 的数据改用插件真实的字段类型。
+- [x] **A10 双语底座**：新增 `odin/src/ui/i18n.odin`，编译期嵌入 `i18n-tokens.json`，提供按键取文字与占位符替换（对照表里占位符与中文之间统一留空格，代入的值以汉字相接时去掉该空格）；语言按系统偏好顺序取第一个支持的（`zh*` 用简体中文，`en*` 用英文），都没有时用英文；`shell.odin`、`widgets.odin` 以及 A1–A9 新增或改到的文字全部改用键。S1 只跟随系统语言，切换入口在 S2。
 
 ### S1-B 插件
 

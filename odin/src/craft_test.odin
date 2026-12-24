@@ -28,6 +28,7 @@ test_craft_smooth_hover_tween_converges_and_idles :: proc(t: ^testing.T) {
 	sh: ui.Shell
 	ui.shell_init(&sh, 1280, 800, 1.0)
 	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
 
 	store: proto.Stream_Store
 	proto.store_init(&store)
@@ -145,6 +146,7 @@ test_craft_scroll_easing_and_resize_snap :: proc(t: ^testing.T) {
 	sh: ui.Shell
 	ui.shell_init(&sh, 900, 420, 1.0) // short window guarantees the markdown document overflows
 	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
 
 	store: proto.Stream_Store
 	proto.store_init(&store)
@@ -204,6 +206,7 @@ test_craft_hit_overflow_widens_target_not_rect :: proc(t: ^testing.T) {
 	sh: ui.Shell
 	ui.shell_init(&sh, 1280, 800, 1.0)
 	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
 
 	store: proto.Stream_Store
 	proto.store_init(&store)
@@ -351,6 +354,7 @@ test_craft_zero_key_conflicts_across_boards :: proc(t: ^testing.T) {
 	sh: ui.Shell
 	ui.shell_init(&sh, 1440, 900, 1.0)
 	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
 
 	store: proto.Stream_Store
 	proto.store_init(&store)
@@ -394,6 +398,7 @@ test_craft_edge_fade_only_when_overflowing :: proc(t: ^testing.T) {
 	sh: ui.Shell
 	ui.shell_init(&sh, 900, 420, 1.0) // short window guarantees hidden overflow at rest
 	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
 
 	store: proto.Stream_Store
 	proto.store_init(&store)

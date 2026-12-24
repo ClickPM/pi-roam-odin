@@ -204,12 +204,13 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	if comp_active {
 		sh.ui.focus_key = ed.key
 	}
-	ph_kbd := format_shortcut(store.host_ctx.platform, "⌘K")
+	start_proj_name := is_start ? find_project_name(store, current_start_project_id(store)) : ""
+	start_ph := len(start_proj_name) > 0 ? shell_tr_fmt(sh, .Start_Composer_Placeholder, {{key = "place", value = start_proj_name}}) : shell_tr(sh, .Start_Work_Without_Project)
 	sh.composer_draw = Text_Input_Draw_Data{
 		buf         = &sh.composer,
 		comp        = has_modal ? nil : &sh.ime_comp,
 		theme       = &sh.theme,
-		placeholder = is_start ? ui_frame_string(&sh.ui, fmt.tprintf("Work on %s… (输入任务或按 %s 搜索)", sh.start_project_name, ph_kbd)) : "Message Pi… (Enter 发送 · Shift+Enter 换行)",
+		placeholder = is_start ? ui_frame_string(&sh.ui, start_ph) : "Message Pi… (Enter 发送 · Shift+Enter 换行)",
 		font_size   = 12.0,
 		focused     = comp_active,
 		caret_out   = has_modal ? nil : &sh.live_caret,
@@ -242,7 +243,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		}
 	}
 
-	// Split Primary Send / Steer button with Send Mode dropdown chevron
+	// Primary Send button (with Send Mode dropdown only in active Coding session; `sessions.create` has no `mode` param)
 	send_pill := ui_make_box_s(&sh.ui, "##composer_send_pill", {.Draw_Background})
 	send_pill.style.size = {ui_children_sum(1.0), ui_px(28.0, 1.0)}
 	send_pill.style.direction = .X
@@ -251,30 +252,39 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	send_pill.style.background_color = sh.theme.accent_color
 	ui_push_parent(&sh.ui, send_pill)
 
-	send_lbl := is_busy ? sh.send_mode : "Send"
+	send_lbl := shell_tr(sh, .Composer_Send)
+	if !is_start {
+		if sh.send_mode == .Chat {
+			send_lbl = shell_tr(sh, .Composer_Mode_Chat)
+		} else if is_busy {
+			send_lbl = send_mode_label(sh, sh.send_mode)
+		}
+	}
 	send_sig := ui_button(&sh.ui, &sh.theme, "##composer_send", send_lbl, .Arrow_Up, .Primary, .Default, false, {}, a11y.NODE_BTN_SEND)
 	if send_sig.clicked {
 		submit_composer(sh, store, now_s)
 		sh.effects.dirty = true
 	}
 
-	sdiv := ui_make_box_s(&sh.ui, "##send_split_div", {.Draw_Background, .No_Touchy})
-	sdiv.style.size = {ui_px(1.0), ui_px(16.0)}
-	sdiv.style.background_color = color_with_alpha(sh.theme.on_accent_color, 0.25)
+	if !is_start {
+		sdiv := ui_make_box_s(&sh.ui, "##send_split_div", {.Draw_Background, .No_Touchy})
+		sdiv.style.size = {ui_px(1.0), ui_px(16.0)}
+		sdiv.style.background_color = color_with_alpha(sh.theme.on_accent_color, 0.25)
 
-	mbtn := ui_make_box_s(&sh.ui, "##composer_mode_btn", {.Clickable, .Hoverable, .Draw_Background})
-	mbtn.style.size = {ui_px(24.0, 1.0), ui_px(28.0, 1.0)}
-	mbtn.style.border_radius = {0, 6.0, 6.0, 0}
-	mbtn.style.cursor = .Pointer
-	mbtn.icon = .Chevron_Down
-	mbtn.icon_size = 12.0
-	mbtn.icon_color = sh.theme.on_accent_color
-	mbtn.icon_rotation = f32(math.PI) * ui_anim_toward(&sh.ui, mbtn, (sh.dropdown.open && sh.dropdown.kind == .Send_Mode) ? 1.0 : 0.0, DROPDOWN_CHEVRON_DURATION_S)
-	msig := ui_signal_from_box(&sh.ui, mbtn)
-	mbtn.style.background_color = color_with_alpha(sh.theme.on_accent_color, 0.14 * mbtn.hot_t)
-	if msig.clicked {
-		dropdown_open(&sh.dropdown, .Send_Mode, mbtn.rect, sh.win_w, sh.win_h, now_s, sh.send_mode)
-		sh.effects.dirty = true
+		mbtn := ui_make_box_s(&sh.ui, "##composer_mode_btn", {.Clickable, .Hoverable, .Draw_Background})
+		mbtn.style.size = {ui_px(24.0, 1.0), ui_px(28.0, 1.0)}
+		mbtn.style.border_radius = {0, 6.0, 6.0, 0}
+		mbtn.style.cursor = .Pointer
+		mbtn.icon = .Chevron_Down
+		mbtn.icon_size = 12.0
+		mbtn.icon_color = sh.theme.on_accent_color
+		mbtn.icon_rotation = f32(math.PI) * ui_anim_toward(&sh.ui, mbtn, (sh.dropdown.open && sh.dropdown.kind == .Send_Mode) ? 1.0 : 0.0, DROPDOWN_CHEVRON_DURATION_S)
+		msig := ui_signal_from_box(&sh.ui, mbtn)
+		mbtn.style.background_color = color_with_alpha(sh.theme.on_accent_color, 0.14 * mbtn.hot_t)
+		if msig.clicked {
+			dropdown_open(&sh.dropdown, .Send_Mode, mbtn.rect, sh.win_w, sh.win_h, now_s, "", store, &sh.i18n, sh.send_mode)
+			sh.effects.dirty = true
+		}
 	}
 	ui_pop_parent(&sh.ui) // send_pill
 	ui_pop_parent(&sh.ui) // cbar
@@ -289,15 +299,19 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	under.style.gap = 4.0
 	ui_push_parent(&sh.ui, under)
 
-	msel := ui_dropdown_trigger(&sh.ui, &sh.theme, "##comp_model_dd", sh.selected_model, .None, sh.dropdown.open && sh.dropdown.kind == .Model, true)
-	if msel.clicked {
-		dropdown_open(&sh.dropdown, .Model, msel.box.rect, sh.win_w, sh.win_h, now_s, sh.selected_model)
-		sh.effects.dirty = true
+	if len(sh.selected_model) > 0 {
+		msel := ui_dropdown_trigger(&sh.ui, &sh.theme, "##comp_model_dd", sh.selected_model, .None, sh.dropdown.open && sh.dropdown.kind == .Model, true)
+		if msel.clicked {
+			dropdown_open(&sh.dropdown, .Model, msel.box.rect, sh.win_w, sh.win_h, now_s, sh.selected_model)
+			sh.effects.dirty = true
+		}
 	}
-	tsel := ui_dropdown_trigger(&sh.ui, &sh.theme, "##comp_think_dd", sh.selected_thinking, .Brain, sh.dropdown.open && sh.dropdown.kind == .Thinking, true)
-	if tsel.clicked {
-		dropdown_open(&sh.dropdown, .Thinking, tsel.box.rect, sh.win_w, sh.win_h, now_s, sh.selected_thinking)
-		sh.effects.dirty = true
+	if len(sh.selected_thinking) > 0 {
+		tsel := ui_dropdown_trigger(&sh.ui, &sh.theme, "##comp_think_dd", sh.selected_thinking, .Brain, sh.dropdown.open && sh.dropdown.kind == .Thinking, true)
+		if tsel.clicked {
+			dropdown_open(&sh.dropdown, .Thinking, tsel.box.rect, sh.win_w, sh.win_h, now_s, sh.selected_thinking)
+			sh.effects.dirty = true
+		}
 	}
 	// Responsive footer degradation so narrow / 1100dp split panes never hard-clip right edge (`M-38`)
 	avail_main_w := sh.win_w - shell_effective_rail_width(sh)
@@ -411,11 +425,14 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 		wrap.style.gap = 4.0
 		ui_push_parent(&sh.ui, wrap)
 
-		who := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_u_who_%d", idx)
-		who.text = ui_frame_string(&sh.ui, fmt.tprintf("Click · %s", len(entry.created_at) > 0 ? entry.created_at : "14:28"))
-		who.style.size = {ui_text_sz(0, 1.0), ui_px(14.0)}
-		who.style.font = {size_dp = 9.5}
-		who.style.text_color = sh.theme.text_muted_color
+		u_ts := shell_format_time(sh, entry.created_at_ms)
+		if len(u_ts) > 0 {
+			who := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_u_who_%d", idx)
+			who.text = ui_frame_string(&sh.ui, u_ts)
+			who.style.size = {ui_text_sz(0, 1.0), ui_px(14.0)}
+			who.style.font = {size_dp = 9.5}
+			who.style.text_color = sh.theme.text_muted_color
+		}
 
 		bub := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Wrap}, "##msg_u_%d", idx)
 		bub.text = ui_frame_string(&sh.ui, entry.text)
@@ -556,11 +573,14 @@ build_transcript_entry_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, id
 			ui_push_parent(&sh.ui, ft)
 			_ = ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_cp_%d", idx), .Copy, "Copy", 20.0)
 			_ = ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_qt_%d", idx), .Quote, "Quote", 20.0)
-			st := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_st_%d", idx)
-			st.text = ui_frame_string(&sh.ui, fmt.tprintf("%s · 18.4K tokens · $0.06", len(entry.created_at) > 0 ? entry.created_at : "14:32"))
-			st.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
-			st.style.font = {size_dp = 9.5}
-			st.style.text_color = sh.theme.text_muted_color
+			a_ts := shell_format_time(sh, entry.created_at_ms)
+			if len(a_ts) > 0 {
+				st := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_st_%d", idx)
+				st.text = ui_frame_string(&sh.ui, a_ts)
+				st.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
+				st.style.font = {size_dp = 9.5}
+				st.style.text_color = sh.theme.text_muted_color
+			}
 			ui_pop_parent(&sh.ui)
 		}
 		ui_pop_parent(&sh.ui)

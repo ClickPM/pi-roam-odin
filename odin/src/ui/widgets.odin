@@ -518,6 +518,7 @@ ui_session_row :: proc(
 	is_active: bool,
 	a11y_id: u64,
 	indented: bool = false,
+	updated_label: string = "",
 ) -> UI_Signal {
 	id := fmt.tprintf("##sess_row_%s_%d", row.id, idx)
 	box := ui_make_box_s(ctx, id, {.Clickable, .Hoverable, .Draw_Background})
@@ -569,9 +570,9 @@ ui_session_row :: proc(
 		more.icon_color = theme.text_muted_color
 		more.style.size = {ui_px(18.0), ui_px(18.0)}
 	} else {
-		if len(row.updated_at) > 0 {
+		if len(updated_label) > 0 {
 			ts := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "%s##ts", id)
-			ts.text = ui_frame_string(ctx, row.updated_at)
+			ts.text = ui_frame_string(ctx, updated_label)
 			ts.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
 			ts.style.font = {size_dp = 9.5}
 			ts.style.text_color = theme.text_muted_color

@@ -144,6 +144,10 @@ view_set_active :: proc(v: ^View, active: bool) {
 		if v.engine.host.request_frame != nil {
 			v.engine.host.request_frame(v.engine.host.user_data, v)
 		}
+	} else {
+		// Switching to Classic mode or hiding the window immediately flushes any pending delayed decline.
+		ui.shell_flush_pending_decline(&v.shell, &v.store)
+		flush_shell_effects(v)
 	}
 }
 
@@ -155,6 +159,38 @@ view_set_live_resize :: proc(v: ^View, in_live_resize: bool) {
 	}
 }
 
+view_set_language_pref :: proc(v: ^View, pref: ui.Language_Pref) {
+	if v == nil do return
+	context = v.ctx
+	ui.shell_set_language_pref(&v.shell, pref)
+	if v.surface.width > 0 && v.surface.height > 0 {
+		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s)
+		flush_shell_effects(v)
+	}
+	view_mark_dirty(v)
+}
+
+view_start_inbox_decline :: proc(v: ^View, item_id: string) {
+	if v == nil do return
+	context = v.ctx
+	ui.shell_start_inbox_decline(&v.shell, &v.store, item_id)
+	flush_shell_effects(v)
+}
+
+view_undo_inbox_decline :: proc(v: ^View) {
+	if v == nil do return
+	context = v.ctx
+	ui.shell_undo_inbox_decline(&v.shell)
+	flush_shell_effects(v)
+}
+
+view_retry_inbox_decline :: proc(v: ^View) {
+	if v == nil do return
+	context = v.ctx
+	ui.shell_retry_inbox_decline(&v.shell, &v.store)
+	flush_shell_effects(v)
+}
+
 // Strict on-demand dirty-frame rendering:
 // - NEVER acquires or presents swapchain textures when `active == false`, zero-sized, or clean & idle.
 // - Returns `true` ONLY when an active animation needs the next vsync; otherwise returns `false`.
@@ -163,7 +199,7 @@ view_render_frame :: proc(v: ^View, now_seconds: f64) -> bool {
 		return false
 	}
 
-	wakeup_due := v.shell.menu.scheduled_wakeup_at_s > 0 && now_seconds >= v.shell.menu.scheduled_wakeup_at_s
+	wakeup_due := ui.shell_is_wakeup_due(&v.shell, now_seconds)
 	animating := ui.shell_needs_next_frame(&v.shell, now_seconds)
 	if !v.dirty && !animating && !wakeup_due {
 		return false
@@ -307,7 +343,11 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		}
 		view_mark_dirty(v)
 
-	case .Transcript_Updated, .Inbox_Updated, .Files_Updated, .File_Content_Loaded,
+	case .Inbox_Updated:
+		ui.shell_cancel_decline_if_gone(&v.shell, &v.store)
+		view_mark_dirty(v)
+
+	case .Transcript_Updated, .Files_Updated, .File_Content_Loaded,
 		.Git_Updated, .Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated:
 		view_mark_dirty(v)
 
@@ -323,11 +363,15 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Call_Result:
+		ui.shell_handle_call_result(&v.shell, ev.call_id, ev.call_kind)
 		view_mark_dirty(v)
 
 	case .Call_Error:
 		host_log(v, 2, fmt.tprintf("Stream call error (%s): %s", ev.error_code, ev.error_message))
-		ui.shell_show_toast(&v.shell, fmt.tprintf("操作失败: %s", ev.error_message), v.shell.last_now_s)
+		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.error_message) {
+			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
+			ui.shell_show_toast(&v.shell, msg, v.shell.last_now_s)
+		}
 		view_mark_dirty(v)
 	}
 }

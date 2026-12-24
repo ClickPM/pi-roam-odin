@@ -47,7 +47,7 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 
 	if sh.ui.mouse_pressed[1] && !rect_contains(mrect, sh.ui.mouse) {
 		sh.ui.active_key = {}
-		store.route_kind = .Coding_Session
+		close_settings(sh, store)
 		sh.effects.dirty = true
 		return
 	}
@@ -135,13 +135,12 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 
 	acc_b := ui_button(&sh.ui, &sh.theme, "##set_go_acc", "账户与快捷键", .User, .Ghost, .Default)
 	if acc_b.clicked {
-		store.route_kind = .Account_Modal
-		sh.modal_open_time_s = now_s
+		open_account_modal(sh, store, now_s)
 		sh.effects.dirty = true
 	}
 	plg_b := ui_button(&sh.ui, &sh.theme, "##set_go_plg", "Plugins 管理", .Puzzle, .Ghost, .Default)
 	if plg_b.clicked {
-		store.route_kind = .Plugins_Page
+		navigate_to_route(sh, store, proto.route_plugins())
 		sh.effects.dirty = true
 	}
 	ui_pop_parent(&sh.ui) // nav
@@ -178,7 +177,7 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	bt.style.text_color = sh.theme.text_color
 	xsig := ui_icon_button(&sh.ui, &sh.theme, "##set_close", .X, "Close Settings", 28.0)
 	if xsig.clicked {
-		store.route_kind = .Coding_Session
+		close_settings(sh, store)
 		sh.effects.dirty = true
 	}
 	ui_pop_parent(&sh.ui) // bh
@@ -487,7 +486,7 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 
 	if sh.ui.mouse_pressed[1] && !rect_contains(mrect, sh.ui.mouse) {
 		sh.ui.active_key = {}
-		store.route_kind = .Coding_Session
+		close_account_modal(sh, store)
 		sh.effects.dirty = true
 		return
 	}
@@ -584,7 +583,7 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 	bt.style.text_color = sh.theme.text_color
 	xsig := ui_icon_button(&sh.ui, &sh.theme, "##acc_x", .X, "Close", 28.0)
 	if xsig.clicked {
-		store.route_kind = .Coding_Session
+		close_account_modal(sh, store)
 		sh.effects.dirty = true
 	}
 	ui_pop_parent(&sh.ui)

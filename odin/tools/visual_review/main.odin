@@ -250,17 +250,17 @@ capture_and_save_png :: proc(
 feed_realistic_pi_data :: proc(v: ^pi.View) {
 	pi.pi_odin_view_transport_open(v)
 
-	// 1. Handshake v1 + p4 1.10.0 (strictly matching `REQUIRED_P4_PREFIX :: "1.10."`, `M-33`)
-	send_stream_frame(v, `{"kind":"hello","v":1,"p4":"1.10.0","piName":"Pi Roam · ClickPM","rootWorkspace":"ws_clickpm"}`)
+	// 1. Handshake v1 + p4 1.11.0
+	send_stream_frame(v, `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Pi Roam · ClickPM","rootWorkspace":"ws_clickpm"}`)
 
 	// 2. Sessions list with Chinese & English projects and rows (Pinned + Project folders + Archive)
-	send_stream_frame(v, `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"p_glass","name":"pi-roam-odin"},{"id":"p_render","name":"glass-renderer"}],"rows":[{"id":"ses_deploy","title":"Deploy fix & multi-pane audit","projectId":"p_glass","pinned":true,"run":"busy","updatedAt":"now","mainConversation":"conv_deploy"},{"id":"ses_blur","title":"WebGPU 毛玻璃双通道模糊调优","projectId":"p_render","pinned":true,"run":"idle","unread":true,"updatedAt":"2m","mainConversation":"conv_blur"},{"id":"ses_cjk","title":"中英文混排字形图集与 IME 对齐","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":"14m","mainConversation":"conv_cjk"},{"id":"ses_winui","title":"WinUI 3 SwapChainPanel Mica 透传","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":"1h","mainConversation":"conv_winui"},{"id":"ses_macos","title":"AppKit CAMetalLayer 实时缩放同步","projectId":"p_render","pinned":false,"run":"idle","updatedAt":"3h","mainConversation":"conv_macos"},{"id":"ses_old","title":"Legacy WebView2 bridge cleanup","projectId":"p_glass","archived":true,"run":"idle","updatedAt":"2d","mainConversation":"conv_old"}]}}`)
+	send_stream_frame(v, `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"p_glass","name":"pi-roam-odin"},{"id":"p_render","name":"glass-renderer"}],"rows":[{"id":"ses_deploy","title":"Deploy fix & multi-pane audit","projectId":"p_glass","pinned":true,"run":"busy","updatedAt":1766563200000,"mainConversation":"conv_deploy"},{"id":"ses_blur","title":"WebGPU 毛玻璃双通道模糊调优","projectId":"p_render","pinned":true,"run":"idle","unread":true,"updatedAt":1766563080000,"mainConversation":"conv_blur"},{"id":"ses_cjk","title":"中英文混排字形图集与 IME 对齐","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":1766562360000,"mainConversation":"conv_cjk"},{"id":"ses_winui","title":"WinUI 3 SwapChainPanel Mica 透传","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":1766559600000,"mainConversation":"conv_winui"},{"id":"ses_macos","title":"AppKit CAMetalLayer 实时缩放同步","projectId":"p_render","pinned":false,"run":"idle","updatedAt":1766552400000,"mainConversation":"conv_macos"},{"id":"ses_old","title":"Legacy WebView2 bridge cleanup","projectId":"p_glass","archived":true,"run":"idle","updatedAt":1766390400000,"mainConversation":"conv_old"}]}}`)
 
-	// 3. Inbox waiting approvals & history (§2.4)
-	send_stream_frame(v, `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":3,"waiting":[{"id":"inb_1","sessionId":"ses_blur","sessionTitle":"WebGPU 毛玻璃双通道模糊调优","workspacePath":"~/work/glass-renderer","author":"agent","kind":"question","title":"是否在集显设备上启用全分辨率 2-Pass Separable Gaussian Blur？","summary":"4K 分辨率下 scissor 裁剪后实测仅增加 0.14 ms 帧耗，建议默认开启以保持 L3 浅色主题通透感。","createdAt":"now"},{"id":"inb_2","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","workspacePath":"~/work/pi-roam-odin","author":"agent","kind":"approval","title":"Run production schema migration & drop legacy index shim?","summary":"Deploy pipeline is paused at step 3/5 waiting for approval before executing db_migrate --apply.","createdAt":"3m"},{"id":"inb_3","sessionId":"ses_cjk","sessionTitle":"中英文混排字形图集与 IME 对齐","workspacePath":"~/work/pi-roam-odin","author":"agent","kind":"approval","title":"Enable 2x2 oversampled glyph rasterization for CJK <= 14dp?","summary":"Improves 9dp-12dp small label sharpness by ~40% with +1.8MB R8 atlas memory budget.","createdAt":"11m"}],"history":[{"id":"inb_h1","kind":"approval","title":"Lock Light backdrop_lift = 0.40 in design-tokens.json","decision":"Approved · 1h ago","resolvedAt":"1h ago"},{"id":"inb_h2","kind":"question","title":"Use 8dp / 200ms safe triangle grace window","decision":"Answered · 3h ago","resolvedAt":"3h ago"}]}}`)
+	// 3. Inbox waiting requests & history (§2.4, using real upstream kinds & millisecond timestamps)
+	send_stream_frame(v, `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":3,"waiting":[{"id":"inb_1","sessionId":"ses_blur","sessionTitle":"WebGPU 毛玻璃双通道模糊调优","kind":"pi.things.question","title":"是否在集显设备上启用全分辨率 2-Pass Separable Gaussian Blur？","summary":"4K 分辨率下 scissor 裁剪后实测仅增加 0.14 ms 帧耗，建议默认开启以保持 L3 浅色主题通透感。","createdAt":1766563200000},{"id":"inb_2","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.elevation","title":"Run production schema migration & drop legacy index shim?","summary":"Deploy pipeline is paused at step 3/5 waiting for approval before executing db_migrate --apply.","createdAt":1766563020000},{"id":"inb_3","sessionId":"ses_cjk","sessionTitle":"中英文混排字形图集与 IME 对齐","kind":"pi.things.elevation","title":"Enable 2x2 oversampled glyph rasterization for CJK <= 14dp?","summary":"Improves 9dp-12dp small label sharpness by ~40% with +1.8MB R8 atlas memory budget.","createdAt":1766562540000}],"history":[{"id":"inb_h1","sessionId":"ses_blur","sessionTitle":"WebGPU 毛玻璃双通道模糊调优","kind":"pi.things.elevation","title":"Lock Light backdrop_lift = 0.40 in design-tokens.json","decision":"approved","resolvedAt":1766559600000},{"id":"inb_h2","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.question","title":"Use 8dp / 200ms safe triangle grace window","decision":"rejected","resolvedAt":1766552400000}]}}`)
 
 	// 4. Transcript snapshot + streaming ops
-	send_stream_frame(v, `{"kind":"snap","subId":"s3","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"m1","role":"user","text":"请核验 Glass-Odin v1.0 的 7 块设计板：L3 浅色毛玻璃、2x 过采样中文字形、多窗格分屏、以及安全三角形 wakeup 定时器。","createdAt":"08:32"},{"id":"m2","role":"assistant","thinking":"正在核对 ui_uber.wgsl 解析圆弧 SDF、2x2 过采样字形图集以及 glass_blur.wgsl 的 .Capture -> Scrim/Shadow -> .Draw 顺序…","text":"已完成 Glass-Odin v1.0 全管线核验：L1 50% 透明壳体透出原生 Mica/Vibrancy，L2 6dp 实心阅读舱提供清晰视觉锚点，L3 悬浮面板叠加 1px 顶部高光棱线并严格先 .Capture 再绘制遮罩与 erf() 阴影。","createdAt":"08:33"},{"id":"m3","role":"tool","toolName":"wgpu.verify_pipeline","toolStatus":"ok","text":"DX12 / Metal offscreen readback PASS — 2x oversampled CJK + arc SDF + glass blur (0 leaks)","createdAt":"08:33"},{"id":"m4","role":"user","text":"太棒了，请对比 Git Diff 并检查 2x HiDPI 下暗色与浅色界面的层次感。","createdAt":"08:34"}]}}`)
+	send_stream_frame(v, `{"kind":"snap","subId":"s3","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"m1","role":"user","text":"请核验 Glass-Odin v1.0 的 7 块设计板：L3 浅色毛玻璃、2x 过采样中文字形、多窗格分屏、以及安全三角形 wakeup 定时器。","createdAt":1766536320000},{"id":"m2","role":"assistant","thinking":"正在核对 ui_uber.wgsl 解析圆弧 SDF、2x2 过采样字形图集以及 glass_blur.wgsl 的 .Capture -> Scrim/Shadow -> .Draw 顺序…","text":"已完成 Glass-Odin v1.0 全管线核验：L1 50% 透明壳体透出原生 Mica/Vibrancy，L2 6dp 实心阅读舱提供清晰视觉锚点，L3 悬浮面板叠加 1px 顶部高光棱线并严格先 .Capture 再绘制遮罩与 erf() 阴影。","createdAt":1766536380000},{"id":"m3","role":"tool","toolName":"wgpu.verify_pipeline","toolStatus":"ok","text":"DX12 / Metal offscreen readback PASS — 2x oversampled CJK + arc SDF + glass blur (0 leaks)","createdAt":1766536380000},{"id":"m4","role":"user","text":"太棒了，请对比 Git Diff 并检查 2x HiDPI 下暗色与浅色界面的层次感。","createdAt":1766536440000}]}}`)
 	send_stream_frame(v, `{"kind":"ops","subId":"s3","ops":[{"op":"append_thinking","entryId":"m2","delta":" 已确认 Light 主题 backdrop_lift = 0.40 且全部 43 套调色板通过 WCAG 2.1 对比度校验。"},{"op":"append_text","entryId":"m2","delta":" 全部 9 项单元与渲染测试零泄漏通过。"},{"op":"set_run","run":"idle"}]}`)
 
 	// 5. Phase 3 §2.4 topics: git.status, git.diff, files.tree, terminals.list, session.info, settings.overview
@@ -350,34 +350,15 @@ write_json_report :: proc(path: string, reports: []Scenario_Report, total_ms: f6
 	return err == nil
 }
 
-main :: proc() {
-	out_dir := ".artifacts/visual-review"
-	args := os.args
-	for i := 1; i < len(args); i += 1 {
-		if args[i] == "--out" && i + 1 < len(args) {
-			out_dir = args[i + 1]
-			i += 1
-		}
-	}
-
-	if err := os.make_directory_all(out_dir); err != nil && err != .Exist {
-		fmt.eprintf("error: failed to create output directory '%s': %v\n", out_dir, err)
-		os.exit(1)
-	}
-
-	suite_start := time.tick_now()
-
-	hc: Host_Capture
-	defer host_capture_destroy(&hc)
-	cb := make_host_callbacks(&hc)
-
-	eng := pi.pi_odin_engine_create(&cb)
-	if eng == nil {
-		fmt.eprintln("error: pi_odin_engine_create returned nil")
-		os.exit(1)
-	}
-	defer pi.pi_odin_engine_destroy(eng)
-
+run_locale_suite :: proc(
+	eng: ^pi.Engine,
+	hc: ^Host_Capture,
+	out_dir: string,
+	lang_tag: string,
+	lang_pref: ui.Language_Pref,
+	reports: ^[dynamic]Scenario_Report,
+	rgba_scratch: ^[dynamic]u8,
+) -> bool {
 	desc := pi.Surface_Desc{
 		struct_size   = size_of(pi.Surface_Desc),
 		kind          = .Swap_Chain_Panel,
@@ -389,9 +370,12 @@ main :: proc() {
 	view := pi.pi_odin_view_create(eng, &desc)
 	if view == nil {
 		fmt.eprintln("error: pi_odin_view_create returned nil")
-		os.exit(1)
+		return false
 	}
 	defer pi.pi_odin_view_destroy(view)
+
+	// Explicitly set language so screenshots never depend on the host OS locale.
+	pi.view_set_language_pref(view, lang_pref)
 
 	// Prove strict 0% GPU in Classic mode (`active == false`) before activating
 	inactive_ret := pi.pi_odin_view_frame(view, 0.5)
@@ -400,31 +384,24 @@ main :: proc() {
 	send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
 	send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
 	send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-	send_page_msg(view, `{"type":"route","entry":"/w/ws_clickpm/s/ses_deploy"}`)
+	send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
 	feed_realistic_pi_data(view)
 
 	pi.pi_odin_view_set_active(view, true)
 	pi.pi_odin_view_focus(view, true)
 
-	reports := make([dynamic]Scenario_Report)
-	defer {
-		for &sr in reports {
-			delete(sr.file)
-			delete(sr.titlebar_controls)
-		}
-		delete(reports)
-	}
-	rgba_scratch := make([dynamic]u8)
-	defer delete(rgba_scratch)
-
 	all_passed := true
+
+	scenario_name :: proc(base, lang_tag: string) -> string {
+		return fmt.aprintf("%s-%s", base, lang_tag)
+	}
+
+	scenario_png :: proc(base, lang_tag: string) -> string {
+		return fmt.tprintf("%s-%s.png", base, lang_tag)
+	}
 
 	record_common :: proc(sr: ^Scenario_Report, view: ^pi.View, hc: ^Host_Capture, now_s: f64) {
 		sr.active_dirty_frame_returned = pi.pi_odin_view_frame(view, now_s)
-		// Craft-layer micro-motion tweens converge over a handful of rendered frames; each frame
-		// consumes at most 100ms of tween progress (`dt` is clamped to 100ms). Step the settle
-		// frames in 100ms strides so up to ~800ms of animation time elapses before the strict
-		// zero-idle assertion — mirroring what a continuous 60fps compositor would render.
 		settle_now := now_s
 		settle_ret := true
 		for _ in 0 ..< 8 {
@@ -456,7 +433,7 @@ main :: proc() {
 	}
 
 	// =========================================================================
-	// 1. 01-board1-coding-multipane-dark.png (1440x900 @ 1x, Dark: Chat + Git Diff, Project Rail, Composer + IME)
+	// 1. 01-board1-coding-multipane-dark
 	// =========================================================================
 	{
 		view.shell.panes.split_count = 2
@@ -465,29 +442,28 @@ main :: proc() {
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
 		_ = pi.pi_odin_view_frame(view, 1.0)
-		// Hover second pinned Rail session row
 		_ = send_pointer(view, 0, 0, 120, 148, 1.05)
-		// Type Chinese prefix + activate IME pre-edit composition
 		send_text(view, "请确认 ")
 		send_ime_compose(view, "毛玻璃对比度", 0, 6)
 
+		base := "01-board1-coding-multipane-dark"
 		sr := Scenario_Report{
-			name                    = "01-board1-coding-multipane-dark",
+			name                    = scenario_name(base, lang_tag),
 			inactive_frame_returned = inactive_ret,
 		}
-		record_common(&sr, view, &hc, 1.10)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "01-board1-coding-multipane-dark.png", DARK_BACKDROP, &rgba_scratch)
+		record_common(&sr, view, hc, 1.10)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && !sr.inactive_frame_returned && !sr.idle_frame_returned &&
 			sr.hit_drag_ok && sr.hit_control_ok && sr.hit_text_ok &&
 			sr.has_ime_caret && sr.a11y_node_count >= 5 && len(sr.titlebar_controls) >= 3
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 1/12] %s (%dx%d, %.1fms, a11y=%d, tb=%d, ok=%v)\n", sr.name, w, h, ms, sr.a11y_node_count, len(sr.titlebar_controls), sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 1/12] %s (%dx%d, %.1fms, a11y=%d, tb=%d, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.a11y_node_count, len(sr.titlebar_controls), sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 2. 02-board1-coding-multipane-light.png (1440x900 @ 1x, Light: Chat + Files split pane)
+	// 2. 02-board1-coding-multipane-light
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
@@ -495,62 +471,58 @@ main :: proc() {
 		view.shell.panes.active_group = 1
 		view.dirty = true
 
-		sr := Scenario_Report{name = "02-board1-coding-multipane-light"}
-		record_common(&sr, view, &hc, 2.0)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "02-board1-coding-multipane-light.png", LIGHT_BACKDROP, &rgba_scratch)
+		base := "02-board1-coding-multipane-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 2.0)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && !sr.idle_frame_returned && !view.shell.theme.is_dark &&
 			abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && sr.a11y_node_count >= 5
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 2/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 2/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 3. 03-board2-glass-3level-menu-dark.png (1440x900 @ 1x, 3-level glass menu + search + safe triangle)
+	// 3. 03-board2-glass-3level-menu-dark
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
 		_ = pi.pi_odin_view_frame(view, 3.0)
-		host_capture_clear_messages(&hc)
+		host_capture_clear_messages(hc)
 
-		// Open Board 2 3-level menu with top `4dp` search box + expand Switch Theme -> Dark (28) + safe triangle visual
 		ui.menu_open_quick(&view.shell.menu, ui.Vec2{286, 138}, 1440, 900, 3.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, true)
 		ui.menu_expand_item(&view.shell.menu, 0, 5, 1440, 900, 3.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog)
 		ui.menu_expand_item(&view.shell.menu, 1, 5, 1440, 900, 3.06, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog)
 		view.shell.menu.levels[2].hovered_idx = 4
 		view.shell.menu.show_safe_triangle_visual = true
 
-		// Trigger real safe-triangle wakeup message by moving diagonally inside level-0's safe triangle
 		lvl0 := view.shell.menu.levels[0].rect
 		theme_y := lvl0.y0 + ui.MENU_PADDING_DP + ui.MENU_SEARCH_HEIGHT_DP + ui.MENU_ITEM_HEIGHT_DP * 4 + 9.0 + ui.MENU_ITEM_HEIGHT_DP * 0.5
 		_ = send_pointer(view, 0, 0, lvl0.x1 - 22.0, theme_y + ui.MENU_ITEM_HEIGHT_DP * 0.85, 3.08)
 		wakeup_ms := extract_wakeup_delay_ms(hc.page_sends[:])
 		view.dirty = true
 
-		// Craft settle stepping advances wall-clock time, which would cross the 200ms Safe-Triangle
-		// aim deadline and collapse level 2 (real users continuously feed pointer input while
-		// aiming). Park the cursor inside the level-2 submenu panel before capture — the natural
-		// end state of diagonal navigation — which keeps every level open regardless of deadlines.
 		lvl2 := view.shell.menu.levels[2].rect
 		_ = send_pointer(view, 0, 0, (lvl2.x0 + lvl2.x1) * 0.5, (lvl2.y0 + lvl2.y1) * 0.5, 3.19)
 
-		sr := Scenario_Report{name = "03-board2-glass-3level-menu-dark", wakeup_delay_ms = wakeup_ms}
-		record_common(&sr, view, &hc, 3.20)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "03-board2-glass-3level-menu-dark.png", DARK_BACKDROP, &rgba_scratch)
+		base := "03-board2-glass-3level-menu-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag), wakeup_delay_ms = wakeup_ms}
+		record_common(&sr, view, hc, 3.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && view.shell.menu.open &&
 			view.shell.menu.levels[0].open && view.shell.menu.levels[1].open && view.shell.menu.levels[2].open &&
 			wakeup_ms > 0 && wakeup_ms <= 200 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 3/12] %s (%dx%d, %.1fms, wakeup=%dms, lvls=3, ok=%v)\n", sr.name, w, h, ms, wakeup_ms, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 3/12] %s (%dx%d, %.1fms, wakeup=%dms, lvls=3, ok=%v)\n", lang_tag, sr.name, w, h, ms, wakeup_ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 4. 04-board2-glass-3level-menu-light.png (1440x900 @ 1x, Light 3-level glass menu w/ backdrop_lift=0.40)
+	// 4. 04-board2-glass-3level-menu-light
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
@@ -561,164 +533,171 @@ main :: proc() {
 		view.shell.menu.show_safe_triangle_visual = true
 		view.dirty = true
 
-		sr := Scenario_Report{name = "04-board2-glass-3level-menu-light"}
-		record_common(&sr, view, &hc, 4.22)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "04-board2-glass-3level-menu-light.png", LIGHT_BACKDROP, &rgba_scratch)
+		base := "04-board2-glass-3level-menu-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 4.22)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && view.shell.menu.open && view.shell.menu.levels[2].open &&
 			!view.shell.theme.is_dark && abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 4/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 4/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 5. 05-board3-command-palette-dark.png (1440x900 @ 1x, Cmd+K w/ [Search messages x] chip + yellow highlights)
+	// 5. 05-board3-command-palette-dark
 	// =========================================================================
 	{
 		_ = ui.menu_close(&view.shell.menu)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		_ = pi.pi_odin_view_frame(view, 5.0)
-		// Open Command Palette via Ctrl+K, push `[Search messages ×]` breadcrumb chip, type "glass"
 		_ = send_key(view, 0x4B, 2)
 		ui.palette_push_page(&view.shell.palette, .Search_Messages, &view.store, &view.shell.catalog)
 		send_text(view, "glass")
-		mid_anim := pi.pi_odin_view_frame(view, 5.035) // mid-100ms reveal must return true!
+		mid_anim := pi.pi_odin_view_frame(view, 5.035)
 
-		sr := Scenario_Report{name = "05-board3-command-palette-dark"}
-		record_common(&sr, view, &hc, 5.20)
+		base := "05-board3-command-palette-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 5.20)
 		sr.active_dirty_frame_returned = mid_anim
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "05-board3-command-palette-dark.png", DARK_BACKDROP, &rgba_scratch)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && view.shell.palette.open && len(view.shell.palette.page_stack) == 1 && mid_anim && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 5/12] %s (%dx%d, %.1fms, chips=%d, midAnim=%v, ok=%v)\n", sr.name, w, h, ms, len(view.shell.palette.page_stack), mid_anim, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 5/12] %s (%dx%d, %.1fms, chips=%d, midAnim=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.shell.palette.page_stack), mid_anim, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 6. 06-board3-command-palette-light.png (1440x900 @ 1x, Cmd+K Light luminous frosted glass)
+	// 6. 06-board3-command-palette-light
 	// =========================================================================
 	{
-		_ = send_key(view, 0x1B, 0) // pop chip
-		_ = send_key(view, 0x1B, 0) // close palette
+		_ = send_key(view, 0x1B, 0)
+		_ = send_key(view, 0x1B, 0)
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
 		_ = pi.pi_odin_view_frame(view, 6.0)
-		_ = send_key(view, 0x4B, 2) // Ctrl+K root grouped commands & sessions
-		_ = send_key(view, 0x28, 0) // Down arrow
+		_ = send_key(view, 0x4B, 2)
+		_ = send_key(view, 0x28, 0)
 		mid_anim := pi.pi_odin_view_frame(view, 6.035)
 
-		sr := Scenario_Report{name = "06-board3-command-palette-light"}
-		record_common(&sr, view, &hc, 6.20)
+		base := "06-board3-command-palette-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 6.20)
 		sr.active_dirty_frame_returned = mid_anim
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "06-board3-command-palette-light.png", LIGHT_BACKDROP, &rgba_scratch)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && view.shell.palette.open && !view.shell.theme.is_dark &&
 			abs(view.shell.theme.backdrop_lift - 0.4) < 0.01 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 6/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 6/12] %s (%dx%d, %.1fms, lift=%.2f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.backdrop_lift, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 7. 07-board4-inbox-split-dark.png (1440x900 @ 1x, Inbox 2-column split + bottom 5s Undo Toast)
+	// 7. 07-board4-inbox-split-dark (uses real delayed decline flow)
 	// =========================================================================
 	{
-		_ = send_key(view, 0x1B, 0) // close palette
+		_ = send_key(view, 0x1B, 0)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		send_page_msg(view, `{"type":"route","entry":"/w/ws_clickpm/~inbox"}`)
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
 		view.shell.inbox_selected_idx = 0
-		ui.shell_show_undo_toast(&view.shell, "已拒绝 “Run production schema migration”", "inb_2", 7.0)
+		pi.view_start_inbox_decline(view, "inb_2")
 		view.dirty = true
 
-		sr := Scenario_Report{name = "07-board4-inbox-split-dark"}
-		record_common(&sr, view, &hc, 7.35) // toast reveal complete, countdown active
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "07-board4-inbox-split-dark.png", DARK_BACKDROP, &rgba_scratch)
+		base := "07-board4-inbox-split-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 7.35)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
-		sr.assertions_passed = ok && view.store.route_kind == .Inbox && len(view.store.inbox_waiting) == 3 && view.shell.toast_active
+		sr.assertions_passed = ok && view.store.route_kind == .Inbox && len(view.store.inbox_waiting) == 3 && view.shell.decline.state == .Pending && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 7/12] %s (%dx%d, %.1fms, waiting=%d, undoToast=%v, ok=%v)\n", sr.name, w, h, ms, len(view.store.inbox_waiting), view.shell.toast_active, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 7/12] %s (%dx%d, %.1fms, waiting=%d, declinePending=%v, ok=%v)\n", lang_tag, sr.name, w, h, ms, len(view.store.inbox_waiting), view.shell.decline.state == .Pending, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 8. 08-board5-home-launcher-dark.png (1440x900 @ 1x, Home launcher Welcome Hero + App tiles + Global things)
+	// 8. 08-board5-home-launcher-dark
 	// =========================================================================
 	{
+		pi.view_undo_inbox_decline(view)
 		view.shell.toast_active = false
-		send_page_msg(view, `{"type":"route","entry":"/home"}`)
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.home.app"}`)
 		view.dirty = true
 
-		sr := Scenario_Report{name = "08-board5-home-launcher-dark"}
-		record_common(&sr, view, &hc, 8.0)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "08-board5-home-launcher-dark.png", DARK_BACKDROP, &rgba_scratch)
+		base := "08-board5-home-launcher-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 8.0)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && view.store.route_kind == .Home_Launcher && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 8/12] %s (%dx%d, %.1fms, ok=%v)\n", sr.name, w, h, ms, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 8/12] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 9. 09-board5-start-composer-dark.png (1440x900 @ 1x, Start / Project aligned composer + suggestions)
+	// 9. 09-board5-start-composer-dark
 	// =========================================================================
 	{
 		ime.text_buffer_clear(&view.shell.composer)
 		ime.composition_destroy(&view.shell.ime_comp)
-		send_page_msg(view, `{"type":"route","entry":"/start"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ws_clickpm/-/~new/p_glass?app=pi.coding.app"}`)
 		view.dirty = true
 
-		sr := Scenario_Report{name = "09-board5-start-composer-dark"}
-		record_common(&sr, view, &hc, 9.0)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "09-board5-start-composer-dark.png", DARK_BACKDROP, &rgba_scratch)
+		base := "09-board5-start-composer-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 9.0)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && view.store.route_kind == .Start_Project && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[ 9/12] %s (%dx%d, %.1fms, ok=%v)\n", sr.name, w, h, ms, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 9/12] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 10. 10-board6-settings-glass-dark.png (1440x900 @ 1x, 80% glass Settings Center w/ checkboxes & 43-palette picker)
+	// 10. 10-board6-settings-glass-dark
 	// =========================================================================
 	{
-		send_page_msg(view, `{"type":"route","entry":"/w/ws_clickpm/~settings"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ws_clickpm/settings"}`)
 		view.shell.settings_section = .Appearance
 		view.shell.modal_open_time_s = 10.0
 		view.dirty = true
 
-		sr := Scenario_Report{name = "10-board6-settings-glass-dark"}
-		record_common(&sr, view, &hc, 10.20)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "10-board6-settings-glass-dark.png", DARK_BACKDROP, &rgba_scratch)
+		base := "10-board6-settings-glass-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 10.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		sr.assertions_passed = ok && view.store.route_kind == .Settings_Center && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[10/12] %s (%dx%d, %.1fms, ok=%v)\n", sr.name, w, h, ms, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 10/12] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 11. 11-board7-collab-debug-dark.png (1440x900 @ 1x, Split Markdown Document + inline comment & 6-tab Session Info debugger)
+	// 11. 11-board7-collab-debug-dark
 	// =========================================================================
 	{
-		send_page_msg(view, `{"type":"route","entry":"/w/ws_clickpm/s/ses_deploy"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
 		view.shell.panes.split_count = 2
 		view.shell.panes.divider.ratio = 0.50
 		view.shell.panes.zoomed = false
 		ui.panes_open_tab(&view.shell.panes, .Markdown, 0)
 		ui.panes_open_tab(&view.shell.panes, .Session_Info, 1)
 		view.shell.panes.active_group = 0
-		view.shell.session_info_tab = 1 // Trace tab with step latency bars
+		view.shell.session_info_tab = 1
 		view.dirty = true
 
-		sr := Scenario_Report{name = "11-board7-collab-debug-dark"}
-		record_common(&sr, view, &hc, 11.0)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "11-board7-collab-debug-dark.png", DARK_BACKDROP, &rgba_scratch)
+		base := "11-board7-collab-debug-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 11.0)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 
-		// End-to-end interaction verification on Board 1/7:
 		// 11a. Click Classic toggle pill in titlebar -> `{"type":"toggle"}`
-		host_capture_clear_messages(&hc)
+		host_capture_clear_messages(hc)
 		if len(hc.titlebar_rects) > 0 {
 			cls := hc.titlebar_rects[len(hc.titlebar_rects) - 1]
 			cx := cls.x + cls.w * 0.5
@@ -730,8 +709,8 @@ main :: proc() {
 			if strings.contains(m, `"type":"toggle"`) do sr.toggle_emitted = true
 		}
 
-		// 11b. Click pinned session row in Rail -> `{"type":"navigate",...}`
-		host_capture_clear_messages(&hc)
+		// 11b. Click second pinned session row (`ses_blur`) in Rail -> `{"type":"navigate",...}`
+		host_capture_clear_messages(hc)
 		_ = send_pointer(view, 1, 1, 120, 148, 11.20)
 		_ = send_pointer(view, 2, 1, 120, 148, 11.22)
 		for m in hc.page_sends {
@@ -744,29 +723,29 @@ main :: proc() {
 		view.dirty = true
 		_ = pi.pi_odin_view_frame(view, 11.30)
 		pi.pi_odin_view_focus(view, true)
-		host_capture_clear_messages(&hc)
+		host_capture_clear_messages(hc)
 		commit_txt := "确认通过"
 		pi.pi_odin_view_ime_commit(view, pi.Str{ptr = raw_data(commit_txt), len = c.size_t(len(commit_txt))})
-		_ = send_key(view, 0x0D, 0) // Enter
+		_ = send_key(view, 0x0D, 0)
 		for m in hc.transport_sends {
 			if strings.contains(m, `"method":"transcript.send"`) do sr.transport_send_emitted = true
 		}
 
 		sr.assertions_passed = ok && sr.toggle_emitted && sr.navigate_emitted && sr.transport_send_emitted && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[11/12] %s (%dx%d, %.1fms, toggle=%v, nav=%v, send=%v, ok=%v)\n",
-			sr.name, w, h, ms, sr.toggle_emitted, sr.navigate_emitted, sr.transport_send_emitted, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 11/12] %s (%dx%d, %.1fms, toggle=%v, nav=%v, send=%v, ok=%v)\n",
+			lang_tag, sr.name, w, h, ms, sr.toggle_emitted, sr.navigate_emitted, sr.transport_send_emitted, sr.assertions_passed)
 	}
 
 	// =========================================================================
-	// 12. 12-macos-hidpi-multipane-dark.png (2880x1800 @ 2x, Merino Dark, authentic macOS 52dp unified 329dp toolbar)
+	// 12. 12-macos-hidpi-multipane-dark
 	// =========================================================================
 	{
 		pi.pi_odin_view_resize(view, 1440, 900, 2.0)
 		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":329,"y":0,"w":1111,"h":52},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":2.0}`)
-		send_page_msg(view, `{"type":"route","entry":"/w/ws_clickpm/s/ses_deploy"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
 		_ = ui.shell_set_theme_by_id(&view.shell, "merino_dark")
 		clear(&view.shell.panes.groups[0].tabs)
 		append(&view.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
@@ -780,9 +759,10 @@ main :: proc() {
 		view.dirty = true
 		_ = send_pointer(view, 0, 0, 120, 148, 12.05)
 
-		sr := Scenario_Report{name = "12-macos-hidpi-multipane-dark"}
-		record_common(&sr, view, &hc, 12.10)
-		path, w, h, ms, ok := capture_and_save_png(view, out_dir, "12-macos-hidpi-multipane-dark.png", MERINO_BACKDROP, &rgba_scratch)
+		base := "12-macos-hidpi-multipane-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 12.10)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), MERINO_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		fallback_emitted := false
 		for m in hc.page_sends {
@@ -791,9 +771,56 @@ main :: proc() {
 		sr.assertions_passed = ok && w == 2880 && h == 1800 && view.shell.theme.id == "merino_dark" &&
 			!fallback_emitted && !sr.idle_frame_returned && sr.hit_drag_ok && sr.hit_control_ok && sr.a11y_node_count >= 5
 		if !sr.assertions_passed do all_passed = false
-		append(&reports, sr)
-		fmt.printf("[12/12] %s (%dx%d, %.1fms, theme=%s, scale=%.1f, ok=%v)\n", sr.name, w, h, ms, view.shell.theme.id, sr.scale, sr.assertions_passed)
+		append(reports, sr)
+		fmt.printf("[%s 12/12] %s (%dx%d, %.1fms, theme=%s, scale=%.1f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.theme.id, sr.scale, sr.assertions_passed)
 	}
+
+	return all_passed
+}
+
+main :: proc() {
+	out_dir := ".artifacts/visual-review"
+	args := os.args
+	for i := 1; i < len(args); i += 1 {
+		if args[i] == "--out" && i + 1 < len(args) {
+			out_dir = args[i + 1]
+			i += 1
+		}
+	}
+
+	if err := os.make_directory_all(out_dir); err != nil && err != .Exist {
+		fmt.eprintf("error: failed to create output directory '%s': %v\n", out_dir, err)
+		os.exit(1)
+	}
+
+	suite_start := time.tick_now()
+
+	hc: Host_Capture
+	defer host_capture_destroy(&hc)
+	cb := make_host_callbacks(&hc)
+
+	eng := pi.pi_odin_engine_create(&cb)
+	if eng == nil {
+		fmt.eprintln("error: pi_odin_engine_create returned nil")
+		os.exit(1)
+	}
+	defer pi.pi_odin_engine_destroy(eng)
+
+	reports := make([dynamic]Scenario_Report)
+	defer {
+		for &sr in reports {
+			delete(sr.name)
+			delete(sr.file)
+			delete(sr.titlebar_controls)
+		}
+		delete(reports)
+	}
+	rgba_scratch := make([dynamic]u8)
+	defer delete(rgba_scratch)
+
+	en_ok := run_locale_suite(eng, &hc, out_dir, "en", .En, &reports, &rgba_scratch)
+	zh_ok := run_locale_suite(eng, &hc, out_dir, "zh-Hans", .Zh_Hans, &reports, &rgba_scratch)
+	all_passed := en_ok && zh_ok
 
 	total_ms := time.duration_milliseconds(time.tick_since(suite_start))
 	report_path, _ := filepath.join({out_dir, "report.json"}, context.temp_allocator)
