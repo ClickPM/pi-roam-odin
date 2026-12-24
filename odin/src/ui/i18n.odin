@@ -696,9 +696,10 @@ is_han_rune :: proc(r: rune) -> bool {
 // ============================================================================
 
 // Formats a Unix millisecond timestamp in the given timezone.
-// Returns "" when `ts_ms <= 0` (unknown timestamp) or `tz == nil` (never fakes UTC or 1970).
+// `tz == nil` means UTC, as in `core:time/timezone`; callers must check that the zone is known.
+// Returns "" when `ts_ms <= 0` (unknown timestamp, never fakes 1970).
 format_timestamp_ms :: proc(ts_ms: i64, now_utc: time.Time, tz: ^datetime.TZ_Region, allocator := context.temp_allocator) -> string {
-	if ts_ms <= 0 || tz == nil {
+	if ts_ms <= 0 {
 		return ""
 	}
 	sec := ts_ms / 1000

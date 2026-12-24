@@ -134,7 +134,8 @@ Shell :: struct {
 	theme:               Theme,
 	backdrop:            proto.Backdrop_Kind,
 	i18n:                I18n_State,
-	local_tz:            ^datetime.TZ_Region,
+	local_tz:            ^datetime.TZ_Region, // nil is UTC when local_tz_known
+	local_tz_known:      bool,
 	wall_now_utc:        time.Time,
 
 	win_w:               f32,
@@ -234,9 +235,7 @@ shell_init :: proc(sh: ^Shell, w, h, scale: f32) {
 	ui_ctx_init(&sh.ui)
 	theme_catalog_init(&sh.catalog)
 	i18n_init(&sh.i18n)
-	if tz, ok := timezone.region_load("local"); ok {
-		sh.local_tz = tz
-	}
+	sh.local_tz, sh.local_tz_known = timezone.region_load("local")
 	sh.wall_now_utc = time.now()
 	sh.theme = theme_catalog_get_for_appearance(&sh.catalog, dark = true)
 	sh.backdrop = .Mica
@@ -267,6 +266,7 @@ shell_destroy :: proc(sh: ^Shell) {
 		timezone.region_destroy(sh.local_tz)
 		sh.local_tz = nil
 	}
+	sh.local_tz_known = false
 	titlebar_destroy(&sh.titlebar)
 	delete(sh.titlebar_rects)
 	menu_destroy(&sh.menu)
@@ -382,6 +382,9 @@ shell_tr_count :: proc(sh: ^Shell, one_key, other_key: I18n_Key, count: int) -> 
 }
 
 shell_format_time :: proc(sh: ^Shell, ts_ms: i64) -> string {
+	if !sh.local_tz_known {
+		return "" // never present UTC as if it were local time
+	}
 	return format_timestamp_ms(ts_ms, sh.wall_now_utc, sh.local_tz, context.temp_allocator)
 }
 

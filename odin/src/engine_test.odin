@@ -1278,9 +1278,8 @@ test_timestamp_parsing_and_formatting :: proc(t: ^testing.T) {
 	now_dt, _ := datetime.components_to_datetime(2026, 12, 24, 10, 0, 0)
 	now_utc, _ := time.datetime_to_time(now_dt)
 
-	// 0 ms or nil tz -> empty string (never 1970, never fake UTC)
+	// 0 ms -> empty string (never 1970)
 	testing.expect_value(t, ui.format_timestamp_ms(0, now_utc, &tz_plus8), "")
-	testing.expect_value(t, ui.format_timestamp_ms(1766563200000, now_utc, nil), "")
 
 	// Same day in UTC+8: 2026-12-24 06:30:00 UTC = 2026-12-24 14:30 in UTC+8
 	same_dt, _ := datetime.components_to_datetime(2026, 12, 24, 6, 30, 0)
@@ -1304,6 +1303,15 @@ test_timestamp_parsing_and_formatting :: proc(t: ^testing.T) {
 	prev_t, _ := time.datetime_to_time(prev_dt)
 	prev_ms := time.time_to_unix(prev_t) * 1000
 	testing.expect_value(t, ui.format_timestamp_ms(prev_ms, now_utc, &tz_plus8), "12-22")
+
+	// core:time/timezone reports a UTC machine as (nil, true) and an unknown zone as (nil, false)
+	testing.expect_value(t, ui.format_timestamp_ms(same_ms, now_utc, nil), "06:30")
+	sh := new(ui.Shell)
+	defer free(sh)
+	sh.wall_now_utc = now_utc
+	testing.expect_value(t, ui.shell_format_time(sh, same_ms), "")
+	sh.local_tz_known = true
+	testing.expect_value(t, ui.shell_format_time(sh, same_ms), "06:30")
 
 	// Also verify local timezone loads cleanly on this OS without leaking
 	if local_tz, ok := timezone.region_load("local"); ok {
