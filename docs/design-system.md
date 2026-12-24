@@ -541,8 +541,8 @@ update_menu_safe_triangle :: proc(
 ### 7.2 15 类核心 UI 组件度量速查
 
 1. **Titlebar**：`Default/Expanded = 38 dp`，`Compact = 32 dp`；无粗底线，透出 L1 `0.50` 云母背板；预留「重制 / 经典模式」切换控件与平台原生窗控区。
-2. **Tab Bar & Icon Cards**：水平宽 `80..240 dp`，侧栏行高 `32 dp`（双行 `44 dp`）；左侧可叠放最多 `3` 枚扇形应用卡（偏移 `+0.4x / -0.25y`、景深缩小 `15%`）；修饰键长按 `700 ms` 显示 `8.5 dp` 快捷键角标。
-3. **Sidebar Rail**：可拖拽调宽并支持收起为极窄图标轨；顶部 Search + Inbox（`6px` 蓝点），`+ New` 快捷行，树节点悬停以 `⋯` 替代时间/状态点；底栏 Home + 折叠 + Things 开关 + Settings。
+2. **Tab Bar & Icon Cards**：水平宽 `64..192 dp`（上限对应上游 `12rem`，原为 `80..240 dp`），末标签后紧贴 `+`；侧栏行高 `32 dp`（双行 `44 dp`）；左侧可叠放最多 `3` 枚扇形应用卡（偏移 `+0.4x / -0.25y`、景深缩小 `15%`）；修饰键长按 `700 ms` 显示 `8.5 dp` 快捷键角标。
+3. **Sidebar Rail**：可拖拽调宽并支持收起为极窄图标轨；顶部 `New`、`Search` 两个整行，树节点悬停以 `⋯` 替代时间/状态点；底栏 Home（彩色标志）+ 折叠 + Inbox（`6px` 蓝点）+ Things 三态 + Settings。度量见 §7.3。
 4. **Pane 分屏窗格**：`Comfortable` 间距 `6 dp`、圆角 `6 dp`、内边距 `10 × 6 dp`，非激活窗格支持 `0.35` 柔和压暗；焦点边框支持 `Fade` / `Move` 动画。
 5. **Button**：`Small (22dp, r=4)` / `Default (28dp, r=6)` / `Large (34dp, r=7)`；`overlay_tint` 透明度阶梯 `0.06`（次级常态）/ `0.10`（幽灵悬停）/ `0.12`（默认与玻璃菜单悬停）/ `0.18`（按下）；主操作按钮用 `accent_color`，危险操作用 `danger_color`。
 6. **Text Input & Composer**：圆角 `6 dp`，常态 `1px divider_color`，焦点态 `1px outline_color` (`#2f6feb`)，选区 `#1b3fa2`；支持 `@` 提及胶囊、附件卡片与发送模式下拉菜单。
@@ -550,11 +550,42 @@ update_menu_safe_triangle :: proc(
 8. **Context Menu & Submenu**：`layer 1008`、`6 dp` 外圆角、`4 dp` 内边距、`24 dp` 行高、`4 dp` 项圆角、`rgba(overlay_tint, 0.12)` 悬停流光、内置顶部即时搜索框、`8 dp / 200 ms` 安全三角。
 9. **Command Palette (`⌘K`)**：`layer 1002`、全屏 `0.35` 暗幕（毛玻璃在暗幕前采样）、宽 `560 dp`、`10 dp` 圆角、`44 dp` 顶部搜索栏支持面包屑 Chip 栈、实时过滤与主题悬停实时预览。
 10. **Modal & Settings Dialog**：全屏 `0.45` 暗幕、`10 dp` 圆角、`(0.5, 0.5)` `0.96 -> 1.0` `100 ms` 入场；普通模态 `0.60` Alpha (`layer 1002`)，双栏设置中心 `max(bg_opacity, 0.80)` (`layer 1003`)。
-11. **Inbox Split View**：左侧 `Waiting for me`（数字徽标）/ `History` 双标签列表 + 悬停 `⋯` 快捷拒绝与 `5 s` Undo 吐司；右侧独立滚动审批/提问详情页配上下切换箭头。
+11. **Inbox Split View**：左侧 `Waiting for me`（数字徽标）/ `History` 双标签列表 + 悬停 `⋯` 快捷拒绝与 `5 s` Undo 吐司；右侧独立滚动审批/提问详情页配上下切换箭头。对话内请求卡片共用同一表单与状态芯片。
 12. **Floating Taskbar & Popover Card**：`8 dp` 圆角毛玻璃胶囊/气泡卡片（上传进度、画中画收纳）。
 13. **Toast**：`layer 1009`、底边居中距底 `24 dp`、`8 dp` 圆角、实心 `surface_color` + `1px divider_color`、`(0.5, 1.0)` `150 ms` 弹入。
 14. **Tooltip**：`layer 1007`、高对比实心 `tooltip_background_color` + `1px tooltip_border_color`、`4 dp` 圆角、极轻阴影 `(0, 2dp, 6dp, rgba(0,0,0,0.05))`。
 15. **Scrollbar**：槽宽 `14 dp`、内缩 `4 dp`（滑块宽 `6 dp`）、圆角 `2 dp`；常态 `scrollbar_bar_color`，悬停/拖拽切换至 `scrollbar_active_color`。
+
+### 7.3 `v1.11.0` 新增组件度量
+
+均为对 §7.2 的补充，沿用既有圆角、间距、配色与毛玻璃参数；机器可读版本在 `design-tokens.json` 的 `component_metrics_v1_11`。
+
+| 组件 | 度量 | 行为 |
+| :--- | :--- | :--- |
+| **收起态 Rail** | 宽 `48 dp`；按钮 `32 dp`、圆角 `6 dp`、间距 `4 dp`；底部内边距 `8 dp` | 顶排 `38 dp` 与标签条连成一行。macOS 窗控保持原生尺寸（直径 `12 dp`、间距 `8 dp`、起点 `14 dp`），首个标签右移 `28 dp` 让位；Windows 不右移。上下两组图标之间不放内容 |
+| **`RailAccess` 标记** | 图标 `12 dp`、间距 `3 dp`、次级色 | 位于标题与时间之间，顺序为 `Bolt`、`Lock` 或 `Group`；`Lock` 优先于 `Group`；悬停时不隐藏 |
+| **`Things` 三态** | 图标 `16 dp`，1 / 2 / 3 层 | `none -> content -> all -> none`；提示文案写按下后的结果；会话内 Things 缩进 `52 dp`，项目配置类缩进 `32 dp` |
+| **`+` 与未打开圆点** | 按钮 `26 dp`，距末标签 `2 dp`；圆点 `6 dp`，距右上角 `3 dp`，`accent_color` | 仅当会话有未打开的 Thing 时显示圆点；菜单一层三段，不带搜索框 |
+| **悬浮 Dock** | 距 Composer 顶边 `8 dp`；胶囊高 `24 dp`、圆角 `6 dp`、间距 `6 dp`；底色为实心 `background` + `1px divider_color` | 渐隐遮罩高 `64 dp`，从透明到实底，只在 Composer 顶边处完全不透明；对话流底部预留 `52 dp` |
+| **提权浮层** | 宽 `320 dp`、圆角 `8 dp`、`layer 1005`、`0.60` Alpha 毛玻璃 | 位于按钮上方 `6 dp`；每行一个位置与 `Take back`；多于一个位置时才出现 `Take back all` |
+| **排队气泡** | 底色 `overlay_tint 0.04` + `1px` 内描边；标记与时间同字号；`Edit` / `Cancel` 高 `22 dp`，与气泡间距 `3 dp` | 标记在气泡内原时间位置；操作右对齐、次级色，悬停恢复主文字色 |
+| **`AnswerFoot`** | 图标 `12 dp`、点击区 `22 dp`；与正文间距 `2 dp` | 顺序为 `Copy`、`Quote`、时间 |
+| **流式思考** | 最多 `5` 行（行高 `1.65`），顶部 `1.2em` 渐隐 | 始终显示最新的行，结束后折叠 |
+| **`RowList` / `PickRow`** | 容器圆角 `8 dp`、`1px` 内描边；行最小高 `44 dp`、内边距 `7 × 12 dp`；下拉触发器 `28 dp` | 行间 `1px` 分割线，末行无线；枚举值一律在行尾用下拉，不用输入框 |
+| **状态芯片** | 高 `20 dp`、圆角 `10 dp` | `Approved` / `Resolved` / `Answered` 用绿色 `0.18` 底；`Declined` / `Expired` / `Closed` / `Settled` 用中性底 |
+| **引导卡片** | `440 × 184 dp`，垂直居中；操作条 `440 × 44 dp`，在卡片下方 `12 dp` | 步骤切换时两者位置与高度都不变 |
+| **窄 Composer** | 断点 `560 dp`、`430 dp` | `<= 560` 隐藏缓存命中率；`<= 430` 只保留 Context 用量 |
+
+**L1 背板上的次级文字**：`text_muted_color` 按 `background` 求解到 `4.5:1`，但 L1 是 `50%` 底色叠在系统材质上，亮度不受主题控制。原型在 L1 使用以下加强色，在 4 套主题与 Mica / Acrylic 示意背板下实测均不低于 `4.5:1`：
+
+| 用途 | `Default Dark` | `Default Light` | `Merino Dark` | `Merino Light` |
+| :--- | :---: | :---: | :---: | :---: |
+| L1 次级文字 | `#dcdce4` | `#3d4149` | `#e0e7ee` | `#3b3f45` |
+| L1 三级文字（时间、分组标题） | `#c0c2cc` | `#4b4f57` | `#c2c9d1` | `#474b51` |
+
+真实系统材质随壁纸变化，原生端接入后需要用实际背板复测。
+
+Merino 两套主题的窗格内次级文字也在原型中略有加强（深色 `#a6aeb7` / `#8d949d`，浅色 `#4f5359` / `#63666b`），因为选中行、附件卡片等叠色表面会压低对比度。令牌 `text_muted_color` 保持原值，43 套调色板未改；是否回写由原生端实测后决定。
 
 ---
 

@@ -2,18 +2,20 @@
 
 > **项目代号**：`pi-roam-odin`（Pi Roam Remastered）
 > **目标形态**：跨平台原生桌面客户端（Windows WinUI 3 + macOS AppKit 外壳，内嵌 Odin + WebGPU 原生渲染引擎）
-> **设计输入基线**：上游 Pi Roam 前端主干提交 `b525f59`（含最新统一侧栏搜索与 ⌘K 命令菜单、Inbox 分栏审批、对齐式新建会话/项目输入框、标准化复选框表单与 ⌘K 扩展命令集）
+> **项目定位**：重制官方 Pi Roam 自带的核心 GUI，完整可用后再叠加额外的原生 GUI 定制。第三方插件的动态视图与 `html-widgets` 由同窗的经典 WebView 承接
+> **数据来源**：全部由标准插件 `plugin/`（`clickpm.odin`，基于 `@earendil-works/pi-roam/v1/*`）供给。`vendor/pi` 只读，不改任何文件
+> **设计输入基线**：上游正式 Release `v1.11.0`（`968e93846`，`apps/roam`）。逐项缺口见 [`gap-signoff-v1.11.md`](./gap-signoff-v1.11.md)
 > **视觉语言基线**：配套文档 [`design-system.md`](../design-system.md) 与 [`design-tokens.json`](../design-tokens.json)
 
 ---
 
 ## 1. 产品背景与设计目标
 
-`pi-roam-odin` 旨在为个人与小团队的 AI 智能体协作工作台（Pi Roam）打造一套**原生级高性能、极简无杂讯、具备通透分层毛玻璃质感与零迟滞微交互体验的桌面用户界面 (User Interface, UI)**。
+`pi-roam-odin` 旨在为个人与小团队的 AI Agent 协作工作台（Pi Roam）打造一套**原生级高性能、极简无杂讯、具备通透分层毛玻璃质感与零迟滞微交互体验的桌面用户界面 (User Interface, UI)**。
 
-客户端在同一窗口内同时保留「**重制原生模式 (Remastered Mode)**」与「**经典网页模式 (Classic Mode)**」，用户可通过标题栏按钮或全局快捷键（`F5` / `⌥⌘G`）实现无闪烁瞬时锁步切换。因此，本次 UI 设计必须满足以下四项核心目标：
+客户端在同一窗口内同时保留「**重制原生模式 (Remastered Mode)**」与「**经典网页模式 (Classic Mode)**」，用户可通过标题栏按钮或全局快捷键（`F5` / `⌥⌘G`）实现无闪烁瞬时锁步切换。因此，UI 设计必须满足以下四项核心目标：
 
-1. **功能信息架构 100% 承接上游最新主干 (`b525f59`)**：完整覆写 Coding 工作区、Home 启动器、Onboarding 漫游引导、Plugins 插件中心、Inbox 收件箱审批、统一 ⌘K 命令面板与消息搜索、多窗格分屏会话区（Chat / Files / Changes Diff / Terminals / Subagents / Steps / Session Info / Session Settings）、协作实体视图（Markdown 文档 / Canvas 白板 / HTML Widget）及个人设置模态窗。
+1. **功能信息架构承接上游正式版 (`v1.11.0`)**：完整覆写 Coding 工作区、Home 启动器、Onboarding 漫游引导、Plugins 插件中心、Inbox 收件箱审批、统一 ⌘K 命令面板与消息搜索、多窗格分屏会话区（Chat / Files / Changes Diff / Terminals / Subagents / Steps / Session Info / Session Settings）、协作实体视图（Markdown 文档 / Canvas 白板 / HTML Widget）及个人设置模态窗。
 2. **确立“三层透光深度 + 洁净毛玻璃”的标志性视觉气质**：
    - **第一层（系统背板骨架）**：标题栏、侧边栏、标签栏及分屏窗格间的 `6 dp` 呼吸间隙呈现 `50%` 主题色叠染的系统云母 (`Mica`) / 亚克力 (`Acrylic`) / macOS 窗口毛玻璃光泽；
    - **第二层（高对比阅读舱）**：对话流、代码 Diff、文件编辑器与终端阅读窗格默认保持 `100%` 实心圆角卡片 (`6 dp`)，确保长篇阅读与亚像素文字极度锐利；
@@ -35,13 +37,13 @@
 
 | 画板编号 | 画板名称 | 必须呈现的关键模块与交互细节 |
 | :---: | :--- | :--- |
-| **01** | **Coding 主工作区（多窗格协同会话视图）** | 顶栏融合标签条（左侧窗口安全区 + 会话标签 `Chat` / `Changes` / `Files` / `Terminals` + `+` 添加菜单 + 右侧「经典/重制切换」与账户入口）；可拖拽左侧 `Rail`（顶部 Search + Inbox 蓝点徽标、`+ New` 行、Pinned、项目/会话树含状态点与悬停 `⋯`、底部 Home / 收起 / Things 开关 / Settings）；中间流式对话流（思考折叠块、工具调用卡片、上下文进度环、Subagents 运行摘要胶囊、带 `@` 提及/附件/模型与思考等级选择/发送模式菜单的 Composer）；右侧分屏展示 Git Changes Diff（分屏/统一切换 + 行内评审评论）或终端窗格，窗格间保留 `6 dp` 透光缝隙与 `6 dp` 圆角。 |
-| **02** | **多层毛玻璃与级联菜单/子菜单切换交互特写** | **核心体验专项展示画板**：在丰富内容背景之上叠加展示打开的右键上下文菜单（`6 dp` 圆角、`1px divider_color` 内描边、`8 dp` 实时毛玻璃、顶部内嵌 `4 dp` 搜索过滤框、分组分割线、快捷键提示、`rgba(overlay_tint, 0.12)` 透光流光悬停项）及其展开的**二级子菜单**（如 `Split Pane ▸` / `Switch Theme ▸` / `Add View ▸`），支持真实交互体验：切换父菜单项时子菜单触发 `100 ms` `0.95 -> 1.0` 微缩放入场、内置 `8 dp` 容差安全瞄准三角与 `200 ms` 保护机制（可切换显示安全三角可视化示意）、以及配套的下拉选择器弹层 (`120 ms` 箭头旋转) 与亮色主题 (`backdrop_lift = 0.4`) 毛玻璃对比。 |
-| **03** | **统一搜索与 ⌘K 命令面板（含跨会话消息检索）** | 对应上游最新提交 `b525f59`（合并侧栏搜索与 ⌘K）：全屏 `35%` 暗幕 + 顶部偏上居中 `560 dp` 宽、`10 dp` 圆角毛玻璃主卡片；支持多级页面 Chip 面包屑栈（如 `[Search messages ×]` / `[Change model ×]`）、输入即时高亮匹配、命令优先级排序（`New session`、`Switch session…`、`Change model…`、`Thinking level…`、`Open inbox`、`Show/Hide things`、`New project…`）、行尾快捷键键帽 (`Kbd`) 与行尾 `⋯`（修改快捷键入口），并展示跨会话消息命中摘要卡片。 |
-| **04** | **Inbox 收件箱双栏审批中心** | 左侧 `Waiting for me`（含未读数字徽标）与 `History` 标签列表（展示请求类型图标、发起人/Agent、所属会话与工作区路径、时间/悬停 `⋯` 快速拒绝与 5 秒 Undo 吐司）；右侧独立滚动的审批/提问详情面板（头部含 `Previous / Next` 上下切换箭头，正中清晰呈现权限审批或交互式提问表单与上下文溯源）。 |
-| **05** | **新建会话 / 项目启动页 & Home 启动器** | 展示对齐式 `Start Composer` 启动态（居中黄金列宽，顶部 `Where` 位置选择胶囊、模型/思考等级与附件暂存区，首条消息发送后瞬间转入会话页）；同时提供切换查看 **Home 首页启动器**（Welcome Hero、`Coding` / `Craft an app` 应用卡片、Global Thing 方格状态总览与 `Show me around` 引导入口）。 |
-| **06** | **全局分栏设置中心 / 账户快捷键模态窗 / 插件中心** | 展示高可读性设置中心（`80%` 不透明度毛玻璃卡片、`10 dp` 圆角），左侧分组导航 + 右侧标准化复选框表单（Model Providers、MCP Servers、Skills / AGENTS.md / Prompt Templates、Coding Tools 开关），以及可切换的 **Account 个人设置模态窗**（Profile / Appearance 深浅主题实时切换 / Keyboard Shortcuts 录制器）与 **Plugins 插件管理页**（Apply / Restart 变更提示条）。 |
-| **07** | **协作内容视图与 6 标签会话调试器** | 展示在多窗格会话标签内无缝打开的协作内容视图：实时协同 Markdown 文档（阅读/编辑切换 + 选中文字行内评论流）、多人向量白板 (`Canvas` 工具条与实时协作光标)、版本化沙箱 `HTML Widget`（版本步进器），以及 6 标签 `Session Info` 开发者调试面板（`Overview` / `Trace` / `Prompt` / `Context` / `Tasks` / `Data`）。 |
+| **01** | **Coding 主工作区（多窗格协同会话视图）** | 顶栏融合标签条（窗口安全区 + 上限 `12rem` 的会话标签 + 紧贴末标签、带未打开圆点的 `+` + 右侧「经典/重制切换」与账户入口，无副标题）；`+` 菜单一层三段：内建视图、未打开的 Things、`New…`。<br>可拖拽 `Rail`：顶部 `New`、`Search` 整行；会话行尾时间前有 `Bolt` / `Lock` / `Group` 标记；底栏为彩色 Pi 标志、折叠、Inbox（蓝点）、Things 三态、Settings。收起态顶排与标签条连成一行，竖排图标分居两端。<br>对话流滚到 Composer 顶边，其上 `8 dp` 悬浮 `Subagents`、`⚡ N`（提权列表与 `Take back`）、`Share`；含排队气泡（`Edit` / `Cancel`）、请求卡片、最多 5 行的流式思考、收紧的 `AnswerFoot`；单人会话不提供 `Chat`；费用旁标注 `(sub)` / `(payg)`。<br>右侧 Changes 默认 `Uncommitted`，可切 `Branch`（最新 5 条提交 + 文件树）；Files 路径菜单可向上到 `/`；另有终端窗格。窗格间保留 `6 dp` 透光缝隙与 `6 dp` 圆角。 |
+| **02** | **多层毛玻璃与级联菜单/子菜单切换交互特写** | **核心体验专项展示画板**：在丰富内容背景之上叠加展示打开的右键上下文菜单（`6 dp` 圆角、`1px divider_color` 内描边、`8 dp` 实时毛玻璃、顶部内嵌 `4 dp` 搜索过滤框、分组分割线、快捷键提示、`rgba(overlay_tint, 0.12)` 透光流光悬停项）及其展开的**二级子菜单**（`Split Pane ▸` / `Switch Theme ▸` / `Move to ▸`），支持真实交互体验：切换父菜单项时子菜单触发 `100 ms` `0.95 -> 1.0` 微缩放入场、内置 `8 dp` 容差安全瞄准三角与 `200 ms` 保护机制（可切换显示安全三角可视化示意）、以及配套的下拉选择器弹层 (`120 ms` 箭头旋转) 与亮色主题 (`backdrop_lift = 0.4`) 毛玻璃对比。背景中的收起态 Rail 与标签栏须与画板 01 一致。 |
+| **03** | **统一搜索与 ⌘K 命令面板（含跨会话消息检索）** | 侧栏 `Search` 与 ⌘K 为同一面板：全屏 `35%` 暗幕 + 顶部偏上居中 `560 dp` 宽、`10 dp` 圆角毛玻璃主卡片；支持多级页面 Chip 面包屑栈（如 `[Search messages ×]` / `[Change model ×]`）、输入即时高亮匹配、命令优先级排序（`New session`、`Switch session…`、`Change model…`、`Thinking level…`、`Open inbox`、`Show/Hide things`、`New project…`）、行尾快捷键键帽 (`Kbd`) 与行尾 `⋯`（修改快捷键入口），并展示跨会话消息命中摘要卡片。 |
+| **04** | **Inbox 收件箱双栏审批中心** | 副标题 `Requests from your agents`。左侧 `Waiting for me`（数字徽标）与 `History`；右侧详情依次为来源行（类型图标、发起者、时间、`Open in session`）、请求内容、状态、表单。三类样本：普通问答、权限请求、**临时提权**（位置、`Ends` 期限、`Approve` / `Decline`）。结束后显示 `Approved` / `Resolved` / `Answered`（绿色）或 `Declined` / `Expired`（中性）。每次操作都有 5 秒 Undo。同一请求在对话内以卡片呈现，表单与芯片一致。 |
+| **05** | **新建会话 / 项目启动页 & Home 启动器** | 展示对齐式 `Start Composer` 启动态（居中黄金列宽，顶部设备与目录选择，输入不存在的目录时提供 `Create …`，模型/思考等级与附件暂存区，首条消息发送后立刻转入会话页）；同时提供切换查看 **Home 首页启动器**（Welcome Hero、`Coding` / `Craft an app` 应用卡片、Global Thing 方格状态总览、常驻的 `Show me around`、名为 `Radius` 的 `Connection` 与 `Models`，以及浏览器登录等待态的可点击地址）。引导卡片垂直居中，`Back / Next` 高度固定。 |
+| **06** | **全局分栏设置中心 / 账户快捷键模态窗 / 插件中心** | 展示高可读性设置中心（`80%` 不透明度毛玻璃卡片、`10 dp` 圆角），左侧分组导航 + 右侧标准化复选框表单（项目与会话设置同一版面、Model Providers、MCP Servers、Skills / AGENTS.md / Prompt Templates、Coding / Context / Model tools，枚举值用 `PickRow`）。可切换：**Your Settings**（Profile / Preferences / Keyboard shortcuts / **Sign in another device** / Sign-ins，统一 `RowList` 行）、**Share**（角色、`Admin · elevated` 与 `Take back`、Agent 网络提示、已用尽的邀请链接与 `Revoke`）、**Plugins**（无 `‹ Home`，更新集中在 `Add and update`，Apply / Restart 提示条）。 |
+| **07** | **协作内容视图与 6 标签会话调试器** | 展示在多窗格会话标签内无缝打开的协作内容视图：实时协同 Markdown 文档（阅读/编辑切换 + 选中文字行内评论流）、多人向量白板 (`Canvas` 工具条与实时协作光标)、版本化沙箱 `HTML Widget`（版本步进器），这三类视图标注「经典 WebView」；以及原生的 6 标签 `Session Info` 开发者调试面板（`Overview` / `Trace` / `Prompt` / `Context` / `Tasks` / `Data`）。 |
 
 ---
 
@@ -51,5 +53,5 @@
 1. **三层半透明与毛玻璃质感还原度**：能否清晰区分系统透光骨架、实心内容舱与实时毛玻璃浮层；暗色与亮色双主题下是否均干净通透、无脏边无灰雾。
 2. **菜单与浮层切换微交互品质**：右键菜单、多级子菜单、下拉菜单、⌘K 命令面板的展开锚点、微缩放时长 (`100 ms`)、悬停透光流光 (`0.12` Alpha)、安全三角容错及视觉层级 (`layer_index`) 是否真实可体验、细节克制高级。
 3. **信息密度与桌面生产力效率**：`10 dp` UI 主体字号与 `12 dp` 正文字号下的排版节奏、对齐精度、留白克制度，是否真正像一款顶级的原生工程师生产力桌面工具，而非臃肿的普通 Web 管理后台。
-4. **上游全功能覆盖度**：是否完整容纳上游 `b525f59` 的全部关键视图与最新特性（统一搜索与 ⌘K、Inbox 双栏审批、Session Settings 标签页、标准化复选框设置、上下文标记跳转摘要等），并为「经典 / 重制」双模切换留出自然直观的入口。
-
+4. **上游全功能覆盖度**：是否完整容纳上游 `v1.11.0` 的全部关键视图与特性（悬浮 Dock、排队消息、临时提权、`Uncommitted / Branch`、`Sign in another device`、Agent 网络提示等），并为「经典 / 重制」双模切换留出自然直观的入口。
+5. **中文术语**：对齐上游 `translations` 审校稿，`Agent` 与 `Context` 保留英文，不写「智能体」。

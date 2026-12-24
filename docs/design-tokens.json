@@ -3,7 +3,7 @@
     "design_system": "Glass-Odin Native Desktop Design System",
     "version": "1.0.0",
     "target_project": "pi-roam-odin (Pi Roam Remastered)",
-    "upstream_ui_baseline": "b525f59"
+    "upstream_ui_baseline": "v1.11.0"
   },
   "color_synthesizer": {
     "dark_light_luminance_split": 0.21,
@@ -15886,5 +15886,134 @@
         }
       ]
     }
-  ]
+  ],
+  "component_metrics_v1_11": {
+    "rail_compact": {
+      "width_dp": 48,
+      "button_dp": 32,
+      "button_radius_dp": 6,
+      "gap_dp": 4,
+      "bottom_padding_dp": 8,
+      "mac_first_tab_inset_dp": 28,
+      "order_top": [
+        "new",
+        "search"
+      ],
+      "order_bottom": [
+        "inbox",
+        "settings",
+        "expand",
+        "home"
+      ]
+    },
+    "rail_access": {
+      "icon_dp": 12,
+      "gap_dp": 3,
+      "order": [
+        "bolt",
+        "lock_or_group"
+      ]
+    },
+    "things_switch": {
+      "icon_dp": 16,
+      "states": [
+        "none",
+        "content",
+        "all"
+      ],
+      "layers": [
+        1,
+        2,
+        3
+      ]
+    },
+    "tab_strip": {
+      "tab_min_width_dp": 64,
+      "tab_max_width_dp": 192,
+      "add_button_dp": 26,
+      "add_button_gap_dp": 2,
+      "unopened_dot_dp": 6,
+      "unopened_dot_inset_dp": 3
+    },
+    "floating_dock": {
+      "above_composer_dp": 8,
+      "chip_height_dp": 24,
+      "chip_radius_dp": 6,
+      "gap_dp": 6,
+      "fade_height_dp": 64,
+      "transcript_bottom_inset_dp": 52
+    },
+    "elevations_popover": {
+      "width_dp": 320,
+      "radius_dp": 8,
+      "offset_dp": 6,
+      "layer": 1005,
+      "take_back_all_min_rows": 2
+    },
+    "queued_bubble": {
+      "fill_overlay_tint_alpha": 0.04,
+      "action_height_dp": 22,
+      "action_gap_dp": 3
+    },
+    "answer_foot": {
+      "icon_dp": 12,
+      "hit_dp": 22,
+      "gap_dp": 2
+    },
+    "streaming_thought": {
+      "max_lines": 5,
+      "line_height": 1.65,
+      "fade_em": 1.2
+    },
+    "row_list": {
+      "radius_dp": 8,
+      "row_min_height_dp": 44,
+      "row_pad_x_dp": 12,
+      "row_pad_y_dp": 7,
+      "pick_trigger_height_dp": 28
+    },
+    "status_chip": {
+      "height_dp": 20,
+      "radius_dp": 10,
+      "positive": [
+        "Approved",
+        "Resolved",
+        "Answered"
+      ],
+      "neutral": [
+        "Declined",
+        "Expired",
+        "Closed",
+        "Settled"
+      ]
+    },
+    "tour_card": {
+      "width_dp": 440,
+      "height_dp": 184,
+      "action_bar_height_dp": 44,
+      "action_bar_gap_dp": 12
+    },
+    "composer_narrow_breakpoints_dp": {
+      "hide_cache_rate": 560,
+      "context_meter_only": 430
+    },
+    "l1_secondary_text": {
+      "Default Dark": {
+        "muted": "#dcdce4",
+        "tertiary": "#c0c2cc"
+      },
+      "Default Light": {
+        "muted": "#3d4149",
+        "tertiary": "#4b4f57"
+      },
+      "Merino Dark": {
+        "muted": "#e0e7ee",
+        "tertiary": "#c2c9d1"
+      },
+      "Merino Light": {
+        "muted": "#3b3f45",
+        "tertiary": "#474b51"
+      }
+    }
+  }
 }
