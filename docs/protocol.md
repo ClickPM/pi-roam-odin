@@ -86,7 +86,9 @@
 
 ```jsonc
 // 1. 握手首帧（连接建立后立即下发；Odin 校验 v == 1 且 p4 版本兼容，否则发送 fallback 通知宿主退回经典模式）
-{ "kind": "hello", "v": 1, "p4": "1.10.x", "piName": "My Pi", "rootWorkspace": "ws_..." }
+// `p4` 是插件构建时面向的上游版本范围（常量），不是测得的运行版本：上游没有公开的版本读取方式。
+// `userName` 是当前登录的人的名字，拿不到时省略
+{ "kind": "hello", "v": 1, "p4": "1.11.x", "piName": "My Pi", "rootWorkspace": "ws_...", "userName": "Ann" }
 
 // 2. 订阅初始全量快照
 { "kind": "snap", "subId": "s1", "topic": "sessions.list", "data": { "projects": [], "rows": [] } }
@@ -140,7 +142,7 @@
 
 | 主题 (`topic`) | 订阅参数 (`params`) | `snap.data` 结构 | 支持的 `ops` 操作 |
 | :--- | :--- | :--- | :--- |
-| `inbox.list`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `history: Array<{ id, sessionId, sessionTitle, kind, title, decision: "approved"\|"rejected", resolvedAt }>` | `upsert_inbox`, `remove_inbox`, `upsert_history` |
+| `inbox.list`（扩展） | `{}` | 在 Phase 1 基础上可选附带 `history: Array<{ id, sessionId, sessionTitle, kind, title, decision?: "approved"\|"rejected", resolvedAt }>` | `upsert_inbox`, `remove_inbox`, `upsert_history` |
 | `git.diff` | `{ session: string, path?: string, commit?: string, scope?: "uncommitted" \| "branch" }` | `{ session, state?: "noRepository" \| "unavailable", reason?: "noFolder", error?, path?, branch?, baseBranch?, commits: Array<{ hash, title, author?, at? }>, hunks: Array<{ header, lines: Array<{ kind: "ctx"\|"add"\|"del", oldLine?, newLine?, text }> }>, truncated?: boolean }` | `replace_diff` |
 | `session.info` | `{ session: string }` | `{ session, state?: "unavailable", overview: { model?, thinking?, tokensUsed?, tokensLimit?, costUsd?, workingDir?, branch? }, trace: Array<{ id, step, ms, status }>, prompt?: string, tasks: Array<{ id, title, status }> }` | `replace_session_info` |
 | `home.overview` | `{}` | `{ piName, apps: Array<{ id, title, description, route }>, globalThingsState?: "unavailable", globalThings: Array<{ id, kind, title, status? }> }` | `replace_home` |
@@ -190,3 +192,45 @@
 - `settings.toggle_plugin`: `{ id: string, enabled: boolean }` -> `{ ok: true, pendingApply?: number }`（被拒绝时根据上游 `SwitchRefusal` 返回详细原因，包含 `also` 需同时切换的插件名或 `blocked` 的阻挡插件与链路，不自动连带切换）
 - `settings.apply_plugins`: `{}` -> `{ ok: true, restartNeeded?: true }`（读取上游 `ControlPlugins.lastApply` 中对应 `seq` 的 `ApplyRecord` 并按 `recordFailed` 判定：步骤停止或任意宿主/插件失败时返回 `error`，仅在成功时返回 `result`；记录在 5 秒内没有送达时同样返回 `error`（`unavailable`），说明结果未知；`record.restartNeeded.length > 0` 时附带 `restartNeeded: true`）
 - `preferences.set_language`: `{ language: "zh-Hans" | "en" | null }` -> `{ ok: true }`（其余值返回 `invalid_params`；写入使用刚读到的 `current.version`，`version === 0` 返回 `unavailable`）
+
+### 2.5 S3 扩展：模型、排队、提问与会话操作 (`v1` 向后兼容扩展)
+
+只加可选字段、新主题与新方法，旧客户端不受影响。所有方法都以 `ctx.principal` 的权限执行，拒绝原因原样放进 `error.message`。
+
+| 主题 (`topic`) | 订阅参数 (`params`) | `snap.data` 结构 | 支持的 `ops` 操作 |
+| :--- | :--- | :--- | :--- |
+| `models.list` | `{ session: string }` | `{ session, state?: "unavailable", error?, partial?: true, current: { provider, model, thinking } \| null, canSet: boolean, providers: Array<{ provider, name, providerName, models: Array<{ model, name, reasoning, contextWindow }> }> }` | `replace_models` |
+| `transcript.entries`（扩展） | 不变 | 增加 `queue?: Array<{ item, mode: "steer"\|"follow-up", text, author?, mine }>`、`runError?: { reason, detail? }`；用户条目增加 `author?` | `set_queue`；`set_run` 可带 `runError` |
+| `inbox.list`（扩展） | 不变 | `waiting[]` 增加 `why?`、`asker?`、`question?`、`choices?: string[]`、`expiresAt?`、`canAnswer?`、`anchor?: { session, conversation, entryId? }`；`history[]` 增加 `outcome?: "resolved"\|"declined"\|"expired"\|"closed"`、`closedWhy?: "withdrawn"\|"asker-gone"\|"place-gone"`，`decision` 改为可省略 | 不变 |
+| `session.info`（扩展） | 不变 | `overview` 增加 `contextTokens?`、`billing?: "subscription"\|"api-key"` | 不变 |
+
+**动作方法 (`call.method`)**：
+- `transcript.withdraw`: `{ session: string, item: number }` -> `{ result: "withdrawn" | "gone", text?: string }`
+- `session.set_model`: `{ session: string, provider: string, model: string, thinking: "off"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max" }` -> `{ ok: true }`
+- `session.compact`: `{ session: string, instructions?: string }` -> `{ ok: true }`
+- `sessions.rename`: `{ session: string, title: string }` -> `{ ok: true }`
+
+**字段与上游来源**：
+- **`models.list`**（上游 `@earendil-works/pi-roam/v1/providers` 的 `SessionModels { workspace: session, agents: "own" }`、`@earendil-works/pi-roam/v1/sessions` 的 `ConversationChoice` 与 `AgentKind`）：
+  - `current` 是主对话当前的选择（`ConversationChoice.model`），没有选择时为 `null`。`provider` 是 Provider 的 thing id，不是厂商名；`thinking` 原样来自上游，模型不支持时由上游在运行时收窄。
+  - `canSet`：当前用户在该会话的 `AgentKind` 上有 `configure` 权限时为 `true`。为 `false` 时列表仍可查看。
+  - `providers` 的行只有服务端能读（`SessionModels` 的 `worker` 权限）。插件先以当前用户身份持有同一个 `SessionModels`，被拒绝时返回 `state: "unavailable"` 与 `error`，不读取服务端的行。
+  - `partial: true`：上游还没读完全部 Provider（`complete` 为 `false`）。插件最多等 5 秒再发首个 `snap`，之后读完时用 `replace_models` 补齐。界面不能把 `partial` 的空列表说成"没有模型"。
+  - Provider 增减与当前选择的变化会推送。单个 Provider 的模型目录变化上游不通知，重新订阅即可取到最新值。
+- **`transcript.entries` 的 `queue`**（上游 `ConversationView.docs["pi.inbox"].items`）：
+  - 排队的消息还不是对话条目，没有时间，也可能被撤回，因此单独放一个列表，不混进 `entries`。列表有变化时用 `set_queue` 整体替换；`queue` 缺省等于空列表。
+  - 只含人和 Agent 等待送达的输入。上游内部写入（`mode: "write"`）、请求的回复与状态通知不包含在内。
+  - `item` 是上游的排队编号，供 `transcript.withdraw` 使用；`mine` 表示由当前用户发送，只有自己的消息能撤回。
+- **`author`**（上游 `inputAuthor(entry)`、`ChatData.author`）：发送者的显示名，拿不到时省略。
+- **`runError`**（上游 `docs["pi.live"].runFailure`）：`run` 为 `failed` 时带上，`reason` 与 `detail` 原样透传，例如 `{ reason: "no_model", detail: "No model is configured" }`。`set_run` 不带 `runError` 表示清除。
+- **`inbox.list` 的提问与定位**（上游 `RequestView`、`QuestionInput`）：
+  - `kind` 就是上游的请求类型（`RequestView.type`），不再另加 `type`。所在位置已经在 `sessionTitle`（`RequestView.place`）。
+  - `question` 与 `choices` 只在 `kind` 为 `pi.things.question` 时带上，`choices` 省略表示自由作答。其他类型不解析 `input`。
+  - `anchor` 只在当前用户读得到来源对话时带上。`entryId` 与 `transcript.entries` 的条目 id 一致：优先 `tool_<toolCall>`（代码模式内部调用的 `/cN` 后缀会去掉，因为条目只有外层调用），否则为 `entry_<entry>`。
+  - `history[]` 的 `decision` 只在 `resolved` 与 `declined` 时带上；过期与关闭的请求没有人作出决定，只有 `outcome`。
+- **`session.info` 的 `contextTokens`**：上游没有公开该值。插件按经典模式页面的算法（`plugins/transcript/conversation-figures.ts` 的 `contextOf`）从已提交的条目推算，算不出时省略。这是一份复制逻辑，升级上游时要核对。
+- **`session.info` 的 `billing`**（上游 `ModelProvider.info.method`）：`oauth` → `"subscription"`，`api_key` → `"api-key"`。读不到时省略。
+- **`transcript.withdraw`**（上游 `AgentConversation.withdraw`）：`text` 是撤回前从队列读到的原文，便于放回输入框；`gone` 表示 Agent 已经取走，或该项不存在。撤回他人的消息返回 `forbidden`。
+- **`session.set_model`**（上游 `AgentKind.setModel`）：作用于主对话，主对话的选择同时是新对话的默认值。模型不在列表里时上游返回 `forbidden`。
+- **`session.compact`**（上游 `AgentConversation.compact`）：压缩结束后才返回，可能要几十秒。内容太少、正在压缩或压缩失败时返回 `error`。`instructions` 长度 1–1 000 000，空白等于不带。
+- **`sessions.rename`**（上游 `Workspace.setName`）：`title` 去掉首尾空白后长度 1–200，否则返回 `invalid_params`。

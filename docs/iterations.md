@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）与 S2 收尾（N1–N8）的代码已完成。S1 与 S2 仅差真机与真实服务端验收。接下来进入 S3。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）与 S2 收尾（N1–N8）的代码已完成。S1 与 S2 仅差真机与真实服务端验收。S3 进行中。
 > **基线**：代码基于 `5525dc0`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -13,11 +13,11 @@
 | **D1** | S1 撤下 Inbox 的原生 `Approve`，审批先走经典模式；S4 恢复 `question` 的原生作答 | S1、S4 |
 | **D2** | MVP 只原生支持 `question`。`elevation`、`thing`、MCP `sign-in` 只展示详情，作答走经典模式深链。G4 的 P0 范围相应缩小，提权表单与 `Take back` 移到 S8+ | S4、S8+ |
 | **D3** | Windows 的构建与测试在 S1 进入 CI；IME 与系统材质仍需真机验收 | S1、每个迭代 |
-| **D4** | 放弃 1.10 兼容，`peerDependencies` 收紧到 `>=1.11.0 <1.12.0` | S3 |
+| **D4** | 放弃 1.10 兼容，`peerDependencies` 收紧到 `>=1.11.0 <1.12.0`。**暂缓**：官方 macOS 客户端仍是 1.10.0（见下） | 官方客户端升级后再定 |
 | **D5** | 界面一律以最新设计稿为准，已实现的代码向设计稿对齐。Windows 增加 `Ctrl+Alt+G` 切换重制与经典 | SD，其余画板随各迭代 |
 | **D6** | 界面支持简体中文与英文，在 Your Settings → Preferences 切换，默认跟随系统语言。文字统一放在 [`i18n-tokens.json`](i18n-tokens.json) | S1（底座与改用键）、S2（设置入口与同步） |
 
-**D4 的影响**：[`todo.md`](todo.md) 与 [`architecture.md`](architecture.md) 记载保留 1.10 是为了兼容 macOS 正式版内置的 `1.10.0` 运行时。收紧后，仍停留在该版本的 Pi 装不上本插件，重制版会停在经典模式。S1、S2 不依赖这项改动，所以放到 S3，动手前先确认正式版客户端内置的运行时版本（见 S3-0）。
+**D4 为什么暂缓**：保留 1.10 是为了兼容官方 macOS 客户端内置的运行时（见 [`todo.md`](todo.md) 与 [`architecture.md`](architecture.md)）。S3-0 核对后，该客户端仍是 1.10.0，且现有插件在 1.10.0 上能正常通过类型检查与测试。现在收紧，用官方 macOS 客户端的人就装不上本插件，重制版会停在经典模式。等官方客户端升到 1.11 再执行。
 
 **D5 的边界**
 - 对齐的是布局、控件、度量、快捷键与交互。画板里的会话、模型、费用等是示例内容，不能写进代码，仍按 §3 第 2 条处理。
@@ -618,35 +618,58 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 ## 6. S3：协议扩展
 
-**目标**：把 M2 需要的数据面一次定稿。只有 S3-1 合并后，插件与 Odin 两边才能并行。
+**目标**：把 M2 需要的数据面一次定稿，并第一次对着真实的上游服务端跑测试。本轮不做界面，唯一的例外是历史里新出现的"已过期 / 已关闭"，不能显示成"已拒绝"。
 
-- [ ] **S3-0 前置核对**
-  - macOS 正式版客户端内置的运行时版本，用于执行 D4。已知 `v1.10.0` 的包名还是 `@earendil-works/p4`，也没有 `vcs` 插件，而本插件静态导入 `@earendil-works/pi-roam/v1/vcs`，按源码看在 1.10 上已经加载不了；
-  - `othersCanSend` 对应的上游契约。尚未找到来源，找不到就不加该字段，`Chat` 入口保持现状。
-- [ ] **S3-1 定稿 `docs/protocol.md`**（下表），同时修正 `hello` 示例里过期的 `1.10.x`。
-- [ ] **S3-2 插件实现** — `plugin/protocol.ts`、`stream.ts`、`package.json`、`test/`。
-- [ ] **S3-3 Odin 解析与请求构造** — `odin/src/proto/stream.odin` 与测试，读取同一份 fixture。
+### S3-0 前置核对（已完成，2026-12-24）
 
-| 扩展 | 字段或参数（建议） | 上游来源 |
-| :--- | :--- | :--- |
-| `models.list`（topic） | `{ provider, name, providerName, models: [{ model, name, reasoning, contextWindow }] }[]` | `SessionModels.list` → `ProviderRows` |
-| `session.set_model` | `{ session, provider, model, thinking }`，`thinking` 必填，取值 `off`…`max` 七级 | `AgentKind.setModel`、`ModelChoice` |
-| `session.compact` | `{ session, instructions? }` | `AgentConversation.compact` |
-| `sessions.rename` | `{ session, title }` | `Workspace` 的 `rename` 权限（`setName`） |
-| `transcript.entries` 扩展 | `queued?: "steer" \| "follow-up"`、`item?: number`、`author?` | 上游 `pi.inbox` 队列、`inputAuthor` |
-| `transcript.withdraw` | `{ session, item }` → `{ result: "withdrawn" \| "gone", text? }` | `AgentConversation.withdraw` |
-| `inbox.list` 扩展 | `type`、`why?`、`place?`、`question?`、`choices?: string[]`、`expiresAt?`、`canAnswer`、`anchor?: { session, conversation, entry? }` | `RequestView`、`QuestionInput` |
-| `inbox.list` 历史 | `outcome: "resolved" \| "declined" \| "expired" \| "closed"`、`closedWhy?`，保留旧 `decision` | `RequestOutcome` |
-| `session.info` 扩展 | `contextTokens?`、`billing?: "subscription" \| "api-key"` | 见下 |
-| `hello` 扩展 | `userName?` | 当前登录的 `principal` |
+- [x] **D4 的前提不成立，本轮不执行。** 官方 macOS 客户端目前是 1.10.0，内置的包名已经是 `@earendil-works/pi-roam`，也带 `vcs` 插件。把现有插件放到这个版本的包上，类型检查、34 项测试与 `plugin check` 全部通过。此时收紧到 `>=1.11.0`，会让用官方 macOS 客户端的人装不上插件。保留 `>=1.10.0 <1.12.0` 与 `COMPAT_P4_PREFIX`，等官方客户端升到 1.11 再由用户决定。
+- [x] **`othersCanSend` 没有上游来源**，不加该字段，`Chat` 入口保持现状。
+- [x] **运行版本读不到。** `ServerRuntime` 没有公开版本，`package.json` 也没有导出。`hello.p4` 继续是常量，在 `protocol.md` 注明它是面向的版本范围。
+- [x] **可以用官方测试包起真实的 Pi。** `@earendil-works/pi-roam/v1/testing` 的 `testServer` 在测试进程里启动真正的服务端、会话 worker 与一个脚本化的模型，约 0.7 秒就绪，数据与主目录都在临时目录。S3 完成标准里的"对真实 Pi 逐个调用一次"改用它自动执行。
 
-**说明**
+### S3-1 协议定稿
+
+- [x] `docs/protocol.md` §2.5。与原计划的差别：
+  - 排队消息放在单独的 `queue` 列表，不给条目加 `queued`：协议没有删除条目的操作，撤回后条目会留在界面上。
+  - `inbox.list` 不加 `type` 与 `place`，它们就是已有的 `kind` 与 `sessionTitle`。
+  - 新增 `runError`：真实 Pi 上会话没有模型时运行会直接失败，只有一个 `failed` 说明不了原因。
+
+### S3-2 插件与真实 Pi 修复
+
+用真实 Pi 扫一遍现有主题与方法，发现两处 mock 测不出的错误，都会影响用户：
+
+- [ ] **O1 从 Odin 新建的会话可能没有模型，首条消息直接失败**（复现）— `plugin/stream.ts`
+  - 现状：新建会话时取第一个可用模型，但没有等上游读完模型列表（`SessionModels.complete`）。没有别的页面持有该列表时拿到的是空列表，会话不带模型，运行以 `no_model` 失败。
+  - 改为等 `complete` 之后再取，最多 5 秒。`session.info` 的上下文窗口与 Provider 的模型数用同一个读取函数。
+- [ ] **O2 Providers 画板在真实 Pi 上永远显示"不可用"**（复现）— `plugin/stream.ts`
+  - 现状：用空 id 代表根工作区。上游只有 `Workspace`、`SelectionList`、`ThingsList` 接受这种写法，`ManagedThingsList` 与 `SessionModels` 返回 `forbidden`，于是 `providers` 被省略，`things` 为空，所有者也一样。
+  - 先取得根工作区的真实 id 再使用。
+- [ ] **O3 真实 Pi 测试** — `plugin/test/live-pi.ts`、`plugin/test/live.test.ts`
+  - 每个主题收到一次正确的首个 `snap`，每个方法至少成功调用一次；`inbox.undo` 只核对固定错误。
+  - O1、O2 与 S3 的全部新增字段都在这里核对，权限不足用只读用户验证。
+- [ ] **P1 协议类型与校验** — `plugin/protocol.ts`：§2.5 的类型、参数校验、`set_queue` 与 `runError` 的差量。
+- [ ] **P2 主题** — `plugin/stream.ts`：`models.list`，以及 `transcript.entries`、`inbox.list`、`session.info`、`hello` 的新字段。
+- [ ] **P3 方法** — `plugin/stream.ts`：`transcript.withdraw`、`session.set_model`、`session.compact`、`sessions.rename`。
+
+### S3-3 Odin 解析与请求构造
+
+- [ ] **Q1 解析与存储** — `proto/stream.odin`：§2.5 的全部字段与两个新 op。未知的 `thinking`、`outcome` 原样保留，不归到默认值。
+- [ ] **Q2 请求构造** — `proto/stream.odin`：四个新方法与 `models.list` 的订阅帧；登记 pending，失败时 S4 能拿到原因。
+- [ ] **Q3 订阅推导** — `subscriptions.odin`：`models.list` 在打开会话时需要，推导与测试先写好，但不放进 `ENABLED_TOPICS`，等 S4-A 的菜单接上再开。
+- [ ] **Q4 历史里的过期与关闭** — `board_inbox.odin`：显示"已过期""已关闭"与关闭原因，不当成拒绝。
+
+### 说明
+
 - **审批没有命令、路径或 `once / session / always` 范围。** 上游的请求声明只有 `question`、`elevation`、`thing`、MCP `sign-in`，以及已停用的 `role`。`question` 的选项是 2–10 个字符串，服务端校验答案必须是其中之一，没有多选，也没有附加说明。
-- **`contextTokens`**：上游没有直接给出该值，经典模式在页面端按已提交的条目推算（`plugins/transcript/conversation-figures.ts` 的 `contextOf`）。插件用同一算法，算不出时不发送该字段。这是一份复制逻辑，升级上游时要核对。
-- **`billing`**：由 `ModelProvider.info.method`（`oauth` 或 API key）得出。
-- **D4**：`peerDependencies` 改为 `>=1.11.0 <1.12.0`，删除 `COMPAT_P4_PREFIX`，并同步更新 `todo.md` 与 `architecture.md`。`P4_TARGET_RANGE` 目前是写死的常量，不反映实际运行版本，如果上游有公开的版本读取方式就换成真实值。
+- **`contextTokens` 是复制的算法**，来源见 `protocol.md`，升级上游时要核对。
+- **停止运行会退回排队消息。** 上游把调用者自己排队的消息退回来，隐藏的经典模式输入框会把它们收进草稿。S4-C 做撤回时要考虑这一点，避免两边各留一份。
 
-**完成标准**：两端测试读取同一组 fixture；每个新增 call 都有权限不足与参数错误的测试；对真实 Pi 逐个调用一次并在经典模式核对结果。
+**完成标准**
+1. 两端测试读取同一组 fixture。
+2. 每个新增方法都有权限不足与参数错误的测试。
+3. 每个新增方法与字段都在真实 Pi（`testServer`）上核对过。
+4. 同一套插件测试在 1.10.0 的包上也通过。
+5. 统一验证命令全绿。
 
 ---
 
