@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A 已合并（`8f68c2b`），S1-B（B1–B11）已完成待确认合并。
-> **基线**：代码为 `8f68c2b`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）与 S1-B（`f1306b0`）已完成，下一步是 S1-C。S1-C 完成前不要发布：假的批准按钮仍会先显示"已批准请求"，再被服务端拒绝。
+> **基线**：代码为 `f1306b0`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -175,26 +175,62 @@ S1-A 复查发现的问题（B6–B10 已用临时测试复现，B11 来自读�
   - 经典模式会把 `/at/w/<id>` 替换成完整地址，按字符串去重因此失效，重复点击同一会话会多出一条历史记录。改为按目标去重：同一会话、同一 `~new` 工作区或同一设置页不重复发送，也不重新订阅。
   - 侧栏的 `Things` 按钮点了没有任何效果，先隐藏，等接上真实数据再恢复。菜单里的同名项由 C4 处理。
 
-### S1-C 画板清理（C1–C4 可由不同人并行）
+### S1-C 画板清理与 S1-B 修复
 
-S1-B 合并后再开始，C1 依赖它修好的延迟拒绝状态。每条线同时把自己文件里留下来的界面文字改用 `i18n-tokens.json` 的键，缺的键补在对应区域，并删除 A8 里自己的豁免。
+先做 C0，合并后 C1–C4 可由不同人并行。行号以 `f1306b0` 为准。
 
-- [ ] **C1 Inbox** — `board_inbox.odin`：删除假命令框、两套假选项、3 条假历史与假引用文案。详情区只展示真实标题与摘要，操作为 `Decline` 和"在经典模式中处理"。"Open conversation"选中对应会话。
-- [ ] **C2 Home / Settings** — `board_home.odin`、`board_settings.odin`：
-  - 删除假 Provider、假项目与分支、假计数、`Radius connected`、`Click`；
-  - 未接数据的 Settings 分区换成经典模式卡片；
-  - Plugins 页在 S2 接上真实列表之前不发任何开关或 Apply 调用；
-  - Account 各分区改为对应内容，未实现的换成经典模式卡片。
-- [ ] **C3 Coding** — `board_coding.odin`：
-  - 删除 `Subagents · 2 running`、假引用条、强制插入的压缩标记、假 token 与费用、`CH 91%`、假 Diff 与评审线程、假文件树、假终端屏幕、假 Summary 与会话设置；
-  - 删除"邀请链接已复制""已创建终端""已回复代码评审"等未发生的成功提示；
-  - 隐藏没有实现的按钮；聊天的 `Copy` 写入剪贴板，`Quote` 插入 Composer；
-  - 新建会话没有选项目时，Composer 的占位文字改用 `composer.placeholder`。
-- [ ] **C4 协作与菜单** — `board_collab.odin`、`menu.odin`、`titlebar.odin`、`panes.odin`：
-  - Markdown、Canvas、HTML Widget 换成经典模式卡片；Session Info 显示空态；
-  - 删除 `⌘K` 与下拉框里的假模型、项目、消息、文档，以及没有动作的菜单项（包括切换 `Things`）；
-  - 去掉没有实现的快捷键标注。`shell_handle_key` 目前只处理 `⌘K`、`⌘N`、`⌘B`、`⌘,`、`F5`、`Esc` 与输入框编辑键，菜单和快捷键页却另外标了 `⇧⌘F`、`⇧⌘I`、`⌘J`、`⇧⌘M`、`⌘\`、`⌘W` 等十余个。SD-2 实现后再逐个恢复；
-  - 发送模式下拉里 `Steer` 旁的 `⏎` 也去掉，回车按当前选中的模式发送，不一定是 `Steer`。
+- C0 独占 `shell.odin`、`engine.odin`、`proto/stream.odin`、`honesty_test.odin`、`engine_test.odin`。C0 合并后，C1–C4 只在这些文件里删除自己的豁免，以及只为自己画板存在的状态与动作。
+- `i18n.odin` 的键与 `i18n-tokens.json` 只追加。C1–C4 把自己文件里的界面文字全部改用键，对照表里大多已有，先查再补。
+- 各画板的经典模式卡片统一用 `build_classic_fallback_card`，跳转统一用 `open_in_classic`，地址见[附录 B](#附录-b经典模式地址)。
+- 没有订阅的数据不能写成"没有内容"。例如 Changes 在 S2 之前显示经典模式卡片，不显示"没有改动"。
+
+**C0 共用修复**（除 C0.6 外都已用临时测试复现，未在真机上验证）
+
+- [ ] **C0.1 新建会话入口不一致**：`⌘N`、快捷菜单与无障碍的"新建会话"会立刻发送空的 `sessions.create`，凭空多出一个空会话；侧栏按钮、命令面板与经典模式则打开新建会话页。全部改为打开 `~new`，带上当前会话的项目，没有就用根工作区。`sessions.create` 只在新建会话页发送第一条消息时发出。
+- [ ] **C0.2 未连接时的写操作**：请求被宿主丢弃，界面没有提示，`pending_calls` 里的记录到重连后仍在。未连接时所有写操作（置顶、归档、停止、新建等）都不发送，提示 `status.not_connected`，也不记入 `pending_calls`。延迟拒绝沿用现有的"未发送"状态。
+- [ ] **C0.3 会话加载失败后无法重试**（B11 引入）：`transcript.entries` 订阅返回错误后，再点同一会话不发任何请求。`error` 帧带 `subId` 且对应当前订阅时，清掉该订阅 id，再次点击即可重新订阅，并让用户看到失败原因。
+- [ ] **C0.4 失败的文字放错会话**（B9 引入）：在会话 1 发送失败时，如果已切到会话 2，原文会出现在会话 2 的 Composer 里，再按发送就发给了会话 2。连发两条后断线，只恢复后一条，前一条丢失。改为：
+  - 未决调用记下目标会话或 `~new` 工作区，原文只放回同一目标；用户不在那里就先保留，回到那里且 Composer 为空时再放回；
+  - 多条失败的原文按发送顺序全部保留。
+- [ ] **C0.5 发送途中断线的提示**：新建会话时断线，提示仍是"正在创建会话…"。改为说明连接已断开、消息可能已经送达，避免用户直接重发。
+- [ ] **C0.6 挂起的拒绝遇到"在经典模式中处理"**（来自读代码）：切换会立即发出挂起的拒绝，与用户的选择相反。对同一条请求选择到经典模式处理时，先撤销挂起的拒绝再切换。
+- [ ] **C0.7 Inbox 按序号选中**：列表在出帧与操作之间变化时，用户对 B 点"拒绝"，实际拒绝的是 A；详情也会悄悄换成另一条。选中项与无障碍动作改按请求 id，请求消失后取消选中，不自动落到相邻的一条。会话列表的无障碍动作同样改按会话 id。
+- [ ] **C0.8 诚实性测试的盲区**：现在的测试从不打开菜单、命令面板与下拉框，也不渲染有消息的聊天页，那里的假数据全部漏过，因此只看豁免表为空不能证明清理完成。补上：
+  - 快捷菜单、会话菜单、添加视图菜单及其全部子菜单，命令面板的每一页，每种下拉框；
+  - 用 `plugin/test/fixtures/*.json` 渲染有内容的聊天页、Inbox 等待与历史；
+  - 快捷键白名单只留 `shell_handle_key` 真正处理的按键；
+  - 标题栏与标签的文字不再靠固定字符串名单放行；
+  - 新命中的内容先登记为对应各线的豁免，由各线删除。
+
+**C1–C4 各画板**
+
+- [ ] **C1 Inbox** — `board_inbox.odin`
+  - 删除：3 条假历史与 `max(…, 3)` 计数、假命令框、两套假选项与预填备注、没有摘要时编造的引用、假作者 `blur-bench` / `Pi Agent`、每行固定的 `~/Projects/pi-roam-odin`、"记住选择"、`Allow once` / `Allow for this session` / `Submit`；`shell.odin` 里的 `inbox_radio_pick`、`inbox_remember_choice` 一并删除。
+  - 详情只显示真实的标题、摘要、会话与时间；类型按真实的 `kind` 取 `inbox.kind.*`（现在 `pi.things.elevation` 显示为"提问"）。
+  - 操作只有 `Decline` 与"在经典模式中处理"，后者打开该请求的地址。用 `shell_inbox_decline_state` 显示挂起（可撤销）、发送中、未发送（可重试）三种状态。
+  - 历史：选中一条显示它的真实详情；`J` / `K` 在历史页按历史条数移动；`Open conversation` 打开该条自己的会话，不是当前会话。
+  - 行上的 `⋯` 按钮实际是直接拒绝，改成拒绝图标与文字。
+- [ ] **C2 Home / Settings** — `board_home.odin`、`board_settings.odin`
+  - 新建会话页：删除 `This device`、`~/Projects/<name>`、`feat/glass-menu` 与 3 个假建议。`Show me around` 在经典模式打开 `/?app=pi.onboarding.app`，现在两页上的它只会互相跳转。
+  - Home：会话数用真实数据与 `home.sessions_active.*`；删除 7×3 的假条目网格、`10 things`、Radius 卡片、5 个假 Provider 与"已连接"提示，换成经典模式卡片。
+  - Settings：Appearance 的背板与主题是真的，保留；删除无效的 `GLASS-ODIN RENDERING OPTIONS`；Providers、默认模型、Coding Tools、MCP、AGENTS.md、设备、Vault 换成经典模式卡片。
+  - Account：四个分区现在都显示同一份快捷键列表。快捷键页只列真正能用的，删除没有作用的 `Reset shortcut`；其余分区换成经典模式卡片，删除 `Click`。
+  - Plugins：整页换成经典模式卡片，不发 `settings.toggle_plugin` 与 Apply，S2 恢复。`shell.odin` 里的 `settings_checks`、`plugin_toggles`、`plugins_pending_count` 一并删除。
+- [ ] **C3 Coding** — `board_coding.odin`
+  - 聊天：删除 `Subagents · 2 running`、`@src/ui/menu.odin` 引用条、固定插在第 2 条前的压缩标记、"思考了 12 秒"、`This device`、`CH 91% · $0.42`；没有真实用量时不显示上下文用量环。
+  - 按钮：聊天的 `Copy` 写入剪贴板，`Quote` 插入 Composer；`Share` 在经典模式打开该会话；没有实现的附件、提及等按钮隐藏。
+  - Composer 占位文字按场景取 `composer.*`，新建会话没有选项目时用 `composer.placeholder`。
+  - Changes、Files、Terminals：保留读取 store 的渲染代码给 S2 用，没有数据时显示经典模式卡片；删除假 hunk、假提交、假文件树、假终端屏幕与评审线程，不再发 `files.read`、`terminals.create`。
+  - Summary 与会话设置换成经典模式卡片。
+  - 删除"邀请链接已复制""已创建终端""已回复代码评审"等未发生的成功提示。
+- [ ] **C4 协作与菜单** — `board_collab.odin`、`menu.odin`、`titlebar.odin`、`panes.odin`
+  - Markdown、Canvas、HTML Widget、Session Info 换成经典模式卡片，删除其中全部未发生的成功提示；标签名改用类别名，不再叫 `Glass spec.md`、`Menu flow`、`Frame budget`、`Summary #3`。
+  - `⌘K`：只列真实的会话、项目与主题；删除假消息、假模型、假思考深度、假文档，以及没有对应动作的页与命令；项目名的 `pi-roam-odin` 兜底也删除。
+  - 模型与思考深度：没有真实列表与写入方法，删除下拉框、`.Set_Model` / `.Set_Thinking` 与"已切换"提示，S4 恢复。
+  - 菜单：删除没有动作的项（`Copy`、`Quote in reply`、`Comment on line…`、`Blame line`、`Revert change…`、`Things here`、切换 `Things`）；`Split Down` 实际是向右分，删除；`Close the pane` 接上真实动作，否则删除；主题分组的数量用真实长度，不写死 28 与 15。
+  - 快捷键标注：`shell_handle_key` 只处理 `⌘K`、`⌘N`、`⌘B`、`⌘,`、`F5`、`Esc`、Inbox 的 `J` / `K` 与输入框编辑键，其余标注全部去掉，包括 `Steer` 旁的 `⏎`。SD-2 实现后再逐个恢复。
+  - 标题栏：删除头像 `C` / `Click` 与"重制"等中英混排文字，头像位置用通用图标；调试用的 `aim ±8 dp` 不显示在界面上。
+  - 菜单标签现在是"中文 / English"连写，全部改用键，由调用方传入 `I18n_State`。
 
 ### S1-D CI
 
@@ -208,13 +244,14 @@ S1-B 合并后再开始，C1 依赖它修好的延迟拒绝状态。每条线同
 
 ### S1 完成标准
 
-1. `honesty_test` 的豁免表为空并通过。
+1. `honesty_test` 覆盖 C0.8 列出的全部画面，两张豁免表为空并通过。
 2. 真机：在已有会话发送消息，Agent 开始运行；切到 `Chat` 发送时不触发 Agent。
 3. 真机：从 Home、Settings、Inbox、会话页分别按 `F5`，经典模式落在同一页。
 4. 真机：点 `Decline` 后 5 秒内撤销，请求仍在等待；不撤销则在经典模式显示为已拒绝。
 5. 界面与无障碍树里都没有能触发 `approve`、插件开关或 Apply 的入口。
-6. 系统语言为简体中文与英文时，各画面的界面文字分别为全中文与全英文，后端内容除外。
-7. 统一验证命令全绿，CI 三个平台均有结果。
+6. 界面上每个能点的控件都有真实效果：发出请求、改变界面或打开经典模式。
+7. 系统语言为简体中文与英文时，各画面的界面文字分别为全中文与全英文，后端内容除外。
+8. 统一验证命令全绿，CI 三个平台均有结果。
 
 ---
 
@@ -224,7 +261,7 @@ S1-B 合并后再开始，C1 依赖它修好的延迟拒绝状态。每条线同
 
 | 线 | 文件 | 工作 |
 | :---: | :--- | :--- |
-| **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin` | 由当前路由、会话、可见 pane、文件路径、Diff 路径与范围推导"应有订阅"，与已有订阅比对后统一 `sub` / `unsub`，替换 `engine.odin:483` 与 `shell.odin:1885` 的重复逻辑；`snap` 与 `ops` 核对 `subId`，过期的丢弃；带 `subId` 的 `error` 记为该 topic 的错误状态，不再弹成操作失败 |
+| **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin` | 由当前路由、会话、可见 pane、文件路径、Diff 路径与范围推导"应有订阅"，与已有订阅比对后统一 `sub` / `unsub`，替换 `engine.odin:483` 与 `shell.odin:1885` 的重复逻辑；`snap` 与 `ops` 核对 `subId`，过期的丢弃；带 `subId` 的 `error` 记为该 topic 的错误状态，不再弹成操作失败（接管 C0.3 对 `transcript.entries` 的单独处理） |
 | **S2-B 插件** | `plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | `git.status` 与 `git.diff` 增加 `scope?: "uncommitted" \| "branch"`；`providers` 增加 `status: "signedIn" \| "signInAgain"`，`connected` 改为与它一致；新增 topic `preferences`（`{ language: string \| null }`）与方法 `preferences.set_language`（`zh-Hans`、`en` 或 `null`），来源是 `MyPreferences`，键为 `pi.chrome.language` |
 | **S2-C Coding** | `board_coding.odin` | Changes、Files、Terminals 读 store；渲染全部 hunk；`files.read` 处理 `binary` 与 `size`；Tool 与 Thinking 按 `entry.id` 独立折叠；`Uncommitted / Branch` 切换 |
 | **S2-D 其余画板** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`menu.odin` | Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 恢复，用真实 id 与真实待应用数；Account 的 Preferences 页按 `AccountPreferences` 画板接上主题与语言，字号、详细程度、起始应用在接上后端前不显示 |
@@ -478,7 +515,7 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 | 风险 | 应对 |
 | :--- | :--- |
 | 上游私有逻辑的复制品失效：终端标签格式、`contextOf` 算法 | 在代码处标明来源文件；每次升级上游时列为固定核对项 |
-| `elevation`、`thing`、`sign-in` 的审批问题来自读代码，尚未对真实服务器复现 | S1-B 动手前先各触发一次，结果写进测试说明 |
+| `elevation`、`thing`、`sign-in` 的审批问题来自读代码，尚未对真实服务器复现 | 至今未做。S1 验收前各触发一次，结果写进测试说明 |
 | 附录 B 的地址由上游路由代码推出，尚未在真机上逐条打开 | S1-A4 逐条验证后更新附录 |
 | Windows 只有 CI、没有真机时，IME 与材质问题会漏过 | S6 与 MVP 验收必须有真机结果，没有就不算完成 |
 | `SD` 与 S4、S7 都会碰 `shell.odin`、`menu.odin` | `SD-3`、`SD-4` 尽早合并；S4 在 `menu.odin` 只改模型与思考深度的下拉框 |
@@ -513,8 +550,13 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 | Inbox | `/-/~inbox?app=pi.coding.app` |
 | 某条请求 | `/-/~inbox/<request>?app=pi.coding.app` |
 | 新建会话 | `/at/w/<root>/-/~new/<workspace>?app=pi.coding.app` |
+| 会话的 Changes | `/at/w/<session>/-/~side/pi.vcs.changes?app=pi.coding.app` |
+| 会话的 Files | `/at/w/<session>/-/~side/pi.files.pane?app=pi.coding.app` |
+| 会话的 Terminals | `/at/w/<session>/-/~side/pi.terminals.pane?app=pi.coding.app` |
+| 会话的 Session Info | `/at/w/<session>/-/~side/pi.debug.session-info?app=pi.coding.app` |
 | 会话或项目设置 | `/at/w/<workspace>/settings` |
 | Home | `/?app=pi.home.app` |
+| 新手引导 | `/?app=pi.onboarding.app` |
 | Plugins | `/?app=pi.chrome.plugins` |
 | 个人设置 | 当前地址加 `modal=pi.chrome.me` |
 
