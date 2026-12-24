@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）与 S1-D（`5bb8cb7`）的代码已完成。S1 还差三平台 CI 结果与真机验收。下一步是 S2-A：E1（macOS CI）已修，先修其余 S1-D 遗留问题（E2–E6），再做订阅底座（E7–E11）。
-> **基线**：代码为 `5bb8cb7`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）与 S1-D（`5bb8cb7`）的代码已完成。S1 还差 macOS 的 CI 结果与真机验收，零分叉、插件与 Windows 的 CI 已通过。下一步是 S2-A：E1 已完成，先修其余 S1-D 遗留问题（E2–E6），再做订阅底座（E7–E11）。
+> **基线**：代码为 `8216132`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -100,12 +100,12 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | 检查 | 结果（2026-12-24，S1-D） |
 | :--- | :--- |
 | `check-zero-fork.sh` | 通过 |
-| Odin 单测 | 51 / 51（含 D1–D11 新增 9 项测试，`honesty_test` 两张豁免表为空且不再放行 `tool_status`，零泄漏） |
+| Odin 单测 | 51 / 51（含 D1–D11 新增 9 项测试，`honesty_test` 两张豁免表为空且不再放行 `tool_status`，零泄漏）。`8216132` 另在 UTC、无效时区等 5 种 `TZ` 下各跑一遍，均通过 |
 | 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`；`npm test` 27 / 27（16 项服务端/适配器/fixture + 11 项页面），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（链接当日重编的静态库） |
 | `visual-review` | 40 / 40 帧通过（en / zh-Hans 各 20 帧，新增 16 帧均已逐张核验） |
-| CI（`.github/workflows/ci.yml`） | 在干净克隆里按步骤模拟：插件作业通过；macOS 作业在 E1 修复后全部通过（单测 51 / 51，`swift test` 63 / 63）；Windows 作业无法在本机模拟。GitHub 上的实际结果待首次运行后填写 |
-| Windows 与真机 | 未验证（本机无 `dotnet` 与 Windows 环境，真机交互项待验收） |
+| CI（`.github/workflows/ci.yml`） | `8216132`：零分叉、插件、Windows 通过。Windows 为 Odin 单测 51 / 51（GPU 冒烟未跳过）、WinUI 宿主编译 0 警告、`PiRemastered.Tests` 9 / 9。macOS 未验证：两次因 GitHub 没有可用的 arm64 机器被取消，一个步骤都没执行；同样的步骤在本机干净克隆里通过（51 / 51、63 / 63） |
+| Windows 与真机的界面操作 | 未验证（CI 只跑自动化测试，不包括真实窗口里的操作） |
 
 ---
 
@@ -327,6 +327,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
   - 现状：Odin 发布包只带 Windows 的 wgpu 库。macOS 作业在 `odin check` 报 `Could not find the compiled WGPU Native library`，后面的步骤都不会执行。
   - 安装 Odin 后，下载 `wgpu-native` `v29.0.1.1` 的 `wgpu-macos-aarch64-release.zip`，解压到 `$(odin root)/vendor/wgpu/lib/wgpu-macos-aarch64-release/`。已在干净克隆验证：补上后 `odin check`、单测 51 / 51、`make -C odin`、`swift test` 63 / 63 全部通过。
   - 下载的 Odin 与 wgpu 压缩包都核对发布页公布的 SHA-256。`macos-26` 是 arm64，删掉不存在的 `odin-macos-amd64` 分支。
+  - 首次 CI 又发现一个产品问题：系统时区为 UTC 时，界面所有时间都是空的。Odin 用 `(nil, true)` 表示 UTC，原代码把 `nil` 当成时区未知。已在 `8216132` 修复。runner 的时区是 UTC，本机模拟 CI 时要设 `TZ=UTC`。
 - [ ] **E2 输入的文字会消失**（D2 带来的回归）— `shell.odin`、`engine.odin`
   - 启动后还没连上就开始输入，会话列表一到，界面自动选中第一个会话，文字被清空且没有保存。
   - 在根工作区的新建会话页输入，`hello` 到达后草稿键从 `new:ws_root` 变成 `new:`，文字从界面上消失。
