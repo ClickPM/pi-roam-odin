@@ -203,7 +203,7 @@ test_classic_mode_zero_gpu_and_ondemand_frames :: proc(t: ^testing.T) {
 	pi_odin_view_resize(view, 1280, 800, 1.0)
 	_ = pi_odin_view_frame(view, 2.0)
 
-	key_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4B, modifiers = 2}
+	key_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .K), modifiers = 2}
 	testing.expect(t, pi_odin_view_key(view, &key_k), "Ctrl+K should open command palette")
 	testing.expect(t, view.shell.palette.open, "palette should be open")
 
@@ -574,7 +574,7 @@ test_hit_test_titlebar_ime_and_a11y :: proc(t: ^testing.T) {
 	testing.expect(t, mock.a11y_changed_count > 0, "a11y_changed must be signaled on structural updates")
 
 	// Enter submits composer text over transport
-	enter_key := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+	enter_key := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Enter)}
 	testing.expect(t, pi_odin_view_key(view, &enter_key), "Enter should submit composer")
 	found_send := false
 	for frame in mock.transport_sends {
@@ -1407,12 +1407,25 @@ test_routes_appendix_b_and_settings_account_lifecycle :: proc(t: ^testing.T) {
 	testing.expect_value(t, store.route_kind, proto.Route_Kind.Inbox)
 	testing.expect_value(t, store.route, "/-/~inbox?app=pi.coding.app")
 
-	// Close Settings with no saved return route falls back to active session, then Home
+	// Settings reached by the hidden page (Classic, deep link) also returns to the page it covered
 	_ = proto.parse_page_message(&store, `{"type":"route","entry":"/at/w/ws_1/settings"}`)
 	store.active_session_id = strings.clone("ses_active")
 	ui.close_settings(&sh, &store)
+	testing.expect_value(t, store.route, "/-/~inbox?app=pi.coding.app")
+	testing.expect_value(t, store.settings_return_route, "")
+
+	// A page that started on Settings has no origin: closing falls back to the active session, then Home
+	delete(store.route)
+	store.route = ""
+	store.route_kind = .Coding_Session
+	_ = proto.parse_page_message(&store, `{"type":"route","entry":"/at/w/ws_1/settings"}`)
+	testing.expect_value(t, store.settings_return_route, "")
+	ui.close_settings(&sh, &store)
 	testing.expect_value(t, store.route, "/at/w/ses_active?app=pi.coding.app")
 
+	delete(store.route)
+	store.route = ""
+	store.route_kind = .Coding_Session
 	_ = proto.parse_page_message(&store, `{"type":"route","entry":"/at/w/ws_1/settings"}`)
 	delete(store.active_session_id)
 	store.active_session_id = ""
@@ -2549,7 +2562,7 @@ test_c0_1_new_session_entries_open_start_route :: proc(t: ^testing.T) {
 	route_p := `{"type":"route","entry":"/at/w/ses_p?app=pi.coding.app"}`
 	pi_odin_view_page_message(view, string_to_str(route_p))
 	clear_msgs(&mock)
-	key_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4E, modifiers = 2}
+	key_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .N), modifiers = 2}
 	testing.expect(t, pi_odin_view_key(view, &key_n), "Ctrl+N must be handled")
 	testing.expect(t, !has_create_call(mock.transport_sends[:]), "Ctrl+N must not send sessions.create immediately")
 	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Start_Project)
@@ -2629,7 +2642,7 @@ test_c0_2_disconnected_writes_guarded_in_shared_exit :: proc(t: ^testing.T) {
 
 	// 2. Stop via Esc while busy & disconnected -> must NOT send or add pending_calls
 	view.shell.toast_active = false
-	esc_key := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x1B}
+	esc_key := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Escape)}
 	_ = pi_odin_view_key(view, &esc_key)
 	testing.expect_value(t, len(mock.transport_sends), 0)
 	testing.expect_value(t, len(view.store.pending_calls), 0)
@@ -2944,7 +2957,7 @@ test_c0_6_handle_in_classic_cancels_same_pending_decline :: proc(t: ^testing.T) 
 		for s in mock.transport_sends do delete(s)
 		clear(&mock.transport_sends)
 
-		f5 := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x74}
+		f5 := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .F5)}
 		_ = pi_odin_view_key(view, &f5)
 		pi_odin_view_set_active(view, false)
 		testing.expect_value(t, count_rejects(mock.transport_sends[:], "req_1"), 1)
@@ -3005,7 +3018,7 @@ test_c0_7_inbox_selection_and_a11y_actions_by_id :: proc(t: ^testing.T) {
 	testing.expect(t, ses1_a11y >= a11y.NODE_SESSION_BASE && ses2_a11y >= a11y.NODE_SESSION_BASE && ses1_a11y != ses2_a11y, "session a11y IDs must be present and distinct")
 
 	// Move selection to req_2 and render so req_2's Decline button gets an a11y_id
-	key_j := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4A}
+	key_j := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .J)}
 	_ = pi_odin_view_key(view, &key_j)
 	_ = pi_odin_view_frame(view, 1.1)
 	req2_reject_a11y: u64
@@ -3196,7 +3209,7 @@ test_c1_inbox_five_kinds_no_approve_and_history_navigation :: proc(t: ^testing.T
 	testing.expect(t, frame_has_text(view, "Run integration tests?"), "history detail must show selected item title")
 
 	// J moves to second history item (`req_hist_rejected`, session `ses_ungrouped`)
-	key_j := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4A}
+	key_j := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .J)}
 	testing.expect(t, pi_odin_view_key(view, &key_j), "J in history tab must navigate")
 	testing.expect_value(t, view.shell.inbox_selected_id, "req_hist_rejected")
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
@@ -3221,7 +3234,7 @@ test_c1_inbox_five_kinds_no_approve_and_history_navigation :: proc(t: ^testing.T
 	pi_odin_view_page_message(view, string_to_str(route))
 	view.shell.inbox_history_tab = true
 	ui.shell_set_inbox_selected_id(&view.shell, "req_hist_rejected")
-	key_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4B}
+	key_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .K)}
 	testing.expect(t, pi_odin_view_key(view, &key_k), "K in history tab must navigate up")
 	testing.expect_value(t, view.shell.inbox_selected_id, "req_hist_approved")
 }
@@ -3940,7 +3953,7 @@ test_d5_global_and_session_settings_targets :: proc(t: ^testing.T) {
 	// 1. Global settings via Cmd+, while in ses_a must open /at/w/ws_root/settings (NOT ses_a).
 	for s in mock.page_sends do delete(s)
 	clear(&mock.page_sends)
-	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0xBC, modifiers = 8}
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Comma), modifiers = 8}
 	_ = pi_odin_view_key(view, &cmd_comma)
 	testing.expect_value(t, view.store.route, "/at/w/ws_root/settings")
 
@@ -3959,7 +3972,7 @@ test_d5_global_and_session_settings_targets :: proc(t: ^testing.T) {
 	testing.expect(t, has_root_settings_route, "Settings Center fallback card must display root workspace settings URL")
 
 	// Close settings back to ses_a.
-	esc := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x1B}
+	esc := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Escape)}
 	_ = pi_odin_view_key(view, &esc)
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
 	testing.expect_value(t, view.store.active_session_id, "ses_a")
@@ -4233,7 +4246,7 @@ test_d8_d9_d10_labels_inbox_states_and_pre_hello_shortcuts :: proc(t: ^testing.T
 	t_now: f64 = 1.0
 
 	// --- D10: Before hello, Cmd+N and Cmd+, must surface "Not connected" toast ---
-	cmd_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4E, modifiers = 8}
+	cmd_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .N), modifiers = 8}
 	_ = pi_odin_view_key(view, &cmd_n)
 	testing.expect_value(t, view.shell.toast_msg, "Not connected")
 
@@ -4242,7 +4255,7 @@ test_d8_d9_d10_labels_inbox_states_and_pre_hello_shortcuts :: proc(t: ^testing.T
 		delete(view.shell.toast_msg)
 		view.shell.toast_msg = ""
 	}
-	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0xBC, modifiers = 8}
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Comma), modifiers = 8}
 	_ = pi_odin_view_key(view, &cmd_comma)
 	testing.expect_value(t, view.shell.toast_msg, "Not connected")
 
@@ -4608,7 +4621,7 @@ test_e2_user_input_never_disappears :: proc(t: ^testing.T) {
 		_ = pi_odin_view_frame(view, 1.0)
 
 		view_insert_text(view, "first prompt ever")
-		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Enter)}
 		_ = pi_odin_view_key(view, &enter)
 		testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
 		cid := strings.clone(proto.last_pending_call_id(&view.store))
@@ -4642,14 +4655,14 @@ test_e2_user_input_never_disappears :: proc(t: ^testing.T) {
 
 		view_insert_text(view, "hello world")
 		// Move cursor left 5 bytes -> cursor at 6 ("hello |world")
-		left_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x25}
+		left_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Left)}
 		for _ in 0 ..< 5 {
 			_ = pi_odin_view_key(view, &left_k)
 		}
 		testing.expect_value(t, view.shell.composer.cursor, 6)
 
 		// Open Settings modal (Cmd+,) -> underlying composer keeps text and cursor!
-		cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0xBC, modifiers = 8}
+		cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Comma), modifiers = 8}
 		_ = pi_odin_view_key(view, &cmd_comma)
 		_ = pi_odin_view_frame(view, 1.1)
 		testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Settings_Center)
@@ -4657,7 +4670,7 @@ test_e2_user_input_never_disappears :: proc(t: ^testing.T) {
 		testing.expect_value(t, view.shell.composer.cursor, 6)
 
 		// Close Settings modal (Esc) -> text and cursor still unchanged!
-		esc := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x1B}
+		esc := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Escape)}
 		_ = pi_odin_view_key(view, &esc)
 		_ = pi_odin_view_frame(view, 1.2)
 		testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Coding_Session)
@@ -4874,7 +4887,7 @@ test_e5_untitled_session_label_and_create_under_account_modal :: proc(t: ^testin
 		pi_odin_view_page_message(view, string_to_str(start_route))
 		_ = pi_odin_view_frame(view, 1.0)
 		view_insert_text(view, "create untitled")
-		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Enter)}
 		_ = pi_odin_view_key(view, &enter)
 		cid := strings.clone(proto.last_pending_call_id(&view.store))
 		defer delete(cid)
@@ -4943,7 +4956,7 @@ test_e5_untitled_session_label_and_create_under_account_modal :: proc(t: ^testin
 		pi_odin_view_page_message(view, string_to_str(start_route))
 		_ = pi_odin_view_frame(view, 1.0)
 		view_insert_text(view, "create under modal")
-		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Enter)}
 		_ = pi_odin_view_key(view, &enter)
 		cid := strings.clone(proto.last_pending_call_id(&view.store))
 		defer delete(cid)
@@ -5161,7 +5174,7 @@ test_h1_transport_replace_without_close :: proc(t: ^testing.T) {
 
 	// Send an in-flight message that never gets a result on the old socket.
 	view_insert_text(view, "in-flight before reload")
-	enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+	enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Enter)}
 	_ = pi_odin_view_key(view, &enter)
 	testing.expect_value(t, ime.text_buffer_string(&view.shell.composer), "")
 	testing.expect(t, len(view.store.pending_calls) == 1, "in-flight send call must be pending")
@@ -5447,7 +5460,7 @@ test_h5_unlisted_route_session_before_and_after_list_ready :: proc(t: ^testing.T
 		clear(&mock.transport_sends)
 
 		view_insert_text(v, "msg for unlisted b")
-		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Enter)}
 		_ = pi_odin_view_key(v, &enter)
 		sent_to_b := false
 		sent_wrong := false
@@ -5491,7 +5504,7 @@ test_h5_unlisted_route_session_before_and_after_list_ready :: proc(t: ^testing.T
 
 		view_insert_text(v, "wait for list")
 		testing.expect_value(t, v.shell.active_draft_key, "session:ses_b")
-		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Enter)}
 		_ = pi_odin_view_key(v, &enter)
 		_ = pi_odin_view_frame(v, 1.05)
 
@@ -5553,7 +5566,7 @@ test_h5_unlisted_route_session_before_and_after_list_ready :: proc(t: ^testing.T
 		for s in mock.transport_sends do delete(s)
 		clear(&mock.transport_sends)
 		view_insert_text(v, "new in project")
-		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Enter)}
 		_ = pi_odin_view_key(v, &enter)
 		testing.expect_value(t, len(mock.transport_sends), 0)
 		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "new in project")
@@ -5634,11 +5647,11 @@ test_h3_hidden_chat_blocks_input_and_narrow_create_shows_chat :: proc(t: ^testin
 
 			// Typing, paste (Ctrl+V), IME compose, IME commit, and Enter must all be ignored!
 			view_insert_text(v, "ghost")
-			paste_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x56, modifiers = 2}
+			paste_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .V), modifiers = 2}
 			_ = pi_odin_view_key(v, &paste_ev)
 			view_set_ime_composition(v, "ni", 2, 0)
 			view_commit_ime_text(v, "你好")
-			enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+			enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Enter)}
 			_ = pi_odin_view_key(v, &enter)
 
 			testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "keep me")
@@ -5685,7 +5698,7 @@ test_h3_hidden_chat_blocks_input_and_narrow_create_shows_chat :: proc(t: ^testin
 		pi_odin_view_page_message(v, string_to_str(start_r))
 		_ = pi_odin_view_frame(v, 1.05)
 		view_insert_text(v, "hello new narrow")
-		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+		enter := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Enter)}
 		_ = pi_odin_view_key(v, &enter)
 		cid := strings.clone(proto.last_pending_call_id(&v.store))
 		defer delete(cid)
@@ -6131,7 +6144,7 @@ test_j1_shared_session_survives_list_error_and_silent_reconnect :: proc(t: ^test
 	for s in mock.transport_sends do delete(s)
 	clear(&mock.transport_sends)
 	pi_odin_view_text(v, string_to_str("still works during list error"))
-	enter_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x0D}
+	enter_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Enter)}
 	_ = pi_odin_view_key(v, &enter_ev)
 	sent_shared := false
 	for s in mock.transport_sends {
@@ -6290,14 +6303,14 @@ test_j3_window_refocus_while_composer_hidden_restores_focus :: proc(t: ^testing.
 	pi_odin_view_transport_recv(v, raw_data(snap_sessions), c.size_t(len(snap_sessions)), true)
 
 	// 1. Open Command Palette (hides Composer), blur window, refocus window, close palette with Esc.
-	cmd_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x4B, modifiers = 8}
+	cmd_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .K), modifiers = 8}
 	_ = pi_odin_view_key(v, &cmd_k)
 	testing.expect(t, v.shell.palette.open, "Cmd+K must open palette")
 
 	view_set_focus(v, false)
 	view_set_focus(v, true)
 
-	esc := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x1B}
+	esc := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Escape)}
 	_ = pi_odin_view_key(v, &esc)
 	testing.expect(t, !v.shell.palette.open, "Esc must close palette")
 	_ = pi_odin_view_frame(v, 1.0)
@@ -6305,7 +6318,7 @@ test_j3_window_refocus_while_composer_hidden_restores_focus :: proc(t: ^testing.
 
 	// Verify Backspace & Enter actually operate on Composer right away.
 	pi_odin_view_text(v, string_to_str("ab"))
-	bs := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0x08}
+	bs := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Backspace)}
 	_ = pi_odin_view_key(v, &bs)
 	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "a")
 
@@ -6323,7 +6336,7 @@ test_j3_window_refocus_while_composer_hidden_restores_focus :: proc(t: ^testing.
 	testing.expect(t, v.shell.composer_focused, "Composer focus must restore when returning from Files pane after app switch")
 
 	// 3. Settings page (Composer hidden), blur + refocus, close Settings with Esc.
-	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 0xBC, modifiers = 8}
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Comma), modifiers = 8}
 	_ = pi_odin_view_key(v, &cmd_comma)
 	testing.expect_value(t, v.store.route_kind, proto.Route_Kind.Settings_Center)
 	view_set_focus(v, false)
@@ -8289,8 +8302,8 @@ test_m3_home_and_providers_all_states :: proc(t: ^testing.T) {
 	so_noprov := tjson_id(`{"kind":"snap","subId":"%s","topic":"settings.overview","data":{"things":[]}}`, so_sub2)
 	pi_odin_view_transport_recv(v, raw_data(so_noprov), c.size_t(len(so_noprov)), true)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
-	testing.expect(t, has_text(v, "You do not have permission to view global things."), "Home global unavailable must show no_access")
-	testing.expect(t, has_text(v, "You do not have permission to view model providers."), "Home providers omitted must show no_access")
+	testing.expect(t, has_text(v, "Could not read global things. You may not have access."), "Home global unavailable must show no_access")
+	testing.expect(t, has_text(v, "Could not read model providers. You may not have access."), "Home providers omitted must show no_access")
 
 	// 5. Empty
 	ho_empty := tjson_id(`{"kind":"snap","subId":"%s","topic":"home.overview","data":{"piName":"Demo Pi","apps":[],"globalThings":[]}}`, ho_sub2)
@@ -8460,7 +8473,7 @@ test_m4_plugins_states_toggles_apply_and_disable_self :: proc(t: ^testing.T) {
 	ui.shell_toggle_plugin(&v.shell, &v.store, "pi.translations", true)
 	flush_shell_effects(v)
 	cid_ok := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
-	res_ok := strings.concatenate({`{"kind":"result","callId":"`, cid_ok, `","data":{"id":"pi.translations","enabled":true}}`}, context.temp_allocator)
+	res_ok := strings.concatenate({`{"kind":"result","callId":"`, cid_ok, `","data":{"ok":true,"pendingApply":1}}`}, context.temp_allocator)
 	pi_odin_view_transport_recv(v, raw_data(res_ok), c.size_t(len(res_ok)), true)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 	testing.expect(t, !("pi.translations" in v.shell.plugin_pending_toggles), "Pending state must clear on success")
@@ -8480,7 +8493,7 @@ test_m4_plugins_states_toggles_apply_and_disable_self :: proc(t: ^testing.T) {
 	testing.expect(t, has_text(v, "Disable Remastered plugin?"), "Confirmation modal title must be rendered")
 
 	// Pressing Enter immediately activates Cancel (default focus) and sends NO RPC
-	enter_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = 13}
+	enter_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Enter)}
 	_ = pi_odin_view_key(v, &enter_k)
 	testing.expect(t, !v.shell.plugin_confirm_disable_self, "Enter with default focus on Cancel must dismiss modal")
 	testing.expect_value(t, len(mock.transport_sends), 0)
@@ -8502,7 +8515,7 @@ test_m4_plugins_states_toggles_apply_and_disable_self :: proc(t: ^testing.T) {
 
 	// Clear pending toggle via result so Apply can be tested
 	cid_self := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
-	res_self := strings.concatenate({`{"kind":"result","callId":"`, cid_self, `","data":{"id":"clickpm.odin","enabled":false}}`}, context.temp_allocator)
+	res_self := strings.concatenate({`{"kind":"result","callId":"`, cid_self, `","data":{"ok":true,"pendingApply":1}}`}, context.temp_allocator)
 	pi_odin_view_transport_recv(v, raw_data(res_self), c.size_t(len(res_self)), true)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 
@@ -8521,7 +8534,7 @@ test_m4_plugins_states_toggles_apply_and_disable_self :: proc(t: ^testing.T) {
 
 	// Result with restartNeeded: true
 	cid_ap1 := strings.clone(v.store.pending_calls[len(v.store.pending_calls) - 1].call_id, context.temp_allocator)
-	res_ap1 := strings.concatenate({`{"kind":"result","callId":"`, cid_ap1, `","data":{"applied":true,"restartNeeded":true}}`}, context.temp_allocator)
+	res_ap1 := strings.concatenate({`{"kind":"result","callId":"`, cid_ap1, `","data":{"ok":true,"restartNeeded":true}}`}, context.temp_allocator)
 	pi_odin_view_transport_recv(v, raw_data(res_ap1), c.size_t(len(res_ap1)), true)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 	testing.expect(t, !v.shell.plugin_applying, "Apply result must clear plugin_applying")
@@ -8733,7 +8746,7 @@ test_m6_session_info_tabs_and_64kb_prompt_virtualization :: proc(t: ^testing.T) 
 	siu, _ := strings.replace(string(SHARED_FIXTURE_SESSION_INFO_UNAVAIL), `"subId": "s11"`, fmt.tprintf(`"subId": "%s"`, si_sub2_owned), 1, context.temp_allocator)
 	pi_odin_view_transport_recv(v, raw_data(siu), c.size_t(len(siu)), true)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
-	testing.expect(t, has_text(v, "You do not have permission to view this session's info."), "Session Info unavailable must show no_access")
+	testing.expect(t, has_text(v, "Could not read this session's info. You may not have access."), "Session Info unavailable must show no_access")
 
 	// 6. Populated (`session.info.json`) across all 4 tabs
 	si_ok, _ := strings.replace(string(SHARED_FIXTURE_SESSION_INFO), `"subId": "s10"`, fmt.tprintf(`"subId": "%s"`, si_sub2_owned), 1, context.temp_allocator)

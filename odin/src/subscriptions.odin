@@ -146,9 +146,10 @@ derive_desired_subscriptions :: proc(
 		}
 	}
 
-	// M2: Account modal overlays the underlying page; derive subscriptions from the underlying route
-	// so opening or closing Account modal never triggers unsub/resub churn.
-	base_route, base_kind := proto.effective_base_route(store, context.temp_allocator)
+	// M2/N2: Settings and Account overlay the page they were opened from; derive subscriptions from that page
+	// so opening or closing either never triggers unsub/resub churn.
+	base_route, base_kind := proto.overlay_page_route(store, context.temp_allocator)
+	_, overlay_kind := proto.effective_base_route(store, context.temp_allocator)
 
 	active_session := store.active_session_id
 	if base_kind == .Coding_Session {
@@ -228,7 +229,7 @@ derive_desired_subscriptions :: proc(
 		}
 	}
 
-	if (base_kind == .Home_Launcher || base_kind == .Settings_Center || base_kind == .Plugins_Page) && (.Settings_Overview in enabled) {
+	if (base_kind == .Home_Launcher || base_kind == .Plugins_Page || overlay_kind == .Settings_Center) && (.Settings_Overview in enabled) {
 		desired[.Settings_Overview] = Desired_Topic{
 			wanted = true,
 		}

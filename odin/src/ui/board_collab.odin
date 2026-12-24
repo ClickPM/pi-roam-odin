@@ -56,12 +56,17 @@ build_widget_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int)
 @(private)
 sinfo_status_badge :: proc(sh: ^Shell, raw_status: string) -> (label: string, tone: Pill_Tone, show: bool) {
 	switch raw_status {
-	case "running", "busy", "in_progress":
+	// Trace steps carry upstream `StopReason` values, tasks carry `RunState` kinds or live tool states.
+	case "running", "busy", "in_progress", "pending":
 		return shell_tr(sh, .Transcript_Step_Running), .Accent, true
 	case "error", "failed":
 		return shell_tr(sh, .Transcript_Status_Failed), .Red, true
-	case "ok", "done", "completed", "idle":
+	case "ok", "done", "completed", "idle", "stop", "toolUse", "deferred":
 		return shell_tr(sh, .Common_Done), .Green, true
+	case "stopped", "aborted":
+		return shell_tr(sh, .Transcript_Stopped), .Neutral, true
+	case "length":
+		return shell_tr(sh, .Session_Info_Status_Length), .Yellow, true
 	}
 	return "", .Neutral, false
 }
@@ -98,12 +103,13 @@ build_session_info_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx
 		return
 	}
 
-	if si_status == .Loading || si_status == .Disconnected {
+	has_info := store.session_info.session == store.active_session_id
+	if proto.store_topic_waiting(store, .Session_Info) || ((si_status == .Loading || si_status == .Disconnected) && !has_info) {
 		build_pane_state_view(sh, store, fmt.tprintf("##si_load_%d", pane_idx), .Activity, sh.theme.text_muted_color, shell_tr(sh, .Session_Info_Title), shell_tr(sh, .Common_Loading), classic_route = classic_target)
 		return
 	}
 
-	if si_status == .Failed && store.session_info.session != store.active_session_id {
+	if si_status == .Failed && !has_info {
 		build_pane_state_view(
 			sh,
 			store,
@@ -167,7 +173,8 @@ build_session_info_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx
 	sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##si_sp_%d", pane_idx)
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##si_ref_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 24.0)
+	refresh_flags: UI_Box_Flags = si_status == .Loading ? {.Disabled} : {}
+	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##si_ref_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 24.0, extra_flags = refresh_flags)
 	if ref_sig.clicked {
 		shell_request_topic_retry(sh, .Session_Info)
 	}
@@ -230,7 +237,8 @@ build_sinfo_kv_row :: proc(sh: ^Shell, id, label, value: string, is_mono: bool =
 
 	k := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "%s##k", id)
 	k.text = ui_frame_string(&sh.ui, label)
-	k.style.size = {ui_px(130.0, 1.0), ui_px(18.0)}
+	// Same height as the value's first wrapped line, so the label and value share a baseline.
+	k.style.size = {ui_px(130.0, 1.0), ui_px(is_mono ? 16.0 : 16.72)}
 	k.style.font = {size_dp = 11.0}
 	k.style.text_color = sh.theme.text_muted_color
 
@@ -279,7 +287,7 @@ build_sinfo_overview_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_id
 	}
 	if len(ov.model) > 0 {
 		if shown > 0 do _ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##si_d_m_%d", pane_idx), true, true)
-		build_sinfo_kv_row(sh, fmt.tprintf("##si_kv_m_%d", pane_idx), shell_tr(sh, .Session_Info_Model_Provider), ov.model, is_mono = true)
+		build_sinfo_kv_row(sh, fmt.tprintf("##si_kv_m_%d", pane_idx), shell_tr(sh, .Common_Model), ov.model, is_mono = true)
 		shown += 1
 	}
 	if len(ov.thinking) > 0 {

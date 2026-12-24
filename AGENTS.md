@@ -74,6 +74,7 @@ Windows 用 `.\scripts\check-zero-fork.ps1` 与 `.\odin\build.ps1 -Test`，宿�
 - **快捷键标注必须真的能用。** 先在 `shell_handle_key` 实现动作，再显示标注。Windows 写作 `Ctrl+Alt+Shift+键`，`AltGr` 等于 `Ctrl+Alt`，不能误触发。
 - **不要改 `docs/design/canvas/`。** 里面的文件与 Claude 设计画布逐字节一致，改稿在画布里做，再导出覆盖。
 - **隐藏页是唯一的路由权威。** 跳转用 `navigate_to_route`，不要直接写 `store.route_kind`。
+- **键码是平台原生的。** Windows 宿主发 `VK_*`，macOS 宿主发 `kVK_*`，同一个数字含义不同（13 在 Windows 是 Enter，在 macOS 是 `W`）。判断按键用 `key_is`，测试用 `ui.key_code_for`，不写死数字。
 
 ## 协议改动顺序
 

@@ -283,7 +283,7 @@ build_home_global_things_section :: proc(sh: ^Shell, store: ^proto.Stream_Store)
 	ht.style.text_color = sh.theme.text_muted_color
 
 	if store.connected && store.hello_valid &&
-	   (home_st == .Ready || (home_st == .Failed && len(store.home_things) > 0)) &&
+	   (proto.store_topic_showable(store, .Home_Overview) || (home_st == .Failed && len(store.home_things) > 0)) &&
 	   store.home_things_state == .Normal {
 		cnt := ui_make_box_s(&sh.ui, "##home_global_cnt", {.Draw_Text, .No_Touchy})
 		cnt.text = ui_frame_string(&sh.ui, shell_tr_count(sh, .Home_Things_Count_One, .Home_Things_Count_Other, len(store.home_things)))
@@ -299,7 +299,7 @@ build_home_global_things_section :: proc(sh: ^Shell, store: ^proto.Stream_Store)
 		return
 	}
 
-	if home_st == .Loading || home_st == .Disconnected {
+	if proto.store_topic_waiting(store, .Home_Overview) {
 		build_home_status_card(sh, store, "##home_global_load", shell_tr(sh, .Common_Loading), "", false, {})
 		ui_pop_parent(&sh.ui)
 		return

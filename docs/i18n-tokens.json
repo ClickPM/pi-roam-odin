@@ -2365,9 +2365,9 @@
       "en": "Plugins",
       "zh-Hans": "插件"
     },
-    "plugins.all_up_to_date": {
-      "en": "All plugins up to date",
-      "zh-Hans": "所有插件均已是最新"
+    "plugins.nothing_to_apply": {
+      "en": "No changes to apply",
+      "zh-Hans": "没有待应用的更改"
     },
     "plugins.changes_to_apply.one": {
       "en": "{count} change to apply",
@@ -2814,8 +2814,8 @@
       "zh-Hans": "暂无全局条目。"
     },
     "home.global_no_access": {
-      "en": "You do not have permission to view global things.",
-      "zh-Hans": "你没有权限查看全局条目。"
+      "en": "Could not read global things. You may not have access.",
+      "zh-Hans": "无法读取全局条目，可能没有权限。"
     },
     "home.load_failed": {
       "en": "Could not load home overview.",
@@ -2826,8 +2826,8 @@
       "zh-Hans": "尚未配置模型提供商。"
     },
     "settings.providers.no_access": {
-      "en": "You do not have permission to view model providers.",
-      "zh-Hans": "你没有权限查看模型提供商。"
+      "en": "Could not read model providers. You may not have access.",
+      "zh-Hans": "无法读取模型提供商，可能没有权限。"
     },
     "settings.providers.classic_hint": {
       "en": "Add, sign in, or edit providers in Classic.",
@@ -2914,8 +2914,8 @@
       "zh-Hans": "无法加载会话信息。"
     },
     "session_info.no_access": {
-      "en": "You do not have permission to view this session's info.",
-      "zh-Hans": "你没有权限查看此会话的信息。"
+      "en": "Could not read this session's info. You may not have access.",
+      "zh-Hans": "无法读取此会话的信息，可能没有权限。"
     },
     "session_info.trace_empty": {
       "en": "No trace entries yet.",
@@ -2928,6 +2928,10 @@
     "session_info.tasks_empty": {
       "en": "No active tasks.",
       "zh-Hans": "暂无活动任务。"
+    },
+    "session_info.status.length": {
+      "en": "Length limit",
+      "zh-Hans": "达到长度上限"
     }
   }
 }

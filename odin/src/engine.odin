@@ -457,8 +457,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 					(len(ev.call_target_id) > 0 && proto.extract_coding_route_session_id(base_route, v.store.root_workspace) == ev.call_target_id)))
 		if still_on_origin {
 			if len(ev.created_route) > 0 {
-				proto.store_set_route_text(&v.store, ev.created_route)
-				v.store.route_kind = proto.classify_route(ev.created_route)
+				proto.store_set_route(&v.store, ev.created_route)
 				proto.store_record_pending_navigate(&v.store, ev.created_route)
 				nav := proto.build_page_navigate(ev.created_route)
 				defer delete(nav)

@@ -266,7 +266,8 @@ I18n_Key :: enum u16 {
 	Session_Info_Section_Usage_Cost,
 	Session_Info_Section_Live_Tasks,
 	Session_Info_Session_Id,
-	Session_Info_Model_Provider,
+	Common_Model,
+	Transcript_Stopped,
 	Session_Info_Thinking,
 	Session_Info_Location,
 	Session_Info_Tokens_Cumulative,
@@ -277,6 +278,7 @@ I18n_Key :: enum u16 {
 	Session_Info_Trace_Empty,
 	Session_Info_Prompt_Empty,
 	Session_Info_Tasks_Empty,
+	Session_Info_Status_Length,
 
 	// session_settings.*
 	Session_Settings_Title,
@@ -301,7 +303,7 @@ I18n_Key :: enum u16 {
 
 	// plugins.*
 	Plugins_Title,
-	Plugins_All_Up_To_Date,
+	Plugins_Nothing_To_Apply,
 	Plugins_Changes_To_Apply_One,
 	Plugins_Changes_To_Apply_Other,
 	Plugins_Apply_Changes_One,
@@ -609,7 +611,8 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Session_Info_Section_Usage_Cost = "session_info.section.usage_cost",
 	.Session_Info_Section_Live_Tasks = "session_info.section.live_tasks",
 	.Session_Info_Session_Id     = "session_info.session_id",
-	.Session_Info_Model_Provider = "session_info.model_provider",
+	.Common_Model                = "common.model",
+	.Transcript_Stopped          = "transcript.stopped",
 	.Session_Info_Thinking       = "session_info.thinking",
 	.Session_Info_Location       = "session_info.location",
 	.Session_Info_Tokens_Cumulative = "session_info.tokens_cumulative",
@@ -620,6 +623,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Session_Info_Trace_Empty    = "session_info.trace_empty",
 	.Session_Info_Prompt_Empty   = "session_info.prompt_empty",
 	.Session_Info_Tasks_Empty    = "session_info.tasks_empty",
+	.Session_Info_Status_Length  = "session_info.status.length",
 	.Session_Settings_Title      = "session_settings.title",
 
 	.Settings_Title                       = "settings.title",
@@ -641,7 +645,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Settings_Appearance_Palettes_Count   = "settings.appearance.palettes_count",
 
 	.Plugins_Title                        = "plugins.title",
-	.Plugins_All_Up_To_Date               = "plugins.all_up_to_date",
+	.Plugins_Nothing_To_Apply             = "plugins.nothing_to_apply",
 	.Plugins_Changes_To_Apply_One         = "plugins.changes_to_apply.one",
 	.Plugins_Changes_To_Apply_Other       = "plugins.changes_to_apply.other",
 	.Plugins_Apply_Changes_One            = "plugins.apply_changes.one",

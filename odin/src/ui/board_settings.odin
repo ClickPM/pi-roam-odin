@@ -234,7 +234,7 @@ build_providers_list_section :: proc(sh: ^Shell, store: ^proto.Stream_Store, id_
 		return
 	}
 
-	if st == .Loading || st == .Disconnected {
+	if proto.store_topic_waiting(store, .Settings_Overview) {
 		build_settings_status_card(sh, store, fmt.tprintf("%s##load", id_prefix), shell_tr(sh, .Common_Loading), "", false, {}, "")
 		ui_pop_parent(&sh.ui)
 		return
@@ -939,8 +939,9 @@ build_plugins_page_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: 
 	ht.style.font = {size_dp = 18.0, weight = 600}
 	ht.style.text_color = sh.theme.text_color
 
-	if connected && st == .Ready && store.settings_has_plugins {
-		sub_str := store.settings_pending_apply > 0 ? shell_tr_count(sh, .Plugins_Changes_To_Apply_One, .Plugins_Changes_To_Apply_Other, store.settings_pending_apply) : shell_tr(sh, .Plugins_All_Up_To_Date)
+	// Pending changes are counted by the Apply bar below. Update checks have no backend here, so never claim "up to date".
+	if connected && proto.store_topic_showable(store, .Settings_Overview) && store.settings_has_plugins && store.settings_pending_apply == 0 && !sh.plugin_applying {
+		sub_str := shell_tr(sh, .Plugins_Nothing_To_Apply)
 		hs := ui_make_box_s(&sh.ui, "##plug_sub", {.Draw_Text, .No_Touchy})
 		hs.text = ui_frame_string(&sh.ui, sub_str)
 		hs.style.size = {ui_pct(1.0, 0.0), ui_px(18.0)}
@@ -982,7 +983,7 @@ build_plugins_page_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: 
 		return
 	}
 
-	if st == .Loading || st == .Disconnected {
+	if proto.store_topic_waiting(store, .Settings_Overview) {
 		build_settings_status_card(sh, store, "##plug_load", shell_tr(sh, .Common_Loading), "", false, {}, "")
 		ui_pop_parent(&sh.ui)
 		ui_pop_parent(&sh.ui)

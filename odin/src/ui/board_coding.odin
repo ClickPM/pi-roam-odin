@@ -901,7 +901,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 		return
 	}
 
-	if gs_status == .Disconnected {
+	if gs_status == .Disconnected && proto.store_topic_waiting(store, .Git_Status) {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##changes_wait_%d", pane_idx),
@@ -926,7 +926,8 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	}
 
 	// Non-repository state (`changes.no_repository`)
-	if gs_status == .Ready && store.git_status_state == .No_Repository {
+	gs_showable := proto.store_topic_showable(store, .Git_Status)
+	if gs_showable && store.git_status_state == .No_Repository {
 		folder_lbl := len(store.files_root_path) > 0 ? store.files_root_path : shell_tr(sh, .Files_Working_Folder)
 		msg := shell_tr_fmt(sh, .Changes_No_Repository, {{key = "folder", value = folder_lbl}})
 		build_pane_state_view(
@@ -941,7 +942,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	}
 
 	// L7: Only `reason == .No_Folder` uses `changes.nowhere`; all other unavailable reasons use `changes.load_failed` + raw error
-	if gs_status == .Ready && store.git_status_state == .Unavailable {
+	if gs_showable && store.git_status_state == .Unavailable {
 		is_no_folder := store.git_status_reason == .No_Folder
 		build_pane_state_view(
 			sh, store,
@@ -996,7 +997,9 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_sp_%d", pane_idx)
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##diff_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 26.0)
+	// Content stays on screen while refreshing, so the button itself shows that a read is in flight.
+	refresh_flags: UI_Box_Flags = (gs_status == .Loading || gd_status == .Loading) ? {.Disabled} : {}
+	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##diff_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 26.0, extra_flags = refresh_flags)
 	if ref_sig.clicked {
 		shell_request_topic_retry(sh, .Git_Status)
 		shell_request_topic_retry(sh, .Git_Diff)
@@ -1070,7 +1073,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	sp2 := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_sp2_%d", pane_idx)
 	sp2.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-	if gs_status == .Ready && (len(store.git_changed_files) > 0 || len(store.git_changed_folders) > 0) {
+	if gs_showable && (len(store.git_changed_files) > 0 || len(store.git_changed_folders) > 0) {
 		tot_add := 0
 		tot_del := 0
 		for cf in store.git_changed_files {
@@ -1100,7 +1103,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##diff_div2_%d", pane_idx), true, true)
 
 	// State 2: Loading
-	if gs_status == .Loading {
+	if proto.store_topic_waiting(store, .Git_Status) {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##changes_load_%d", pane_idx),
@@ -1229,7 +1232,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##diff_div3_%d", pane_idx), true, true)
 
 	// Diff Body Area
-	if gd_status == .Loading {
+	if proto.store_topic_waiting(store, .Git_Diff) {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##diff_load_%d", pane_idx),
@@ -1481,7 +1484,8 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 	bc.style.font = {size_dp = 11.0, is_mono = len(cur_path) > 0}
 	bc.style.text_color = sh.theme.text_color
 
-	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##files_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 26.0)
+	refresh_flags: UI_Box_Flags = ft_status == .Loading ? {.Disabled} : {}
+	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##files_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 26.0, extra_flags = refresh_flags)
 	if ref_sig.clicked {
 		shell_request_topic_retry(sh, .Files_Tree)
 		sh.effects.dirty = true
@@ -1510,7 +1514,7 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 	}
 
 	// L4 + L7: Unavailable (offline / permission denied / folder read failed) uses `files.load_failed` + raw error
-	if ft_status == .Ready && store.files_state == .Unavailable {
+	if proto.store_topic_showable(store, .Files_Tree) && store.files_state == .Unavailable {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##files_unavail_%d", pane_idx),
@@ -1524,7 +1528,7 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 	}
 
 	// State 2: Initial loading
-	if (ft_status == .Loading || ft_status == .Disconnected) && len(store.files_entries) == 0 {
+	if proto.store_topic_waiting(store, .Files_Tree) && len(store.files_entries) == 0 {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##files_load_%d", pane_idx),
@@ -1830,7 +1834,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: i
 	}
 
 	// State 2: Loading
-	if (tm_status == .Loading || tm_status == .Disconnected) && len(store.terminals) == 0 {
+	if proto.store_topic_waiting(store, .Terminals_List) && len(store.terminals) == 0 {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##term_load_%d", pane_idx),
@@ -1856,7 +1860,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: i
 	}
 
 	// Unavailable (no usable machines or unreachable) with Retry
-	if tm_status == .Ready && store.terminals_state == .Unavailable {
+	if proto.store_topic_showable(store, .Terminals_List) && store.terminals_state == .Unavailable {
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##term_unavail_%d", pane_idx),

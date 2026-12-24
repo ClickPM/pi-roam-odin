@@ -155,11 +155,11 @@ send_pointer :: proc(v: ^pi.View, phase, button: i32, x, y: f32, now_s: f64) -> 
 	return pi.pi_odin_view_pointer(v, &ev)
 }
 
-send_key :: proc(v: ^pi.View, key_code: u32, modifiers: u32 = 0) -> bool {
+send_key :: proc(v: ^pi.View, id: ui.Key_Id, modifiers: u32 = 0) -> bool {
 	ev := pi.Key_Event{
 		struct_size = size_of(pi.Key_Event),
 		phase       = 1,
-		key_code    = key_code,
+		key_code    = ui.key_code_for(v.store.host_ctx.platform, id),
 		modifiers   = modifiers,
 	}
 	return pi.pi_odin_view_key(v, &ev)
@@ -612,7 +612,7 @@ run_locale_suite :: proc(
 		_ = ui.menu_close(&view.shell.menu)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		_ = pi.pi_odin_view_frame(view, 5.0)
-		_ = send_key(view, 0x4B, 2)
+		_ = send_key(view, .K, 2)
 		ui.palette_push_page(&view.shell.palette, .Switch_Theme, &view.store, &view.shell.catalog, &view.shell.i18n)
 		send_text(view, "merino")
 		mid_anim := pi.pi_odin_view_frame(view, 5.035)
@@ -633,12 +633,12 @@ run_locale_suite :: proc(
 	// 6. 06-board3-command-palette-light
 	// =========================================================================
 	{
-		_ = send_key(view, 0x1B, 0)
-		_ = send_key(view, 0x1B, 0)
+		_ = send_key(view, .Escape, 0)
+		_ = send_key(view, .Escape, 0)
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
 		_ = pi.pi_odin_view_frame(view, 6.0)
-		_ = send_key(view, 0x4B, 2)
-		_ = send_key(view, 0x28, 0)
+		_ = send_key(view, .K, 2)
+		_ = send_key(view, .Down, 0)
 		mid_anim := pi.pi_odin_view_frame(view, 6.035)
 
 		base := "06-board3-command-palette-light"
@@ -658,7 +658,7 @@ run_locale_suite :: proc(
 	// 7. 07-board4-inbox-split-dark (uses real delayed decline flow)
 	// =========================================================================
 	{
-		_ = send_key(view, 0x1B, 0)
+		_ = send_key(view, .Escape, 0)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
 		ui.shell_set_inbox_selected_id(&view.shell, "inb_1")
@@ -785,7 +785,7 @@ run_locale_suite :: proc(
 		host_capture_clear_messages(hc)
 		commit_txt := "确认通过"
 		pi.pi_odin_view_ime_commit(view, pi.Str{ptr = raw_data(commit_txt), len = c.size_t(len(commit_txt))})
-		_ = send_key(view, 0x0D, 0)
+		_ = send_key(view, .Enter, 0)
 		for m in hc.transport_sends {
 			if strings.contains(m, `"method":"transcript.send"`) do sr.transport_send_emitted = true
 		}

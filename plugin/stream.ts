@@ -4216,20 +4216,20 @@ async function callSettingsApplyPlugins(
 			});
 		}
 
-		if (latestRecord !== null && latestRecord.seq >= applied.seq) {
-			if (recordFailed(latestRecord)) {
-				throw new ChordError({
-					code: "unavailable",
-					message: formatApplyRecordFailure(latestRecord),
-				});
-			}
-			return {
-				ok: true,
-				...(latestRecord.restartNeeded.length > 0 ? { restartNeeded: true as const } : {}),
-			};
+		// The apply itself ran, but only its record says how it went: without one, claim neither success nor failure.
+		if (latestRecord === null || latestRecord.seq < applied.seq) {
+			throw new ChordError({
+				code: "unavailable",
+				message: "The apply ran, but its outcome could not be read. Check the plugin list.",
+			});
 		}
-
-		return { ok: true };
+		if (recordFailed(latestRecord)) {
+			throw new ChordError({ code: "unavailable", message: formatApplyRecordFailure(latestRecord) });
+		}
+		return {
+			ok: true,
+			...(latestRecord.restartNeeded.length > 0 ? { restartNeeded: true as const } : {}),
+		};
 	} finally {
 		if (lastApplyWatch !== undefined) void lastApplyWatch.stop();
 		controlRef.release();

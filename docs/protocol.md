@@ -188,5 +188,5 @@
 - `terminals.close`: `{ session: string, terminal: string }` -> `{ ok: true }`
 - `inbox.undo`（**已弃用**）: `{ id: string }` -> 始终返回 `error`（`code: "unavailable"`）。上游 `Request` 结算后不可撤回，保留方法名与参数校验仅用于向旧客户端返回明确错误
 - `settings.toggle_plugin`: `{ id: string, enabled: boolean }` -> `{ ok: true, pendingApply?: number }`（被拒绝时根据上游 `SwitchRefusal` 返回详细原因，包含 `also` 需同时切换的插件名或 `blocked` 的阻挡插件与链路，不自动连带切换）
-- `settings.apply_plugins`: `{}` -> `{ ok: true, restartNeeded?: true }`（读取上游 `ControlPlugins.lastApply` 中对应 `seq` 的 `ApplyRecord` 并按 `recordFailed` 判定：步骤停止或任意宿主/插件失败时返回 `error`，仅在成功时返回 `result`；`record.restartNeeded.length > 0` 时附带 `restartNeeded: true`）
+- `settings.apply_plugins`: `{}` -> `{ ok: true, restartNeeded?: true }`（读取上游 `ControlPlugins.lastApply` 中对应 `seq` 的 `ApplyRecord` 并按 `recordFailed` 判定：步骤停止或任意宿主/插件失败时返回 `error`，仅在成功时返回 `result`；记录在 5 秒内没有送达时同样返回 `error`（`unavailable`），说明结果未知；`record.restartNeeded.length > 0` 时附带 `restartNeeded: true`）
 - `preferences.set_language`: `{ language: "zh-Hans" | "en" | null }` -> `{ ok: true }`（其余值返回 `invalid_params`；写入使用刚读到的 `current.version`，`version === 0` 返回 `unavailable`）

@@ -234,7 +234,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Home_Overview, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
-		// Row 11: Settings_Center -> settings.overview (pane topics NOT subscribed)
+		// Row 11: Settings_Center overlays the active session -> its pane topics stay subscribed, plus settings.overview
 		{
 			name            = "settings_center",
 			connected       = true,
@@ -247,7 +247,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Settings_Overview, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
 		// Row 12: Plugins_Page -> settings.overview
@@ -910,14 +910,13 @@ test_m2_s2d_subscriptions_and_account_modal_stability :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(mock.transport_sends), 0)
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "home_after_modal")
 
-	// 2. Navigate to Settings Center -> unsubs home.overview, KEEPS settings.overview!
+	// 2. Settings Center overlays Home -> Home stays drawn and subscribed underneath, ZERO frames!
 	prev_settings_sub := strings.clone(view.subs.active[.Settings_Overview].sub_id)
 	defer delete(prev_settings_sub)
 	r_settings := `{"type":"route","entry":"/at/w/ws_root/settings"}`
 	pi_odin_view_page_message(view, string_to_str(r_settings))
-	n_to_settings := drain(t, &mock, &srv)
-	testing.expect_value(t, n_to_settings, 1) // only unsub home.overview
-	testing.expect(t, !view.subs.active[.Home_Overview].subscribed, "leaving Home must unsub home.overview")
+	testing.expect_value(t, len(mock.transport_sends), 0)
+	testing.expect(t, view.subs.active[.Home_Overview].subscribed, "Home stays subscribed underneath Settings")
 	testing.expect_value(t, view.subs.active[.Settings_Overview].sub_id, prev_settings_sub)
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "settings")
 
@@ -928,10 +927,12 @@ test_m2_s2d_subscriptions_and_account_modal_stability :: proc(t: ^testing.T) {
 	pi_odin_view_page_message(view, string_to_str(r_settings))
 	testing.expect_value(t, len(mock.transport_sends), 0)
 
-	// 3. Navigate to Plugins -> keeps settings.overview!
+	// 3. Navigate to Plugins -> only unsubs home.overview, keeps settings.overview!
 	r_plugins := `{"type":"route","entry":"/?app=pi.chrome.plugins"}`
 	pi_odin_view_page_message(view, string_to_str(r_plugins))
-	testing.expect_value(t, len(mock.transport_sends), 0)
+	n_to_plugins := drain(t, &mock, &srv)
+	testing.expect_value(t, n_to_plugins, 1)
+	testing.expect(t, !view.subs.active[.Home_Overview].subscribed, "leaving Home must unsub home.overview")
 	testing.expect_value(t, view.subs.active[.Settings_Overview].sub_id, prev_settings_sub)
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "plugins")
 

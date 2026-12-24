@@ -161,12 +161,12 @@ test_craft_scroll_easing_and_resize_snap :: proc(t: ^testing.T) {
 	ui.shell_layout_and_build(&sh, &store, &tree, 2.0)
 	ui.shell_layout_and_build(&sh, &store, &tree, 2.016)
 
+	// The page behind Settings may overflow too and map order is random: take the tallest document, the palettes.
 	scroll_box: ^ui.UI_Box
 	for _, b in sh.ui.box_cache {
 		if b.last_frame_touched != sh.ui.frame_index do continue
 		if .Scroll_Y in b.flags && b.view_bounds.y > ui.rect_h(b.rect) + 2.0 {
-			scroll_box = b
-			break
+			if scroll_box == nil || b.view_bounds.y > scroll_box.view_bounds.y do scroll_box = b
 		}
 	}
 	testing.expect(t, scroll_box != nil, "settings appearance must produce an overflowing scroll container")
@@ -434,8 +434,8 @@ test_craft_edge_fade_only_when_overflowing :: proc(t: ^testing.T) {
 	for _, b in sh.ui.box_cache {
 		if b.last_frame_touched != sh.ui.frame_index do continue
 		if .Scroll_Y in b.flags && b.view_bounds.y > ui.rect_h(b.rect) + 2.0 {
-			scroll_box = b
-			break
+			// Tallest document: the page behind Settings may overflow too, and map order is random.
+			if scroll_box == nil || b.view_bounds.y > scroll_box.view_bounds.y do scroll_box = b
 		}
 	}
 	testing.expect(t, scroll_box != nil, "appearance scroll container must exist")

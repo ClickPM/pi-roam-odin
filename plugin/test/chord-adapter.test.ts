@@ -658,6 +658,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			],
 		});
 		const toApplyCount = makeWatchable(1);
+		const lastApplyRecord = makeWatchable<unknown>(null);
 		const failingPlugins = makeWatchable({
 			rows: [{ plugin: "clickpm.odin", hostKey: "server", host: { kind: "server" }, lines: ["warn: stale build"] }],
 		});
@@ -940,6 +941,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 						return trackRef({
 							plugins: pluginRows,
 							toApply: toApplyCount,
+							lastApply: lastApplyRecord,
 							failing: failingPlugins,
 							switch: async (req: { plugins: string[]; on: boolean }) => {
 								switchCalls.push(req);
@@ -955,6 +957,14 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 							apply: async () => {
 								applyCalls++;
 								await toApplyCount.update(0);
+								await lastApplyRecord.update({
+									seq: 1,
+									appliedAt: Date.now(),
+									steps: [],
+									stopped: null,
+									restartNeeded: [],
+									comparison: { kind: "compared" },
+								});
 								return { seq: 1 };
 							},
 						});
@@ -2663,7 +2673,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		assert.equal(openRefs, 0, "Zero leaked Chord references across K1 tests");
 	});
 
-	it("L2/L3/L7/M1: tooLarge files, deferred slow directory snap (read/abort/fail/preserve total), git noFolder vs error, providers omission, globalThingsState, session.info state, plugin state/locked/refusals, and lastApply record checks with zero ref leaks", async () => {
+	it("L2/L3/L7/M1: tooLarge files, deferred slow directory snap (read/abort/fail/preserve total), git noFolder vs error, providers omission, globalThingsState, session.info state, plugin state/locked/refusals, and lastApply record checks with zero ref leaks", async (t) => {
 		let openRefs = 0;
 		const trackRef = <T extends Record<string, unknown>>(obj: T, granted?: readonly string[]): T => {
 			openRefs++;
@@ -2703,7 +2713,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		let entriesWatch = makeWatchable<TestFolderEntries>({ rows: [] });
 		const lastApplyWatch = makeWatchable<unknown>(null);
 		const toApplyCount = makeWatchable(1);
-		let nextApplyMode: "ok" | "restart" | "failed_host" | "stopped" = "ok";
+		let nextApplyMode: "ok" | "restart" | "failed_host" | "stopped" | "no_record" = "ok";
 		let applySeq = 0;
 
 		const pluginRows = makeWatchable({
@@ -2861,6 +2871,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 							apply: async () => {
 								applySeq++;
 								const seq = applySeq;
+								if (nextApplyMode === "no_record") return { seq };
 								if (nextApplyMode === "ok") {
 									await lastApplyWatch.update({
 										seq,
@@ -3182,6 +3193,18 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		await assert.rejects(backend.call("settings.apply_plugins", {}, abort.signal), (err: unknown) =>
 			(err as Error).message.includes("tsc failed"),
 		);
+		// N6: the previous record is not this apply's outcome, so a record that never arrives is not a success
+		nextApplyMode = "no_record";
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const applied = assert.rejects(
+			backend.call("settings.apply_plugins", {}, abort.signal),
+			(err: unknown) =>
+				(err as { code?: string }).code === "unavailable" && (err as Error).message.includes("could not be read"),
+		);
+		for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(5_000);
+		await applied;
+		t.mock.timers.reset();
 
 		assert.equal(openRefs, 0, "Zero leaked Chord references across L2/L3/L7/M1 tests");
 	});

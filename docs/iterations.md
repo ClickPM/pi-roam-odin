@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）与 S2-D（工作区待提交）的代码已完成。S1 与 S2 仅差真机与真实服务端验收。接下来进入 S3。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）与 S2 收尾（N1–N8）的代码已完成。S1 与 S2 仅差真机与真实服务端验收。接下来进入 S3。
 > **基线**：代码基于 `5525dc0`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -97,14 +97,14 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-24，S2-D） |
+| 检查 | 结果（2026-12-24，S2 收尾） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
-| Odin 单测 | 91 / 91（新增 12 项测试覆盖 L1 线性断行/512 KB 单行与 11,000 行制表符虚拟化、L2/L4/L5/L6/L7、M1 跨端共享 fixture 解析、M2 订阅推导与 Account 弹窗零重订、M3 Home 与 Providers 全态、M4 Plugins 开关/拒绝/Apply/停用确认/断线、M5 Preferences 主题与语言全态、M6 Session Info 四标签与 64 KB 提示词虚拟化，`honesty_test` 覆盖全部新画面且两张豁免表为空，零泄漏）；本地时区与 `TZ=UTC` 均通过 |
-| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 34 / 34（23 项服务端/适配器/fixture + 11 项页面，覆盖 19 份跨端共享 fixture，含 L2/L3/L7/M1 协议扩展及引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
+| Odin 单测 | 96 / 96（S2 收尾新增 5 项：两个平台的真实键码、停用确认框、设置与 Account 弹窗下面的页面、刷新与重连保留内容、Session Info 全部状态），`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过，同一份测试程序连跑 12 次无偶发失败 |
+| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 34 / 34（23 项服务端/适配器/fixture + 11 项页面，覆盖 19 份跨端共享 fixture，含 L2/L3/L7/M1 协议扩展、Apply 结果未知及引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（13 suites，链接当日重编的静态库） |
 | `visual-review` | 74 / 74 帧通过（en / zh-Hans 各 37 帧，新增 18 帧覆盖 Home 实况、Settings Providers、Plugins 所有者/非所有者、Account Preferences、Session Info 四个标签，深浅色与中英文均已逐张核验） |
-| CI（`.github/workflows/ci.yml`） | `ea5f305`（S2-B）四个任务全部通过：Windows 与 macOS 的 Odin 各 68 / 68，macOS 宿主 63 / 63，Windows 宿主 `PiRemastered.Tests` 9 / 9，插件 30 / 30。S2-D 尚未推送 |
+| CI（`.github/workflows/ci.yml`） | `438a358`（S2-D）：Windows、插件、零分叉通过，macOS 没有分到 runner。`5525dc0`（S2-C）同样如此。最近一次四个任务全部通过的是 `ecf5212`（S2-B） |
 | Windows、真机界面操作与真实服务端 | 未验证（本机未执行 Windows 构建/测试、真机交互验收与真实 Pi 服务端联调） |
 
 **macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通除 `swift test` 外的全部步骤。环境需要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，要换成 Xcode 27，尚未验证。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
@@ -318,6 +318,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 | **S2-B 插件与 S2-A 修复**（先合并） | `plugin/protocol.ts`、`stream.ts`、`server.ts`、`test/`、`docs/protocol.md`；`engine.odin`、`subscriptions.odin`、`proto/stream.odin`、`shell.odin`、`panes.odin` | 先修 S2-A 遗留问题 H1–H6，再做协议扩展 P1–P5：改动范围、读取状态、Provider 登录状态、语言偏好 |
 | **S2-C Coding 与 S2-B 修复** | `board_coding.odin`、`shell.odin`、`subscriptions.odin`、`proto/stream.odin`、`engine.odin`、`ui/` 布局与控件；`plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | 先修 S2-B 遗留问题 J1–J5，再做 K1–K8：Changes、Files、Terminals 读 store，`Uncommitted / Branch` 切换，Tool 与 Thinking 独立折叠，大内容按可见行渲染 |
 | **S2-D 其余画板与 S2-C 修复** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`board_coding.odin`、`shell.odin`、`subscriptions.odin`、`proto/stream.odin`、`engine.odin`、`ui/core.odin`、`ui/virtual_lines.odin`；`plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | 先修 S2-C 遗留问题 L1–L7，再做 M1–M7：Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 用真实 id 与真实待应用数；Preferences 页接上主题与语言 |
+| **S2 收尾** | `shell.odin`、`subscriptions.odin`、`proto/stream.odin`、各 `board_*.odin`、`plugin/stream.ts`、`docs/protocol.md` | 修 S2-D 遗留问题 N1–N8 |
 
 ### S2-A 底座与 S1-D 修复
 
@@ -573,6 +574,30 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
   - M2–M6 每处的各种画面都有测试；开关与 Apply 的成功、拒绝、失败、中途断线；语言切换的成功、失败、外部改动；本插件停用确认。
   - 新字段加进两端共用的 fixture。`honesty_test` 覆盖新画面，豁免表保持为空。
   - 截图补 Home、Providers、Plugins（所有者与非所有者）、Preferences、Session Info 四个标签，深色浅色、中英文各抽一组。
+
+### S2 收尾：S2-D 修复
+
+审查 `438a358` 时发现下列问题，N1–N7 用探针测试或读代码确认。
+
+- [x] **N1 macOS 上部分字母被当成控制键**（最严重，S1 之前就有）— `shell.odin`
+  - 现状：宿主发送平台原生键码，Odin 却把 Windows 与 macOS 两套键码放在一起判断。macOS 的 `W` 是 13，等于 Windows 的 Enter，打 `w` 会直接发送消息；打 `c` 会删掉前一个字；`l`、`p`、`m`、`'` 被吞掉。
+  - 每个键只按当前平台的键码判断，对照表集中在 `key_code_for`。
+- [x] **N2 打开设置后背景换了页面** — `proto/stream.odin`、`subscriptions.odin`、`shell.odin`
+  - 现状：在 Home 打开设置或 Account 弹窗，背景变成 Coding 工作区；在会话上打开设置，Changes、Files 等窗格被退订，关闭后重新加载。
+  - 设置与 Account 弹窗一样，盖在来源页面上：背景与订阅都按来源页面推导，打开与关闭不引起其他 topic 退订和重订。来源页面在 `store_set_route` 里统一记录，从经典模式打开设置时同样有效。
+- [x] **N3 刷新时内容闪成"加载中"** — 各画板
+  - 刷新、断线重连、切回页面时保留已有内容，新数据到了再替换。只有第一次加载显示"加载中"；读取失败时显示错误与重试。
+- [x] **N4 说了没有根据的话** — `board_settings.odin`、`board_home.odin`、`i18n-tokens.json`
+  - 有插件加载失败时标题仍写"所有插件均已是最新"，改为只在没有待应用更改时显示"没有待应用的更改"。
+  - 读取失败一律写成"没有权限"，改为"无法读取……，可能没有权限"。服务端重启后仍提示需要重启，改为断线即清除。Session Info 的模型名被标成"模型提供商"，改为"模型"。
+- [x] **N5 Session Info 缺少部分状态** — `board_collab.odin`
+  - 上游 `StopReason` 与 `RunState` 的全部取值都有对应文字，新增"达到长度上限"。
+- [x] **N6 Apply 结果未知时报成功** — `plugin/stream.ts`、`docs/protocol.md`
+  - 5 秒内没有收到对应序号的 `ApplyRecord` 时返回错误，说明结果未知，请查看插件列表。
+- [x] **N7 停用确认框没有挡住其他操作** — `shell.odin`
+  - 确认框打开时独占键盘，全局快捷键不生效。离开 Plugins 页时关闭确认框，不当作确认。
+- [x] **N8 测试使用契约里没有的返回值** — `engine_test.odin`
+  - 开关与 Apply 的返回帧改用 `docs/protocol.md` 规定的字段。
 
 ### S2 数据语义与完成标准
 

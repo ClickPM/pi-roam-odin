@@ -114,6 +114,50 @@ Key_Input :: struct {
 	is_repeat: bool,
 }
 
+Key_Id :: enum u8 {
+	K, N, B, J, A, C, V, Comma,
+	Enter, Numpad_Enter, Tab, Escape, Backspace, Delete, Space,
+	Left, Right, Up, Down, Home, End, F5,
+}
+
+// Hosts report native codes: `VK_*` on Windows, `kVK_*` on macOS. The two sets overlap (13 is Return on
+// Windows but `W` on macOS), so a code may only be read with the column of the platform that sent it.
+key_code_for :: proc(platform: proto.Platform_Kind, id: Key_Id) -> u32 {
+	Pair :: struct { win, mac: u32 }
+	@(static, rodata)
+	codes := [Key_Id]Pair{
+		.K            = {0x4B, 40},
+		.N            = {0x4E, 45},
+		.B            = {0x42, 11},
+		.J            = {0x4A, 38},
+		.A            = {0x41, 0},
+		.C            = {0x43, 8},
+		.V            = {0x56, 9},
+		.Comma        = {0xBC, 43},
+		.Enter        = {0x0D, 36},
+		.Numpad_Enter = {0x0D, 76},
+		.Tab          = {0x09, 48},
+		.Escape       = {0x1B, 53},
+		.Backspace    = {0x08, 51},
+		.Delete       = {0x2E, 117},
+		.Space        = {0x20, 49},
+		.Left         = {0x25, 123},
+		.Right        = {0x27, 124},
+		.Up           = {0x26, 126},
+		.Down         = {0x28, 125},
+		.Home         = {0x24, 115},
+		.End          = {0x23, 119},
+		.F5           = {0x74, 96},
+	}
+	// Before the host context arrives, the build target says which host is sending.
+	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
+	return is_mac ? codes[id].mac : codes[id].win
+}
+
+key_is :: #force_inline proc(platform: proto.Platform_Kind, code: u32, id: Key_Id) -> bool {
+	return code == key_code_for(platform, id)
+}
+
 Shell_Effects :: struct {
 	page_messages:      [dynamic]string,
 	transport_messages: [dynamic]string,
@@ -196,7 +240,6 @@ Shell :: struct {
 	settings_section:            Settings_Section,
 	account_section:             Account_Section,
 	modal_open_time_s:           f64,
-	settings_return_route:       string,
 	plugin_pending_toggles:      map[string]bool,
 	plugin_row_errors:           map[string]string,
 	plugin_applying:             bool,
@@ -350,7 +393,6 @@ shell_destroy :: proc(sh: ^Shell) {
 	delete(sh.queued_toasts)
 	if len(sh.decline.item_id) > 0 do delete(sh.decline.item_id)
 	if len(sh.decline.call_id) > 0 do delete(sh.decline.call_id)
-	if len(sh.settings_return_route) > 0 do delete(sh.settings_return_route)
 	draw_list_destroy(&sh.draw_list)
 	shell_effects_clear(&sh.effects)
 	delete(sh.effects.page_messages)
@@ -1104,6 +1146,12 @@ shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store
 	shell_sync_coding_session_state(sh, store)
 	shell_sync_composer_draft(sh, store)
 	shell_sync_composer_visibility(sh, store)
+	// The disable-self confirmation belongs to the Plugins page; leaving the page dismisses it unanswered.
+	if sh.plugin_confirm_disable_self {
+		if _, page_kind := proto.overlay_page_route(store, context.temp_allocator); page_kind != .Plugins_Page {
+			sh.plugin_confirm_disable_self = false
+		}
+	}
 }
 
 // Reclaims accessibility node IDs of sessions that disappeared from `store.sessions`.
@@ -1262,6 +1310,8 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	// M4/M5: Never leave toggle switches, Apply button, or Language selector stuck in-flight across disconnect.
 	for k in sh.plugin_pending_toggles do delete(k)
 	clear(&sh.plugin_pending_toggles)
+	// The notice cannot outlive the connection: the server may be back because it was just restarted.
+	sh.plugin_restart_needed = false
 	if sh.plugin_applying {
 		sh.plugin_applying = false
 		sh.plugin_apply_disconnected = true
@@ -1739,7 +1789,10 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	// Reset live caret every frame so non-text routes (Inbox, Home) clear stale IME coordinates (`M-14`, `W-04`)!
 	sh.live_caret = {}
 
-	no_rail := store.route_kind == .Home_Launcher || store.route_kind == .Plugins_Page
+	// Settings and Account float above the page they were opened from, so that page keeps rendering.
+	_, page_kind := proto.overlay_page_route(store, context.temp_allocator)
+
+	no_rail := page_kind == .Home_Launcher || page_kind == .Plugins_Page
 	cur_rail_w := no_rail ? f32(0.0) : shell_effective_rail_width(sh)
 
 	// 1. Left L1 Translucent Sidebar Rail (hidden on Home Launcher & Plugins Page)
@@ -1753,7 +1806,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	main_col.style.direction = .Y
 	ui_push_parent(&sh.ui, main_col)
 
-	switch store.route_kind {
+	switch page_kind {
 	case .Coding_Session, .Settings_Center, .Account_Modal:
 		build_multipane_workspace(sh, store, now_s)
 
@@ -2971,28 +3024,29 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	ctrl := (ev.modifiers & 2) != 0
 	meta := (ev.modifiers & 8) != 0
 	primary_mod := ctrl || meta
-	is_mac := store.host_ctx.platform == .MacOS
 
-	is_k := (ev.key_code == 0x4B) || (is_mac && ev.key_code == 40)
-	is_n := (ev.key_code == 0x4E) || (is_mac && ev.key_code == 45)
-	is_b := (ev.key_code == 0x42) || (is_mac && ev.key_code == 11)
-	is_j := (ev.key_code == 0x4A) || (is_mac && ev.key_code == 38)
-	is_a := (ev.key_code == 0x41) || (is_mac && ev.key_code == 0)
-	is_c := (ev.key_code == 0x43) || (is_mac && ev.key_code == 8)
-	is_v := (ev.key_code == 0x56) || (is_mac && ev.key_code == 9)
-	is_comma := (ev.key_code == 0xBC) || (is_mac && ev.key_code == 43)
-	is_enter := (ev.key_code == 0x0D) || (is_mac && (ev.key_code == 36 || ev.key_code == 76))
-	is_tab := (ev.key_code == 0x09) || (is_mac && ev.key_code == 48)
-	is_esc := (ev.key_code == 0x1B) || (is_mac && ev.key_code == 53)
-	is_bs := (ev.key_code == 0x08) || (is_mac && ev.key_code == 51)
-	is_del := (ev.key_code == 0x2E) || (is_mac && ev.key_code == 117)
-	is_left := (ev.key_code == 0x25) || (is_mac && ev.key_code == 123)
-	is_right := (ev.key_code == 0x27) || (is_mac && ev.key_code == 124)
-	is_up := (ev.key_code == 0x26) || (is_mac && ev.key_code == 126)
-	is_down := (ev.key_code == 0x28) || (is_mac && ev.key_code == 125)
-	is_home := (ev.key_code == 0x24) || (is_mac && ev.key_code == 115)
-	is_end := (ev.key_code == 0x23) || (is_mac && ev.key_code == 119)
-	is_f5 := (ev.key_code == 0x74) || (is_mac && ev.key_code == 96)
+	platform := store.host_ctx.platform
+	is_k := key_is(platform, ev.key_code, .K)
+	is_n := key_is(platform, ev.key_code, .N)
+	is_b := key_is(platform, ev.key_code, .B)
+	is_j := key_is(platform, ev.key_code, .J)
+	is_a := key_is(platform, ev.key_code, .A)
+	is_c := key_is(platform, ev.key_code, .C)
+	is_v := key_is(platform, ev.key_code, .V)
+	is_comma := key_is(platform, ev.key_code, .Comma)
+	is_enter := key_is(platform, ev.key_code, .Enter) || key_is(platform, ev.key_code, .Numpad_Enter)
+	is_tab := key_is(platform, ev.key_code, .Tab)
+	is_esc := key_is(platform, ev.key_code, .Escape)
+	is_bs := key_is(platform, ev.key_code, .Backspace)
+	is_del := key_is(platform, ev.key_code, .Delete)
+	is_left := key_is(platform, ev.key_code, .Left)
+	is_right := key_is(platform, ev.key_code, .Right)
+	is_up := key_is(platform, ev.key_code, .Up)
+	is_down := key_is(platform, ev.key_code, .Down)
+	is_home := key_is(platform, ev.key_code, .Home)
+	is_end := key_is(platform, ev.key_code, .End)
+	is_f5 := key_is(platform, ev.key_code, .F5)
+	is_space := key_is(platform, ev.key_code, .Space)
 
 	// Focus etiquette: directional / Tab navigation reveals keyboard focus rings
 	// (pointer presses suppress them again in `ui_feed_pointer`).
@@ -3002,6 +3056,25 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 
 	if is_f5 {
 		emit_page_msg(sh, proto.build_page_toggle())
+		return true
+	}
+
+	// Modal confirmation: owns every key while open, so global shortcuts cannot navigate away underneath it.
+	if sh.plugin_confirm_disable_self {
+		if is_esc {
+			sh.plugin_confirm_disable_self = false
+			sh.effects.dirty = true
+		} else if is_tab || is_left || is_right {
+			sh.plugin_confirm_focus_cancel = !sh.plugin_confirm_focus_cancel
+			sh.effects.dirty = true
+		} else if is_enter || is_space {
+			cancel := sh.plugin_confirm_focus_cancel
+			sh.plugin_confirm_disable_self = false
+			if !cancel {
+				shell_toggle_plugin(sh, store, "clickpm.odin", false)
+			}
+			sh.effects.dirty = true
+		}
 		return true
 	}
 
@@ -3037,30 +3110,6 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	if primary_mod && is_n && !sh.palette.open {
 		open_new_session_page(sh, store)
 		sh.effects.dirty = true
-		return true
-	}
-
-	if sh.plugin_confirm_disable_self {
-		if is_esc {
-			sh.plugin_confirm_disable_self = false
-			sh.effects.dirty = true
-			return true
-		}
-		is_tab := ev.key_code == 9 || ev.key_code == 48 || ev.scan_code == 0x0F || ev.scan_code == 0x2B
-		if is_tab || is_left || is_right {
-			sh.plugin_confirm_focus_cancel = !sh.plugin_confirm_focus_cancel
-			sh.effects.dirty = true
-			return true
-		}
-		if is_enter || ev.key_code == 32 || ev.key_code == 49 {
-			cancel := sh.plugin_confirm_focus_cancel
-			sh.plugin_confirm_disable_self = false
-			if !cancel {
-				shell_toggle_plugin(sh, store, "clickpm.odin", false)
-			}
-			sh.effects.dirty = true
-			return true
-		}
 		return true
 	}
 
@@ -3534,8 +3583,7 @@ navigate_to_route :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: string)
 	if proto.routes_same_target(store.route, entry) && store.route_kind == next_kind {
 		return
 	}
-	proto.store_set_route_text(store, entry)
-	store.route_kind = next_kind
+	proto.store_set_route(store, entry)
 	proto.store_record_pending_navigate(store, entry)
 	emit_page_msg(sh, proto.build_page_navigate(entry))
 	shell_on_route_or_session_changed(sh, store)
@@ -3599,33 +3647,14 @@ navigate_to_settings :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64)
 		sh.effects.dirty = true
 		return
 	}
-	if store.route_kind != .Settings_Center {
-		if len(sh.settings_return_route) > 0 {
-			delete(sh.settings_return_route)
-			sh.settings_return_route = ""
-		}
-		src := proto.route_without_account_modal(store.route, context.temp_allocator)
-		if len(src) > 0 && proto.classify_route(src) != .Settings_Center {
-			sh.settings_return_route = strings.clone(src)
-		}
-	}
 	sh.modal_open_time_s = now_s
 	navigate_to_route(sh, store, target)
 }
 
 close_settings :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
-	if len(sh.settings_return_route) > 0 {
-		ret := strings.clone(sh.settings_return_route, context.temp_allocator)
-		delete(sh.settings_return_route)
-		sh.settings_return_route = ""
-		navigate_to_route(sh, store, ret)
-		return
-	}
-	if len(store.active_session_id) > 0 {
-		navigate_to_route(sh, store, proto.route_session(store.active_session_id))
-		return
-	}
-	navigate_to_route(sh, store, proto.route_home())
+	route, _ := proto.overlay_page_route(store, context.temp_allocator)
+	// Cloned: the store frees the recorded origin while the route changes.
+	navigate_to_route(sh, store, strings.clone(route, context.temp_allocator))
 }
 
 open_account_modal :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
@@ -3703,7 +3732,8 @@ send_mode_label :: proc(sh: ^Shell, mode: proto.Send_Mode) -> string {
 }
 
 current_start_project_id :: proc(store: ^proto.Stream_Store) -> string {
-	return proto.extract_new_session_project_id(store.route, store.root_workspace)
+	page_route, _ := proto.overlay_page_route(store, context.temp_allocator)
+	return proto.extract_new_session_project_id(page_route, store.root_workspace)
 }
 
 find_project_name :: proc(store: ^proto.Stream_Store, project_id: string) -> string {

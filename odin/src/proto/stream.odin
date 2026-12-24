@@ -83,6 +83,7 @@ Topic_Status :: enum u8 {
 Topic_State :: struct {
 	sub_id:        string,
 	status:        Topic_Status,
+	has_snap:      bool, // a delivered `snap` is still held (cleared with the topic's data)
 	error_code:    string,
 	error_message: string,
 }
@@ -521,6 +522,7 @@ Stream_Store :: struct {
 	next_call_num:      int,
 	topics:             [Topic_Kind]Topic_State,
 	active_session_id:  string,
+	settings_return_route: string, // page the Settings overlay was opened from
 	pending_calls:      [dynamic]Pending_Call,
 
 	// Phase 1-2 live data plane collections
@@ -634,6 +636,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.transcript_session)
 	free_str(&s.transcript_conv)
 	free_str(&s.files_error)
+	free_str(&s.settings_return_route)
 	free_str(&s.files_session)
 	free_str(&s.files_path)
 	free_str(&s.files_root_path)
@@ -731,7 +734,21 @@ store_clear_topic_sub :: proc(s: ^Stream_Store, tk: Topic_Kind, next_status: Top
 	}
 }
 
+// True while a topic is waiting for its first `snap`. A resubscription with unchanged parameters
+// (refresh, reconnect, returning to a page) keeps the previous snapshot on screen instead.
+store_topic_waiting :: proc(s: ^Stream_Store, tk: Topic_Kind) -> bool {
+	st := s.topics[tk].status
+	return (st == .Loading || st == .Disconnected) && !s.topics[tk].has_snap
+}
+
+// True when the held snapshot may be rendered: delivered by the live subscription, or kept while resubscribing.
+store_topic_showable :: proc(s: ^Stream_Store, tk: Topic_Kind) -> bool {
+	st := s.topics[tk].status
+	return st == .Ready || (st != .Failed && s.topics[tk].has_snap)
+}
+
 store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
+	s.topics[tk].has_snap = false
 	switch tk {
 	case .Sessions_List:
 		clear_projects(s)
@@ -912,8 +929,17 @@ last_pending_call_id :: proc(s: ^Stream_Store) -> string {
 	return s.pending_calls[len(s.pending_calls) - 1].call_id
 }
 
-store_set_route_text :: proc(s: ^Stream_Store, entry: string) {
+// The only way to change the route. Settings overlays the page it was reached from, whether Odin or the hidden
+// page navigated, so that page is recorded here and dropped once Settings is left.
+store_set_route :: proc(s: ^Stream_Store, entry: string) {
+	next_base := route_without_account_modal(entry, context.temp_allocator)
+	if classify_route(next_base) != .Settings_Center {
+		free_str(&s.settings_return_route)
+	} else if prev_base, prev_kind := effective_base_route(s); prev_kind != .Settings_Center {
+		replace_str(&s.settings_return_route, prev_base)
+	}
 	replace_str(&s.route, entry)
+	s.route_kind = classify_route(s.route)
 }
 
 store_clear_pending_navigates :: proc(s: ^Stream_Store) {
@@ -1213,8 +1239,7 @@ parse_page_message :: proc(s: ^Stream_Store, msg_json: string) -> Page_Event {
 				store_clear_pending_navigates(s)
 			}
 		}
-		replace_str(&s.route, entry)
-		s.route_kind = classify_route(s.route)
+		store_set_route(s, entry)
 		ev.kind = .Route_Changed
 		ev.route_entry = s.route
 
@@ -1539,6 +1564,21 @@ effective_base_route :: proc(s: ^Stream_Store, allocator := context.temp_allocat
 	return s.route, s.route_kind
 }
 
+// Page drawn (and subscribed) underneath the Settings and Account overlays, or the current page when no
+// overlay is open. Closing Settings lands here too; without a recorded origin that is the open session or Home.
+overlay_page_route :: proc(s: ^Stream_Store, allocator := context.temp_allocator) -> (route: string, kind: Route_Kind) {
+	route, kind = effective_base_route(s, allocator)
+	if s == nil || kind != .Settings_Center do return
+	if len(s.settings_return_route) > 0 {
+		route = s.settings_return_route
+	} else if len(s.active_session_id) > 0 {
+		route = route_session(s.active_session_id, allocator)
+	} else {
+		route = route_home(allocator)
+	}
+	return route, classify_route(route)
+}
+
 // Single source of truth for Coding route targets (H5).
 // Draft key, send target, and `transcript.entries` subscription all derive from this.
 resolve_coding_route_target_for :: proc(s: ^Stream_Store, route: string, kind: Route_Kind) -> Coding_Route_Target {
@@ -1694,6 +1734,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 			ev.kind = .Preferences_Updated
 		}
 		s.topics[tk].status = .Ready
+		s.topics[tk].has_snap = true
 		free_str(&s.topics[tk].error_code)
 		free_str(&s.topics[tk].error_message)
 
