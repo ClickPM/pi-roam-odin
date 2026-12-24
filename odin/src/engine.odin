@@ -31,6 +31,7 @@ View :: struct {
 	last_close_code:     c.int32_t,
 
 	store:               proto.Stream_Store,
+	subs:                Subscription_Manager,
 	shell:               ui.Shell,
 	a11y_tree:           a11y.Tree,
 
@@ -73,6 +74,7 @@ view_create :: proc(e: ^Engine, desc: Surface_Desc) -> ^View {
 	}
 
 	proto.store_init(&v.store)
+	sub_manager_init(&v.subs, ENABLED_TOPICS)
 	ui.shell_init(&v.shell, v.surface.width, v.surface.height, v.surface.scale)
 	v.shell.measure_fn = view_measure_text_cb
 	v.shell.measure_ud = v
@@ -99,6 +101,7 @@ view_destroy :: proc(v: ^View) {
 	gpu.gpu_surface_destroy(&v.gpu_surface)
 	a11y.tree_destroy(&v.a11y_tree)
 	ui.shell_destroy(&v.shell)
+	sub_manager_destroy(&v.subs)
 	proto.store_destroy(&v.store)
 	free(v)
 }
@@ -128,6 +131,8 @@ view_resize :: proc(v: ^View, width, height, scale: f32) {
 		gpu.gpu_surface_configure(&v.engine.gpu_ctx, &v.gpu_surface, width, height, s)
 		ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, v.shell.last_now_s, advance_clock = false)
 		flush_shell_effects(v)
+	} else {
+		sync_subscriptions(v)
 	}
 	view_mark_dirty(v)
 }
@@ -271,9 +276,10 @@ view_handle_page_message :: proc(v: ^View, msg_json: string) {
 	case .Route_Changed:
 		matched := proto.match_session_from_route(&v.store)
 		if len(matched) > 0 && matched != v.store.active_session_id {
-			subscribe_session_transcript(v, matched)
+			proto.store_set_active_session(&v.store, matched)
 		}
 		ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+		sync_subscriptions(v)
 		view_mark_dirty(v)
 
 	case .Areas_Changed:
@@ -305,6 +311,7 @@ view_handle_transport_open :: proc(v: ^View) {
 view_handle_transport_closed :: proc(v: ^View, close_code: c.int32_t) {
 	v.last_close_code = close_code
 	ui.shell_handle_transport_closed(&v.shell, &v.store)
+	sub_manager_on_disconnect(&v.subs)
 	proto.store_reset_transport(&v.store, connected = false)
 	host_log(v, 2, fmt.tprintf("Stream transport closed (code=%d)", close_code))
 	view_mark_dirty(v)
@@ -325,34 +332,26 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 
 	case .Hello_OK:
 		host_log(v, 1, fmt.tprintf("Stream hello verified (v=%d, p4=%s)", v.store.protocol_v, v.store.p4_version))
-		sub_sess := proto.build_sub_sessions(&v.store)
-		defer delete(sub_sess)
-		host_transport_send_text(v, sub_sess)
-
-		sub_inbox := proto.build_sub_inbox(&v.store)
-		defer delete(sub_inbox)
-		host_transport_send_text(v, sub_inbox)
-
-		if len(v.store.active_session_id) > 0 {
-			subscribe_session_transcript(v, v.store.active_session_id)
-		}
+		ui.shell_on_hello_received(&v.shell, &v.store)
+		sync_subscriptions(v)
 		view_mark_dirty(v)
 
 	case .Sessions_Updated:
-		// If route matches a session (or no session is active yet), subscribe to its transcript.
+		// If route matches a session (or no session is active yet and composer is empty), select it.
 		matched := proto.match_session_from_route(&v.store)
 		if len(matched) > 0 && matched != v.store.active_session_id {
-			subscribe_session_transcript(v, matched)
+			proto.store_set_active_session(&v.store, matched)
 			ui.shell_on_route_or_session_changed(&v.shell, &v.store)
-		} else if len(v.store.active_session_id) == 0 && len(v.store.sessions) > 0 {
+		} else if len(v.store.active_session_id) == 0 && len(v.store.sessions) > 0 && ui.shell_composer_is_empty(&v.shell) {
 			for row in v.store.sessions {
 				if !row.archived && len(row.id) > 0 {
-					subscribe_session_transcript(v, row.id)
+					proto.store_set_active_session(&v.store, row.id)
 					ui.shell_on_route_or_session_changed(&v.shell, &v.store)
 					break
 				}
 			}
 		}
+		sync_subscriptions(v)
 		if v.shell.palette.open {
 			ui.palette_rebuild_entries(&v.shell.palette, &v.store, &v.shell.catalog, &v.shell.i18n)
 		}
@@ -368,18 +367,29 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 
 	case .Session_Created:
 		proto.store_ensure_created_session(&v.store, ev.created_id, ev.call_target_id)
-		still_on_origin := (v.store.route_kind == .Start_Project &&
-			proto.extract_new_session_project_id(v.store.route, v.store.root_workspace) == ev.call_target_id) ||
-			(len(ev.call_target_id) == 0 && v.store.route_kind == .Coding_Session && len(v.store.active_session_id) == 0)
+		// Account modal sits on top of the underlying page without changing origin.
+		base_route := v.store.route
+		base_kind := v.store.route_kind
+		if v.store.route_kind == .Account_Modal {
+			base_route = proto.route_without_account_modal(v.store.route, context.temp_allocator)
+			base_kind = proto.classify_route(base_route)
+		}
+		still_on_origin := (base_kind == .Start_Project &&
+			proto.extract_new_session_project_id(base_route, v.store.root_workspace) == ev.call_target_id) ||
+			(len(ev.call_target_id) == 0 && base_kind == .Coding_Session && len(v.store.active_session_id) == 0)
 		if still_on_origin {
 			if len(ev.created_route) > 0 {
+				proto.store_set_route_text(&v.store, ev.created_route)
+				v.store.route_kind = proto.classify_route(ev.created_route)
+				proto.store_record_pending_navigate(&v.store, ev.created_route)
 				nav := proto.build_page_navigate(ev.created_route)
 				defer delete(nav)
 				host_page_send(v, nav)
 			}
 			if len(ev.created_id) > 0 {
-				subscribe_session_transcript(v, ev.created_id)
+				proto.store_set_active_session(&v.store, ev.created_id)
 				ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+				sync_subscriptions(v)
 			}
 		}
 		if v.shell.palette.open {
@@ -389,6 +399,16 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 
 	case .Call_Result:
 		ui.shell_handle_call_result(&v.shell, ev.call_id, ev.call_kind)
+		view_mark_dirty(v)
+
+	case .Sub_Error:
+		host_log(v, 2, fmt.tprintf("Stream subscription error (%s/%s): %s", proto.topic_name(ev.topic), ev.error_code, ev.error_message))
+		frames := make([dynamic]string, context.temp_allocator)
+		sub_manager_on_sub_error(&v.subs, ev.topic, ev.sub_id, &frames)
+		for f in frames {
+			host_transport_send_text(v, f)
+			delete(f)
+		}
 		view_mark_dirty(v)
 
 	case .Call_Error:
@@ -512,7 +532,13 @@ flush_shell_effects :: proc(v: ^View) {
 
 	want_paste := fx.request_paste
 	want_dirty := fx.dirty
+	retry_topics := fx.retry_topics
 	ui.shell_effects_clear(fx)
+
+	if retry_topics != {} {
+		sub_manager_request_retry(&v.subs, retry_topics)
+	}
+	sync_subscriptions(v)
 
 	if want_paste && v.engine.host.clipboard_get != nil {
 		needed := v.engine.host.clipboard_get(v.engine.host.user_data, nil, 0)
@@ -553,27 +579,13 @@ report_titlebar_controls :: proc(v: ^View) {
 }
 
 @(private)
-subscribe_session_transcript :: proc(v: ^View, session_id: string) {
-	if len(session_id) == 0 do return
-	if !v.store.connected || !v.store.hello_valid {
-		proto.store_switch_session_offline(&v.store, session_id)
-		return
+sync_subscriptions :: proc(v: ^View) {
+	frames := make([dynamic]string, context.temp_allocator)
+	sub_manager_reconcile(&v.subs, &v.store, &v.shell, &frames)
+	for f in frames {
+		host_transport_send_text(v, f)
+		delete(f)
 	}
-	if len(v.store.sub_transcript_id) > 0 {
-		unsub := proto.build_unsub(v.store.sub_transcript_id)
-		defer delete(unsub)
-		host_transport_send_text(v, unsub)
-	}
-	conv := ""
-	for row in v.store.sessions {
-		if row.id == session_id {
-			conv = row.main_conversation
-			break
-		}
-	}
-	sub := proto.build_sub_transcript(&v.store, session_id, conv)
-	defer delete(sub)
-	host_transport_send_text(v, sub)
 }
 
 @(private)

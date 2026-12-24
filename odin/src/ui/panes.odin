@@ -39,6 +39,35 @@ Pane_Tree :: struct {
 	zoomed:       bool,
 }
 
+PANE_SPLIT_MIN_WIDTH_DP :: f32(860.0)
+
+Visible_Panes :: struct {
+	show_two:      bool,
+	primary_group: int,
+	mask:          bit_set[Pane_Kind],
+}
+
+// Single source of truth for which pane groups and pane kinds are currently visible.
+// Used by both workspace layout (`shell.odin`) and subscription derivation (`subscriptions.odin`).
+panes_visible :: proc(pt: ^Pane_Tree, win_w: f32) -> Visible_Panes {
+	vp: Visible_Panes
+	has_two_groups := pt.split_count > 1 && len(pt.groups[1].tabs) > 0
+	vp.show_two = has_two_groups && !pt.zoomed && win_w >= PANE_SPLIT_MIN_WIDTH_DP
+	if vp.show_two {
+		vp.primary_group = 0
+		if len(pt.groups[0].tabs) > 0 do vp.mask += {pt.groups[0].active_tab}
+		if len(pt.groups[1].tabs) > 0 do vp.mask += {pt.groups[1].active_tab}
+	} else {
+		g := clamp(pt.active_group, 0, 1)
+		if g == 1 && !has_two_groups {
+			g = 0
+		}
+		vp.primary_group = g
+		if len(pt.groups[g].tabs) > 0 do vp.mask += {pt.groups[g].active_tab}
+	}
+	return vp
+}
+
 panes_init :: proc(pt: ^Pane_Tree) {
 	pt.split_count = 2
 	pt.divider.ratio = 0.462
@@ -86,8 +115,10 @@ panes_close_tab :: proc(pt: ^Pane_Tree, group_idx: int, kind: Pane_Kind) {
 	grp := &pt.groups[group_idx]
 	if len(grp.tabs) <= 1 {
 		if group_idx == 1 && pt.split_count > 1 {
+			clear(&pt.groups[1].tabs)
 			pt.split_count = 1
 			pt.active_group = 0
+			pt.zoomed = false
 		}
 		return
 	}

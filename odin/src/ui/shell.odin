@@ -117,6 +117,7 @@ Key_Input :: struct {
 Shell_Effects :: struct {
 	page_messages:      [dynamic]string,
 	transport_messages: [dynamic]string,
+	retry_topics:       proto.Topic_Set,
 	titlebar_changed:   bool,
 	caret_changed:      bool,
 	caret_rect:         ime.Caret_Rect,
@@ -155,6 +156,9 @@ Shell :: struct {
 	diff_split_mode:     bool,
 	thinking_expanded:   bool,
 	selected_file_name:  string,
+	files_browse_path:   string,
+	git_diff_path:       string,
+	git_diff_commit:     string,
 	active_terminal_idx: int,
 
 	// Composer & Dropdown state
@@ -277,6 +281,9 @@ shell_destroy :: proc(sh: ^Shell) {
 		delete(k)
 	}
 	delete(sh.collapsed_projects)
+	if len(sh.files_browse_path) > 0 do delete(sh.files_browse_path)
+	if len(sh.git_diff_path) > 0 do delete(sh.git_diff_path)
+	if len(sh.git_diff_commit) > 0 do delete(sh.git_diff_commit)
 	if len(sh.inbox_selected_id) > 0 do delete(sh.inbox_selected_id)
 	for k in sh.a11y_session_ids do delete(k)
 	delete(sh.a11y_session_ids)
@@ -321,6 +328,7 @@ shell_effects_clear :: proc(fx: ^Shell_Effects) {
 		delete(fx.clipboard_set)
 		fx.clipboard_set = ""
 	}
+	fx.retry_topics = {}
 	fx.titlebar_changed = false
 	fx.caret_changed = false
 	fx.cursor_changed = false
@@ -529,10 +537,21 @@ shell_restore_composer_if_empty :: proc(sh: ^Shell, text: string) -> bool {
 	return true
 }
 
+shell_composer_is_empty :: proc(sh: ^Shell) -> bool {
+	return len(ime.text_buffer_string(&sh.composer)) == 0 && !sh.ime_comp.active && len(sh.ime_comp.marked) == 0
+}
+
 @(private)
 current_composer_target :: proc(store: ^proto.Stream_Store) -> (valid: bool, is_new: bool, target_id: string) {
-	if store.route_kind == .Coding_Session && len(store.active_session_id) > 0 {
-		return true, false, store.active_session_id
+	if store.route_kind == .Coding_Session {
+		if len(store.active_session_id) > 0 {
+			return true, false, store.active_session_id
+		}
+		if route_sid := proto.extract_coding_route_session_id(store.route, store.root_workspace); len(route_sid) > 0 {
+			return true, false, route_sid
+		}
+		// Sessionless Coding ("/") shares the root draft with root `~new` because both create a root session.
+		return true, true, ""
 	}
 	if store.route_kind == .Start_Project {
 		return true, true, current_start_project_id(store)
@@ -575,6 +594,52 @@ draft_clear_restored :: proc(d: ^Composer_Draft) {
 }
 
 @(private)
+draft_destroy_entry :: proc(d: ^Composer_Draft) {
+	if len(d.text) > 0 {
+		delete(d.text)
+		d.text = ""
+	}
+	draft_clear_restored(d)
+	delete(d.restored)
+}
+
+@(private)
+migrate_draft_key_to_root :: proc(sh: ^Shell, old_key: string) {
+	if len(old_key) == 0 || old_key == "new:" do return
+	if sh.active_draft_key == old_key {
+		save_live_composer_to_draft(sh)
+		delete(sh.active_draft_key)
+		sh.active_draft_key = strings.clone("new:")
+	}
+	if _, exists := sh.drafts[old_key]; !exists do return
+	k_owned, old_val := delete_key(&sh.drafts, old_key)
+	delete(k_owned)
+	if dst, has_dst := &sh.drafts["new:"]; has_dst {
+		// Prefer non-empty text from the migrated slot when root slot is empty or when we are actively on it.
+		if sh.active_draft_key == "new:" || (len(dst.text) == 0 && len(old_val.text) > 0) {
+			draft_destroy_entry(dst)
+			dst^ = old_val
+		} else {
+			draft_destroy_entry(&old_val)
+		}
+	} else {
+		sh.drafts[strings.clone("new:")] = old_val
+	}
+}
+
+// Normalizes pre-hello draft keys that referenced `root_workspace` explicitly (e.g. `/-/~new/ws_root`)
+// onto the canonical root draft key `"new:"` without disturbing the live composer buffer or cursor.
+shell_on_hello_received :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if len(store.root_workspace) > 0 {
+		old_new := fmt.tprintf("new:%s", store.root_workspace)
+		migrate_draft_key_to_root(sh, old_new)
+		old_ses := fmt.tprintf("session:%s", store.root_workspace)
+		migrate_draft_key_to_root(sh, old_ses)
+	}
+	shell_sync_composer_draft(sh, store)
+}
+
+@(private)
 save_live_composer_to_draft :: proc(sh: ^Shell) {
 	if len(sh.active_draft_key) == 0 do return
 	d := draft_get_or_create(sh, sh.active_draft_key)
@@ -607,9 +672,13 @@ load_draft_to_live_composer :: proc(sh: ^Shell, d: ^Composer_Draft) {
 }
 
 // Synchronizes live `sh.composer` with the active session or `~new/<workspace>` target.
+// Modals (Settings / Account) sit on top of the active workspace and do NOT switch draft targets.
 // Saves current text + cursor + scroll on switch, cancels any active IME composition,
 // and restores the new target's saved draft.
 shell_sync_composer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if store.route_kind == .Settings_Center || store.route_kind == .Account_Modal {
+		return
+	}
 	next_key := current_draft_key(store, context.temp_allocator)
 	if next_key == sh.active_draft_key do return
 
@@ -1400,18 +1469,17 @@ build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	sh.titlebar.height_dp = tb_h
 	right_safe := titlebar_compute_windows_right_inset(sh.win_w, store.host_ctx, store.areas)
 
-	show_two := sh.panes.split_count > 1 && !sh.panes.zoomed && sh.win_w >= 860.0
+	vp := panes_visible(&sh.panes, sh.win_w)
 	panes_row := ui_make_box_s(&sh.ui, "##panes_row", {})
 	panes_row.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
 	panes_row.style.direction = .X
 	panes_row.style.padding = {0, 0, PANE_MARGIN_DP, PANE_MARGIN_DP}
 	ui_push_parent(&sh.ui, panes_row)
 
-	// ---- Pane Group 0 (Left) ----
-	left_weight := show_two ? clamp(sh.panes.divider.ratio, 0.28, 0.72) : 1.0
-	build_pane_group_column(sh, store, 0, left_weight, tb_h, !show_two, right_safe, now_s)
+	if vp.show_two {
+		left_weight := clamp(sh.panes.divider.ratio, 0.28, 0.72)
+		build_pane_group_column(sh, store, 0, left_weight, tb_h, is_leftmost = true, merge_other_group = false, has_right_controls = false, right_safe = right_safe, now_s = now_s)
 
-	if show_two {
 		// Draggable `6dp` L1 Translucent Split Divider (`Pane_Divider`) — hit forgiveness:
 		// the invisible grab target extends 3dp into each pod while the visual stays 6dp.
 		div := ui_make_box_s(&sh.ui, "##pane_split_divider", {.Draggable, .Hoverable, .Draw_Background})
@@ -1429,7 +1497,12 @@ build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 		}
 
 		// ---- Pane Group 1 (Right) ----
-		build_pane_group_column(sh, store, 1, 1.0 - left_weight, tb_h, true, right_safe, now_s)
+		build_pane_group_column(sh, store, 1, 1.0 - left_weight, tb_h, is_leftmost = false, merge_other_group = false, has_right_controls = true, right_safe = right_safe, now_s = now_s)
+	} else {
+		// Single-pane mode (zoomed, narrow < 860dp, or unsplit): render the active pane group,
+		// and expose the other group's tabs in the strip whenever a second group exists so the user can switch back.
+		merge_other := sh.panes.split_count > 1 && len(sh.panes.groups[1].tabs) > 0
+		build_pane_group_column(sh, store, vp.primary_group, 1.0, tb_h, is_leftmost = true, merge_other_group = merge_other, has_right_controls = true, right_safe = right_safe, now_s = now_s)
 	}
 
 	ui_pop_parent(&sh.ui) // panes_row
@@ -1469,6 +1542,8 @@ build_pane_group_column :: proc(
 	g_idx: int,
 	weight: f32,
 	tb_h: f32,
+	is_leftmost: bool,
+	merge_other_group: bool,
 	has_right_controls: bool,
 	right_safe: f32,
 	now_s: f64,
@@ -1482,19 +1557,19 @@ build_pane_group_column :: proc(
 	// Respect real macOS left toolbar safe inset (e.g., 78dp traffic lights or 329dp unified toolbar) minus sidebar rail width!
 	rail_w := shell_effective_rail_width(sh)
 	mac_left_safe := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
-	left_pad: f32 = (g_idx == 0 && store.host_ctx.platform == .MacOS) ? max(0.0, mac_left_safe - rail_w) : 0.0
+	left_pad: f32 = (is_leftmost && store.host_ctx.platform == .MacOS) ? max(0.0, mac_left_safe - rail_w) : 0.0
 	right_pad: f32 = has_right_controls ? max(0.0, right_safe - PANE_MARGIN_DP) : 0.0
 	ultra_compact := (store.host_ctx.platform == .MacOS && sh.win_w < 560.0) || (store.host_ctx.platform != .MacOS && sh.win_w < 500.0)
 	right_ctrl_est: f32 = has_right_controls ? (ultra_compact ? 106.0 : 180.0) : 0.0
 	est_pane_w := max(120.0, (sh.win_w - rail_w - PANE_MARGIN_DP) * weight)
 	est_strip_w := est_pane_w - left_pad - right_pad - right_ctrl_est
 	// In ultra-narrow macOS windows (`480–530dp` with `329dp` native toolbar), move tabs cleanly to Row 2 (`M-35`)!
-	tabs_on_row2 := g_idx == 0 && has_right_controls && est_strip_w < 96.0
+	tabs_on_row2 := is_leftmost && has_right_controls && est_strip_w < 96.0
 
 	// Fused L1 Titlebar (`tb_h`) — controls center at `tb_h / 2` to match macOS traffic lights & capsules (`M-42`),
 	// while bottom-anchored tabs (`align_self = .End`) remain cleanly bridged to the L2 reading pod!
 	tbar := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_tbar_%d", g_idx)
-	if g_idx == 0 {
+	if is_leftmost {
 		tbar.role = .Toolbar
 		tbar.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Window_Titlebar))
 		tbar.a11y_id = a11y.NODE_TITLEBAR
@@ -1508,28 +1583,128 @@ build_pane_group_column :: proc(
 
 	active_tab_box: ^UI_Box = nil
 	close_tab_kind := Pane_Kind.Chat
+	close_tab_group := g_idx
 	want_close_tab := false
-	multi_tabs := len(grp.tabs) > 1
-	crowded := len(grp.tabs) >= 4
+	total_tabs := merge_other_group ? (len(sh.panes.groups[0].tabs) + len(sh.panes.groups[1].tabs)) : len(grp.tabs)
+	multi_tabs := total_tabs > 1
+	crowded := total_tabs >= 4
 	// Switch inactive tabs to crisp icon-only mode based on actual per-tab width (handles 3 tabs at 960–1100dp
 	// AND 4 tabs at 1440dp while keeping full 3-tab labels at 1440dp! `M-37`)
-	per_tab_w := (est_strip_w - 26.0) / f32(max(len(grp.tabs), 1))
-	icon_only_inactive := len(grp.tabs) >= 3 && !tabs_on_row2 && per_tab_w < 90.0
+	per_tab_w := (est_strip_w - 26.0) / f32(max(total_tabs, 1))
+	icon_only_inactive := total_tabs >= 3 && !tabs_on_row2 && per_tab_w < 90.0
+
+	emit_single_pane_tab :: proc(
+		sh: ^Shell,
+		store: ^proto.Stream_Store,
+		tab_g: int,
+		ti: int,
+		tk: Pane_Kind,
+		on: bool,
+		ctrl_flag: UI_Box_Flags,
+		multi_tabs, crowded, icon_only_inactive: bool,
+		active_tab_box: ^^UI_Box,
+		want_close_tab: ^bool,
+		close_tab_group: ^int,
+		close_tab_kind: ^Pane_Kind,
+	) {
+		compact_icon := icon_only_inactive && !on && tk != .Chat
+		tab := ui_make_box_f(&sh.ui, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Border} + ctrl_flag, "##ptab_%d_%d", tab_g, ti)
+		tab.role = .Tab
+		tab.aria.label = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
+		tab.aria.selected = on
+		tab_strict: f32 = compact_icon ? 1.0 : (multi_tabs ? (on ? (icon_only_inactive ? 0.85 : (crowded ? 0.55 : 0.65)) : (crowded ? 0.05 : 0.15)) : 1.0)
+		tab.style.size = {UI_Size{kind = .Children_Sum, strictness = tab_strict}, ui_px(32.0, 1.0)}
+		min_w: f32 = compact_icon ? 24.0 : (on ? ((crowded && icon_only_inactive) ? 74.0 : (crowded ? 84.0 : 58.0)) : ((crowded && icon_only_inactive) ? 34.0 : (crowded ? 40.0 : 46.0)))
+		tab.style.min_size = {min_w, 28.0}
+		tab.style.max_size = {crowded ? 168.0 : 180.0, 34.0}
+		tab.style.align_self = {.None, .End}
+		tab.style.direction = .X
+		tab.style.align = {.Center, .Center}
+		hpad: f32 = compact_icon ? 5.5 : ((crowded && icon_only_inactive) ? 5.0 : ((crowded || icon_only_inactive) ? 6.0 : 8.0))
+		tab.style.padding = {hpad, 0, (tk != .Chat && on) ? 4.0 : hpad, 0}
+		tab.style.gap = (crowded || icon_only_inactive) ? 3.0 : 4.0
+		tab.style.border_radius = {6.0, 6.0, 0.0, 0.0}
+		tab.style.cursor = .Pointer
+
+		sig := ui_signal_from_box(&sh.ui, tab)
+		if on {
+			active_tab_box^ = tab
+			tab.style.background_color = sh.theme.background
+			tab.style.border_color = sh.theme.hairline_color
+			tab.style.border_width = 1.0
+		} else {
+			tab.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * tab.hot_t)
+			tab.style.border_color = Color{}
+		}
+		if sig.clicked {
+			sh.panes.groups[tab_g].active_tab = tk
+			sh.panes.active_group = tab_g
+			sh.effects.dirty = true
+		}
+
+		ui_push_parent(&sh.ui, tab)
+		if tk != .Chat {
+			ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ptabic_%d_%d", tab_g, ti)
+			ic.icon = pane_kind_icon(tk)
+			ic.icon_size = 12.0
+			ic.icon_color = on ? sh.theme.accent_color : sh.theme.text_muted_color
+			ic.style.size = {ui_px(13.0, 1.0), ui_px(13.0, 1.0)}
+		}
+		if !compact_icon {
+			lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ptabl_%d_%d", tab_g, ti)
+			lbl.text = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
+			lbl.style.size = {UI_Size{kind = .Text_Content, value = 0, strictness = 0.0}, ui_px(22.0, 1.0)}
+			lbl.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
+			on_f: f32 = on ? 1.0 : 0.0
+			lbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, max(tab.hot_t, on_f))
+			lbl.style.text_align = tk == .Chat ? .Center : .Center_Left
+		}
+
+		if tk == .Changes && len(store.git_changed_files) > 0 {
+			em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", tab_g, ti)
+			em.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", len(store.git_changed_files)))
+			em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
+			em.style.font = {size_dp = 9.5}
+			em.style.text_color = sh.theme.accent_color
+		}
+		if tk != .Chat && on {
+			xbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ptabx_%d_%d", tab_g, ti)
+			xbtn.role = .Button
+			xbtn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Tab_Close_Tab))
+			xbtn.style.size = {ui_px(15.0, 1.0), ui_px(15.0, 1.0)}
+			xbtn.style.border_radius = {3.0, 3.0, 3.0, 3.0}
+			xbtn.style.cursor = .Pointer
+			xbtn.icon = .X
+			xbtn.icon_size = 9.5
+			xsig := ui_signal_from_box(&sh.ui, xbtn)
+			xbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.14 * xbtn.hot_t)
+			xbtn.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, xbtn.hot_t)
+			if xsig.clicked {
+				want_close_tab^ = true
+				close_tab_group^ = tab_g
+				close_tab_kind^ = tk
+			}
+		}
+		ui_pop_parent(&sh.ui)
+	}
 
 	emit_pane_tab_strip_contents :: proc(
 		sh: ^Shell,
 		store: ^proto.Stream_Store,
 		grp: ^Pane_Group,
 		g_idx: int,
+		is_leftmost: bool,
+		merge_other_group: bool,
 		in_titlebar: bool,
 		multi_tabs, crowded, icon_only_inactive: bool,
 		now_s: f64,
 		active_tab_box: ^^UI_Box,
 		want_close_tab: ^bool,
+		close_tab_group: ^int,
 		close_tab_kind: ^Pane_Kind,
 	) {
 		ctrl_flag := in_titlebar ? UI_Box_Flags{.Titlebar_Control} : UI_Box_Flags{}
-		if g_idx == 0 && sh.rail_collapsed {
+		if is_leftmost && sh.rail_collapsed {
 			sig := ui_icon_button(&sh.ui, &sh.theme, "##tb_rail_toggle", .Panel_Left, shell_tr(sh, .Rail_Expand), 24.0, false, false, ctrl_flag, a11y.NODE_BTN_TOGGLE_RAIL)
 			if sig.clicked {
 				sh.rail_collapsed = false
@@ -1537,88 +1712,18 @@ build_pane_group_column :: proc(
 			}
 		}
 
-		// Render each fused tab in `grp.tabs`:
-		// - Icon-only inactive tabs when 4+ tabs share a narrow split (`M-37`) so active tab stays readable
-		// - `×` close button only on active non-Chat tab so hovering inactive tabs NEVER shifts sibling tabs (`M-37`)
-		for tk, ti in grp.tabs {
-			on := tk == grp.active_tab
-			compact_icon := icon_only_inactive && !on && tk != .Chat
-			tab := ui_make_box_f(&sh.ui, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Border} + ctrl_flag, "##ptab_%d_%d", g_idx, ti)
-			tab.role = .Tab
-			tab.aria.label = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
-			tab.aria.selected = on
-			tab_strict: f32 = compact_icon ? 1.0 : (multi_tabs ? (on ? (icon_only_inactive ? 0.85 : (crowded ? 0.55 : 0.65)) : (crowded ? 0.05 : 0.15)) : 1.0)
-			tab.style.size = {UI_Size{kind = .Children_Sum, strictness = tab_strict}, ui_px(32.0, 1.0)}
-			tab.style.min_size = {compact_icon ? 24.0 : (on ? (crowded ? 84.0 : 58.0) : (crowded ? 40.0 : 46.0)), 28.0}
-			tab.style.max_size = {crowded ? 168.0 : 180.0, 34.0}
-			tab.style.align_self = {.None, .End}
-			tab.style.direction = .X
-			tab.style.align = {.Center, .Center}
-			hpad: f32 = compact_icon ? 5.5 : ((crowded || icon_only_inactive) ? 6.0 : 8.0)
-			tab.style.padding = {hpad, 0, (tk != .Chat && on) ? 4.0 : hpad, 0}
-			tab.style.gap = (crowded || icon_only_inactive) ? 3.0 : 4.0
-			tab.style.border_radius = {6.0, 6.0, 0.0, 0.0}
-			tab.style.cursor = .Pointer
-
-			sig := ui_signal_from_box(&sh.ui, tab)
-			if on {
-				active_tab_box^ = tab
-				tab.style.background_color = sh.theme.background
-				tab.style.border_color = sh.theme.hairline_color
-				tab.style.border_width = 1.0
-			} else {
-				tab.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * tab.hot_t)
-				tab.style.border_color = Color{}
-			}
-			if sig.clicked {
-				grp.active_tab = tk
-				sh.panes.active_group = g_idx
-				sh.effects.dirty = true
-			}
-
-			ui_push_parent(&sh.ui, tab)
-			if tk != .Chat {
-				ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ptabic_%d_%d", g_idx, ti)
-				ic.icon = pane_kind_icon(tk)
-				ic.icon_size = 12.0
-				ic.icon_color = on ? sh.theme.accent_color : sh.theme.text_muted_color
-				ic.style.size = {ui_px(13.0, 1.0), ui_px(13.0, 1.0)}
-			}
-			if !compact_icon {
-				lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ptabl_%d_%d", g_idx, ti)
-				lbl.text = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
-				lbl.style.size = {UI_Size{kind = .Text_Content, value = 0, strictness = 0.0}, ui_px(22.0, 1.0)}
-				lbl.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
-				on_f: f32 = on ? 1.0 : 0.0
-				lbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, max(tab.hot_t, on_f))
-				lbl.style.text_align = tk == .Chat ? .Center : .Center_Left
-			}
-
-			if tk == .Changes && len(store.git_changed_files) > 0 {
-				em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", g_idx, ti)
-				em.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", len(store.git_changed_files)))
-				em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
-				em.style.font = {size_dp = 9.5}
-				em.style.text_color = sh.theme.accent_color
-			}
-			if tk != .Chat && on {
-				xbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ptabx_%d_%d", g_idx, ti)
-				xbtn.role = .Button
-				xbtn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Tab_Close_Tab))
-				xbtn.style.size = {ui_px(15.0, 1.0), ui_px(15.0, 1.0)}
-				xbtn.style.border_radius = {3.0, 3.0, 3.0, 3.0}
-				xbtn.style.cursor = .Pointer
-				xbtn.icon = .X
-				xbtn.icon_size = 9.5
-				xsig := ui_signal_from_box(&sh.ui, xbtn)
-				xbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.14 * xbtn.hot_t)
-				xbtn.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, xbtn.hot_t)
-				if xsig.clicked {
-					want_close_tab^ = true
-					close_tab_kind^ = tk
+		if merge_other_group {
+			for tab_g in 0 ..< 2 {
+				for tk, ti in sh.panes.groups[tab_g].tabs {
+					on := tab_g == g_idx && tk == grp.active_tab
+					emit_single_pane_tab(sh, store, tab_g, ti, tk, on, ctrl_flag, multi_tabs, crowded, icon_only_inactive, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
 				}
 			}
-			ui_pop_parent(&sh.ui)
+		} else {
+			for tk, ti in grp.tabs {
+				on := tk == grp.active_tab
+				emit_single_pane_tab(sh, store, g_idx, ti, tk, on, ctrl_flag, multi_tabs, crowded, icon_only_inactive, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
+			}
 		}
 
 		// `+` Add View trigger right next to tabs (rigid width = 22dp so it NEVER shrinks or clips!)
@@ -1638,7 +1743,7 @@ build_pane_group_column :: proc(
 	tstrip.style.gap = 3.0
 	ui_push_parent(&sh.ui, tstrip)
 	if !tabs_on_row2 {
-		emit_pane_tab_strip_contents(sh, store, grp, g_idx, true, multi_tabs, crowded, icon_only_inactive, now_s, &active_tab_box, &want_close_tab, &close_tab_kind)
+		emit_pane_tab_strip_contents(sh, store, grp, g_idx, is_leftmost, merge_other_group, true, multi_tabs, crowded, icon_only_inactive, now_s, &active_tab_box, &want_close_tab, &close_tab_group, &close_tab_kind)
 	}
 	sp := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_sp_%d", g_idx)
 	sp.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
@@ -1659,19 +1764,19 @@ build_pane_group_column :: proc(
 		r2.style.align = {.Start, .Center}
 		r2.style.gap = 3.0
 		ui_push_parent(&sh.ui, r2)
-		emit_pane_tab_strip_contents(sh, store, grp, g_idx, false, multi_tabs, crowded, false, now_s, &active_tab_box, &want_close_tab, &close_tab_kind)
+		emit_pane_tab_strip_contents(sh, store, grp, g_idx, is_leftmost, merge_other_group, false, multi_tabs, crowded, false, now_s, &active_tab_box, &want_close_tab, &close_tab_group, &close_tab_kind)
 		ui_pop_parent(&sh.ui)
 	}
 
 	if want_close_tab {
-		panes_close_tab(&sh.panes, g_idx, close_tab_kind)
+		panes_close_tab(&sh.panes, close_tab_group, close_tab_kind)
 		sh.effects.dirty = true
 	}
 
 	// L2 Solid `6dp` Rounded Reading Pod (active pane gets subtle accent border + seamless active-tab bridge!)
 	is_active_pane := sh.panes.active_group == g_idx
 	pod := ui_make_box_f(&sh.ui, {.Clip, .Draw_Background, .Draw_Border, .Clickable}, "##pane_pod_%d", g_idx)
-	if g_idx == 0 {
+	if is_leftmost {
 		pod.role = .Group
 		pod.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Window_Workspace_Content))
 		pod.a11y_id = a11y.NODE_CONTENT_POD
@@ -1870,7 +1975,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			for row, idx in store.sessions {
 				if !row.pinned || row.archived do continue
 				is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
-				rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), false, shell_format_time(sh, row.updated_at_ms))
+				rsig := ui_session_row(&sh.ui, &sh.theme, &sh.i18n, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), false, shell_format_time(sh, row.updated_at_ms))
 				if rsig.clicked {
 					select_session_by_id(sh, store, row.id)
 					sh.effects.dirty = true
@@ -1926,7 +2031,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 					for row, idx in store.sessions {
 						if row.archived || row.pinned || row.project_id != proj.id do continue
 						is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
-						rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), true, shell_format_time(sh, row.updated_at_ms))
+						rsig := ui_session_row(&sh.ui, &sh.theme, &sh.i18n, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), true, shell_format_time(sh, row.updated_at_ms))
 						if rsig.clicked {
 							select_session_by_id(sh, store, row.id)
 							sh.effects.dirty = true
@@ -1957,7 +2062,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 				for row, idx in store.sessions {
 					if row.pinned || row.archived || len(row.project_id) > 0 do continue
 					is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
-					rsig := ui_session_row(&sh.ui, &sh.theme, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), false, shell_format_time(sh, row.updated_at_ms))
+					rsig := ui_session_row(&sh.ui, &sh.theme, &sh.i18n, row, idx, is_act, shell_a11y_id_for_session(sh, row.id), false, shell_format_time(sh, row.updated_at_ms))
 					if rsig.clicked {
 						select_session_by_id(sh, store, row.id)
 						sh.effects.dirty = true
@@ -2818,32 +2923,21 @@ preview_palette_selection :: proc(sh: ^Shell) {
 	}
 }
 
+shell_request_topic_retry :: proc(sh: ^Shell, tk: proto.Topic_Kind) {
+	sh.effects.retry_topics += {tk}
+	sh.effects.dirty = true
+}
+
 @(private)
 select_session_by_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id: string) {
 	if len(session_id) == 0 do return
+	same_session := store.active_session_id == session_id
 	target := proto.route_session(session_id)
 	navigate_to_route(sh, store, target)
-
-	if store.active_session_id == session_id && len(store.sub_transcript_id) > 0 && len(store.transcript_error) == 0 {
-		shell_on_route_or_session_changed(sh, store)
-		return
+	proto.store_set_active_session(store, session_id)
+	if same_session && proto.store_topic_status(store, .Transcript_Entries) == .Failed {
+		shell_request_topic_retry(sh, .Transcript_Entries)
 	}
-	if !store.connected || !store.hello_valid {
-		proto.store_switch_session_offline(store, session_id)
-		shell_on_route_or_session_changed(sh, store)
-		return
-	}
-	if len(store.sub_transcript_id) > 0 {
-		emit_transport_msg(sh, proto.build_unsub(store.sub_transcript_id))
-	}
-	conv := ""
-	for row in store.sessions {
-		if row.id == session_id {
-			conv = row.main_conversation
-			break
-		}
-	}
-	emit_transport_msg(sh, proto.build_sub_transcript(store, session_id, conv))
 	shell_on_route_or_session_changed(sh, store)
 }
 
@@ -2855,6 +2949,7 @@ navigate_to_route :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: string)
 	}
 	proto.store_set_route_text(store, entry)
 	store.route_kind = next_kind
+	proto.store_record_pending_navigate(store, entry)
 	emit_page_msg(sh, proto.build_page_navigate(entry))
 	shell_on_route_or_session_changed(sh, store)
 }
@@ -2871,6 +2966,7 @@ open_in_classic :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: string) {
 		next_kind := proto.classify_route(entry)
 		if proto.routes_same_target(store.route, entry) && store.route_kind == next_kind {
 			// Still emit `navigate` before `toggle` so Classic WebView lands on `entry` deterministically.
+			proto.store_record_pending_navigate(store, entry)
 			emit_page_msg(sh, proto.build_page_navigate(entry))
 		} else {
 			navigate_to_route(sh, store, entry)
@@ -2896,27 +2992,14 @@ navigate_to_coding :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 @(private)
 open_session_settings_for_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id: string) {
 	if len(session_id) == 0 do return
+	same_session := store.active_session_id == session_id
 	target := proto.route_session_settings(session_id)
 	navigate_to_route(sh, store, target)
-
-	if store.active_session_id != session_id || len(store.sub_transcript_id) == 0 || len(store.transcript_error) > 0 {
-		if !store.connected || !store.hello_valid {
-			proto.store_switch_session_offline(store, session_id)
-		} else {
-			if len(store.sub_transcript_id) > 0 {
-				emit_transport_msg(sh, proto.build_unsub(store.sub_transcript_id))
-			}
-			conv := ""
-			for row in store.sessions {
-				if row.id == session_id {
-					conv = row.main_conversation
-					break
-				}
-			}
-			emit_transport_msg(sh, proto.build_sub_transcript(store, session_id, conv))
-		}
-		shell_on_route_or_session_changed(sh, store)
+	proto.store_set_active_session(store, session_id)
+	if same_session && proto.store_topic_status(store, .Transcript_Entries) == .Failed {
+		shell_request_topic_retry(sh, .Transcript_Entries)
 	}
+	shell_on_route_or_session_changed(sh, store)
 	panes_open_tab(&sh.panes, .Session_Settings)
 }
 
@@ -3137,10 +3220,10 @@ emit_transport_msg :: proc(sh: ^Shell, json_msg: string) {
 }
 
 @(private)
-get_active_session_title :: proc(store: ^proto.Stream_Store) -> string {
+get_active_session_title :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> string {
 	for row in store.sessions {
 		if row.id == store.active_session_id {
-			return len(row.title) > 0 ? row.title : row.id
+			return session_display_title(row, &sh.i18n)
 		}
 	}
 	return ""

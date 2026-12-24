@@ -57,6 +57,7 @@ ui_button :: proc(
 		h = 34.0; rad = 7.0; fsz = 12.0; pad_x = 14.0
 	}
 
+	disabled := .Disabled in extra_flags
 	flags := UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} + extra_flags
 	if len(label) > 0 do flags += {.Draw_Text}
 	box := ui_make_box_s(ctx, id, flags)
@@ -65,15 +66,24 @@ ui_button :: proc(
 	box.icon_size = size == .Small ? 12.0 : 14.0
 	box.role = .Button
 	box.aria.label = len(label) > 0 ? box.text : ui_display_part(id)
+	box.aria.disabled = disabled
 	box.a11y_id = a11y_id
 	box.style.size = {ui_text_sz(0, 1.0), ui_px(h, 1.0)}
 	box.style.padding = {pad_x, 0, pad_x, 0}
 	box.style.border_radius = {rad, rad, rad, rad}
 	box.style.font = {size_dp = fsz, weight = variant == .Primary ? 600 : 400}
 	box.style.text_align = .Center
-	box.style.cursor = .Pointer
+	box.style.cursor = disabled ? .Default : .Pointer
 
 	sig := ui_signal_from_box(ctx, box)
+
+	if disabled {
+		fg := color_lerp(theme.text_muted_color, theme.surface_color, 0.50)
+		box.style.background_color = variant == .Ghost ? Color{} : color_with_alpha(theme.overlay_tint_color, 0.04)
+		box.style.text_color = fg
+		box.icon_color = fg
+		return sig
+	}
 
 	// Glass-Odin exact `overlay_tint` alpha ramp (0.06 / 0.10 / 0.12 / 0.18), animated via
 	// retained `hot_t` / `active_t` — resting states land exactly on the spec alphas.
@@ -517,9 +527,17 @@ ui_scroll_end :: proc(ctx: ^UI_Context) {
 	ui_pop_parent(ctx)
 }
 
+session_display_title :: proc(row: proto.Session_Row, i18n: ^I18n_State) -> string {
+	if len(strings.trim_space(row.title)) > 0 {
+		return row.title
+	}
+	return i18n_tr(i18n, .Common_Session)
+}
+
 ui_session_row :: proc(
 	ctx: ^UI_Context,
 	theme: ^Theme,
+	i18n: ^I18n_State,
 	row: proto.Session_Row,
 	idx: int,
 	is_active: bool,
@@ -537,7 +555,7 @@ ui_session_row :: proc(
 	box.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 	box.style.cursor = .Pointer
 	box.role = .Option
-	title := len(row.title) > 0 ? row.title : row.id
+	title := session_display_title(row, i18n)
 	box.aria.label = ui_frame_string(ctx, title)
 	box.aria.value_text = ui_frame_string(ctx, proto.run_state_to_string(row.run))
 	box.aria.selected = is_active

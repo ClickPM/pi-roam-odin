@@ -57,6 +57,67 @@ Route_Kind :: enum {
 	Fallback_Classic,
 }
 
+Topic_Kind :: enum u8 {
+	Sessions_List = 0,
+	Inbox_List,
+	Transcript_Entries,
+	Files_Tree,
+	Git_Status,
+	Git_Diff,
+	Terminals_List,
+	Session_Info,
+	Home_Overview,
+	Settings_Overview,
+}
+
+Topic_Set :: bit_set[Topic_Kind]
+
+Topic_Status :: enum u8 {
+	Disconnected = 0,
+	Loading,
+	Ready,
+	Failed,
+}
+
+Topic_State :: struct {
+	sub_id:        string,
+	status:        Topic_Status,
+	error_code:    string,
+	error_message: string,
+}
+
+topic_name :: proc(tk: Topic_Kind) -> string {
+	switch tk {
+	case .Sessions_List:      return "sessions.list"
+	case .Inbox_List:         return "inbox.list"
+	case .Transcript_Entries: return "transcript.entries"
+	case .Files_Tree:         return "files.tree"
+	case .Git_Status:         return "git.status"
+	case .Git_Diff:           return "git.diff"
+	case .Terminals_List:     return "terminals.list"
+	case .Session_Info:       return "session.info"
+	case .Home_Overview:      return "home.overview"
+	case .Settings_Overview:  return "settings.overview"
+	}
+	return ""
+}
+
+topic_kind_from_name :: proc(name: string) -> (tk: Topic_Kind, ok: bool) {
+	switch name {
+	case "sessions.list":      return .Sessions_List, true
+	case "inbox.list":         return .Inbox_List, true
+	case "transcript.entries": return .Transcript_Entries, true
+	case "files.tree":         return .Files_Tree, true
+	case "git.status":         return .Git_Status, true
+	case "git.diff":           return .Git_Diff, true
+	case "terminals.list":     return .Terminals_List, true
+	case "session.info":       return .Session_Info, true
+	case "home.overview":      return .Home_Overview, true
+	case "settings.overview":  return .Settings_Overview, true
+	}
+	return .Sessions_List, false
+}
+
 Host_Context :: struct {
 	platform: Platform_Kind,
 	dark:     bool,
@@ -298,12 +359,14 @@ Stream_Event_Kind :: enum {
 	Settings_Updated,
 	Call_Result,
 	Call_Error,
+	Sub_Error,
 	Session_Created,
 }
 
 Stream_Event :: struct {
 	kind:               Stream_Event_Kind,
 	is_snapshot:        bool,
+	topic:              Topic_Kind,
 	reason:             string,
 	sub_id:             string,
 	call_id:            string,
@@ -321,13 +384,14 @@ Stream_Event :: struct {
 
 Stream_Store :: struct {
 	// Control-plane state
-	host_ctx:       Host_Context,
-	areas:          Safe_Areas,
-	page_live:      bool,
-	route:          string,
-	route_kind:     Route_Kind,
-	theme_resolved: string,
-	painted_count:  int,
+	host_ctx:          Host_Context,
+	areas:             Safe_Areas,
+	page_live:         bool,
+	route:             string,
+	route_kind:        Route_Kind,
+	pending_navigates: [dynamic]string,
+	theme_resolved:    string,
+	painted_count:     int,
 
 	// Transport & handshake state
 	connected:       bool,
@@ -343,16 +407,7 @@ Stream_Store :: struct {
 	// Subscription & call bookkeeping
 	next_sub_num:       int,
 	next_call_num:      int,
-	sub_sessions_id:    string,
-	sub_inbox_id:       string,
-	sub_transcript_id:  string,
-	sub_files_id:       string,
-	sub_git_status_id:  string,
-	sub_git_diff_id:    string,
-	sub_terminals_id:   string,
-	sub_session_info_id: string,
-	sub_home_id:        string,
-	sub_settings_id:    string,
+	topics:             [Topic_Kind]Topic_State,
 	active_session_id:  string,
 	pending_calls:      [dynamic]Pending_Call,
 
@@ -362,14 +417,10 @@ Stream_Store :: struct {
 	transcript_session:   string,
 	transcript_conv:      string,
 	transcript_run:       Run_State,
-	transcript_loaded:    bool,
-	transcript_error:     string,
 	transcript_entries:   [dynamic]Transcript_Entry,
 	inbox_waiting:        [dynamic]Inbox_Item,
 	inbox_history:        [dynamic]Inbox_History_Item,
 	inbox_unread_count:   int,
-	inbox_loaded:         bool,
-	inbox_error:          string,
 
 	// Phase 3 §2.4 collections: Files, Git, Terminals, Session Info, Home, Settings
 	files_session:        string,
@@ -425,21 +476,14 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.root_workspace)
 	free_str(&s.fallback_reason)
 	free_str(&s.last_error)
-	free_str(&s.sub_sessions_id)
-	free_str(&s.sub_inbox_id)
-	free_str(&s.sub_transcript_id)
-	free_str(&s.sub_files_id)
-	free_str(&s.sub_git_status_id)
-	free_str(&s.sub_git_diff_id)
-	free_str(&s.sub_terminals_id)
-	free_str(&s.sub_session_info_id)
-	free_str(&s.sub_home_id)
-	free_str(&s.sub_settings_id)
+	for tk in Topic_Kind {
+		free_str(&s.topics[tk].sub_id)
+		free_str(&s.topics[tk].error_code)
+		free_str(&s.topics[tk].error_message)
+	}
 	free_str(&s.active_session_id)
 	free_str(&s.transcript_session)
 	free_str(&s.transcript_conv)
-	free_str(&s.transcript_error)
-	free_str(&s.inbox_error)
 	free_str(&s.files_session)
 	free_str(&s.files_path)
 	free_str(&s.open_file_path)
@@ -482,22 +526,112 @@ store_destroy :: proc(s: ^Stream_Store) {
 
 	clear_pending_calls(s)
 	delete(s.pending_calls)
+	store_clear_pending_navigates(s)
+	delete(s.pending_navigates)
+}
+
+store_topic_status :: proc(s: ^Stream_Store, tk: Topic_Kind) -> Topic_Status {
+	return s.topics[tk].status
+}
+
+store_topic_error :: proc(s: ^Stream_Store, tk: Topic_Kind) -> string {
+	return s.topics[tk].error_message
+}
+
+store_topic_sub_id :: proc(s: ^Stream_Store, tk: Topic_Kind) -> string {
+	return s.topics[tk].sub_id
+}
+
+store_find_topic_by_sub_id :: proc(s: ^Stream_Store, sub_id: string) -> (tk: Topic_Kind, ok: bool) {
+	if len(sub_id) == 0 do return .Sessions_List, false
+	for kind in Topic_Kind {
+		if len(s.topics[kind].sub_id) > 0 && s.topics[kind].sub_id == sub_id {
+			return kind, true
+		}
+	}
+	return .Sessions_List, false
+}
+
+store_begin_topic_sub :: proc(s: ^Stream_Store, tk: Topic_Kind, sub_id: string) {
+	replace_str(&s.topics[tk].sub_id, sub_id)
+	s.topics[tk].status = .Loading
+	free_str(&s.topics[tk].error_code)
+	free_str(&s.topics[tk].error_message)
+}
+
+store_clear_topic_sub :: proc(s: ^Stream_Store, tk: Topic_Kind, next_status: Topic_Status = .Disconnected) {
+	free_str(&s.topics[tk].sub_id)
+	s.topics[tk].status = next_status
+	if next_status != .Failed {
+		free_str(&s.topics[tk].error_code)
+		free_str(&s.topics[tk].error_message)
+	}
+}
+
+store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
+	switch tk {
+	case .Sessions_List:
+		clear_projects(s)
+		clear_sessions(s)
+	case .Inbox_List:
+		clear_inbox(s)
+		clear_inbox_history(s)
+		s.inbox_unread_count = 0
+	case .Transcript_Entries:
+		clear_transcript(s)
+		s.transcript_run = .Idle
+		free_str(&s.transcript_session)
+		free_str(&s.transcript_conv)
+	case .Files_Tree:
+		clear_files(s)
+		free_str(&s.files_session)
+		free_str(&s.files_path)
+		free_str(&s.open_file_path)
+		free_str(&s.open_file_content)
+		free_str(&s.open_file_language)
+	case .Git_Status:
+		clear_git_changed(s)
+		free_str(&s.git_branch)
+		free_str(&s.git_base_branch)
+	case .Git_Diff:
+		clear_git_diff(s)
+		free_str(&s.git_diff_path)
+	case .Terminals_List:
+		clear_terminals(s)
+	case .Session_Info:
+		clear_session_info(s)
+	case .Home_Overview:
+		clear_home(s)
+		free_str(&s.home_pi_name)
+	case .Settings_Overview:
+		clear_settings(s)
+		s.settings_plugins_count = 0
+		s.settings_pending_apply = 0
+	}
 }
 
 store_clear_transcript_state :: proc(s: ^Stream_Store) {
-	clear_transcript(s)
-	s.transcript_run = .Idle
-	s.transcript_loaded = false
-	free_str(&s.transcript_error)
-	free_str(&s.transcript_session)
-	free_str(&s.transcript_conv)
+	store_clear_topic_data(s, .Transcript_Entries)
+	free_str(&s.topics[.Transcript_Entries].error_code)
+	free_str(&s.topics[.Transcript_Entries].error_message)
+	if s.topics[.Transcript_Entries].status == .Failed || s.topics[.Transcript_Entries].status == .Ready {
+		s.topics[.Transcript_Entries].status = s.connected && s.hello_valid ? .Loading : .Disconnected
+	}
+}
+
+store_set_active_session :: proc(s: ^Stream_Store, session_id: string) {
+	if s.active_session_id == session_id do return
+	if len(s.active_session_id) > 0 || len(s.transcript_session) > 0 || len(s.transcript_entries) > 0 {
+		store_clear_transcript_state(s)
+	}
+	replace_str(&s.active_session_id, session_id)
 }
 
 store_switch_session_offline :: proc(s: ^Stream_Store, session_id: string) {
 	if len(session_id) == 0 do return
 	if s.active_session_id != session_id {
 		store_clear_transcript_state(s)
-		free_str(&s.sub_transcript_id)
+		store_clear_topic_sub(s, .Transcript_Entries, .Disconnected)
 		replace_str(&s.active_session_id, session_id)
 	}
 }
@@ -529,18 +663,9 @@ store_reset_transport :: proc(s: ^Stream_Store, connected: bool) {
 	if !connected {
 		s.hello_received = false
 		s.hello_valid = false
-		free_str(&s.sub_sessions_id)
-		free_str(&s.sub_inbox_id)
-		free_str(&s.sub_transcript_id)
-		free_str(&s.sub_files_id)
-		free_str(&s.sub_git_status_id)
-		free_str(&s.sub_git_diff_id)
-		free_str(&s.sub_terminals_id)
-		free_str(&s.sub_session_info_id)
-		free_str(&s.sub_home_id)
-		free_str(&s.sub_settings_id)
-		s.inbox_loaded = false
-		free_str(&s.inbox_error)
+		for tk in Topic_Kind {
+			store_clear_topic_sub(s, tk, .Disconnected)
+		}
 		clear_pending_calls(s)
 	}
 }
@@ -581,6 +706,22 @@ last_pending_call_id :: proc(s: ^Stream_Store) -> string {
 
 store_set_route_text :: proc(s: ^Stream_Store, entry: string) {
 	replace_str(&s.route, entry)
+}
+
+store_clear_pending_navigates :: proc(s: ^Stream_Store) {
+	for &p in s.pending_navigates {
+		free_str(&p)
+	}
+	clear(&s.pending_navigates)
+}
+
+store_record_pending_navigate :: proc(s: ^Stream_Store, entry: string) {
+	if len(entry) == 0 do return
+	if len(s.pending_navigates) >= 32 {
+		free_str(&s.pending_navigates[0])
+		ordered_remove(&s.pending_navigates, 0)
+	}
+	append(&s.pending_navigates, strings.clone(entry))
 }
 
 // ============================================================================
@@ -722,7 +863,8 @@ route_without_account_modal :: proc(current_route: string, allocator := context.
 }
 
 // Extracts `<workspace>` from `~new/<workspace>` in `route`.
-// Returns "" when the workspace is empty or equals `root_workspace` (meaning no project selected).
+// Returns "" when the workspace is empty, equals `root_workspace`, or matches the sole
+// root workspace segment in `/at/w/<ws>/-/~new/<ws>` or `/w/<ws>/-/~new/<ws>` (pre-hello).
 extract_new_session_project_id :: proc(route, root_workspace: string) -> string {
 	if len(route) == 0 do return ""
 	path := route
@@ -738,7 +880,42 @@ extract_new_session_project_id :: proc(route, root_workspace: string) -> string 
 	}
 	if len(ws) == 0 do return ""
 	if len(root_workspace) > 0 && ws == root_workspace do return ""
+
+	// Before `hello` supplies `root_workspace`, `/at/w/<root>/-/~new/<root>` and
+	// single-segment `/w/<root>/-/~new/<root>` already identify the root workspace.
+	rest := path
+	if seg0, ok0 := next_path_segment(&rest); ok0 {
+		if seg0 == "at" {
+			if seg1, ok1 := next_path_segment(&rest); ok1 && seg1 == "w" {
+				if seg2, ok2 := next_path_segment(&rest); ok2 && seg2 == ws {
+					if seg3, ok3 := next_path_segment(&rest); ok3 && seg3 == "-" {
+						return ""
+					}
+				}
+			}
+		} else if seg0 == "w" {
+			if seg1, ok1 := next_path_segment(&rest); ok1 && seg1 == ws {
+				if seg2, ok2 := next_path_segment(&rest); ok2 && seg2 == "-" {
+					return ""
+				}
+			}
+		}
+	}
 	return ws
+}
+
+// Extracts a session workspace ID directly from a Coding route URL (even before `sessions.list` arrives).
+// Returns "" for root/blank routes or when the workspace equals `root_workspace`.
+extract_coding_route_session_id :: proc(route, root_workspace: string) -> string {
+	if len(route) == 0 do return ""
+	target := parse_route_target(route)
+	if target.route_kind != .Coding_Session || target.is_settings || len(target.workspace) == 0 || len(target.sub_kind) > 0 {
+		return ""
+	}
+	if len(root_workspace) > 0 && target.workspace == root_workspace {
+		return ""
+	}
+	return target.workspace
 }
 
 // ============================================================================
@@ -789,6 +966,26 @@ parse_page_message :: proc(s: ^Stream_Store, msg_json: string) -> Page_Event {
 
 	case "route":
 		entry := get_str(obj, "entry")
+		if len(s.pending_navigates) > 0 {
+			last_idx := len(s.pending_navigates) - 1
+			matched_idx := -1
+			for p, i in s.pending_navigates {
+				if routes_same_target(p, entry) {
+					matched_idx = i
+					break
+				}
+			}
+			if matched_idx >= 0 && matched_idx < last_idx {
+				// Stale route report for an earlier navigate: drop up through matched_idx and ignore.
+				for i := 0; i <= matched_idx; i += 1 {
+					free_str(&s.pending_navigates[i])
+				}
+				remove_range(&s.pending_navigates, 0, matched_idx + 1)
+				return ev
+			}
+			// Either matched the latest pending navigate or matched none (user navigated in Classic).
+			store_clear_pending_navigates(s)
+		}
 		replace_str(&s.route, entry)
 		s.route_kind = classify_route(s.route)
 		ev.kind = .Route_Changed
@@ -1065,7 +1262,11 @@ routes_same_target :: proc(a, b: string) -> bool {
 		return ta.piece == tb.piece && coding_app_compatible(ta.app, tb.app)
 	case .Home_Launcher, .Plugins_Page:
 		return ta.app == tb.app && ta.piece == tb.piece
-	case .Account_Modal, .Fallback_Classic:
+	case .Account_Modal:
+		base_a := route_without_account_modal(a, context.temp_allocator)
+		base_b := route_without_account_modal(b, context.temp_allocator)
+		return routes_same_target(base_a, base_b)
+	case .Fallback_Classic:
 		return false
 	}
 	return false
@@ -1136,6 +1337,14 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 	case "snap":
 		ev.is_snapshot = true
 		topic := get_str(obj, "topic")
+		tk, valid_topic := topic_kind_from_name(topic)
+		if !valid_topic {
+			return ev
+		}
+		sub_id := get_str(obj, "subId")
+		if len(sub_id) == 0 || len(s.topics[tk].sub_id) == 0 || sub_id != s.topics[tk].sub_id {
+			return ev
+		}
 		data_v, has_data := obj["data"]
 		if !has_data {
 			return ev
@@ -1144,49 +1353,50 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		if !is_obj {
 			return ev
 		}
-		switch topic {
-		case "sessions.list":
+		ev.topic = tk
+		ev.sub_id = strings.clone(sub_id, context.temp_allocator)
+		switch tk {
+		case .Sessions_List:
 			apply_sessions_snap(s, data_obj)
 			ev.kind = .Sessions_Updated
-		case "transcript.entries":
-			sub_id := get_str(obj, "subId")
-			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id {
-				return ev
-			}
+		case .Transcript_Entries:
 			apply_transcript_snap(s, data_obj)
-			s.transcript_loaded = true
-			free_str(&s.transcript_error)
 			ev.kind = .Transcript_Updated
-		case "inbox.list":
+		case .Inbox_List:
 			apply_inbox_snap(s, data_obj)
-			s.inbox_loaded = true
-			free_str(&s.inbox_error)
 			ev.kind = .Inbox_Updated
-		case "files.tree":
+		case .Files_Tree:
 			apply_files_snap(s, data_obj)
 			ev.kind = .Files_Updated
-		case "git.status":
+		case .Git_Status:
 			apply_git_status_snap(s, data_obj)
 			ev.kind = .Git_Updated
-		case "git.diff":
+		case .Git_Diff:
 			apply_git_diff_snap(s, data_obj)
 			ev.kind = .Git_Updated
-		case "terminals.list":
+		case .Terminals_List:
 			apply_terminals_snap(s, data_obj)
 			ev.kind = .Terminals_Updated
-		case "session.info":
+		case .Session_Info:
 			apply_session_info_snap(s, data_obj)
 			ev.kind = .Session_Info_Updated
-		case "home.overview":
+		case .Home_Overview:
 			apply_home_snap(s, data_obj)
 			ev.kind = .Home_Updated
-		case "settings.overview":
+		case .Settings_Overview:
 			apply_settings_snap(s, data_obj)
 			ev.kind = .Settings_Updated
 		}
+		s.topics[tk].status = .Ready
+		free_str(&s.topics[tk].error_code)
+		free_str(&s.topics[tk].error_message)
 
 	case "ops":
 		sub_id := get_str(obj, "subId")
+		tk, matched := store_find_topic_by_sub_id(s, sub_id)
+		if !matched {
+			return ev
+		}
 		ops_v, has_ops := obj["ops"]
 		if !has_ops {
 			return ev
@@ -1195,7 +1405,9 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		if !is_arr {
 			return ev
 		}
-		ev.kind = apply_ops(s, sub_id, ops_arr)
+		ev.topic = tk
+		ev.sub_id = strings.clone(sub_id, context.temp_allocator)
+		ev.kind = apply_ops(s, tk, ops_arr)
 
 	case "result":
 		call_id := get_str(obj, "callId")
@@ -1241,15 +1453,25 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		sub_id := get_str(obj, "subId")
 		code := get_str(obj, "code")
 		message := get_str(obj, "message")
-		if len(sub_id) > 0 && len(s.sub_transcript_id) > 0 && sub_id == s.sub_transcript_id {
-			free_str(&s.sub_transcript_id)
-			s.transcript_loaded = false
-			replace_str(&s.transcript_error, len(message) > 0 ? message : code)
-		}
-		if len(sub_id) > 0 && len(s.sub_inbox_id) > 0 && sub_id == s.sub_inbox_id {
-			free_str(&s.sub_inbox_id)
-			s.inbox_loaded = false
-			replace_str(&s.inbox_error, len(message) > 0 ? message : code)
+		if len(sub_id) > 0 {
+			tk, matched := store_find_topic_by_sub_id(s, sub_id)
+			if !matched {
+				// Ignore errors belonging to stale/already-unsubscribed subIds.
+				return ev
+			}
+			// Keep existing topic data intact on subscription error; mark topic Failed and clear current sub_id.
+			free_str(&s.topics[tk].sub_id)
+			s.topics[tk].status = .Failed
+			replace_str(&s.topics[tk].error_code, code)
+			replace_str(&s.topics[tk].error_message, len(message) > 0 ? message : code)
+			err_str := fmt.tprintf("%s: %s", code, message)
+			replace_str(&s.last_error, err_str)
+			ev.kind = .Sub_Error
+			ev.topic = tk
+			ev.sub_id = strings.clone(sub_id, context.temp_allocator)
+			ev.error_code = strings.clone(code, context.temp_allocator)
+			ev.error_message = strings.clone(message, context.temp_allocator)
+			return ev
 		}
 		call_kind, call_decision, call_text, call_is_new, call_target_id, call_send_seq := pop_pending_call(s, call_id)
 		err_str := fmt.tprintf("%s: %s", code, message)
@@ -1586,7 +1808,7 @@ apply_settings_snap :: proc(s: ^Stream_Store, data: json.Object) {
 }
 
 @(private)
-apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stream_Event_Kind {
+apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stream_Event_Kind {
 	result := Stream_Event_Kind.None
 	for item in ops_arr {
 		op_obj, is_o := item.(json.Object)
@@ -1594,6 +1816,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 		op := get_str(op_obj, "op")
 		switch op {
 		case "upsert_session":
+			if tk != .Sessions_List do continue
 			src := op_obj
 			if nested, has_n := op_obj["row"]; has_n {
 				if no, ok := nested.(json.Object); ok do src = no
@@ -1605,6 +1828,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Sessions_Updated
 
 		case "remove_session":
+			if tk != .Sessions_List do continue
 			id := get_str(op_obj, "id")
 			if len(id) == 0 do id = get_str(op_obj, "sessionId")
 			if len(id) == 0 do id = get_str(op_obj, "session")
@@ -1612,6 +1836,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Sessions_Updated
 
 		case "upsert_project":
+			if tk != .Sessions_List do continue
 			src := op_obj
 			if nested, has_n := op_obj["project"]; has_n {
 				if no, ok := nested.(json.Object); ok do src = no
@@ -1621,13 +1846,14 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Sessions_Updated
 
 		case "remove_project":
+			if tk != .Sessions_List do continue
 			id := get_str(op_obj, "id")
 			if len(id) == 0 do id = get_str(op_obj, "projectId")
 			remove_project_info(s, id)
 			result = .Sessions_Updated
 
 		case "append_text":
-			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id do continue
+			if tk != .Transcript_Entries do continue
 			entry_id := get_str(op_obj, "entryId")
 			if len(entry_id) == 0 do entry_id = get_str(op_obj, "id")
 			delta := get_str(op_obj, "delta")
@@ -1635,7 +1861,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Transcript_Updated
 
 		case "append_thinking":
-			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id do continue
+			if tk != .Transcript_Entries do continue
 			entry_id := get_str(op_obj, "entryId")
 			if len(entry_id) == 0 do entry_id = get_str(op_obj, "id")
 			delta := get_str(op_obj, "delta")
@@ -1643,7 +1869,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Transcript_Updated
 
 		case "upsert_entry":
-			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id do continue
+			if tk != .Transcript_Entries do continue
 			src := op_obj
 			if nested, has_n := op_obj["entry"]; has_n {
 				if no, ok := nested.(json.Object); ok do src = no
@@ -1653,7 +1879,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Transcript_Updated
 
 		case "set_run":
-			if len(s.sub_transcript_id) == 0 || sub_id != s.sub_transcript_id do continue
+			if tk != .Transcript_Entries do continue
 			run_str := get_str(op_obj, "run")
 			rs := parse_run_state(run_str)
 			s.transcript_run = rs
@@ -1667,6 +1893,7 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Transcript_Updated
 
 		case "upsert_inbox":
+			if tk != .Inbox_List do continue
 			src := op_obj
 			if nested, has_n := op_obj["item"]; has_n {
 				if no, ok := nested.(json.Object); ok do src = no
@@ -1677,12 +1904,14 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Inbox_Updated
 
 		case "remove_inbox":
+			if tk != .Inbox_List do continue
 			id := get_str(op_obj, "id")
 			remove_inbox_item(s, id)
 			s.inbox_unread_count = len(s.inbox_waiting)
 			result = .Inbox_Updated
 
 		case "upsert_history":
+			if tk != .Inbox_List do continue
 			src := op_obj
 			if nested, has_n := op_obj["item"]; has_n {
 				if no, ok := nested.(json.Object); ok do src = no
@@ -1692,18 +1921,22 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Inbox_Updated
 
 		case "replace_tree":
+			if tk != .Files_Tree do continue
 			apply_files_snap(s, unwrap_data_obj(op_obj))
 			result = .Files_Updated
 
 		case "replace_git":
+			if tk != .Git_Status do continue
 			apply_git_status_snap(s, unwrap_data_obj(op_obj))
 			result = .Git_Updated
 
 		case "replace_diff":
+			if tk != .Git_Diff do continue
 			apply_git_diff_snap(s, unwrap_data_obj(op_obj))
 			result = .Git_Updated
 
 		case "upsert_terminal":
+			if tk != .Terminals_List do continue
 			src := unwrap_data_obj(op_obj)
 			if nested, has_n := op_obj["row"]; has_n {
 				if no, ok := nested.(json.Object); ok do src = no
@@ -1717,20 +1950,24 @@ apply_ops :: proc(s: ^Stream_Store, sub_id: string, ops_arr: json.Array) -> Stre
 			result = .Terminals_Updated
 
 		case "remove_terminal":
+			if tk != .Terminals_List do continue
 			id := get_str(op_obj, "id")
 			if len(id) == 0 do id = get_str(op_obj, "terminal")
 			remove_terminal_row(s, id)
 			result = .Terminals_Updated
 
 		case "replace_session_info":
+			if tk != .Session_Info do continue
 			apply_session_info_snap(s, unwrap_data_obj(op_obj))
 			result = .Session_Info_Updated
 
 		case "replace_home":
+			if tk != .Home_Overview do continue
 			apply_home_snap(s, unwrap_data_obj(op_obj))
 			result = .Home_Updated
 
 		case "replace_settings":
+			if tk != .Settings_Overview do continue
 			apply_settings_snap(s, unwrap_data_obj(op_obj))
 			result = .Settings_Updated
 		}
@@ -1753,14 +1990,14 @@ unwrap_data_obj :: proc(op_obj: json.Object) -> json.Object {
 // ============================================================================
 
 build_sub_sessions :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
-	free_str(&s.sub_sessions_id)
-	s.sub_sessions_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Sessions_List, sub_id)
 	ws := len(s.root_workspace) > 0 ? s.root_workspace : "root"
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_sessions_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"sessions.list","params":{"workspace":`)
 	write_json_string(&b, ws)
 	strings.write_string(&b, `}}`)
@@ -1768,29 +2005,26 @@ build_sub_sessions :: proc(s: ^Stream_Store, allocator := context.allocator) -> 
 }
 
 build_sub_inbox :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
-	s.inbox_loaded = false
-	free_str(&s.inbox_error)
-	free_str(&s.sub_inbox_id)
-	s.sub_inbox_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Inbox_List, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_inbox_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"inbox.list","params":{}}`)
 	return strings.to_string(b)
 }
 
+// Pure request builder: never mutates `s.active_session_id` or clears existing transcript entries.
 build_sub_transcript :: proc(s: ^Stream_Store, session_id: string, conversation: string = "", allocator := context.allocator) -> string {
-	store_clear_transcript_state(s)
-	free_str(&s.sub_transcript_id)
-	s.sub_transcript_id = next_sub_id(s)
-	replace_str(&s.active_session_id, session_id)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Transcript_Entries, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_transcript_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"transcript.entries","params":{"session":`)
 	write_json_string(&b, session_id)
 	if len(conversation) > 0 {
@@ -1802,13 +2036,13 @@ build_sub_transcript :: proc(s: ^Stream_Store, session_id: string, conversation:
 }
 
 build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string = "", allocator := context.allocator) -> string {
-	free_str(&s.sub_files_id)
-	s.sub_files_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Files_Tree, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_files_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"files.tree","params":{"session":`)
 	write_json_string(&b, session_id)
 	if len(path) > 0 {
@@ -1820,13 +2054,13 @@ build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string 
 }
 
 build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
-	free_str(&s.sub_git_status_id)
-	s.sub_git_status_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Git_Status, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_git_status_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"git.status","params":{"session":`)
 	write_json_string(&b, session_id)
 	strings.write_string(&b, `}}`)
@@ -1834,13 +2068,13 @@ build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, allocator := 
 }
 
 build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = "", commit: string = "", allocator := context.allocator) -> string {
-	free_str(&s.sub_git_diff_id)
-	s.sub_git_diff_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Git_Diff, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_git_diff_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"git.diff","params":{"session":`)
 	write_json_string(&b, session_id)
 	if len(path) > 0 {
@@ -1856,13 +2090,13 @@ build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = 
 }
 
 build_sub_terminals_list :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
-	free_str(&s.sub_terminals_id)
-	s.sub_terminals_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Terminals_List, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_terminals_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"terminals.list","params":{"session":`)
 	write_json_string(&b, session_id)
 	strings.write_string(&b, `}}`)
@@ -1870,13 +2104,13 @@ build_sub_terminals_list :: proc(s: ^Stream_Store, session_id: string, allocator
 }
 
 build_sub_session_info :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
-	free_str(&s.sub_session_info_id)
-	s.sub_session_info_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Session_Info, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_session_info_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"session.info","params":{"session":`)
 	write_json_string(&b, session_id)
 	strings.write_string(&b, `}}`)
@@ -1884,25 +2118,25 @@ build_sub_session_info :: proc(s: ^Stream_Store, session_id: string, allocator :
 }
 
 build_sub_home_overview :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
-	free_str(&s.sub_home_id)
-	s.sub_home_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Home_Overview, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_home_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"home.overview","params":{}}`)
 	return strings.to_string(b)
 }
 
 build_sub_settings_overview :: proc(s: ^Stream_Store, allocator := context.allocator) -> string {
-	free_str(&s.sub_settings_id)
-	s.sub_settings_id = next_sub_id(s)
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Settings_Overview, sub_id)
 
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, s.sub_settings_id)
+	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"settings.overview","params":{}}`)
 	return strings.to_string(b)
 }

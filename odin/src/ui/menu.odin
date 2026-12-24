@@ -1688,7 +1688,7 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		sess_grp := tr(i18n, .Rail_Sessions)
 		for row in store.sessions {
 			if row.archived do continue
-			title := len(row.title) > 0 ? row.title : row.id
+			title := session_display_title(row, i18n)
 			add_entry(p, q, Palette_Entry{
 				group    = sess_grp,
 				title    = title,
@@ -1714,7 +1714,7 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		for row in store.sessions {
 			if row.archived do continue
 			if len(q) == 0 && sess_added >= 5 do break
-			title := len(row.title) > 0 ? row.title : row.id
+			title := session_display_title(row, i18n)
 			add_entry(p, q, Palette_Entry{
 				group    = sess_grp,
 				title    = title,

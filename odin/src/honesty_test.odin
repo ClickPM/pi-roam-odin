@@ -169,8 +169,8 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 		if len(s) > 0 do m[s] = true
 	}
 	add(out, store.pi_name)
-	add(out, store.transcript_error)
-	add(out, store.inbox_error)
+	add(out, proto.store_topic_error(store, .Transcript_Entries))
+	add(out, proto.store_topic_error(store, .Inbox_List))
 	for p in store.projects {
 		add(out, p.id)
 		add(out, p.name)
@@ -464,6 +464,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 
 	// 8. Inbox with real request kinds: `pi.things.question` and `pi.things.elevation`
 	sh.inbox_history_tab = false
+	proto.store_begin_topic_sub(&store, .Inbox_List, "s2")
 	q_snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"__test_id_q__","sessionId":"__test_sid_q__","sessionTitle":"__test_sess_q__","kind":"pi.things.question","title":"__test_req_q__","summary":"__test_sum_q__","createdAt":0}]}}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)q_snap, true)
 	ui.shell_set_inbox_selected_id(&sh, "__test_id_q__")
@@ -570,14 +571,15 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	defer proto.store_destroy(&pop_store)
 	pop_store.connected = true
 	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"hello","v":1,"p4":"1.11.0","piName":"__test_pi__","rootWorkspace":"ws_root"}`), true)
-	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_SESSIONS_LIST, true)
-	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_INBOX_LIST, true)
 	sub_s := proto.build_sub_sessions(&pop_store)
 	delete(sub_s)
 	sub_i := proto.build_sub_inbox(&pop_store)
 	delete(sub_i)
 	sub_t := proto.build_sub_transcript(&pop_store, "ses_alpha_1", "1")
 	delete(sub_t)
+	proto.store_set_active_session(&pop_store, "ses_alpha_1")
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_SESSIONS_LIST, true)
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_INBOX_LIST, true)
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_TRANSCRIPT_ENTRIES, true)
 
 	pop_backend := make(map[string]bool)
@@ -604,6 +606,19 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	ui.shell_set_inbox_selected_id(&sh, "req_hist_approved")
 	run_screen(t, &sh, &pop_store, &tree, "Inbox/History_Fixture", "board_inbox", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 	sh.inbox_history_tab = false
+
+	// E9: Verify populated Inbox and Chat subscription-error banners + Retry buttons use i18n keys cleanly.
+	err_inb := `{"kind":"error","subId":"s2","code":"unavailable","message":"__test_err_inb__"}`
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)err_inb, true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+	pop_store.route_kind = .Inbox
+	run_screen(t, &sh, &pop_store, &tree, "Inbox/Error_Banner", "board_inbox", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	err_tr := `{"kind":"error","subId":"s3","code":"internal","message":"__test_err_tr__"}`
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)err_tr, true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+	pop_store.route_kind = .Coding_Session
+	run_screen(t, &sh, &pop_store, &tree, "Coding/Chat_Error_Banner", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 
 	// Verify NO exemption entry is stale (tables may only shrink, never retain obsolete entries).
 	for ex, ei in FAKE_DATA_EXEMPTIONS {

@@ -27,6 +27,9 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	col.style.gap = 12.0
 	ui_push_parent(&sh.ui, col)
 
+	tr_status := proto.store_topic_status(store, .Transcript_Entries)
+	tr_error := proto.store_topic_error(store, .Transcript_Entries)
+
 	if len(store.transcript_entries) == 0 {
 		hero_box := ui_make_box_s(&sh.ui, "##start_hero", {})
 		hero_box.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
@@ -36,7 +39,7 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		hero_box.style.gap = 10.0
 		ui_push_parent(&sh.ui, hero_box)
 
-		if len(store.transcript_error) > 0 {
+		if tr_status == .Failed {
 			hic := ui_make_box_s(&sh.ui, "##hero_ic_err", {.Draw_Background, .Draw_Border, .No_Touchy})
 			hic.icon = .Alert_Circle
 			hic.icon_size = 20.0
@@ -53,12 +56,14 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			ht.style.text_color = sh.theme.text_color
 			ht.style.text_align = .Center
 
-			hs := ui_make_box_s(&sh.ui, "##hero_err_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
-			hs.text = ui_frame_string(&sh.ui, store.transcript_error)
-			hs.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-			hs.style.font = {size_dp = 11.5}
-			hs.style.text_color = sh.theme.text_muted_color
-			hs.style.text_align = .Center
+			if len(tr_error) > 0 {
+				hs := ui_make_box_s(&sh.ui, "##hero_err_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+				hs.text = ui_frame_string(&sh.ui, tr_error)
+				hs.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+				hs.style.font = {size_dp = 11.5}
+				hs.style.text_color = sh.theme.text_muted_color
+				hs.style.text_align = .Center
+			}
 
 			if len(store.active_session_id) > 0 {
 				rsig := ui_button(&sh.ui, &sh.theme, "##chat_retry_sub", shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Default)
@@ -66,8 +71,7 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 					if !store.connected || !store.hello_valid {
 						shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
 					} else {
-						sid := strings.clone(store.active_session_id, context.temp_allocator)
-						select_session_by_id(sh, store, sid)
+						shell_request_topic_retry(sh, .Transcript_Entries)
 					}
 					sh.effects.dirty = true
 				}
@@ -95,7 +99,7 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			hs.style.font = {size_dp = 12.0}
 			hs.style.text_color = sh.theme.text_muted_color
 			hs.style.text_align = .Center
-		} else if len(store.active_session_id) > 0 && !store.transcript_loaded {
+		} else if len(store.active_session_id) > 0 && tr_status != .Ready {
 			hic := ui_make_box_s(&sh.ui, "##hero_ic_load", {.Draw_Background, .Draw_Border, .No_Touchy})
 			hic.icon = .Clock
 			hic.icon_size = 20.0
@@ -137,6 +141,42 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		}
 		ui_pop_parent(&sh.ui)
 	} else {
+		if tr_status == .Failed {
+			err_bar := ui_make_box_s(&sh.ui, "##chat_err_banner", {.Draw_Background, .Draw_Border})
+			err_bar.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+			err_bar.style.direction = .X
+			err_bar.style.align = {.Start, .Center}
+			err_bar.style.padding = {12.0, 8.0, 10.0, 8.0}
+			err_bar.style.gap = 8.0
+			err_bar.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+			err_bar.style.background_color = color_with_alpha(sh.theme.status_red, 0.10)
+			err_bar.style.border_color = color_with_alpha(sh.theme.status_red, 0.30)
+			err_bar.style.border_width = 1.0
+			ui_push_parent(&sh.ui, err_bar)
+
+			eic := ui_make_box_s(&sh.ui, "##chat_err_ic", {.No_Touchy})
+			eic.icon = .Alert_Circle
+			eic.icon_size = 14.0
+			eic.icon_color = sh.theme.status_red
+			eic.style.size = {ui_px(15.0), ui_px(15.0)}
+
+			et := ui_make_box_s(&sh.ui, "##chat_err_txt", {.Draw_Text, .Text_Wrap, .No_Touchy})
+			et.text = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Load_Failed))
+			et.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
+			et.style.font = {size_dp = 11.5, weight = 600}
+			et.style.text_color = sh.theme.text_color
+
+			rsig := ui_button(&sh.ui, &sh.theme, "##chat_retry_sub_inline", shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Small)
+			if rsig.clicked {
+				if !store.connected || !store.hello_valid {
+					shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
+				} else {
+					shell_request_topic_retry(sh, .Transcript_Entries)
+				}
+				sh.effects.dirty = true
+			}
+			ui_pop_parent(&sh.ui)
+		}
 		for entry, idx in store.transcript_entries {
 			build_transcript_entry_box(sh, store, entry, idx, now_s)
 		}
@@ -271,8 +311,10 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 
 	is_busy := store.transcript_run == .Busy && !is_start
 	if is_busy {
-		stop_sig := ui_button(&sh.ui, &sh.theme, "##composer_stop", shell_tr(sh, .Composer_Stop), .Square_Stop, .Ghost, .Default, false, {}, a11y.NODE_BTN_STOP)
-		if stop_sig.clicked && len(store.active_session_id) > 0 {
+		stop_disabled := !store.connected || !store.hello_valid
+		stop_flags := stop_disabled ? UI_Box_Flags{.Disabled} : UI_Box_Flags{}
+		stop_sig := ui_button(&sh.ui, &sh.theme, "##composer_stop", shell_tr(sh, .Composer_Stop), .Square_Stop, .Ghost, .Default, false, stop_flags, a11y.NODE_BTN_STOP)
+		if !stop_disabled && stop_sig.clicked && len(store.active_session_id) > 0 {
 			_ = shell_send_write_call(sh, store, Write_Call{kind = .Transcript_Stop, session_id = store.active_session_id})
 			sh.effects.dirty = true
 		}

@@ -33,24 +33,27 @@ inbox_kind_info :: proc(sh: ^Shell, kind: string) -> (label: string, icon: Icon_
 }
 
 @(private)
-build_inbox_empty_state :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_history: bool) {
+build_inbox_empty_state :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_history: bool, now_s: f64) {
 	id_prefix := is_history ? "##inb_hist_st" : "##inb_wait_st"
 	wrap := ui_make_box_f(&sh.ui, {}, "%s_wrap", id_prefix)
 	wrap.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	wrap.style.direction = .Y
 	wrap.style.align = {.Center, .Center}
 	wrap.style.padding = {12.0, 28.0, 12.0, 24.0}
-	wrap.style.gap = 6.0
+	wrap.style.gap = 8.0
 	ui_push_parent(&sh.ui, wrap)
+
+	inb_status := proto.store_topic_status(store, .Inbox_List)
+	inb_err := proto.store_topic_error(store, .Inbox_List)
 
 	title_txt := ""
 	sub_txt := ""
-	if len(store.inbox_error) > 0 {
+	if inb_status == .Failed {
 		title_txt = shell_tr(sh, .Inbox_Load_Failed)
-		sub_txt = store.inbox_error
-	} else if !store.connected || !store.hello_valid {
+		sub_txt = inb_err
+	} else if inb_status == .Disconnected || !store.connected || !store.hello_valid {
 		title_txt = shell_tr(sh, .Status_Not_Connected)
-	} else if !store.inbox_loaded {
+	} else if inb_status == .Loading {
 		title_txt = shell_tr(sh, .Common_Loading)
 	} else {
 		title_txt = is_history ? shell_tr(sh, .Inbox_History_Empty) : shell_tr(sh, .Inbox_Empty)
@@ -70,6 +73,72 @@ build_inbox_empty_state :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_histo
 		sub.style.font = {size_dp = 10.5}
 		sub.style.text_color = sh.theme.text_muted_color
 		sub.style.text_align = .Center
+	}
+
+	if inb_status == .Failed {
+		rsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("%s_retry", id_prefix), shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Default)
+		if rsig.clicked {
+			if !store.connected || !store.hello_valid {
+				shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
+			} else {
+				shell_request_topic_retry(sh, .Inbox_List)
+			}
+			sh.effects.dirty = true
+		}
+	}
+	ui_pop_parent(&sh.ui)
+}
+
+@(private)
+build_inbox_error_banner :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	inb_err := proto.store_topic_error(store, .Inbox_List)
+	bar := ui_make_box_s(&sh.ui, "##inb_err_banner", {.Draw_Background, .Draw_Border})
+	bar.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	bar.style.direction = .X
+	bar.style.align = {.Start, .Center}
+	bar.style.padding = {10.0, 6.0, 8.0, 6.0}
+	bar.style.gap = 8.0
+	bar.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+	bar.style.background_color = color_with_alpha(sh.theme.status_red, 0.10)
+	bar.style.border_color = color_with_alpha(sh.theme.status_red, 0.30)
+	bar.style.border_width = 1.0
+	ui_push_parent(&sh.ui, bar)
+
+	eic := ui_make_box_s(&sh.ui, "##inb_err_ic", {.No_Touchy})
+	eic.icon = .Alert_Circle
+	eic.icon_size = 13.0
+	eic.icon_color = sh.theme.status_red
+	eic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+	col := ui_make_box_s(&sh.ui, "##inb_err_col", {})
+	col.style.size = {ui_grow(1.0, 0.0), ui_children_sum(1.0)}
+	col.style.direction = .Y
+	col.style.gap = 2.0
+	ui_push_parent(&sh.ui, col)
+
+	et := ui_make_box_s(&sh.ui, "##inb_err_txt", {.Draw_Text, .Text_Wrap, .No_Touchy})
+	et.text = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Load_Failed))
+	et.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	et.style.font = {size_dp = 11.0, weight = 600}
+	et.style.text_color = sh.theme.text_color
+
+	if len(inb_err) > 0 {
+		es := ui_make_box_s(&sh.ui, "##inb_err_sub", {.Draw_Text, .Text_Wrap, .No_Touchy})
+		es.text = ui_frame_string(&sh.ui, inb_err)
+		es.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		es.style.font = {size_dp = 10.0}
+		es.style.text_color = sh.theme.text_muted_color
+	}
+	ui_pop_parent(&sh.ui)
+
+	rsig := ui_button(&sh.ui, &sh.theme, "##inb_err_retry", shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Small)
+	if rsig.clicked {
+		if !store.connected || !store.hello_valid {
+			shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), now_s)
+		} else {
+			shell_request_topic_retry(sh, .Inbox_List)
+		}
+		sh.effects.dirty = true
 	}
 	ui_pop_parent(&sh.ui)
 }
@@ -115,8 +184,11 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	_ = ui_scroll_begin(&sh.ui, "##inbox_list_scroll", {8.0, 8.0, 8.0, 8.0}, 4.0)
 	if !sh.inbox_history_tab {
 		if len(store.inbox_waiting) == 0 {
-			build_inbox_empty_state(sh, store, is_history = false)
+			build_inbox_empty_state(sh, store, is_history = false, now_s = now_s)
 		} else {
+			if proto.store_topic_status(store, .Inbox_List) == .Failed {
+				build_inbox_error_banner(sh, store, now_s)
+			}
 			sel_idx := shell_find_inbox_waiting_idx(store, sh.inbox_selected_id)
 			for item, idx in store.inbox_waiting {
 				_ = shell_a11y_id_for_inbox_reject(sh, item.id)
@@ -125,8 +197,11 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		}
 	} else {
 		if len(store.inbox_history) == 0 {
-			build_inbox_empty_state(sh, store, is_history = true)
+			build_inbox_empty_state(sh, store, is_history = true, now_s = now_s)
 		} else {
+			if proto.store_topic_status(store, .Inbox_List) == .Failed {
+				build_inbox_error_banner(sh, store, now_s)
+			}
 			sel_idx := shell_find_inbox_history_idx(store, sh.inbox_selected_id)
 			for h, hi in store.inbox_history {
 				build_inbox_history_row(sh, h, hi, hi == sel_idx)
