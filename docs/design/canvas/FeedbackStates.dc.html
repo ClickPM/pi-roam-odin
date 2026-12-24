@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>状态与反馈</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="width: 720px; height: 776px; padding: 48px; display: flex; flex-direction: column; gap: 36px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<h1 style="font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: 0">状态与反馈</h1>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">状态标签</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 56px; align-items: flex-start">
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="StatusChip" bare="{{ true }}" tone="完成" label="Approved" hint-size="72px,20px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">完成</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="StatusChip" bare="{{ true }}" tone="进行中" label="Working · 1:24" hint-size="72px,20px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">进行中</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="StatusChip" bare="{{ true }}" tone="等待" label="Waiting" hint-size="72px,20px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">等待</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="StatusChip" bare="{{ true }}" tone="失败" label="Failed" hint-size="72px,20px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">失败</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="StatusChip" bare="{{ true }}" tone="中性" label="Expired" hint-size="72px,20px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">中性</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">会话圆点</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 56px; align-items: flex-start">
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><i aria-hidden="true" class="pulse" style="width: 7px; height: 7px; border-radius: 50%; background: var(--accent)"></i></div><span style="font-size: 12px; color: var(--dim)">运行中</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><i aria-hidden="true" class="" style="width: 7px; height: 7px; border-radius: 50%; background: var(--yellow)"></i></div><span style="font-size: 12px; color: var(--dim)">等你处理</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><i aria-hidden="true" class="" style="width: 7px; height: 7px; border-radius: 50%; background: var(--green)"></i></div><span style="font-size: 12px; color: var(--dim)">已完成</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><i aria-hidden="true" class="" style="width: 7px; height: 7px; border-radius: 50%; background: var(--red)"></i></div><span style="font-size: 12px; color: var(--dim)">出错</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><i aria-hidden="true" class="" style="width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--dim)"></i></div><span style="font-size: 12px; color: var(--dim)">空闲</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><span aria-hidden="true" style="display: inline-flex; gap: 2px"><i class="pulse" style="width: 4px; height: 4px; background: var(--coral)"></i><i class="pulse" style="width: 4px; height: 4px; background: var(--sky)"></i><i class="pulse" style="width: 4px; height: 4px; background: var(--gold)"></i></span></div><span style="font-size: 12px; color: var(--dim)">子 Agent 运行中</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">头像</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 64px; align-items: flex-start">
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><div style="display: flex; gap: 8px; align-items: center"><dc-import name="Avatar" bare="{{ true }}" tone="sky" letter="C" size="32" hint-size="32px,32px"></dc-import><dc-import name="Avatar" bare="{{ true }}" tone="coral" letter="L" size="32" hint-size="32px,32px"></dc-import><dc-import name="Avatar" bare="{{ true }}" tone="gold" letter="M" size="32" hint-size="32px,32px"></dc-import><dc-import name="Avatar" bare="{{ true }}" tone="aqua" letter="D" size="32" hint-size="32px,32px"></dc-import></div></div><span style="font-size: 12px; color: var(--dim)">大 32</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><div style="display: flex; gap: 8px; align-items: center"><dc-import name="Avatar" bare="{{ true }}" tone="sky" letter="C" size="20" hint-size="20px,20px"></dc-import><dc-import name="Avatar" bare="{{ true }}" tone="coral" letter="L" size="20" hint-size="20px,20px"></dc-import><dc-import name="Avatar" bare="{{ true }}" tone="gold" letter="M" size="20" hint-size="20px,20px"></dc-import><dc-import name="Avatar" bare="{{ true }}" tone="aqua" letter="D" size="20" hint-size="20px,20px"></dc-import></div></div><span style="font-size: 12px; color: var(--dim)">小 20</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">轻提示、说明与快捷键</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 64px; align-items: flex-start">
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="Toast" bare="{{ true }}"  hint-size="160px,36px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">轻提示，可撤销</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><span style="display: inline-block; background: var(--tip); color: var(--tip-text); border-radius: 4px; box-shadow: inset 0 0 0 1px var(--tip-line), 0 2px 6px rgba(0, 0, 0, .05); padding: 3px 7px; font-size: 11px; white-space: nowrap">Toggle sidebar<kbd style="font: inherit; color: var(--tip-alt); margin-left: 8px">⌘B</kbd></span></div><span style="font-size: 12px; color: var(--dim)">悬停说明</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><span style="display: inline-flex; gap: 3px"><kbd style="font: 500 11px/18px var(--ui); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line), inset 0 -1px 0 1px var(--line); text-align: center; color: var(--muted)">⌘</kbd><kbd style="font: 500 11px/18px var(--ui); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line), inset 0 -1px 0 1px var(--line); text-align: center; color: var(--muted)">K</kbd></span><span style="width: 12px"></span><span style="display: inline-flex; gap: 3px"><kbd style="font: 500 11px/18px var(--ui); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line), inset 0 -1px 0 1px var(--line); text-align: center; color: var(--muted)">⌘</kbd><kbd style="font: 500 11px/18px var(--ui); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line), inset 0 -1px 0 1px var(--line); text-align: center; color: var(--muted)">⇧</kbd><kbd style="font: 500 11px/18px var(--ui); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line), inset 0 -1px 0 1px var(--line); text-align: center; color: var(--muted)">I</kbd></span></div><span style="font-size: 12px; color: var(--dim)">快捷键</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">横幅</h2>
+<div style="display: flex; align-items: center; gap: 10px; border-radius: 6px; padding: 8px 8px 8px 12px; background: var(--accent-14); min-height: 44px; width: 460px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"></path><path d="M12 22V12"></path><path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"></path><path d="m7.5 4.27 9 5.15"></path></svg>
+<span style="flex: 1"><b style="font-weight: 600; color: var(--text)">1 change to apply</b><br><small style="color: var(--muted); font-size: 11px">安装 context-doctor，需要重启 Agent</small></span>
+<button class="hv-pri" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; white-space: nowrap; flex: none; background: var(--accent); color: var(--on-accent); font-weight: 500">
+Apply
+</button>
+</div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"$preview":{"width":720,"height":776}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? 'dd' };
+}
+}
+</script>
+</body>
+</html>

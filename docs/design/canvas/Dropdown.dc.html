@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>下拉选择器</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 184px; height: 142px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text); pointer-events: none"><div style="pointer-events: auto; width: 172px">
+<button class="hv" aria-expanded="{{ open }}" onClick="{{ toggle }}" type="button" style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px 0 10px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--hair); white-space: nowrap; background: {{ fill }}; width: 172px">
+<span style="flex: 1">{{ value }}</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="transform: {{ turn }}; transition: transform {{ spin }} var(--out)"><path d="m6 9 6 6 6-6"></path></svg>
+</button>
+<sc-if value="{{ open }}" hint-placeholder-val="{{ false }}">
+<div class="pop" style="animation-name: pop; animation-duration: {{ dur }}; transform-origin: 50% 0; position: absolute; left: 0px; top: 32px; z-index: 1005; width: 183.97px; height: 106px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); border-radius: 6px; color: var(--text); padding: 5px; box-shadow: inset 0 0 0 1px var(--line), 0 4px 12px rgba(0, 0, 0, calc(var(--sh)*.65)); min-width: 172px"><div><sc-for list="{{ models }}" as="m" hint-placeholder-count="4">
+<button type="button" class="hv" onClick="{{ m.pick }}" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"><sc-if value="{{ m.on }}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></sc-if></span>
+<span style="flex: 1; padding-right: 14px">{{ m.label }}<small style="margin-left: 6px; color: var(--dim); font-size: 11px">{{ m.window }}</small></span>
+</button>
+</sc-for></div></div>
+</sc-if>
+</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"open":{"editor":"boolean","default":true,"section":"行为"},"slow":{"editor":"boolean","default":false,"section":"行为"},"$preview":{"width":184,"height":142}}'>
+class Component extends DCLogic {
+state = { open: null, value: 0 };
+renderVals() {
+const open = this.state.open ?? this.props.open ?? true, L = [['Claude Opus 5.6', '1M'], ['Claude Sonnet 5.6', '1M'], ['Gemini Helium', '1M'], ['GPT-6.3 Astra', '272K']], slow = this.props.slow;
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), open, value: L[this.state.value][0], toggle: () => this.setState({ open: !open }), fill: open ? 'var(--tint-12)' : 'var(--tint-6)', turn: open ? 'rotate(180deg)' : 'rotate(0deg)', spin: slow ? '1200ms' : '120ms', dur: slow ? '1000ms' : '100ms', models: L.map(([label, window], i) => ({ label, window, on: i === this.state.value, pick: () => this.setState({ value: i, open: false }) })) };
+}
+}
+</script>
+</body>
+</html>

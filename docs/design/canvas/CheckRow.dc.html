@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>勾选行</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="display: {{ frame }}; place-items: center; position: relative; width: 240px; height: 120px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<button type="button" role="{{ role }}" aria-checked="{{ on }}" disabled="{{ disabled }}" onClick="{{ flip }}" style="display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; width: 208px; opacity: {{ alpha }}"><span aria-hidden="true" style="width: 16px; height: 16px; border-radius: {{ r }}; display: grid; place-items: center; flex: none; margin-top: 1px; background: {{ bg }}; box-shadow: {{ ring }}; color: var(--on-accent)"><sc-if value="{{ check }}" hint-placeholder-val="{{ true }}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></sc-if><sc-if value="{{ dot }}" hint-placeholder-val="{{ false }}"><i style="width: 6px; height: 6px; border-radius: 50%; background: var(--on-accent)"></i></sc-if></span><span style="flex: 1"><b style="font-weight: 500; display: block">{{ label }}</b><small style="color: var(--muted); font-size: 11px; line-height: 1.5">{{ note }}</small></span></button>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"kind":{"editor":"enum","options":["多选", "单选"],"default":"多选","section":"状态"},"checked":{"editor":"boolean","default":true,"section":"状态"},"disabled":{"editor":"boolean","default":false,"section":"状态"},"bare":{"editor":null},"$preview":{"width":240,"height":120}}'>
+class Component extends DCLogic {
+state = { on: null };
+renderVals() {
+const one = this.props.kind === '单选', on = this.state.on ?? this.props.checked ?? true;
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), frame: this.props.bare ? 'contents' : 'grid', on, role: one ? 'radio' : 'checkbox', r: one ? '50%' : '4px', bg: on ? 'var(--accent)' : 'transparent', ring: on ? 'none' : 'inset 0 0 0 1.5px var(--dim)', check: on && !one, dot: on && one, label: this.props.label ?? 'Keep cache warm', note: this.props.note ?? '空闲时保留 Context 缓存', disabled: !!this.props.disabled, alpha: this.props.disabled ? '.5' : '1', flip: () => this.setState({ on: one ? true : !on }) };
+}
+}
+</script>
+</body>
+</html>

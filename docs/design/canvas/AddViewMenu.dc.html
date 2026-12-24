@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>+ 菜单</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 200px; height: 172px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); border-radius: 6px; color: var(--text); padding: 5px; box-shadow: inset 0 0 0 1px var(--line), 0 4px 12px rgba(0, 0, 0, calc(var(--sh)*.65)); min-width: 200px"><div><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+<span style="flex: 1; padding-right: 14px">Session Settings</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></svg>
+<span style="flex: 1; padding-right: 14px">Session Info</span>
+</button><div aria-hidden="true" style="border: 0; height: 1px; background: var(--line); margin: 4px 8px"></div><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></svg>
+<span style="flex: 1; padding-right: 14px">Glass spec.md</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+<span style="flex: 1; padding-right: 14px">Menu flow</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><rect x="2" y="4" width="20" height="16" rx="2"></rect><path d="M10 4v4"></path><path d="M2 8h20"></path><path d="M6 4v4"></path></svg>
+<span style="flex: 1; padding-right: 14px">Frame budget</span>
+</button><div aria-hidden="true" style="border: 0; height: 1px; background: var(--line); margin: 4px 8px"></div><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+<span style="flex: 1; padding-right: 14px">New…</span>
+</button></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":200,"height":172}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+}
+}
+</script>
+</body>
+</html>

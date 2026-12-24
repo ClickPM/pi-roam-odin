@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>06 Plugins</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="width: 1440px; height: 900px; position: relative; overflow: hidden; display: flex; font-size: 12px; line-height: 1.45; color: var(--text); transform: none; font-family: var(--ui); font-weight: 400">
+<div style="position: absolute; inset: 0">
+<dc-import name="Backdrop" material="{{ material }}" hint-size="1440px,900px"></dc-import>
+</div>
+<main style="flex: 1; display: flex; flex-direction: column; position: relative">
+<header style="height: 38px; flex: none; display: flex; align-items: stretch; padding-right: 8px; --dim: var(--dim-l1); --muted: var(--muted-l1)">
+<div style="height: 38px; flex: none; display: flex; align-items: center; padding: 0 8px 0 14px; gap: 2px">
+<div style="display: flex; gap: 8px; margin-right: auto; flex: none">
+<i style="width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .25); flex: none"></i>
+<i style="width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .25); flex: none; background: #febc2e"></i>
+<i style="width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .25); flex: none; background: #28c840"></i>
+</div>
+</div>
+<div style="flex: none; margin-left: auto; width: 161.03px; height: 38px"><dc-import name="WindowActions" hint-size="161.03px,38px"></dc-import></div>
+</header>
+<div style="flex: 1; display: flex; min-height: 0; padding: 0 6px 6px 0; padding-left: 6px">
+<div style="flex: 1; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; color: var(--fg)">
+<div style="overflow: auto; flex: 1; min-height: 0"><div style="width: 680px; margin: 0 auto; padding: 22px 0 40px"><div style="display: flex; align-items: center; gap: 14px; margin-bottom: 16px">
+<span style="width: 40px; height: 40px; border-radius: 8px; display: grid; place-items: center; background: var(--soft)">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"></path></svg>
+</span>
+<div style="flex: 1"><h2 style="font-size: 17px; font-weight: 600; color: var(--text)">Plugins</h2><span style="color: var(--muted)">1 change to apply</span></div>
+</div>
+ <div style="display: grid; gap: 8px">
+<div style="display: flex; align-items: center; gap: 10px; border-radius: 6px; padding: 8px 8px 8px 12px; background: var(--accent-14); min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"></path><path d="M12 22V12"></path><path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"></path><path d="m7.5 4.27 9 5.15"></path></svg>
+<span style="flex: 1"><b style="font-weight: 600; color: var(--text)">1 change to apply</b><br><small style="color: var(--muted); font-size: 11px">release-notes: new version installed</small></span>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; color: var(--text); white-space: nowrap; flex: none; background: none">
+Discard
+</button>
+<button class="hv-pri" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; white-space: nowrap; flex: none; background: var(--accent); color: var(--on-accent); font-weight: 500">
+Apply 1 change
+</button>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; border-radius: 6px; padding: 8px 8px 8px 12px; min-height: 44px; background: var(--yellow-14)">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg>
+<span style="flex: 1"><b style="font-weight: 600; color: var(--text)">Restart needed</b><br><small style="color: var(--muted); font-size: 11px">Base files changed since the server started: 2 files</small></span>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; background: var(--tint-8); color: var(--text); white-space: nowrap; flex: none">
+Restart
+</button>
+</div>
+</div>
+ <div style="font-size: 11px; color: var(--muted); padding: 16px 0 6px; border-bottom: 0; padding-bottom: 0">Add and update</div><div style="border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; margin-top: 6px"><button class="hv" type="button" style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+<span style="flex: 1; color: var(--text)">Add plugin<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">npm:…, git:…, a git URL, or a folder on the server's machine</small></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</button><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg>
+<span style="flex: 1; color: var(--text)">Plugin updates<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">Checked 14:02 · 1 plugin update</small></span>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--tint-8); color: var(--text); white-space: nowrap; flex: none; height: 22px; border-radius: 4px; padding: 0 8px">
+Check for updates
+</button>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--tint-8); color: var(--text); white-space: nowrap; flex: none; height: 22px; border-radius: 4px; padding: 0 8px">
+Update all (1)
+</button>
+</div><button class="hv" aria-checked="true" role="checkbox" type="button" style="display: flex; gap: 10px; padding: 7px 12px; width: 100%; min-height: 44px; border-bottom: 0; align-items: center">
+<i style="width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; flex: none; background: var(--accent); box-shadow: none; color: var(--on-accent); margin-top: 0">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
+</i>
+<span style="flex: 1"><b style="font-weight: 500; display: block">Check automatically</b></span>
+</button></div>
+ <div style="font-size: 11px; color: var(--muted); padding: 16px 0 6px; margin-top: 10px; border-bottom: 0; padding-bottom: 0">Yours</div><div style="border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; margin-top: 6px"><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><rect width="8" height="8" x="3" y="3" rx="2"></rect><path d="M7 11v4a2 2 0 0 0 2 2h4"></path><rect width="8" height="8" x="13" y="13" rx="2"></rect></svg>
+<span style="flex: 1; color: var(--text)">glass-odin-bridge<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">Pi Roam Remastered 与网页端的导航同步、标题栏切换和安全区</small><small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">本地目录</small></span>
+<button aria-label="glass-odin-bridge" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; width: 100%; min-height: 44px; border-bottom: 0">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></svg>
+<span style="flex: 1; color: var(--text)">release-notes <span style="display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; white-space: nowrap; flex: none; background: var(--accent-18); color: color-mix(in srgb, var(--accent) 75%, var(--text))">
+new version installed
+</span><small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">从合并的提交起草发布说明</small><small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">npm · 0.4.2，可更新到 0.5.0</small></span>
+<button aria-label="release-notes" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div></div><div style="font-size: 11px; color: var(--muted); padding: 16px 0 6px; margin-top: 10px; border-bottom: 0; padding-bottom: 0">Earendil</div><div style="border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; margin-top: 6px"><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><rect width="8" height="8" x="3" y="3" rx="2"></rect><path d="M7 11v4a2 2 0 0 0 2 2h4"></path><rect width="8" height="8" x="13" y="13" rx="2"></rect></svg>
+<span style="flex: 1; color: var(--text)">Agent to agent<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">A session's main agent messages, asks and stops other sessions' agents in its network.</small></span>
+<button aria-label="Agent to agent" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg>
+<span style="flex: 1; color: var(--text)">Agent harness<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">The agent's runtime on a session's worker: the kinds' tools and parts, and the agents' things tools.</small></span>
+<button aria-label="Agent harness" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>
+<span style="flex: 1; color: var(--text)">Backup<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">Always on: backups need it</small></span>
+<button aria-label="Backup" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent); opacity: .45"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"></path><path d="M20 3v4"></path><path d="M22 5h-4"></path><path d="M4 17v2"></path><path d="M5 18H3"></path></svg>
+<span style="flex: 1; color: var(--text)">Build your Pi<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">A walk through your real Pi for its owners.</small></span>
+<button aria-label="Build your Pi" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+<span style="flex: 1; color: var(--text)">Canvas<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">Shared boards people and agents sketch on together, live, with everyone's cursors.</small></span>
+<button aria-label="Canvas" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
+<span style="flex: 1; color: var(--text)">Coding<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">The coding app and its workspace kinds: projects and their sessions.</small></span>
+<button aria-label="Coding" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m7 11 2-2-2-2"></path><path d="M11 13h4"></path><rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect></svg>
+<span style="flex: 1; color: var(--text)">Coding tools<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">The coding tools read, write, edit and bash, and their cards in the transcript.</small></span>
+<button aria-label="Coding tools" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M21 12h-8"></path><path d="M21 6H8"></path><path d="M21 18h-8"></path><path d="M3 6v4c0 1.1.9 2 2 2h3"></path><path d="M3 10v6c0 1.1.9 2 2 2h3"></path></svg>
+<span style="flex: 1; color: var(--text)">Context tools<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">Search and read earlier messages, and hand off to a fresh context.</small></span>
+<button aria-label="Context tools" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"></path><path d="M20 3v4"></path><path d="M22 5h-4"></path><path d="M4 17v2"></path><path d="M5 18H3"></path></svg>
+<span style="flex: 1; color: var(--text)">Model tools<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">Image generation and classifier tools, over the models your providers offer.</small></span>
+<button aria-label="Model tools" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>
+<span style="flex: 1; color: var(--text)">Public address<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">Reach this Pi from outside your network.</small></span>
+<button aria-label="Public address" aria-checked="false" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; background: var(--tint-18); position: relative; flex: none"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; width: 100%; min-height: 44px; border-bottom: 0">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path></svg>
+<span style="flex: 1; color: var(--text)">Translations<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5; max-width: 460px">The built-in plugins' texts in German, Spanish, French, Japanese, Korean and Chinese.</small></span>
+<button aria-label="Translations" aria-checked="true" role="switch" type="button" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: var(--accent)"><span aria-hidden="true" style="position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 2px; top: 2px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: translateX(14px)"></span></button>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="m9 18 6-6-6-6"></path></svg>
+</div></div></div></div>
+</div>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"material":{"editor":"enum","options":["Mica","Acrylic"],"default":"Mica","section":"外观"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? 'dd', material: this.props.material ?? 'Mica' };
+}
+}
+</script>
+</body>
+</html>

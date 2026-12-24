@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>选择与输入</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="width: 820px; height: 802px; padding: 48px; display: flex; flex-direction: column; gap: 36px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<h1 style="font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: 0">选择与输入</h1>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">开关</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 64px; align-items: flex-start">
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="Toggle" bare="{{ true }}" on="{{ true }}" hint-size="32px,18px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">开</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="Toggle" bare="{{ true }}" on="{{ false }}" hint-size="32px,18px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">关</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="Toggle" bare="{{ true }}" on="{{ true }}" disabled="{{ true }}" hint-size="32px,18px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">开，停用</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><dc-import name="Toggle" bare="{{ true }}" on="{{ false }}" disabled="{{ true }}" hint-size="32px,18px"></dc-import></div><span style="font-size: 12px; color: var(--dim)">关，停用</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">多选</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 48px; align-items: flex-start">
+<div style="width: 208px"><dc-import name="CheckRow" bare="{{ true }}" checked="{{ true }}" label="Keep cache warm" note="空闲时保留 Context 缓存" hint-size="208px,50px"></dc-import></div>
+<div style="width: 208px"><dc-import name="CheckRow" bare="{{ true }}" checked="{{ false }}" label="Drop orphaned results" note="清理没有请求的工具结果" hint-size="208px,50px"></dc-import></div>
+<div style="width: 208px"><dc-import name="CheckRow" bare="{{ true }}" checked="{{ true }}" disabled="{{ true }}" label="Bash" note="由项目统一管理" hint-size="208px,50px"></dc-import></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">单选</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 48px; align-items: flex-start">
+<div style="width: 208px"><dc-import name="CheckRow" bare="{{ true }}" kind="单选" checked="{{ true }}" label="Use this workspace" note="直接在当前目录里工作" hint-size="208px,50px"></dc-import></div>
+<div style="width: 208px"><dc-import name="CheckRow" bare="{{ true }}" kind="单选" checked="{{ false }}" label="New worktree" note="从 main 新开一个工作树" hint-size="208px,50px"></dc-import></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">输入</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 48px; align-items: flex-start">
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><div style="width: 208px"><dc-import name="Field" bare="{{ true }}"  hint-size="208px,48px"></dc-import></div></div><span style="font-size: 12px; color: var(--dim)">单行</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><div style="width: 208px"><dc-import name="Field" bare="{{ true }}" label="Display name" hint="由组织管理" disabled="{{ true }}" hint-size="208px,48px"></dc-import></div></div><span style="font-size: 12px; color: var(--dim)">停用</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">搜索与多行</h2>
+<div style="display: flex; flex-wrap: wrap; gap: 20px 48px; align-items: flex-start">
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><div style="display: flex; align-items: center; gap: 6px; height: 24px; border-radius: 4px; background: var(--tint-7); padding: 0 7px; color: var(--muted); width: 208px; margin: 0">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+<input aria-label="筛选" placeholder="Search…" style="flex: 1; font-size: 12px; color: var(--text); border: 0; background: none; padding: 0">
+</div></div><span style="font-size: 12px; color: var(--dim)">菜单内筛选，高 24</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start"><div style="display: flex; align-items: center; min-height: 34px"><textarea aria-label="Allow with instructions" placeholder="Allow with instructions…" rows="2" style="background: var(--tint-5); border: 0; box-shadow: inset 0 0 0 1px var(--hair); border-radius: 6px; display: block; line-height: 1.5; width: 300px; height: 64px; padding: 8px 10px"></textarea></div><span style="font-size: 12px; color: var(--dim)">多行说明</span></div>
+</div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"$preview":{"width":820,"height":802}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? 'dd' };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>按钮</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="display: {{ frame }}; place-items: center; position: relative; width: 240px; height: 120px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<button class="{{ hover }}" type="button" disabled="{{ disabled }}" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: {{ s.h }}; padding: 0 {{ s.p }}; border-radius: {{ s.r }}; font-size: {{ s.f }}; background: {{ v.bg }}; color: {{ v.ink }}; font-weight: {{ v.w }}; opacity: {{ alpha }}; white-space: nowrap; flex: none"><sc-if value="{{ icon }}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></sc-if>{{ label }}</button>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"variant":{"editor":"enum","options":["主要", "默认", "幽灵", "危险"],"default":"主要","section":"状态"},"size":{"editor":"enum","options":["大", "中", "小"],"default":"中","section":"状态"},"icon":{"editor":"boolean","default":false,"section":"状态"},"disabled":{"editor":"boolean","default":false,"section":"状态"},"label":{"editor":"text","default":"Approve","section":"内容"},"bare":{"editor":null},"$preview":{"width":240,"height":120}}'>
+class Component extends DCLogic {
+renderVals() {
+const k = this.props.variant ?? '主要';
+const v = { '主要': { bg: 'var(--accent)', ink: 'var(--on-accent)', w: 500 }, '默认': { bg: 'var(--tint-8)', ink: 'var(--text)', w: 400 }, '幽灵': { bg: 'transparent', ink: 'var(--text)', w: 400 }, '危险': { bg: 'var(--tint-8)', ink: 'var(--red-text)', w: 400 } }[k];
+const s = { '大': { h: '34px', p: '14px', r: '7px', f: '13px' }, '中': { h: '28px', p: '10px', r: '6px', f: '12px' }, '小': { h: '22px', p: '8px', r: '4px', f: '12px' } }[this.props.size ?? '中'];
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), frame: this.props.bare ? 'contents' : 'grid', v, s, icon: !!this.props.icon, disabled: !!this.props.disabled, alpha: this.props.disabled ? '.4' : '1', label: this.props.label ?? 'Approve', hover: k === '主要' ? 'hv-pri' : 'hv' };
+}
+}
+</script>
+</body>
+</html>

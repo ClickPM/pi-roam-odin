@@ -1,0 +1,998 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-24T03:55:42Z"
+ },
+ "title": "Pi Roam Remastered 设计稿",
+ "launch": {
+  "view": "canvas",
+  "page": "screens"
+ },
+ "pages": [
+  {
+   "id": "screens",
+   "name": "画板"
+  },
+  {
+   "id": "components",
+   "name": "组件"
+  },
+  {
+   "id": "elements",
+   "name": "元素"
+  },
+  {
+   "id": "foundations",
+   "name": "基础规范"
+  },
+  {
+   "id": "themes",
+   "name": "主题"
+  }
+ ],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "01 Coding 主工作区",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "CodingBranch.dc.html": {
+   "x": 1520,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "01 Changes 的 Branch 视图",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "CodingElevated.dc.html": {
+   "x": 3040,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "01 提权浮层",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "CodingAddView.dc.html": {
+   "x": 4560,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "01 + 菜单",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "CodingCompact.dc.html": {
+   "x": 6080,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "01 收起侧栏与路径菜单",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "CodingSessionSettings.dc.html": {
+   "x": 7600,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "01 Session Settings",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "CodingTerminals.dc.html": {
+   "x": 9120,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "01 终端",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Menus.dc.html": {
+   "x": 0,
+   "y": 1600,
+   "w": 1440,
+   "h": 900,
+   "title": "02 毛玻璃与级联菜单",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Palette.dc.html": {
+   "x": 1720,
+   "y": 1600,
+   "w": 1440,
+   "h": 900,
+   "title": "03 命令面板",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "PaletteMessages.dc.html": {
+   "x": 3240,
+   "y": 1600,
+   "w": 1440,
+   "h": 900,
+   "title": "03 搜索消息",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Inbox.dc.html": {
+   "x": 4960,
+   "y": 1600,
+   "w": 1440,
+   "h": 900,
+   "title": "04 临时提权请求",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "InboxHistory.dc.html": {
+   "x": 6480,
+   "y": 1600,
+   "w": 1440,
+   "h": 900,
+   "title": "04 History",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "InboxConversation.dc.html": {
+   "x": 8000,
+   "y": 1600,
+   "w": 1440,
+   "h": 900,
+   "title": "04 对话内请求卡片",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Start.dc.html": {
+   "x": 0,
+   "y": 2970,
+   "w": 1440,
+   "h": 900,
+   "title": "05 新建会话",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "StartCreateFolder.dc.html": {
+   "x": 1520,
+   "y": 2970,
+   "w": 1440,
+   "h": 900,
+   "title": "05 就地创建目录",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Home.dc.html": {
+   "x": 3040,
+   "y": 2970,
+   "w": 1440,
+   "h": 900,
+   "title": "05 Home",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "HomeRadius.dc.html": {
+   "x": 4560,
+   "y": 2970,
+   "w": 1440,
+   "h": 900,
+   "title": "05 Radius 登录等待",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "HomeTour.dc.html": {
+   "x": 6080,
+   "y": 2970,
+   "w": 1440,
+   "h": 900,
+   "title": "05 引导",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Settings.dc.html": {
+   "x": 0,
+   "y": 4340,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Model Providers",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "SettingsTools.dc.html": {
+   "x": 1520,
+   "y": 4340,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Coding tools",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "SettingsProject.dc.html": {
+   "x": 3040,
+   "y": 4340,
+   "w": 1440,
+   "h": 900,
+   "title": "06 项目设置",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "AccountDevice.dc.html": {
+   "x": 4560,
+   "y": 4340,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Sign in another device",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "AccountKeys.dc.html": {
+   "x": 6080,
+   "y": 4340,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Keyboard shortcuts",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Share.dc.html": {
+   "x": 7600,
+   "y": 4340,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Share",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Plugins.dc.html": {
+   "x": 9120,
+   "y": 4340,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Plugins",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "DocMarkdown.dc.html": {
+   "x": 0,
+   "y": 5710,
+   "w": 1440,
+   "h": 900,
+   "title": "07 Markdown 文档",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "DocCanvas.dc.html": {
+   "x": 1520,
+   "y": 5710,
+   "w": 1440,
+   "h": 900,
+   "title": "07 Canvas 白板",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "DocWidget.dc.html": {
+   "x": 3040,
+   "y": 5710,
+   "w": 1440,
+   "h": 900,
+   "title": "07 HTML Widget",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "SessionInfo.dc.html": {
+   "x": 4560,
+   "y": 5710,
+   "w": 1440,
+   "h": 900,
+   "title": "07 Session Info",
+   "page": "screens",
+   "is_interactive": true
+  },
+  "Rail.dc.html": {
+   "x": 0,
+   "y": 230,
+   "w": 252,
+   "h": 900,
+   "title": "侧栏",
+   "page": "components",
+   "is_interactive": true
+  },
+  "RailCompact.dc.html": {
+   "x": 332,
+   "y": 230,
+   "w": 80,
+   "h": 900,
+   "title": "收起的侧栏",
+   "page": "components"
+  },
+  "Backdrop.dc.html": {
+   "x": 492,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "窗口背板 Mica 与 Acrylic",
+   "page": "components"
+  },
+  "WindowActions.dc.html": {
+   "x": 2012,
+   "y": 230,
+   "w": 162,
+   "h": 38,
+   "title": "双模切换与账户",
+   "page": "components",
+   "is_interactive": true
+  },
+  "Transcript.dc.html": {
+   "x": 0,
+   "y": 1600,
+   "w": 544,
+   "h": 743,
+   "title": "对话流",
+   "page": "components"
+  },
+  "ChangesPane.dc.html": {
+   "x": 624,
+   "y": 1600,
+   "w": 633,
+   "h": 856,
+   "title": "Changes 窗格",
+   "page": "components"
+  },
+  "FilesPane.dc.html": {
+   "x": 1337,
+   "y": 1600,
+   "w": 633,
+   "h": 856,
+   "title": "Files 窗格",
+   "page": "components"
+  },
+  "InboxList.dc.html": {
+   "x": 2050,
+   "y": 1600,
+   "w": 452,
+   "h": 856,
+   "title": "Inbox 列表",
+   "page": "components"
+  },
+  "QueuedMessage.dc.html": {
+   "x": 0,
+   "y": 2926,
+   "w": 500,
+   "h": 105,
+   "title": "排队消息",
+   "page": "components"
+  },
+  "SettledRequest.dc.html": {
+   "x": 580,
+   "y": 2926,
+   "w": 500,
+   "h": 80,
+   "title": "已处理的请求卡片",
+   "page": "components"
+  },
+  "ReviewThread.dc.html": {
+   "x": 1160,
+   "y": 2926,
+   "w": 569,
+   "h": 149,
+   "title": "行内评审",
+   "page": "components"
+  },
+  "ChatDock.dc.html": {
+   "x": 1809,
+   "y": 2926,
+   "w": 544,
+   "h": 24,
+   "title": "悬浮 Dock",
+   "page": "components"
+  },
+  "Composer.dc.html": {
+   "x": 0,
+   "y": 3195,
+   "w": 544,
+   "h": 113,
+   "title": "Composer",
+   "page": "components"
+  },
+  "StartComposer.dc.html": {
+   "x": 624,
+   "y": 3195,
+   "w": 760,
+   "h": 143,
+   "title": "启动输入框",
+   "page": "components"
+  },
+  "RequestCard.dc.html": {
+   "x": 1464,
+   "y": 3195,
+   "w": 680,
+   "h": 345,
+   "title": "对话内请求卡片",
+   "page": "components"
+  },
+  "ElevationRequest.dc.html": {
+   "x": 2224,
+   "y": 3195,
+   "w": 640,
+   "h": 368,
+   "title": "临时提权表单",
+   "page": "components"
+  },
+  "ContextMenu.dc.html": {
+   "x": 0,
+   "y": 4033,
+   "w": 520,
+   "h": 320,
+   "title": "级联右键菜单与安全三角",
+   "page": "components",
+   "is_interactive": true
+  },
+  "PathMenu.dc.html": {
+   "x": 600,
+   "y": 4033,
+   "w": 282,
+   "h": 235,
+   "title": "路径菜单",
+   "page": "components"
+  },
+  "AddViewMenu.dc.html": {
+   "x": 962,
+   "y": 4033,
+   "w": 200,
+   "h": 172,
+   "title": "+ 菜单",
+   "page": "components"
+  },
+  "LocationMenu.dc.html": {
+   "x": 1242,
+   "y": 4033,
+   "w": 320,
+   "h": 62,
+   "title": "位置选择器",
+   "page": "components"
+  },
+  "ElevationPopover.dc.html": {
+   "x": 1642,
+   "y": 4033,
+   "w": 320,
+   "h": 98,
+   "title": "提权浮层",
+   "page": "components"
+  },
+  "Dropdown.dc.html": {
+   "x": 2042,
+   "y": 4033,
+   "w": 184,
+   "h": 142,
+   "title": "下拉选择器",
+   "page": "components",
+   "is_interactive": true
+  },
+  "CommandPalette.dc.html": {
+   "x": 0,
+   "y": 4473,
+   "w": 560,
+   "h": 530,
+   "title": "命令面板",
+   "page": "components"
+  },
+  "MessageSearch.dc.html": {
+   "x": 640,
+   "y": 4473,
+   "w": 560,
+   "h": 216,
+   "title": "消息搜索",
+   "page": "components"
+  },
+  "SharePanel.dc.html": {
+   "x": 1280,
+   "y": 4473,
+   "w": 540,
+   "h": 672,
+   "title": "Share 弹窗",
+   "page": "components"
+  },
+  "TourCard.dc.html": {
+   "x": 1900,
+   "y": 4473,
+   "w": 440,
+   "h": 184,
+   "title": "引导卡片",
+   "page": "components"
+  },
+  "SettingsNav.dc.html": {
+   "x": 0,
+   "y": 5615,
+   "w": 212,
+   "h": 676,
+   "title": "设置导航",
+   "page": "components"
+  },
+  "AccountNav.dc.html": {
+   "x": 292,
+   "y": 5615,
+   "w": 212,
+   "h": 676,
+   "title": "Your Settings 导航",
+   "page": "components"
+  },
+  "DeviceLink.dc.html": {
+   "x": 584,
+   "y": 5615,
+   "w": 788,
+   "h": 624,
+   "title": "一次性登录链接",
+   "page": "components"
+  },
+  "Button.dc.html": {
+   "x": 0,
+   "y": 230,
+   "w": 240,
+   "h": 120,
+   "title": "按钮",
+   "page": "elements"
+  },
+  "IconButton.dc.html": {
+   "x": 320,
+   "y": 230,
+   "w": 240,
+   "h": 120,
+   "title": "图标按钮",
+   "page": "elements"
+  },
+  "StatusChip.dc.html": {
+   "x": 640,
+   "y": 230,
+   "w": 240,
+   "h": 120,
+   "title": "状态标签",
+   "page": "elements"
+  },
+  "Toggle.dc.html": {
+   "x": 960,
+   "y": 230,
+   "w": 240,
+   "h": 120,
+   "title": "开关",
+   "page": "elements",
+   "is_interactive": true
+  },
+  "CheckRow.dc.html": {
+   "x": 1280,
+   "y": 230,
+   "w": 240,
+   "h": 120,
+   "title": "勾选行",
+   "page": "elements",
+   "is_interactive": true
+  },
+  "Segmented.dc.html": {
+   "x": 1600,
+   "y": 230,
+   "w": 240,
+   "h": 120,
+   "title": "分段切换",
+   "page": "elements",
+   "is_interactive": true
+  },
+  "Tab.dc.html": {
+   "x": 0,
+   "y": 470,
+   "w": 240,
+   "h": 120,
+   "title": "标签页",
+   "page": "elements",
+   "is_interactive": true
+  },
+  "MenuItem.dc.html": {
+   "x": 320,
+   "y": 470,
+   "w": 240,
+   "h": 120,
+   "title": "菜单项",
+   "page": "elements"
+  },
+  "Avatar.dc.html": {
+   "x": 640,
+   "y": 470,
+   "w": 240,
+   "h": 120,
+   "title": "头像",
+   "page": "elements"
+  },
+  "Toast.dc.html": {
+   "x": 960,
+   "y": 470,
+   "w": 240,
+   "h": 120,
+   "title": "轻提示",
+   "page": "elements"
+  },
+  "Field.dc.html": {
+   "x": 1280,
+   "y": 470,
+   "w": 240,
+   "h": 120,
+   "title": "输入框",
+   "page": "elements",
+   "is_interactive": true
+  },
+  "ButtonStates.dc.html": {
+   "x": 0,
+   "y": 1060,
+   "w": 1040,
+   "h": 828,
+   "title": "按钮",
+   "page": "elements"
+  },
+  "ControlStates.dc.html": {
+   "x": 1120,
+   "y": 1060,
+   "w": 820,
+   "h": 802,
+   "title": "选择与输入",
+   "page": "elements"
+  },
+  "FeedbackStates.dc.html": {
+   "x": 2020,
+   "y": 1060,
+   "w": 720,
+   "h": 776,
+   "title": "状态与反馈",
+   "page": "elements"
+  },
+  "ListStates.dc.html": {
+   "x": 2820,
+   "y": 1060,
+   "w": 1040,
+   "h": 716,
+   "title": "列表与行",
+   "page": "elements"
+  },
+  "Colors.dc.html": {
+   "x": 0,
+   "y": 230,
+   "w": 1520,
+   "h": 1160,
+   "title": "颜色",
+   "page": "foundations"
+  },
+  "Typography.dc.html": {
+   "x": 1600,
+   "y": 230,
+   "w": 1120,
+   "h": 844,
+   "title": "字体与字号",
+   "page": "foundations"
+  },
+  "Icons.dc.html": {
+   "x": 0,
+   "y": 1860,
+   "w": 1200,
+   "h": 1144,
+   "title": "图标",
+   "page": "foundations"
+  },
+  "Spacing.dc.html": {
+   "x": 1280,
+   "y": 1860,
+   "w": 1200,
+   "h": 1006,
+   "title": "间距、圆角与层级",
+   "page": "foundations"
+  },
+  "Glass.dc.html": {
+   "x": 0,
+   "y": 3474,
+   "w": 1200,
+   "h": 1068,
+   "title": "毛玻璃与材质",
+   "page": "foundations",
+   "is_interactive": true
+  },
+  "Motion.dc.html": {
+   "x": 1280,
+   "y": 3474,
+   "w": 1200,
+   "h": 730,
+   "title": "动效",
+   "page": "foundations",
+   "is_interactive": true
+  },
+  "ThemeMerinoDark.dc.html": {
+   "x": 0,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "编码工作区 · Merino Dark",
+   "page": "themes"
+  },
+  "ThemeDefaultLight.dc.html": {
+   "x": 1520,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "编码工作区 · Default Light",
+   "page": "themes"
+  },
+  "ThemeMerinoLight.dc.html": {
+   "x": 3040,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "编码工作区 · Merino Light",
+   "page": "themes"
+  },
+  "ThemeAcrylic.dc.html": {
+   "x": 4560,
+   "y": 230,
+   "w": 1440,
+   "h": 900,
+   "title": "编码工作区 · Acrylic",
+   "page": "themes"
+  },
+  "ThemeMenusLight.dc.html": {
+   "x": 0,
+   "y": 1600,
+   "w": 1440,
+   "h": 900,
+   "title": "级联菜单 · Default Light",
+   "page": "themes"
+  },
+  "ThemeInboxLight.dc.html": {
+   "x": 1520,
+   "y": 1600,
+   "w": 1440,
+   "h": 900,
+   "title": "Inbox · Merino Light",
+   "page": "themes"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "CodingBranch.dc.html",
+  "CodingElevated.dc.html",
+  "CodingAddView.dc.html",
+  "CodingCompact.dc.html",
+  "CodingSessionSettings.dc.html",
+  "CodingTerminals.dc.html",
+  "Menus.dc.html",
+  "Palette.dc.html",
+  "PaletteMessages.dc.html",
+  "Inbox.dc.html",
+  "InboxHistory.dc.html",
+  "InboxConversation.dc.html",
+  "Start.dc.html",
+  "StartCreateFolder.dc.html",
+  "Home.dc.html",
+  "HomeRadius.dc.html",
+  "HomeTour.dc.html",
+  "Settings.dc.html",
+  "SettingsTools.dc.html",
+  "SettingsProject.dc.html",
+  "AccountDevice.dc.html",
+  "AccountKeys.dc.html",
+  "Share.dc.html",
+  "Plugins.dc.html",
+  "DocMarkdown.dc.html",
+  "DocCanvas.dc.html",
+  "DocWidget.dc.html",
+  "SessionInfo.dc.html",
+  "Rail.dc.html",
+  "RailCompact.dc.html",
+  "Backdrop.dc.html",
+  "WindowActions.dc.html",
+  "Transcript.dc.html",
+  "ChangesPane.dc.html",
+  "FilesPane.dc.html",
+  "InboxList.dc.html",
+  "QueuedMessage.dc.html",
+  "SettledRequest.dc.html",
+  "ReviewThread.dc.html",
+  "ChatDock.dc.html",
+  "Composer.dc.html",
+  "StartComposer.dc.html",
+  "RequestCard.dc.html",
+  "ElevationRequest.dc.html",
+  "ContextMenu.dc.html",
+  "PathMenu.dc.html",
+  "AddViewMenu.dc.html",
+  "LocationMenu.dc.html",
+  "ElevationPopover.dc.html",
+  "Dropdown.dc.html",
+  "CommandPalette.dc.html",
+  "MessageSearch.dc.html",
+  "SharePanel.dc.html",
+  "TourCard.dc.html",
+  "SettingsNav.dc.html",
+  "AccountNav.dc.html",
+  "DeviceLink.dc.html",
+  "Button.dc.html",
+  "IconButton.dc.html",
+  "StatusChip.dc.html",
+  "Toggle.dc.html",
+  "CheckRow.dc.html",
+  "Segmented.dc.html",
+  "Tab.dc.html",
+  "MenuItem.dc.html",
+  "Avatar.dc.html",
+  "Toast.dc.html",
+  "Field.dc.html",
+  "ButtonStates.dc.html",
+  "ControlStates.dc.html",
+  "FeedbackStates.dc.html",
+  "ListStates.dc.html",
+  "Colors.dc.html",
+  "Typography.dc.html",
+  "Icons.dc.html",
+  "Spacing.dc.html",
+  "Glass.dc.html",
+  "Motion.dc.html",
+  "ThemeMerinoDark.dc.html",
+  "ThemeDefaultLight.dc.html",
+  "ThemeMerinoLight.dc.html",
+  "ThemeAcrylic.dc.html",
+  "ThemeMenusLight.dc.html",
+  "ThemeInboxLight.dc.html"
+ ],
+ "notes": {
+  "screens-1": {
+   "x": 0,
+   "y": 0,
+   "text": "01 编码工作区",
+   "kind": "title1",
+   "maxW": 10560,
+   "page": "screens"
+  },
+  "screens-2": {
+   "x": 0,
+   "y": 1370,
+   "text": "02 毛玻璃与级联菜单",
+   "kind": "title1",
+   "maxW": 1440,
+   "page": "screens"
+  },
+  "screens-3": {
+   "x": 1720,
+   "y": 1370,
+   "text": "03 命令面板与消息搜索",
+   "kind": "title1",
+   "maxW": 2960,
+   "page": "screens"
+  },
+  "screens-4": {
+   "x": 4960,
+   "y": 1370,
+   "text": "04 Inbox 与临时提权",
+   "kind": "title1",
+   "maxW": 4480,
+   "page": "screens"
+  },
+  "screens-5": {
+   "x": 0,
+   "y": 2740,
+   "text": "05 启动与首页",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "screens"
+  },
+  "screens-6": {
+   "x": 0,
+   "y": 4110,
+   "text": "06 设置、账户与分享",
+   "kind": "title1",
+   "maxW": 10560,
+   "page": "screens"
+  },
+  "screens-7": {
+   "x": 0,
+   "y": 5480,
+   "text": "07 文档与会话信息",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "screens"
+  },
+  "components-1": {
+   "x": 0,
+   "y": 0,
+   "text": "框架",
+   "kind": "title1",
+   "maxW": 2174,
+   "page": "components"
+  },
+  "components-2": {
+   "x": 0,
+   "y": 1370,
+   "text": "窗格",
+   "kind": "title1",
+   "maxW": 2502,
+   "page": "components"
+  },
+  "components-3": {
+   "x": 0,
+   "y": 2696,
+   "text": "对话",
+   "kind": "title1",
+   "maxW": 2353,
+   "page": "components"
+  },
+  "components-4": {
+   "x": 0,
+   "y": 3803,
+   "text": "菜单与浮层",
+   "kind": "title1",
+   "maxW": 2226,
+   "page": "components"
+  },
+  "components-5": {
+   "x": 0,
+   "y": 5385,
+   "text": "设置",
+   "kind": "title1",
+   "maxW": 1372,
+   "page": "components"
+  },
+  "elements-1": {
+   "x": 0,
+   "y": 0,
+   "text": "可调元素",
+   "kind": "title1",
+   "maxW": 1840,
+   "page": "elements"
+  },
+  "elements-2": {
+   "x": 0,
+   "y": 830,
+   "text": "全部状态",
+   "kind": "title1",
+   "maxW": 3860,
+   "page": "elements"
+  },
+  "foundations-1": {
+   "x": 0,
+   "y": 0,
+   "text": "颜色与字体",
+   "kind": "title1",
+   "maxW": 2720,
+   "page": "foundations"
+  },
+  "foundations-2": {
+   "x": 0,
+   "y": 1630,
+   "text": "图标与尺寸",
+   "kind": "title1",
+   "maxW": 2480,
+   "page": "foundations"
+  },
+  "foundations-3": {
+   "x": 0,
+   "y": 3244,
+   "text": "玻璃与动效",
+   "kind": "title1",
+   "maxW": 2480,
+   "page": "foundations"
+  },
+  "themes-1": {
+   "x": 0,
+   "y": 0,
+   "text": "编码工作区",
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "themes"
+  },
+  "themes-2": {
+   "x": 0,
+   "y": 1370,
+   "text": "级联菜单与 Inbox",
+   "kind": "title1",
+   "maxW": 2960,
+   "page": "themes"
+  }
+ },
+ "designSystems": []
+}

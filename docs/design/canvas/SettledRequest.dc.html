@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>已处理的请求卡片</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" aria-label="Admin for an agent" style="position: relative; width: 100%; font-family: var(--ui); color: var(--fg); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); padding: 10px 12px; font-size: 12px; line-height: 1.55"><div style="display: flex; align-items: center; gap: 7px; color: var(--muted)">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1">Admin for an agent · pi-roam-odin</span>
+<span style="display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; white-space: nowrap; flex: none; background: var(--green-18); color: var(--ok-text)">
+Approved
+</span>
+</div><p style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); margin-top: 4px">把 build-mac.local 加为 pi-roam-odin 的机器</p><p style="color: var(--muted); font-size: 11px; line-height: 1.5">Click approved Admin at pi-roam-odin until 18:30</p></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":500,"height":80}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+}
+}
+</script>
+</body>
+</html>

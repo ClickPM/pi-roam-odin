@@ -13,6 +13,7 @@
 | 文件 / 目录 | 说明 |
 | :--- | :--- |
 | [`prototype/index.html`](./prototype/index.html) | **定稿交互设计原型（单文件离线可打开，约 `260 KB`）**：完整覆盖 7 张 `1440×900` 桌面画板，支持 `#board-1` 至 `#board-7` 锚点直达、4 套主题实时切换（`Default Dark/Light`、`Merino Dark/Light`）、`Mica / Acrylic` 背板切换、`macOS / Windows` 窗控切换、`字号 1:1 dp` 切换、三级安全三角实时体验（含 10× 慢放与「演示斜移」）与全链路可操作流程。画板 01 另有「单人 / 协作」切换。 |
+| [`canvas/`](./canvas/README.md) | **设计画布源文件（85 张 `.dc.html` 画板）**：由原型拆分的 29 张界面、29 个组件、元素状态表、基础规范与主题对照，附 `glass-odin.css` 主题变量和四张背板图。需在 Claude 设计画布中查看，交互以原型为准。 |
 | [`gap-signoff-v1.11.md`](./gap-signoff-v1.11.md) | **G1–G10 缺口核销对照表**：每项缺口落在哪些画板与文档，以及需要同步给 `plugin/` 和 `odin/src/ui/` 的后续工作。 |
 | [`../design-system.md`](../design-system.md) | **完整工程级设计系统规范 (`Glass-Odin v1.0`)**：含 19+5 语义色彩令牌、OKLab+WCAG 派生公式、三层半透明与无阴影污染毛玻璃管线、`glass_blur.wgsl` 与 `ui_uber.wgsl`（4 条带 `erf` 阴影）完整着色器代码、Odin 浮层入场与 `8dp / 200ms` 安全三角实现代码、11 条缓动曲线及 15 类组件精确度量。 |
 | [`../design-tokens.json`](../design-tokens.json) | **机器可读全量设计令牌 JSON**：43 套内置调色板（28 暗 + 15 亮）、毛玻璃参数矩阵、圆角/间距/层级栈与缓动曲线定义。 |

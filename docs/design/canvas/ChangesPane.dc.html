@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Changes 窗格</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 632.27px; height: 856px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--fg)">
+<div style="height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--hair)">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
+<span style="font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text)">feat/glass-menu</span>
+<span style="color: var(--dim); white-space: nowrap">→ main</span>
+<span style="flex: 1"></span>
+<div style="display: inline-flex; border-radius: 6px; background: var(--soft); padding: 2px; flex: none">
+<button type="button" style="height: 20px; padding: 0 9px; border-radius: 4px; background: var(--tint-14); color: var(--text)">Unified</button>
+<button type="button" style="height: 20px; padding: 0 9px; border-radius: 4px; color: var(--muted)">Split</button>
+</div>
+<button class="hv" aria-label="Refresh" type="button" style="width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg>
+</button>
+</div>
+<div style="height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--hair)">
+<div style="display: inline-flex; border-radius: 6px; background: var(--soft); padding: 2px; flex: none">
+<button aria-pressed="true" type="button" style="height: 20px; padding: 0 9px; border-radius: 4px; background: var(--tint-14); color: var(--text)">Uncommitted</button>
+<a href="CodingBranch.dc.html" aria-pressed="false" style="height: 20px; padding: 0 9px; border-radius: 4px; color: var(--muted); display: inline-block">Branch</a>
+</div>
+<span style="flex: 1"></span>
+<span style="color: var(--muted); white-space: nowrap">2 files changed</span>
+<span style="font-family: var(--mono); font-size: 11.5px; flex: none; white-space: nowrap"><b style="color: var(--green)">+22</b> <b style="color: var(--red)">−5</b></span>
+</div>
+<div style="display: flex; flex: 1; min-height: 0">
+<div style="overflow: auto; min-height: 0; flex: 1"><div style="padding: 4px 8px; border-bottom: 1px solid var(--hair)"><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; color: var(--muted); position: relative; white-space: nowrap; height: 26px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12.5 8 15l2 2.5"></path><path d="m14 12.5 2 2.5-2 2.5"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">src/ui/menu.odin</span>
+<span style="font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; flex: none; white-space: nowrap"><b style="color: var(--green)">+14</b> <b style="color: var(--red)">−5</b></span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; border-radius: 6px; color: var(--muted); position: relative; white-space: nowrap; height: 26px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M9 15h6"></path><path d="M12 18v-6"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">tests/menu_test.odin</span>
+<span style="font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; flex: none; white-space: nowrap"><b style="color: var(--green)">+8</b> <b style="color: var(--red)">−0</b></span>
+</button></div><section><div style="position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; background: var(--bg); border-bottom: 1px solid var(--hair); border-top: 1px solid var(--hair); width: 100%">
+<button aria-label="折叠" type="button" style="transform: rotate(90deg)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+<span style="font-family: var(--mono); font-size: 12px; color: var(--text); white-space: nowrap">src/ui/menu.odin</span>
+<span style="flex: 1"></span>
+<span style="font-family: var(--mono); font-size: 11.5px"><b style="color: var(--green)">+14</b> <b style="color: var(--red)">−5</b></span>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--text); white-space: nowrap; flex: none; height: 22px; border-radius: 4px; padding: 0 8px; background: none">
+Viewed
+</button>
+</div><div><div style="color: var(--dim); background: var(--accent-7); padding: 0 12px; font: 11px/22px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis">@@ -241 +241 @@ submenu_track :: proc(ui: ^UI, m: ^Menu)</div><div style="font: 12px/20px var(--mono)"><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">241</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">241</i>
+<span style="width: 14px; flex: none; color: var(--dim)"></span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  hit := <span style="color: var(--blue)">menu_hit_test</span>(m, ui.mouse)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--red-12)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">242</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<span style="width: 14px; flex: none; color: var(--red)">−</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--purple)">if</span> hit != m.open_index {</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--red-12)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">243</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<span style="width: 14px; flex: none; color: var(--red)">−</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">    <span style="color: var(--blue)">menu_open_child</span>(m, hit)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--red-12)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">244</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<span style="width: 14px; flex: none; color: var(--red)">−</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  }</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">242</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  apex := m.aim - {<span style="color: var(--yellow)">8</span>, <span style="color: var(--yellow)">0</span>}  <span style="color: var(--dim); font-style: italic">// 后向容差</span></pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">243</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  near := <span style="color: var(--blue)">near_edge</span>(m.child, m.side)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">244</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  aiming := <span style="color: var(--blue)">in_tri</span>(ui.mouse, apex, near)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">245</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  still := ui.now - m.still_since</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">246</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--purple)">if</span> aiming &amp;&amp; still &lt; <span style="color: var(--yellow)">200</span> * ms {</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">247</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">    <span style="color: var(--blue)">wake_at</span>(ui, m.still_since + <span style="color: var(--yellow)">200</span> * ms)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">248</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">    <span style="color: var(--purple)">return</span></pre>
+</div><div style="flex: none; margin: 6px 12px 8px 52px; width: 568.27px; height: 148.38px"><dc-import name="ReviewThread" hint-size="568.27px,148.38px"></dc-import></div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">249</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  }</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">250</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--purple)">if</span> hit != m.open_index {</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">251</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">    <span style="color: var(--blue)">menu_open_child</span>(m, hit)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">252</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  }</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">245</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">253</i>
+<span style="width: 14px; flex: none; color: var(--dim)"></span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">}</pre>
+</div></div><div style="color: var(--dim); background: var(--accent-7); padding: 0 12px; font: 11px/22px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis">@@ -302 +310 @@ submenu_reveal :: proc(ui: ^UI, m: ^Menu)</div><div style="font: 12px/20px var(--mono)"><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">302</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">310</i>
+<span style="width: 14px; flex: none; color: var(--dim)"></span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  level := m.level</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--red-12)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">303</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<span style="width: 14px; flex: none; color: var(--red)">−</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  key := <span style="color: var(--blue)">popup_key</span>(<span style="color: var(--green)">"pop"</span>, level)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">311</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  key := <span style="color: var(--blue)">popup_key</span>(<span style="color: var(--green)">"pop"</span>, level<mark style="color: inherit; border-radius: 2px; background: var(--green-34)">, m.items_id</mark>)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">304</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">312</i>
+<span style="width: 14px; flex: none; color: var(--dim)"></span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  t := <span style="color: var(--blue)">animate</span>(ui, key, <span style="color: var(--yellow)">100</span> * ms, .Ease_Out_Cubic)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--red-12)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">305</i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<span style="width: 14px; flex: none; color: var(--red)">−</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  scale := <mark style="color: inherit; border-radius: 2px; background: var(--red-34)"><span style="color: var(--cyan)">f32</span>(<span style="color: var(--yellow)">1</span>)</mark></pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">313</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  scale := <mark style="color: inherit; border-radius: 2px; background: var(--green-34)"><span style="color: var(--blue)">lerp</span>(<span style="color: var(--yellow)">0.95</span>, <span style="color: var(--yellow)">1.0</span>, t)</mark></pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">314</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  ui.opacity *= t</pre>
+</div></div></div></section><section><div style="position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; background: var(--bg); border-bottom: 1px solid var(--hair); border-top: 1px solid var(--hair); width: 100%">
+<button aria-label="折叠" type="button" style="transform: rotate(90deg)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+<span style="font-family: var(--mono); font-size: 12px; color: var(--text); white-space: nowrap">tests/menu_test.odin</span>
+<span style="display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; white-space: nowrap; flex: none; background: var(--green-18); color: var(--ok-text)">
+Added
+</span>
+<span style="flex: 1"></span>
+<span style="font-family: var(--mono); font-size: 11.5px"><b style="color: var(--green)">+8</b> <b style="color: var(--red)">−0</b></span>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: var(--text); white-space: nowrap; flex: none; height: 22px; border-radius: 4px; padding: 0 8px; background: none">
+Viewed
+</button>
+</div><div><div style="color: var(--dim); background: var(--accent-7); padding: 0 12px; font: 11px/22px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis">@@ +1 @@ menu_safe_triangle_times_out_200ms</div><div style="font: 12px/20px var(--mono)"><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">1</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">@(test)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">2</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">menu_safe_triangle_times_out_200ms :: <span style="color: var(--purple)">proc</span>(t: ^T) {</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">3</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  m := <span style="color: var(--blue)">open_at</span>(.Split_Pane)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">4</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--blue)">move</span>(&amp;m, {<span style="color: var(--yellow)">12</span>, <span style="color: var(--yellow)">9</span>}); <span style="color: var(--blue)">advance</span>(&amp;m, <span style="color: var(--yellow)">199</span> * ms)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">5</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--blue)">expect</span>(t, m.open_index == SPLIT)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">6</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--blue)">advance</span>(&amp;m, <span style="color: var(--yellow)">1</span> * ms)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">7</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--blue)">expect</span>(t, m.open_index == THEME)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative; background: var(--green-13)">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8"></i>
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">8</i>
+<span style="width: 14px; flex: none; color: var(--green)">+</span>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">}</pre>
+</div></div></div></section></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":633,"height":856}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+}
+}
+</script>
+</body>
+</html>

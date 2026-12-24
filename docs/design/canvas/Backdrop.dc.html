@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>窗口背板 Mica 与 Acrylic</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 1440px; height: 900px; overflow: hidden; background: var(--desk)">
+<sc-if value="{{ mica }}" hint-placeholder-val="{{ true }}">
+<img src="/_blob/14bc94df3b1e2b317f4504ada71857c6" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: var(--show-dark)">
+<img src="/_blob/3db39de31ec14248cb19540e48c8dc90" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: var(--show-light)">
+</sc-if>
+<sc-if value="{{ acrylic }}" hint-placeholder-val="{{ false }}">
+<img src="/_blob/1bb6bdde3911ea2bc6808efba8e7539b" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: var(--show-dark)">
+<img src="/_blob/54f83fa733c671e632ac9a97b2bf2e3b" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: var(--show-light)">
+</sc-if>
+<div style="position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 50%, transparent)"></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"material":{"editor":"enum","options":["Mica","Acrylic"],"default":"Mica"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+const m = this.props.material ?? 'Mica';
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), mica: m !== 'Acrylic', acrylic: m === 'Acrylic' };
+}
+}
+</script>
+</body>
+</html>

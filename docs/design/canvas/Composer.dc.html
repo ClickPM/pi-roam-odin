@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Composer</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 100%; height: 113px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--fg); padding: 0 14px 8px"><div style="border-radius: 8px; background: var(--tint-5); box-shadow: inset 0 0 0 1px var(--hair); padding: 10px 8px 8px 12px"><textarea rows="1" aria-label="Message" placeholder="Message Pi…" style="display: block; width: 100%; height: 24px; padding: 0; border: 0; background: none; font-size: 14px; line-height: 1.65"></textarea><div style="display: flex; align-items: center; gap: 2px; margin-top: 6px">
+<button class="hv" aria-label="Attach files" type="button" style="width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+</button>
+<button class="hv" aria-label="Mention" type="button" style="width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"></path></svg>
+</button>
+<span style="display: contents"></span>
+<span style="flex: 1"></span>
+<sc-if value="{{ running }}" hint-placeholder-val="{{ true }}">
+<span><span style="display: flex">
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; color: var(--text); white-space: nowrap; flex: none; background: none">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg>
+Stop
+<span style="color: var(--dim)">Esc</span>
+</button>
+<span style="display: flex; border-radius: 6px; background: var(--accent); color: var(--on-accent); height: 28px; margin-left: 6px">
+<button class="hv-pri" type="button" style="height: 28px; display: flex; align-items: center; gap: 5px; padding: 0 8px 0 10px; font-weight: 500; border-radius: 6px 0 0 6px">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>
+Steer
+</button>
+<button class="hv-pri" aria-label="Send mode" aria-expanded="false" type="button" style="height: 28px; display: flex; align-items: center; gap: 5px; font-weight: 500; border-radius: 0 6px 6px 0; padding: 0 6px; box-shadow: -1px 0 0 color-mix(in srgb, var(--on-accent) 25%, transparent)">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+</button>
+</span>
+</span></span>
+</sc-if>
+<sc-if value="{{ idle }}" hint-placeholder-val="{{ false }}">
+<span><span style="display: flex; border-radius: 6px; background: var(--accent); color: var(--on-accent); height: 28px; margin-left: 6px">
+<button class="hv-pri" type="button" style="height: 28px; display: flex; align-items: center; gap: 5px; padding: 0 8px 0 10px; font-weight: 500; border-radius: 6px; padding-right: 10px">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>
+Send
+</button>
+</span></span>
+</sc-if>
+</div></div><div style="white-space: nowrap; display: flex; align-items: center; gap: 4px; padding: 5px 4px 0; color: var(--muted); font-size: 11px">
+<span style="display: contents"><button class="hv" aria-expanded="false" type="button" style="display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; background: none; box-shadow: none; height: 24px; padding: 0 6px; color: var(--muted); border-radius: 4px">
+<span style="flex: 1">Claude Opus 5.6</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+</button><button class="hv" aria-expanded="false" type="button" style="display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; background: none; box-shadow: none; height: 24px; padding: 0 6px; color: var(--muted); border-radius: 4px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"></path><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"></path><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"></path><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"></path><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"></path><path d="M3.477 10.896a4 4 0 0 1 .585-.396"></path><path d="M19.938 10.5a4 4 0 0 1 .585.396"></path><path d="M6 18a4 4 0 0 1-1.967-.516"></path><path d="M19.967 17.484A4 4 0 0 1 18 18"></path></svg>
+<span style="flex: 1">High</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+</button><button class="hv" aria-expanded="false" type="button" style="display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; background: none; box-shadow: none; height: 24px; padding: 0 6px; color: var(--muted); border-radius: 4px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"></path></svg>
+<span style="flex: 1">This device</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+</button></span>
+<span style="flex: 1"></span>
+<button class="hv" aria-expanded="false" type="button" style="display: flex; gap: 6px; align-items: center; height: 22px; padding: 0 6px; border-radius: 4px">
+<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" style="transform: rotate(-90deg)"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--line)" stroke-width="2"></circle><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4.3 34.6"></circle></svg>
+124K/1M
+</button>
+<span style="margin-left: 6px; white-space: nowrap">$0.42 <span style="color: var(--dim)">(sub)</span></span>
+</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"running":{"editor":"boolean","default":true},"$preview":{"width":544,"height":113}}'>
+class Component extends DCLogic {
+renderVals() {
+const run = this.props.running ?? true;
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), running: run, idle: !run };
+}
+}
+</script>
+</body>
+</html>

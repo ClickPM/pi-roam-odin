@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>分段切换</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="display: {{ frame }}; place-items: center; position: relative; width: 240px; height: 120px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<div style="display: inline-flex; border-radius: 6px; background: var(--soft); padding: 2px; flex: none"><button type="button" aria-pressed="{{ a.on }}" onClick="{{ a.pick }}" style="height: 20px; padding: 0 9px; border-radius: 4px; background: {{ a.bg }}; color: {{ a.ink }}">{{ a.label }}</button><button type="button" aria-pressed="{{ b.on }}" onClick="{{ b.pick }}" style="height: 20px; padding: 0 9px; border-radius: 4px; background: {{ b.bg }}; color: {{ b.ink }}">{{ b.label }}</button></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"value":{"editor":"enum","options":["Unified", "Split"],"default":"Unified","section":"状态"},"bare":{"editor":null},"$preview":{"width":240,"height":120}}'>
+class Component extends DCLogic {
+state = { value: null };
+renderVals() {
+const L = this.props.options ?? ['Unified', 'Split'], cur = this.state.value ?? this.props.value ?? L[0];
+const o = (n) => ({ label: n, on: n === cur, bg: n === cur ? 'var(--tint-14)' : 'transparent', ink: n === cur ? 'var(--text)' : 'var(--muted)', pick: () => this.setState({ value: n }) });
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), frame: this.props.bare ? 'contents' : 'grid', a: o(L[0]), b: o(L[1]) };
+}
+}
+</script>
+</body>
+</html>

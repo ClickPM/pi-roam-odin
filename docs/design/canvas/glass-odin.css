@@ -1,0 +1,82 @@
+/* Pi Roam Remastered: Glass-Odin tokens for the canvas. Default Dark is the base; data-t on an artboard root picks another theme. */
+/* Default Dark */
+:root, [data-t="dd"] {
+  color-scheme: dark;
+  --bg: #14171e; --fg: #d8dee9; --surface: #262626; --surface-h: #333; --line: #404040; --text: #fff; --muted: #d1d1db; --dim: #9a9ca8; --ov: #fff; --accent: #5b9cff; --on-accent: #07121f; --sb: #474747; --sb-h: #a3a3a3; --tip: #2b2b2b; --tip-line: #454545; --tip-text: #d0d0d0; --tip-alt: #a0a0a0; --red: #ff7b72; --green: #3fb950; --yellow: #d9a53a; --blue: #79c0ff; --purple: #d2a8ff; --cyan: #56d4dd; --sh: .5; --hair: rgba(255,255,255,.07); --desk: #0c0e12; --ok-text: color-mix(in srgb,var(--green) 75%,var(--text)); --red-text: var(--red); --scrim: rgba(0,0,0,.35); --scrim-d: rgba(0,0,0,.45); --pal-shadow: inset 0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.35); --modal-shadow: inset 0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.35);
+  --dim-l1: #c0c2cc; --muted-l1: #dcdce4;
+  --soft: color-mix(in srgb, var(--ov) 6%, transparent);
+  --lift: 0; --gsat: 1;
+  --show-dark: block; --show-light: none;
+  --glass: linear-gradient(color-mix(in srgb, var(--surface) 60%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
+  --glass-dense: linear-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
+  --glass-blur: blur(8px) saturate(var(--gsat));
+  --accent-14: color-mix(in srgb, var(--accent) 14%, transparent); --accent-16: color-mix(in srgb, var(--accent) 16%, transparent); --accent-18: color-mix(in srgb, var(--accent) 18%, transparent); --accent-20: color-mix(in srgb, var(--accent) 20%, transparent); --accent-7: color-mix(in srgb, var(--accent) 7%, transparent); --gold-26: color-mix(in srgb, var(--gold) 26%, transparent); --green-13: color-mix(in srgb, var(--green) 13%, transparent); --green-18: color-mix(in srgb, var(--green) 18%, transparent); --green-34: color-mix(in srgb, var(--green) 34%, transparent); --red-12: color-mix(in srgb, var(--red) 12%, transparent); --red-16: color-mix(in srgb, var(--red) 16%, transparent); --red-34: color-mix(in srgb, var(--red) 34%, transparent); --tint-10: color-mix(in srgb, var(--ov) 10%, transparent); --tint-12: color-mix(in srgb, var(--ov) 12%, transparent); --tint-14: color-mix(in srgb, var(--ov) 14%, transparent); --tint-18: color-mix(in srgb, var(--ov) 18%, transparent); --tint-22: color-mix(in srgb, var(--ov) 22%, transparent); --tint-3: color-mix(in srgb, var(--ov) 3%, transparent); --tint-4: color-mix(in srgb, var(--ov) 4%, transparent); --tint-5: color-mix(in srgb, var(--ov) 5%, transparent); --tint-6: color-mix(in srgb, var(--ov) 6%, transparent); --tint-7: color-mix(in srgb, var(--ov) 7%, transparent); --tint-8: color-mix(in srgb, var(--ov) 8%, transparent); --yellow-14: color-mix(in srgb, var(--yellow) 14%, transparent); --yellow-18: color-mix(in srgb, var(--yellow) 18%, transparent); 
+}
+/* Merino Dark */
+[data-t="md"] {
+  color-scheme: dark;
+  --bg: #0d1117; --fg: #e6edf3; --surface: #0b0e13; --surface-h: #15191e; --line: #3c4249; --text: #e6edf3; --muted: #a6aeb7; --dim: #8d949d; --ov: #e6edf3; --accent: #2f81f7; --on-accent: #040a12; --sb: #3c4249; --sb-h: #494e56; --tip: #1a1e24; --tip-line: #3c4249; --tip-text: #e6edf3; --tip-alt: #8b929a; --red: #ff7b72; --green: #3fb950; --yellow: #d9a53a; --blue: #79c0ff; --purple: #d2a8ff; --cyan: #56d4dd; --sh: .5; --hair: rgba(255,255,255,.07); --desk: #07090c; --ok-text: color-mix(in srgb,var(--green) 75%,var(--text)); --red-text: var(--red); --scrim: rgba(0,0,0,.35); --scrim-d: rgba(0,0,0,.45); --pal-shadow: inset 0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.35); --modal-shadow: inset 0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.35);
+  --dim-l1: #c2c9d1; --muted-l1: #e0e7ee;
+  --soft: color-mix(in srgb, var(--ov) 6%, transparent);
+  --lift: 0; --gsat: 1;
+  --show-dark: block; --show-light: none;
+  --glass: linear-gradient(color-mix(in srgb, var(--surface) 60%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
+  --glass-dense: linear-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
+  --glass-blur: blur(8px) saturate(var(--gsat));
+  --accent-14: color-mix(in srgb, var(--accent) 14%, transparent); --accent-16: color-mix(in srgb, var(--accent) 16%, transparent); --accent-18: color-mix(in srgb, var(--accent) 18%, transparent); --accent-20: color-mix(in srgb, var(--accent) 20%, transparent); --accent-7: color-mix(in srgb, var(--accent) 7%, transparent); --gold-26: color-mix(in srgb, var(--gold) 26%, transparent); --green-13: color-mix(in srgb, var(--green) 13%, transparent); --green-18: color-mix(in srgb, var(--green) 18%, transparent); --green-34: color-mix(in srgb, var(--green) 34%, transparent); --red-12: color-mix(in srgb, var(--red) 12%, transparent); --red-16: color-mix(in srgb, var(--red) 16%, transparent); --red-34: color-mix(in srgb, var(--red) 34%, transparent); --tint-10: color-mix(in srgb, var(--ov) 10%, transparent); --tint-12: color-mix(in srgb, var(--ov) 12%, transparent); --tint-14: color-mix(in srgb, var(--ov) 14%, transparent); --tint-18: color-mix(in srgb, var(--ov) 18%, transparent); --tint-22: color-mix(in srgb, var(--ov) 22%, transparent); --tint-3: color-mix(in srgb, var(--ov) 3%, transparent); --tint-4: color-mix(in srgb, var(--ov) 4%, transparent); --tint-5: color-mix(in srgb, var(--ov) 5%, transparent); --tint-6: color-mix(in srgb, var(--ov) 6%, transparent); --tint-7: color-mix(in srgb, var(--ov) 7%, transparent); --tint-8: color-mix(in srgb, var(--ov) 8%, transparent); --yellow-14: color-mix(in srgb, var(--yellow) 14%, transparent); --yellow-18: color-mix(in srgb, var(--yellow) 18%, transparent); 
+}
+/* Default Light */
+[data-t="dl"] {
+  color-scheme: light;
+  --bg: #fafafa; --fg: #1f2328; --surface: #e6e6e9; --surface-h: #d7d7dc; --line: rgba(0,0,0,.2); --text: #111318; --muted: #464a52; --dim: #5f646d; --ov: #000; --accent: #0969da; --on-accent: #fff; --sb: #a9abb0; --sb-h: #6a6d74; --tip: #fff; --tip-line: #a9abb0; --tip-text: #111318; --tip-alt: #50545c; --red: #cf222e; --green: #1a7f37; --yellow: #8a5200; --blue: #0969da; --purple: #8250df; --cyan: #1b7c83; --sh: .16; --hair: rgba(0,0,0,.08); --desk: #e3e4e8; --ok-text: #12602a; --red-text: #ad1d28; --scrim: rgba(0,0,0,0); --scrim-d: rgba(0,0,0,0); --pal-shadow: inset 0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.35),0 0 0 1700px rgba(0,0,0,.35); --modal-shadow: inset 0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.35),0 0 0 1700px rgba(0,0,0,.45);
+  --dim-l1: #4b4f57; --muted-l1: #3d4149;
+  --soft: color-mix(in srgb, var(--ov) 5%, transparent);
+  --lift: .4257; --gsat: 1.3195;
+  --show-dark: none; --show-light: block;
+  --glass: linear-gradient(color-mix(in srgb, var(--surface) 60%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
+  --glass-dense: linear-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
+  --glass-blur: blur(8px) saturate(var(--gsat));
+  --accent-14: color-mix(in srgb, var(--accent) 14%, transparent); --accent-16: color-mix(in srgb, var(--accent) 16%, transparent); --accent-18: color-mix(in srgb, var(--accent) 18%, transparent); --accent-20: color-mix(in srgb, var(--accent) 20%, transparent); --accent-7: color-mix(in srgb, var(--accent) 7%, transparent); --gold-26: color-mix(in srgb, var(--gold) 26%, transparent); --green-13: color-mix(in srgb, var(--green) 13%, transparent); --green-18: color-mix(in srgb, var(--green) 18%, transparent); --green-34: color-mix(in srgb, var(--green) 34%, transparent); --red-12: color-mix(in srgb, var(--red) 12%, transparent); --red-16: color-mix(in srgb, var(--red) 16%, transparent); --red-34: color-mix(in srgb, var(--red) 34%, transparent); --tint-10: color-mix(in srgb, var(--ov) 10%, transparent); --tint-12: color-mix(in srgb, var(--ov) 12%, transparent); --tint-14: color-mix(in srgb, var(--ov) 14%, transparent); --tint-18: color-mix(in srgb, var(--ov) 18%, transparent); --tint-22: color-mix(in srgb, var(--ov) 22%, transparent); --tint-3: color-mix(in srgb, var(--ov) 3%, transparent); --tint-4: color-mix(in srgb, var(--ov) 4%, transparent); --tint-5: color-mix(in srgb, var(--ov) 5%, transparent); --tint-6: color-mix(in srgb, var(--ov) 6%, transparent); --tint-7: color-mix(in srgb, var(--ov) 7%, transparent); --tint-8: color-mix(in srgb, var(--ov) 8%, transparent); --yellow-14: color-mix(in srgb, var(--yellow) 14%, transparent); --yellow-18: color-mix(in srgb, var(--yellow) 18%, transparent); 
+}
+/* Merino Light */
+[data-t="ml"] {
+  color-scheme: light;
+  --bg: #fff; --fg: #1f2328; --surface: #f9f9f9; --surface-h: #f0f0f0; --line: #d7d8d9; --text: #1f2328; --muted: #4f5359; --dim: #63666b; --ov: #1f2328; --accent: #0969da; --on-accent: #fff; --sb: #d7d8d9; --sb-h: #a8aaad; --tip: #fff; --tip-line: #d7d8d9; --tip-text: #1f2328; --tip-alt: #6d7074; --red: #cf222e; --green: #1a7f37; --yellow: #8a5200; --blue: #0969da; --purple: #8250df; --cyan: #1b7c83; --sh: .16; --hair: rgba(0,0,0,.08); --desk: #eceded; --ok-text: #12602a; --red-text: #ad1d28; --scrim: rgba(0,0,0,0); --scrim-d: rgba(0,0,0,0); --pal-shadow: inset 0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.35),0 0 0 1700px rgba(0,0,0,.35); --modal-shadow: inset 0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.35),0 0 0 1700px rgba(0,0,0,.45);
+  --dim-l1: #474b51; --muted-l1: #3b3f45;
+  --soft: color-mix(in srgb, var(--ov) 5%, transparent);
+  --lift: .4257; --gsat: 1.3195;
+  --show-dark: none; --show-light: block;
+  --glass: linear-gradient(color-mix(in srgb, var(--surface) 60%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
+  --glass-dense: linear-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 0), linear-gradient(rgba(255, 255, 255, var(--lift)) 0 0);
+  --glass-blur: blur(8px) saturate(var(--gsat));
+  --accent-14: color-mix(in srgb, var(--accent) 14%, transparent); --accent-16: color-mix(in srgb, var(--accent) 16%, transparent); --accent-18: color-mix(in srgb, var(--accent) 18%, transparent); --accent-20: color-mix(in srgb, var(--accent) 20%, transparent); --accent-7: color-mix(in srgb, var(--accent) 7%, transparent); --gold-26: color-mix(in srgb, var(--gold) 26%, transparent); --green-13: color-mix(in srgb, var(--green) 13%, transparent); --green-18: color-mix(in srgb, var(--green) 18%, transparent); --green-34: color-mix(in srgb, var(--green) 34%, transparent); --red-12: color-mix(in srgb, var(--red) 12%, transparent); --red-16: color-mix(in srgb, var(--red) 16%, transparent); --red-34: color-mix(in srgb, var(--red) 34%, transparent); --tint-10: color-mix(in srgb, var(--ov) 10%, transparent); --tint-12: color-mix(in srgb, var(--ov) 12%, transparent); --tint-14: color-mix(in srgb, var(--ov) 14%, transparent); --tint-18: color-mix(in srgb, var(--ov) 18%, transparent); --tint-22: color-mix(in srgb, var(--ov) 22%, transparent); --tint-3: color-mix(in srgb, var(--ov) 3%, transparent); --tint-4: color-mix(in srgb, var(--ov) 4%, transparent); --tint-5: color-mix(in srgb, var(--ov) 5%, transparent); --tint-6: color-mix(in srgb, var(--ov) 6%, transparent); --tint-7: color-mix(in srgb, var(--ov) 7%, transparent); --tint-8: color-mix(in srgb, var(--ov) 8%, transparent); --yellow-14: color-mix(in srgb, var(--yellow) 14%, transparent); --yellow-18: color-mix(in srgb, var(--yellow) 18%, transparent); 
+}
+:root { --danger: #db262e; --ring: #2f6feb; --hit: rgba(255,214,10,.45); --coral: #ee8f87; --gold: #f4bf4f; --sky: #4d97bf; --aqua: #7fd0cf; --ui: "PingFang SC","SF Pro Text","HarmonyOS Sans SC","Segoe UI",system-ui,sans-serif; --mono: "SF Mono","Cascadia Mono","JetBrains Mono",ui-monospace,Menlo,monospace; --out: cubic-bezier(.33,1,.68,1); }
+[data-glass="off"], [data-glass="off"] [data-t] { --glass: linear-gradient(var(--surface) 0 0); --glass-dense: linear-gradient(var(--surface) 0 0); --glass-blur: none; }
+html { background: var(--bg); }
+html:has([data-t="md"]) { background: #0d1117; }
+html:has([data-t="dl"]) { background: #fafafa; }
+html:has([data-t="ml"]) { background: #fff; }
+body { margin: 0; -webkit-font-smoothing: antialiased; }
+*, *::before, *::after { box-sizing: border-box; min-width: 0; scrollbar-width: thin; scrollbar-color: var(--sb) transparent; }
+button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; margin: 0; }
+button { background: none; border: 0; padding: 0; text-align: start; cursor: pointer; }
+textarea { resize: none; outline: 0; }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3, p, ul, ol, pre, dl, dd, figure { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+svg { display: block; flex: none; }
+::placeholder { color: var(--dim); opacity: 1; }
+:focus-visible { outline: 1.5px solid var(--ring); outline-offset: 1px; }
+.hv:hover { background: var(--tint-10) !important; color: var(--text); }
+.hv-pri:hover { filter: brightness(1.08); }
+.pulse { animation: pulse 1.4s ease-in-out infinite; }
+.pop { animation: pop 100ms var(--out); }
+@keyframes pulse { 50% { opacity: .35; } }
+@keyframes pop { from { opacity: 0; transform: scale(.95); } }
+@keyframes pop-again { from { opacity: 0; transform: scale(.95); } }
+@keyframes pop-modal { from { opacity: 0; transform: scale(.96); } }
+@keyframes pop-modal-again { from { opacity: 0; transform: scale(.96); } }
+@keyframes fill { from { transform: scaleX(0); } }
+@keyframes fill-again { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .pulse, .pop { animation: none !important; } }

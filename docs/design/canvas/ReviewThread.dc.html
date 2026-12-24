@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>行内评审</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 100%; font-family: var(--ui); color: var(--fg); border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line); background: var(--bg); font: 12px/1.55 var(--ui); overflow: hidden"><div style="padding: 8px 10px; display: flex; gap: 8px">
+<span style="width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; background: var(--sky); color: #071018; flex: none">
+C
+</span>
+<div><b style="font-weight: 600; margin-right: 6px">Click</b><span style="color: var(--dim)">14:30</span><div><p>这里用 <code>still_since</code> 而不是进入三角的时间，斜移过程中就不会误触发，赞同。</p></div></div>
+</div><div style="padding: 8px 10px; display: flex; gap: 8px; border-top: 1px solid var(--hair)">
+<span style="width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; color: #071018; flex: none; background: var(--aqua)">
+D
+</span>
+<div><b style="font-weight: 600; margin-right: 6px">diff-reviewer</b><span style="color: var(--dim)">14:31</span><div><p>边界条件已核对：子菜单左翻时顶点取 +8 dp，near_edge 会返回右侧两角。</p></div></div>
+</div><form style="display: flex; gap: 6px; padding: 6px; border-top: 1px solid var(--hair)">
+<input aria-label="评论" placeholder="Reply…" style="background: var(--tint-5); border: 0; box-shadow: inset 0 0 0 1px var(--hair); border-radius: 6px; height: 28px; padding: 0 10px; width: 100%">
+<button class="hv-pri" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; white-space: nowrap; flex: none; background: var(--accent); color: var(--on-accent); font-weight: 500">
+Reply
+</button>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; color: var(--text); white-space: nowrap; flex: none; background: none">
+Resolve
+</button>
+</form></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":569,"height":149}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>标签页</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="display: {{ frame }}; place-items: center; position: relative; width: 240px; height: 120px; background: var(--desk); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<sc-if value="{{ alone }}" hint-placeholder-val="{{ true }}"><div style="position: absolute; left: 0; top: 0"><dc-import name="Backdrop" hint-size="1440px,900px"></dc-import></div></sc-if>
+<div style="position: relative; height: 32px; --dim: var(--dim-l1); --muted: var(--muted-l1)"><div style="display: flex; align-items: center; gap: 7px; height: 32px; min-width: 64px; padding: 0 8px 0 12px; border-radius: 6px 6px 0 0; background: {{ bg }}; color: {{ ink }}; white-space: nowrap"><sc-if value="{{ is.Changes }}" hint-placeholder-val="{{ true }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><path d="M11 18H8a2 2 0 0 1-2-2V9"></path></svg></sc-if><sc-if value="{{ is.Files }}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg></sc-if><sc-if value="{{ is.Terminals }}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 11 2-2-2-2"></path><path d="M11 13h4"></path><rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect></svg></sc-if><span>{{ kind }}</span><sc-if value="{{ count }}" hint-placeholder-val="{{ true }}"><em style="font-style: normal; font-size: 10.5px; color: var(--dim)">2</em></sc-if><sc-if value="{{ active }}" hint-placeholder-val="{{ true }}"><button class="hv" type="button" aria-label="Close" style="width: 18px; height: 18px; border-radius: 4px; display: grid; place-items: center; margin-left: auto; opacity: .75"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button></sc-if></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"kind":{"editor":"enum","options":["Changes", "Files", "Terminals", "Chat"],"default":"Changes","section":"内容"},"active":{"editor":"boolean","default":true,"section":"状态"},"count":{"editor":"boolean","default":true,"section":"状态"},"bare":{"editor":null},"$preview":{"width":240,"height":120}}'>
+class Component extends DCLogic {
+renderVals() {
+const on = this.props.active ?? true, kind = this.props.kind ?? 'Changes';
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), frame: this.props.bare ? 'contents' : 'grid', alone: !this.props.bare, kind, is: { [kind]: true, ...Object.fromEntries(['Changes', 'Files', 'Terminals'].filter((k) => k !== kind).map((k) => [k, false])) }, active: on, count: this.props.count ?? true, bg: on ? 'var(--bg)' : 'transparent', ink: on ? 'var(--text)' : 'var(--muted)' };
+}
+}
+</script>
+</body>
+</html>

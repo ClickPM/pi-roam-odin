@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>轻提示</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="display: {{ frame }}; place-items: center; position: relative; width: 240px; height: 120px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<div role="status" style="background: var(--tip); color: var(--tip-text); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--tip-line), 0 4px 12px rgba(0, 0, 0, .2); height: 36px; padding: 0 8px 0 12px; display: inline-flex; align-items: center; gap: 10px; white-space: nowrap"><span>{{ text }}</span><button class="hv" type="button" style="height: 24px; padding: 0 8px; border-radius: 4px; color: var(--accent); font-weight: 500">Undo</button></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"text":{"editor":"text","default":"已收回 Admin","section":"内容"},"bare":{"editor":null},"$preview":{"width":240,"height":120}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), frame: this.props.bare ? 'contents' : 'grid', text: this.props.text ?? '已收回 Admin' };
+}
+}
+</script>
+</body>
+</html>

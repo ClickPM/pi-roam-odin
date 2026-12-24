@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>排队消息</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 100%; font-family: var(--ui); font-size: 14px; line-height: 1.65; color: var(--fg); display: flex; flex-direction: column; gap: 14px">
+<div style="align-self: flex-end; max-width: 84%; border-radius: 8px; padding: 8px 12px; background: var(--tint-4); box-shadow: inset 0 0 0 1px var(--hair); color: var(--muted)">顺便把 200 ms 提成 Glass_Style 旁边的常量，别写死在 submenu_track 里。<span style="display: flex; justify-content: flex-end; align-items: center; gap: 4px; font-size: 11px; line-height: 1.4; color: var(--dim); margin-top: 2px">
+<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+Queued (follow-up)
+</span></div>
+<div style="align-self: flex-end; display: flex; gap: 2px; margin-top: -11px; font-size: 11px">
+<button class="hv" type="button" style="display: flex; gap: 4px; align-items: center; height: 22px; padding: 0 6px; border-radius: 4px; color: var(--dim)">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path></svg>
+Edit
+</button>
+<button class="hv" type="button" style="display: flex; gap: 4px; align-items: center; height: 22px; padding: 0 6px; border-radius: 4px; color: var(--dim)">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+Cancel
+</button>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":500,"height":105}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+}
+}
+</script>
+</body>
+</html>

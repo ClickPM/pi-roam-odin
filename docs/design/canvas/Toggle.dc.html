@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>开关</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="display: {{ frame }}; place-items: center; position: relative; width: 240px; height: 120px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<button type="button" role="switch" aria-label="{{ label }}" aria-checked="{{ on }}" disabled="{{ disabled }}" onClick="{{ flip }}" style="width: 32px; height: 18px; border-radius: 9px; position: relative; flex: none; background: {{ bg }}; opacity: {{ alpha }}; transition: background .12s"><span aria-hidden="true" style="position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .35); transform: {{ x }}; transition: transform .12s var(--out)"></span></button>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"on":{"editor":"boolean","default":true,"section":"状态"},"disabled":{"editor":"boolean","default":false,"section":"状态"},"bare":{"editor":null},"$preview":{"width":240,"height":120}}'>
+class Component extends DCLogic {
+state = { on: null };
+renderVals() {
+const on = this.state.on ?? this.props.on ?? true;
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), frame: this.props.bare ? 'contents' : 'grid', on, label: this.props.label ?? '毛玻璃', disabled: !!this.props.disabled, alpha: this.props.disabled ? '.45' : '1', bg: on ? 'var(--accent)' : 'var(--tint-18)', x: on ? 'translateX(14px)' : 'none', flip: () => this.setState({ on: !on }) };
+}
+}
+</script>
+</body>
+</html>

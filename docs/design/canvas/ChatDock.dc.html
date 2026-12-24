@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>悬浮 Dock</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 100%; height: 24px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--fg); display: flex; align-items: center; gap: 6px; padding: 0 14px">
+<button class="hv" aria-expanded="false" type="button" style="display: inline-flex; gap: 7px; align-items: center; height: 24px; border-radius: 6px; padding: 0 8px; color: var(--muted); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap">
+<span style="display: grid; grid-template-columns: repeat(3, 4px); gap: 1px">
+<i style="width: 4px; height: 4px; background: var(--sky)"></i>
+<i style="width: 4px; height: 4px; background: var(--coral); animation-delay: .15s"></i>
+<i style="width: 4px; height: 4px; background: var(--gold); animation-delay: .3s"></i>
+</span>
+Subagents · 2 running
+</button>
+<span style="flex: 1"></span>
+<sc-if value="{{ elevated }}" hint-placeholder-val="{{ true }}">
+<a class="hv" href="CodingElevated.dc.html" aria-label="The agents are Admin at 1 place" style="display: inline-flex; align-items: center; height: 24px; border-radius: 6px; padding: 0 8px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap; gap: 4px; color: var(--text)">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"></path></svg>
+{{ n }}
+</a>
+</sc-if>
+<a class="hv" href="Share.dc.html" style="display: inline-flex; gap: 7px; align-items: center; height: 24px; border-radius: 6px; padding: 0 8px; color: var(--muted); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><line x1="19" x2="19" y1="8" y2="14"></line><line x1="22" x2="16" y1="11" y2="11"></line></svg>
+Share
+</a>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"elevations":{"editor":"int","default":1,"min":0,"max":9},"$preview":{"width":544,"height":24}}'>
+class Component extends DCLogic {
+renderVals() {
+const n = this.props.elevations ?? 1;
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), n: String(n), elevated: n > 0 };
+}
+}
+</script>
+</body>
+</html>

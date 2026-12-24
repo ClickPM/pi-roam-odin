@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>输入框</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="display: {{ frame }}; place-items: center; position: relative; width: 240px; height: 120px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<div style="width: 208px"><label for="field" style="display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px">{{ label }}</label><input id="field" placeholder="{{ hint }}" disabled="{{ disabled }}" style="background: var(--tint-5); border: 0; box-shadow: inset 0 0 0 1px var(--hair); border-radius: 6px; height: 28px; padding: 0 10px; width: 100%; opacity: {{ alpha }}"></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"disabled":{"editor":"boolean","default":false,"section":"状态"},"bare":{"editor":null},"$preview":{"width":240,"height":120}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), frame: this.props.bare ? 'contents' : 'grid', label: this.props.label ?? 'Your name', hint: this.props.hint ?? 'Click', disabled: !!this.props.disabled, alpha: this.props.disabled ? '.5' : '1' };
+}
+}
+</script>
+</body>
+</html>

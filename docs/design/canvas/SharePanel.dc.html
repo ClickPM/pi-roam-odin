@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Share 弹窗</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 540px; height: 671.2px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); color: var(--text); border-radius: 10px; box-shadow: var(--modal-shadow); display: flex; flex-direction: column; overflow: hidden">
+<header style="display: flex; align-items: center; gap: 10px; padding: 14px 12px 6px 20px; flex: none">
+<h2 style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; flex: 1; line-height: 1.4">Share Deploy fix &amp; multi-pane audit</h2>
+<a class="hv" href="Main.dc.html" aria-label="Close" style="width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); position: relative; flex: none">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+</a>
+</header>
+<div style="overflow: auto; flex: 1; min-height: 0; padding: 0 20px 20px">
+ <div style="font-size: 11px; color: var(--muted); padding: 16px 0 6px; padding-top: 6px; border-bottom: 0; padding-bottom: 0">People with access</div><div style="border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; margin-top: 6px"><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<span style="width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; background: var(--sky); color: #071018; flex: none">
+C
+</span>
+<span style="flex: 1; color: var(--text)">Click (you)</span>
+<span style="color: var(--muted)">Owner · from Pi</span>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<span style="width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; color: #071018; flex: none; background: var(--coral)">
+L
+</span>
+<span style="flex: 1; color: var(--text)">Lin</span>
+<button class="hv" aria-expanded="false" type="button" style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px 0 10px; border-radius: 6px; background: var(--tint-6); box-shadow: inset 0 0 0 1px var(--hair); white-space: nowrap">
+<span>Viewer</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+</button>
+</div><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<span style="width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; color: #071018; flex: none; background: var(--gold)">
+M
+</span>
+<span style="flex: 1; color: var(--text)">Mika</span>
+<button class="hv" aria-expanded="false" type="button" style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px 0 10px; border-radius: 6px; background: var(--tint-6); box-shadow: inset 0 0 0 1px var(--hair); white-space: nowrap">
+<span>Viewer</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+</button>
+</div>
+ <div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg>
+<span style="flex: 1; color: var(--text)">Deploy fix &amp; multi-pane audit<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">这个会话的主 Agent 和子 Agent</small></span>
+<span style="color: var(--muted)">Editor</span>
+</div>
+ <div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--hair); width: 100%; min-height: 44px; padding-left: 40px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"></path></svg>
+<span style="flex: 1; color: var(--text)">Admin · elevated<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">pi-roam-odin · Given by Click until 18:30</small></span>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--tint-8); color: var(--text); white-space: nowrap; flex: none; height: 22px; border-radius: 4px; padding: 0 8px">
+Take back
+</button>
+</div>
+ <button class="hv" type="button" style="color: var(--accent); display: flex; align-items: center; gap: 12px; padding: 7px 12px; width: 100%; min-height: 44px; border-bottom: 0">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><line x1="19" x2="19" y1="8" y2="14"></line><line x1="22" x2="16" y1="11" y2="11"></line></svg>
+<span style="flex: 1">Add access</span>
+</button></div>
+ <p style="color: var(--muted); font-size: 11px; line-height: 1.5; display: flex; gap: 7px; margin-top: 10px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="8" x="3" y="3" rx="2"></rect><path d="M7 11v4a2 2 0 0 0 2 2h4"></path><rect width="8" height="8" x="13" y="13" rx="2"></rect></svg>
+<span>People here can message, read the answers of and stop the other sessions in the agent network of Global through its agent.</span>
+</p>
+ <div style="font-size: 11px; color: var(--muted); padding: 16px 0 6px; border-bottom: 0; padding-bottom: 0">Share by link</div><div style="border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; margin-top: 6px"><button class="hv" type="button" style="color: var(--accent); display: flex; align-items: center; gap: 12px; padding: 7px 12px; width: 100%; min-height: 44px; border-bottom: 0">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+<span style="flex: 1">Create link<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">For people not in this Pi yet: anyone with the link joins with its role.</small></span>
+</button></div>
+ <div style="font-size: 11px; color: var(--muted); padding: 16px 0 6px; border-bottom: 0; padding-bottom: 0">Used invite links</div><div style="border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; margin-top: 6px"><div style="display: flex; align-items: center; gap: 12px; padding: 7px 12px; width: 100%; min-height: 44px; border-bottom: 0">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted)"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+<span style="flex: 1; color: var(--text)">设计评审<small style="display: block; color: var(--muted); font-size: 11px; line-height: 1.5">Viewer · 2 of 2 · Came through it: Lin、Mika</small></span>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--tint-8); white-space: nowrap; flex: none; height: 22px; border-radius: 4px; padding: 0 8px; color: var(--red-text)">
+Revoke…
+</button>
+</div></div>
+ <div style="font-size: 11px; color: var(--muted); padding: 16px 0 6px; border-bottom: 0; padding-bottom: 0">Access</div><div style="border-radius: 8px; box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; margin-top: 6px"><button class="hv" aria-checked="false" role="checkbox" type="button" style="display: flex; gap: 10px; padding: 7px 12px; width: 100%; min-height: 44px; border-bottom: 0; align-items: center">
+<i style="width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--dim); display: grid; place-items: center; color: transparent; flex: none; margin-top: 0">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
+</i>
+<span style="flex: 1"><b style="font-weight: 500; display: block">Private</b><small style="color: var(--muted); font-size: 11px; line-height: 1.5">Inherited roles stop here; inherited Admins still come in.</small></span>
+</button></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":540,"height":672}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+}
+}
+</script>
+</body>
+</html>

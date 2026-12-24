@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>级联右键菜单与安全三角</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" onMouseMove="{{ move }}" style="position: relative; width: 520px; height: 320px; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text); pointer-events: none">
+<div class="pop" style="animation-name: {{ pop }}; animation-duration: {{ dur }}; transform-origin: 0 0; position: absolute; left: 90px; top: 10px; pointer-events: auto; width: 235px; height: 272px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); box-shadow: inset 0 0 0 1px var(--line), 0 6px 16px rgba(0, 0, 0, var(--sh)); border-radius: 6px; color: var(--text); min-width: 188px; padding: 5px"><div style="display: flex; align-items: center; gap: 6px; height: 24px; border-radius: 4px; background: var(--tint-7); padding: 0 7px; margin-bottom: 4px; color: var(--muted)">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+<input aria-label="筛选菜单项" placeholder="Search…" style="flex: 1; font-size: 12px; color: var(--text); border: 0; background: none; padding: 0">
+</div><div><button type="button" style="background: {{ hi.k0 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>
+<span style="flex: 1; padding-right: 14px">Copy</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⌘C</kbd>
+</button><button type="button" style="background: {{ hi.k1 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"></path><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"></path></svg>
+<span style="flex: 1; padding-right: 14px">Quote in reply</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⌥⌘Q</kbd>
+</button><button type="button" style="background: {{ hi.k2 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M12 7v6"></path><path d="M9 10h6"></path></svg>
+<span style="flex: 1; padding-right: 14px">Comment on line…</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⌘/</kbd>
+</button><div aria-hidden="true" style="border: 0; height: 1px; background: var(--line); margin: 4px 8px"></div><button type="button" aria-haspopup="menu" aria-expanded="{{ exp.k4 }}" onClick="{{ pick.k4 }}" style="background: {{ hi.k4 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></svg>
+<span style="flex: 1; padding-right: 14px">Split Pane</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="m9 18 6-6-6-6"></path></svg>
+</button><button type="button" aria-haspopup="menu" aria-expanded="{{ exp.k5 }}" onClick="{{ pick.k5 }}" style="background: {{ hi.k5 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path></svg>
+<span style="flex: 1; padding-right: 14px">Switch Theme</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="m9 18 6-6-6-6"></path></svg>
+</button><button type="button" aria-haspopup="menu" aria-expanded="{{ exp.k6 }}" onClick="{{ pick.k6 }}" style="background: {{ hi.k6 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="m12.83 4.68a2 2 0 0 0-1.66 0L2.6 8.58a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"></path><path d="m22 15.15-9.17 4.16a2 2 0 0 1-1.66 0L2 15.15"></path></svg>
+<span style="flex: 1; padding-right: 14px">Move to</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="m9 18 6-6-6-6"></path></svg>
+</button><div aria-hidden="true" style="border: 0; height: 1px; background: var(--line); margin: 4px 8px"></div><button type="button" aria-disabled="true" style="background: {{ hi.k8 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative; color: color-mix(in srgb, var(--muted) 50%, var(--surface))">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width: 14px; color: inherit"><circle cx="12" cy="12" r="3"></circle><line x1="3" x2="9" y1="12" y2="12"></line><line x1="15" x2="21" y1="12" y2="12"></line></svg>
+<span style="flex: 1; padding-right: 14px">Blame line</span>
+</button><button type="button" style="background: {{ hi.k9 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>
+<span style="flex: 1; padding-right: 14px">Open in Classic</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">F5</kbd>
+</button><button type="button" style="background: {{ hi.k10 }}; display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative; color: var(--red)">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width: 14px; color: inherit"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"></path></svg>
+<span style="flex: 1; padding-right: 14px">Revert change…</span>
+</button></div></div>
+<sc-if value="{{ sub4 }}" hint-placeholder-val="{{ true }}">
+<div class="pop" style="animation-name: {{ pop }}; animation-duration: {{ dur }}; transform-origin: 0 0; position: absolute; left: 322px; top: 113.3px; pointer-events: auto; width: 188px; height: 163px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); box-shadow: inset 0 0 0 1px var(--line), 0 6px 16px rgba(0, 0, 0, var(--sh)); border-radius: 6px; color: var(--text); min-width: 188px; padding: 5px"><div><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></svg>
+<span style="flex: 1; padding-right: 14px">Right</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⌘\</kbd>
+</button><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 12h18"></path></svg>
+<span style="flex: 1; padding-right: 14px">Down</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⇧⌘\</kbd>
+</button><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></svg>
+<span style="flex: 1; padding-right: 14px">Left</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⌥⌘←</kbd>
+</button><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M5 8V5c0-1 1-2 2-2h10c1 0 2 1 2 2v3"></path><path d="M19 16v3c0 1-1 2-2 2H7c-1 0-2-1-2-2v-3"></path><line x1="4" x2="20" y1="12" y2="12"></line></svg>
+<span style="flex: 1; padding-right: 14px">Up</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⌥⌘↑</kbd>
+</button><div aria-hidden="true" style="border: 0; height: 1px; background: var(--line); margin: 4px 8px"></div><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" x2="14" y1="3" y2="10"></line><line x1="3" x2="10" y1="21" y2="14"></line></svg>
+<span style="flex: 1; padding-right: 14px">Zoom the pane</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⌘; Z</kbd>
+</button><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+<span style="flex: 1; padding-right: 14px">Close the pane</span>
+<kbd style="font: 11px var(--ui); color: var(--muted)">⌘W</kbd>
+</button></div></div>
+</sc-if>
+<sc-if value="{{ sub5 }}" hint-placeholder-val="{{ false }}">
+<div class="pop" style="animation-name: {{ pop }}; animation-duration: {{ dur }}; transform-origin: 0 0; position: absolute; left: 322px; top: 143px; pointer-events: auto; width: 188px; height: 139px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); box-shadow: inset 0 0 0 1px var(--line), 0 6px 16px rgba(0, 0, 0, var(--sh)); border-radius: 6px; color: var(--text); min-width: 188px; padding: 5px"><div><button type="button" class="hv" aria-pressed="{{ on.dd }}" onClick="{{ theme.dd }}" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"><sc-if value="{{ on.dd }}" hint-placeholder-val="{{ true }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></sc-if></span>
+<b style="display: flex; border-radius: 4px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line)">
+<i style="width: 14px; height: 18px; background: #14171e"></i>
+<i style="width: 14px; height: 18px; background: #262626"></i>
+<i style="width: 14px; height: 18px; background: #5b9cff"></i>
+</b>
+<span style="flex: 1; padding-right: 14px">Default Dark</span>
+</button><button type="button" class="hv" aria-pressed="{{ on.md }}" onClick="{{ theme.md }}" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"><sc-if value="{{ on.md }}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></sc-if></span>
+<b style="display: flex; border-radius: 4px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line)">
+<i style="width: 14px; height: 18px; background: #0d1117"></i>
+<i style="width: 14px; height: 18px; background: #3c4249"></i>
+<i style="width: 14px; height: 18px; background: #2f81f7"></i>
+</b>
+<span style="flex: 1; padding-right: 14px">Merino Dark</span>
+</button><button type="button" class="hv" aria-pressed="{{ on.dl }}" onClick="{{ theme.dl }}" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"><sc-if value="{{ on.dl }}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></sc-if></span>
+<b style="display: flex; border-radius: 4px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line)">
+<i style="width: 14px; height: 18px; background: #fafafa"></i>
+<i style="width: 14px; height: 18px; background: #e6e6e9"></i>
+<i style="width: 14px; height: 18px; background: #0969da"></i>
+</b>
+<span style="flex: 1; padding-right: 14px">Default Light</span>
+</button><button type="button" class="hv" aria-pressed="{{ on.ml }}" onClick="{{ theme.ml }}" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"><sc-if value="{{ on.ml }}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></sc-if></span>
+<b style="display: flex; border-radius: 4px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--line)">
+<i style="width: 14px; height: 18px; background: #ffffff"></i>
+<i style="width: 14px; height: 18px; background: #d7d8d9"></i>
+<i style="width: 14px; height: 18px; background: #0969da"></i>
+</b>
+<span style="flex: 1; padding-right: 14px">Merino Light</span>
+</button><div aria-hidden="true" style="border: 0; height: 1px; background: var(--line); margin: 4px 8px"></div><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>
+<span style="flex: 1; padding-right: 14px">Match system</span>
+</button></div></div>
+</sc-if>
+<sc-if value="{{ sub6 }}" hint-placeholder-val="{{ false }}">
+<div class="pop" style="animation-name: {{ pop }}; animation-duration: {{ dur }}; transform-origin: 0 0; position: absolute; left: 322px; top: 167px; pointer-events: auto; width: 188px; height: 91px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); box-shadow: inset 0 0 0 1px var(--line), 0 6px 16px rgba(0, 0, 0, var(--sh)); border-radius: 6px; color: var(--text); min-width: 188px; padding: 5px"><div><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative; color: color-mix(in srgb, var(--muted) 50%, var(--surface))">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width: 14px; color: inherit"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></svg>
+<span style="flex: 1; padding-right: 14px">Group on the left</span>
+</button><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></svg>
+<span style="flex: 1; padding-right: 14px">Group on the right</span>
+</button><div aria-hidden="true" style="border: 0; height: 1px; background: var(--line); margin: 4px 8px"></div><button type="button" class="hv" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+<span style="flex: 1; padding-right: 14px">Another session</span>
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="m9 18 6-6-6-6"></path></svg>
+</button></div></div>
+</sc-if>
+<svg width="520" height="320" viewBox="0 0 520 320" aria-hidden="true" style="position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none">
+<sc-if value="{{ tri }}" hint-placeholder-val="{{ true }}">
+<g>
+<polygon points="{{ g.pts }}" fill="{{ g.c }}" fill-opacity="{{ g.fo }}" stroke="{{ g.c }}" stroke-width="1.25" stroke-dasharray="{{ g.dash }}" stroke-linejoin="round"></polygon>
+<line x1="{{ g.ax }}" y1="{{ g.y }}" x2="{{ g.x }}" y2="{{ g.y }}" stroke="{{ g.c }}" stroke-width="2"></line>
+<circle cx="{{ g.ax }}" cy="{{ g.y }}" r="3.5" fill="{{ g.c }}"></circle>
+<circle cx="{{ g.x }}" cy="{{ g.y }}" r="2.5" fill="var(--bg)" stroke="{{ g.c }}" stroke-width="1.5"></circle>
+<rect x="8" y="{{ g.ly }}" width="74" height="18" rx="4" fill="var(--tip)" stroke="var(--tip-line)"></rect>
+<text x="45" y="{{ g.ty }}" text-anchor="middle" font-size="11" font-family="var(--mono)" fill="var(--tip-text)">aim −8 dp</text>
+</g>
+</sc-if>
+<sc-if value="{{ ring }}" hint-placeholder-val="{{ false }}">
+<circle cx="{{ g.px }}" cy="{{ g.py }}" r="15" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="{{ g.arc }}" transform="{{ g.rot }}"></circle>
+</sc-if>
+</svg>
+<sc-if value="{{ cursor }}" hint-placeholder-val="{{ false }}">
+<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" style="position: absolute; left: 0; top: 0; transform: {{ g.cur }}; pointer-events: none"><path d="M2 2l5 13 2.2-5.3L14.5 8z" fill="var(--text)" stroke="var(--bg)" stroke-width="1.2" stroke-linejoin="round"></path></svg>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"showTriangle":{"editor":"boolean","default":true,"section":"行为"},"slow":{"editor":"boolean","default":false,"section":"行为"},"current":{"editor":null},"epoch":{"editor":null},"demo":{"editor":null},"onChange":{"editor":null},"onSwitch":{"editor":null},"onProgress":{"editor":null},"onTheme":{"editor":null},"$preview":{"width":520,"height":320}}'>
+class Component extends DCLogic {
+constructor(props) {
+super(props);
+this.items = [[0, 43], [1, 67], [2, 91], [4, 124], [5, 148], [6, 172], [9, 229], [10, 253]];
+this.subs = {"4": [322, 113.3, 188, 163], "5": [322, 143, 188, 139], "6": [322, 167, 188, 91]};
+this.names = { 4: 'Split Pane', 5: 'Switch Theme', 6: 'Move to' };
+this.ids = { 4: 'split_pane', 5: 'switch_theme', 6: 'move_to' };
+this.m = this.fresh();
+this.state = { n: 0, plays: 0 };
+}
+fresh() { return { open: 4, hi: 4, aim: { x: 213, y: 136 }, mode: 'idle', hold: 0, p: null, cur: null }; }
+paint() { this.setState((s) => ({ n: s.n + 1 })); }
+tell() {
+const m = this.m, d = { mode: m.mode, key: m.open > 0 ? '(1, ' + this.ids[m.open] + ')' : '无', apex: m.open > 0 ? Math.round(m.aim.x + 108) + ', ' + Math.round(m.aim.y + 140) : '无' }, k = JSON.stringify(d);
+if (k !== this.last) { this.last = k; if (this.props.onChange) this.props.onChange(d); }
+}
+stop() { clearTimeout(this.timer); cancelAnimationFrame(this.raf); this.m.hold = 0; if (this.props.onProgress) this.props.onProgress(0); }
+commit(k, mode) {
+const m = this.m, was = m.open;
+this.stop();
+m.hi = k; m.open = this.subs[k] ? k : -1; m.mode = mode;
+if (m.open > 0 && m.open !== was && this.props.onSwitch) this.props.onSwitch(this.names[k], mode === 'timeout' ? '200 ms' : '0 ms');
+}
+corners() { const s = this.subs[this.m.open], a = this.m.aim; return s ? [[a.x - 8, a.y], [s[0], s[1]], [s[0], s[1] + s[3]]] : null; }
+inside(p, t) {
+const d = (u, v) => (p.x - v[0]) * (u[1] - v[1]) - (u[0] - v[0]) * (p.y - v[1]), x = d(t[0], t[1]), y = d(t[1], t[2]), z = d(t[2], t[0]);
+return !((x < 0 || y < 0 || z < 0) && (x > 0 || y > 0 || z > 0));
+}
+wait(k) {
+this.stop();
+const m = this.m; m.hold = performance.now(); m.mode = 'hold';
+const step = () => { if (!m.hold) return; if (this.props.onProgress) this.props.onProgress(Math.min(1, (performance.now() - m.hold) / 200)); this.paint(); this.raf = requestAnimationFrame(step); };
+this.raf = requestAnimationFrame(step);
+this.timer = setTimeout(() => { m.aim = m.p; this.commit(k, 'timeout'); this.tell(); this.paint(); }, 200);
+}
+track(x, y) {
+const m = this.m, p = m.p = { x, y }, s = this.subs[m.open];
+if (s && x >= s[0] && x < s[0] + s[2] && y >= s[1] && y < s[1] + s[3]) { this.stop(); m.hi = m.open; m.mode = 'inside'; }
+else {
+const row = x >= 95 && x < 320 ? this.items.find((r) => y >= r[1] && y < r[1] + 24) : null;
+if (row) {
+const k = row[0], t = this.corners();
+if (k === m.open) { this.stop(); m.aim = p; m.mode = 'parent'; }
+else if (t && this.inside(p, t)) this.wait(k);
+else { m.aim = p; if (m.hi !== k || t) this.commit(k, 'instant'); }
+}
+}
+this.tell(); this.paint();
+}
+reset() { this.stop(); clearInterval(this.demo); this.m = this.fresh(); this.last = ''; this.setState((s) => ({ plays: s.plays + 1 })); this.tell(); }
+play() {
+const s = { x: 213, y: 136 }, c = 350, path = [[s.x, s.y, 0], [s.x + 46, s.y + 17, 500], [s.x + 92, s.y + 36, 900], [c, s.y + 58, 1500], [c, s.y + 58, 2100], [s.x + 10, s.y + 2, 2900], [s.x + 14, s.y + 26, 3300], [s.x + 14, s.y + 26, 4000], [s.x + 14, s.y + 50, 4400]];
+const t0 = performance.now(), calm = matchMedia('(prefers-reduced-motion: reduce)').matches; let was = null;
+this.demo = setInterval(() => {
+const t = performance.now() - t0, i = path.findIndex((q) => q[2] > t);
+if (i < 0) { clearInterval(this.demo); this.m.cur = null; this.paint(); return; }
+const a = path[i - 1], d = path[i], f = calm ? 0 : (t - a[2]) / (d[2] - a[2]), x = a[0] + (d[0] - a[0]) * f, y = a[1] + (d[1] - a[1]) * f;
+if (was && Math.hypot(x - was[0], y - was[1]) < 0.4) return;
+was = [x, y]; this.m.cur = was; this.track(x, y);
+}, 16);
+}
+componentDidUpdate(old) {
+if ((old.epoch ?? 0) !== (this.props.epoch ?? 0)) this.reset();
+if ((old.demo ?? 0) !== (this.props.demo ?? 0)) { this.reset(); this.play(); }
+}
+componentWillUnmount() { clearInterval(this.demo); clearTimeout(this.timer); cancelAnimationFrame(this.raf); }
+renderVals() {
+const m = this.m, t = this.corners(), hold = m.hold > 0, a = m.aim, K = [0, 1, 2, 4, 5, 6, 8, 9, 10], T = { dd: 'Default Dark', md: 'Merino Dark', dl: 'Default Light', ml: 'Merino Light' }, cur = this.props.current ?? 'Default Dark';
+const each = (o, f) => Object.fromEntries(Object.keys(o).map((k) => [k, f(k)]));
+const open = (k) => () => { this.m.aim = { x: 213, y: this.items.find((r) => r[0] === k)[1] + 12 }; this.commit(k, 'parent'); this.tell(); this.paint(); };
+const f = hold ? Math.min(1, (performance.now() - m.hold) / 200) : 0, p = m.p ?? a;
+const g = { pts: t ? t.map((q) => q.join()).join(' ') : '', c: hold ? 'var(--accent)' : 'var(--muted)', fo: hold ? 0.2 : 0.1, dash: hold ? '0' : '4 3', x: a.x, ax: a.x - 8, y: a.y, ly: a.y - 9, ty: a.y + 4, px: p.x, py: p.y, arc: f * 94.3 + ' 94.3', rot: 'rotate(-90 ' + p.x + ' ' + p.y + ')', cur: m.cur ? 'translate(' + m.cur[0] + 'px, ' + m.cur[1] + 'px)' : 'none' };
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined), g, hi: Object.fromEntries(K.map((k) => ['k' + k, k === m.hi ? 'var(--tint-12)' : 'transparent'])), exp: { k4: m.open === 4, k5: m.open === 5, k6: m.open === 6 }, pick: { k4: open(4), k5: open(5), k6: open(6) }, sub4: m.open === 4, sub5: m.open === 5, sub6: m.open === 6, tri: !!t && (this.props.showTriangle ?? true), ring: hold && (this.props.showTriangle ?? true), cursor: !!m.cur, on: each(T, (k) => T[k] === cur), theme: each(T, (k) => () => this.props.onTheme && this.props.onTheme(T[k])), pop: this.state.plays % 2 ? 'pop-again' : 'pop', dur: this.props.slow ? '1000ms' : '100ms', move: (e) => { if (this.m.cur) return; const r = e.currentTarget.getBoundingClientRect(), k = r.width / 520; this.track((e.clientX - r.left) / k, (e.clientY - r.top) / k); } };
+}
+}
+</script>
+</body>
+</html>

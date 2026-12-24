@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>05 Radius 登录等待</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="width: 1440px; height: 900px; position: relative; overflow: hidden; display: flex; font-size: 12px; line-height: 1.45; color: var(--text); transform: none; font-family: var(--ui); font-weight: 400">
+<div style="position: absolute; inset: 0">
+<dc-import name="Backdrop" material="{{ material }}" hint-size="1440px,900px"></dc-import>
+</div>
+<main style="flex: 1; display: flex; flex-direction: column; position: relative">
+<header style="height: 38px; flex: none; display: flex; align-items: stretch; padding-right: 8px; --dim: var(--dim-l1); --muted: var(--muted-l1)">
+<div style="height: 38px; flex: none; display: flex; align-items: center; padding: 0 8px 0 14px; gap: 2px">
+<div style="display: flex; gap: 8px; margin-right: auto; flex: none">
+<i style="width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .25); flex: none"></i>
+<i style="width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .25); flex: none; background: #febc2e"></i>
+<i style="width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .25); flex: none; background: #28c840"></i>
+</div>
+</div>
+<div style="flex: none; margin-left: auto; width: 161.03px; height: 38px"><dc-import name="WindowActions" hint-size="161.03px,38px"></dc-import></div>
+</header>
+<div style="flex: 1; display: flex; min-height: 0; --dim: var(--dim-l1); --muted: var(--muted-l1); flex-direction: column; align-items: center; padding: 92px 0 0">
+<div style="display: flex; align-items: center; gap: 22px">
+<svg width="72" height="72" viewBox="0 0 4 4" shape-rendering="crispEdges" aria-hidden="true"><path fill="var(--coral)" d="M0 0h3v2H2V1H0z"></path><path fill="var(--sky)" d="M0 1h1v1h1v1H1v1H0z"></path><path fill="var(--gold)" d="M3 2h1v2H3z"></path></svg>
+<svg width="300" height="72" viewBox="0 0 300 72" role="img" aria-label="Roam"><text x="0" y="66" textLength="298" lengthAdjust="spacingAndGlyphs" font-size="88" font-family="Optima,Marcellus,Candara,Palatino,serif" fill="var(--text)">ROAM</text></svg>
+</div>
+<h2 style="font-size: 21px; font-weight: 600; margin: 24px 0 30px">Craft anything, with anyone, anywhere</h2>
+<div style="display: grid; grid-template-columns: 446px 424px; gap: 44px; align-items: start">
+<div><div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 22px">
+<a href="Start.dc.html" style="height: 128px; border-radius: 6px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--hair); padding: 16px; display: flex; flex-direction: column; justify-content: space-between; font-size: 15px; font-weight: 600">
+<svg width="72" height="40" viewBox="0 0 9 5" shape-rendering="crispEdges" aria-hidden="true"><rect x="2" y="0" width="1" height="1" fill="var(--coral)"></rect><rect x="1" y="1" width="1" height="1" fill="var(--coral)"></rect><rect x="0" y="2" width="1" height="1" fill="var(--coral)"></rect><rect x="1" y="3" width="1" height="1" fill="var(--coral)"></rect><rect x="2" y="4" width="1" height="1" fill="var(--coral)"></rect><rect x="5" y="0" width="1" height="1" fill="var(--gold)"></rect><rect x="5" y="1" width="1" height="1" fill="var(--gold)"></rect><rect x="4" y="2" width="1" height="1" fill="var(--gold)"></rect><rect x="3" y="3" width="1" height="1" fill="var(--gold)"></rect><rect x="3" y="4" width="1" height="1" fill="var(--gold)"></rect><rect x="6" y="0" width="1" height="1" fill="var(--sky)"></rect><rect x="7" y="1" width="1" height="1" fill="var(--sky)"></rect><rect x="8" y="2" width="1" height="1" fill="var(--sky)"></rect><rect x="7" y="3" width="1" height="1" fill="var(--sky)"></rect><rect x="6" y="4" width="1" height="1" fill="var(--sky)"></rect></svg>
+<span>Coding<small style="display: block; font-weight: 400; font-size: 11px; color: var(--muted)">2 个会话在运行或等待</small></span>
+</a>
+<a href="HomeTour.dc.html" style="height: 128px; border-radius: 6px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--hair); padding: 16px; display: flex; flex-direction: column; justify-content: space-between; font-size: 15px; font-weight: 600">
+<svg width="40" height="40" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><rect x="2" y="0" width="1" height="1" fill="var(--coral)"></rect><rect x="1" y="1" width="1" height="1" fill="var(--gold)"></rect><rect x="3" y="1" width="1" height="1" fill="var(--coral)"></rect><rect x="0" y="2" width="1" height="1" fill="var(--sky)"></rect><rect x="2" y="2" width="1" height="1" fill="var(--aqua)"></rect><rect x="4" y="2" width="1" height="1" fill="var(--gold)"></rect><rect x="1" y="3" width="1" height="1" fill="var(--sky)"></rect><rect x="3" y="3" width="1" height="1" fill="var(--gold)"></rect><rect x="2" y="4" width="1" height="1" fill="var(--aqua)"></rect></svg>
+<span>Show me around<small style="display: block; font-weight: 400; font-size: 11px; color: var(--muted)">随时可以重看的 5 步导览</small></span>
+</a>
+</div><div style="display: flex; margin-bottom: 8px">
+<span style="font-weight: 600">Global</span>
+<span style="color: var(--muted); margin-left: 8px">10 things</span>
+</div><div style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px">
+<a href="Settings.dc.html" aria-label="Coding tools" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 11 2-2-2-2"></path><path d="M11 13h4"></path><rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect></svg>
+</a>
+<a href="Settings.dc.html" aria-label="AGENTS.md files" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></svg>
+</a>
+<a href="Settings.dc.html" aria-label="mcp.json" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"></path><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"></path></svg>
+</a>
+<a href="Settings.dc.html" aria-label="Skills" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
+</a>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<button aria-label="Add a model provider" type="button" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg))">
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+</button>
+<a href="Settings.dc.html" aria-label="Prompt templates" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg>
+</a>
+<a href="Settings.dc.html" aria-label="Session defaults" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+</a>
+<a href="Settings.dc.html" aria-label="This device" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"></path></svg>
+</a>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<a href="Settings.dc.html" aria-label="Backup" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>
+</a>
+<a href="Settings.dc.html" aria-label="Vault" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"></path><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"></circle></svg>
+</a>
+<a href="Settings.dc.html" aria-label="Public address" style="aspect-ratio: 1; border-radius: 6px; display: grid; place-items: center; color: var(--muted); background: var(--bg)">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>
+</a>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+<span style="aspect-ratio: 1; border-radius: 6px; background: color-mix(in srgb, var(--bg) 55%, transparent); display: grid; place-items: center; color: var(--muted)"></span>
+</div><p style="color: var(--muted); margin-top: 14px; line-height: 1.6">You're adding a thing: a model provider.</p></div>
+<div><h3 style="font-size: 16px; font-weight: 600; margin-bottom: 12px">Pick a model provider</h3><button type="button" style="width: 100%; display: flex; align-items: center; gap: 14px; height: 84px; padding: 0 16px; border-radius: 8px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); margin-bottom: 8px">
+<svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><path d="M8 0h28v8H8z" fill="var(--coral)"></path><path d="M0 8h9v28H0z" fill="var(--sky)"></path><path d="M9 26V17a9 9 0 009-9h9A18 18 0 019 26z" fill="var(--aqua)"></path><path d="M22 24l6-5 8 10-6 6z" fill="var(--gold)"></path></svg>
+<span style="flex: 1"><b style="font-size: 15px; font-weight: 600">Radius</b><br><span style="color: var(--muted); display: flex; gap: 14px; margin-top: 3px">
+<span style="display: flex; gap: 5px; align-items: center">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"></rect><rect width="6" height="6" x="9" y="9" rx="1"></rect><path d="M15 2v2"></path><path d="M15 20v2"></path><path d="M2 15h2"></path><path d="M2 9h2"></path><path d="M20 15h2"></path><path d="M20 9h2"></path><path d="M9 2v2"></path><path d="M9 20v2"></path></svg>
+Inference
+</span>
+<span style="display: flex; gap: 5px; align-items: center">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>
+Roaming
+</span>
+<span style="display: flex; gap: 5px; align-items: center">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+Multiplayer
+</span>
+</span></span>
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+</button><div style="display: flex; align-items: center; gap: 10px; border-radius: 6px; padding: 8px 8px 8px 12px; background: var(--accent-14); min-height: 44px; margin-bottom: 8px">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>
+<span style="flex: 1; line-height: 1.5"><b style="font-weight: 600; color: var(--text)">Waiting for you to sign in…</b><br><a href="Home.dc.html" style="color: var(--accent); font-size: 12px; display: inline-block">radius.example.com/device?code=RDS-4K7Q</a></span>
+<a class="hv" href="Home.dc.html" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; color: var(--text); white-space: nowrap; flex: none; background: none">
+Cancel
+</a>
+</div><div style="flex: 1; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; color: var(--fg); padding: 6px">
+<button class="hv" type="button" style="display: flex; align-items: center; gap: 12px; height: 44px; width: 100%; padding: 0 10px; border-radius: 6px; font-size: 13px">
+<span style="width: 26px; height: 26px; border-radius: 6px; background: var(--tint-10); display: grid; place-items: center; font-weight: 600; font-size: 12px">
+<svg width="17" height="12" viewBox="0 0 1024 730" fill="currentColor" aria-hidden="true"><path d="M795.893 0C915.776 0 1012.95 97.9963 1012.95 218.88C1012.95 339.764 915.776 437.76 795.893 437.76L1011.2 654.869C1038.55 682.447 1019.18 729.6 980.504 729.6H361.77C161.97 729.6 0 566.273 0 364.8C0 163.327 161.97 0 361.77 0L795.893 0ZM361.77 145.92C241.89 145.92 144.708 243.916 144.708 364.8C144.708 485.684 241.89 583.68 361.77 583.68C481.649 583.68 578.831 485.684 578.831 364.8C578.831 243.916 481.649 145.92 361.77 145.92Z"></path></svg>
+</span>
+<span style="flex: 1; color: var(--text)">OpenRouter</span>
+<span style="color: var(--dim); font-size: 12px">OAuth 登录</span>
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+</button>
+<button class="hv" type="button" style="display: flex; align-items: center; gap: 12px; height: 44px; width: 100%; padding: 0 10px; border-radius: 6px; font-size: 13px">
+<span style="width: 26px; height: 26px; border-radius: 6px; background: var(--tint-10); display: grid; place-items: center; font-weight: 600; font-size: 12px">
+A
+</span>
+<span style="flex: 1; color: var(--text)">Anthropic</span>
+<span style="color: var(--dim); font-size: 12px">API key</span>
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+</button>
+<button class="hv" type="button" style="display: flex; align-items: center; gap: 12px; height: 44px; width: 100%; padding: 0 10px; border-radius: 6px; font-size: 13px">
+<span style="width: 26px; height: 26px; border-radius: 6px; background: var(--tint-10); display: grid; place-items: center; font-weight: 600; font-size: 12px">
+O
+</span>
+<span style="flex: 1; color: var(--text)">OpenAI</span>
+<span style="color: var(--dim); font-size: 12px">API key</span>
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+</button>
+<button class="hv" type="button" style="display: flex; align-items: center; gap: 12px; height: 44px; width: 100%; padding: 0 10px; border-radius: 6px; font-size: 13px">
+<span style="width: 26px; height: 26px; border-radius: 6px; background: var(--tint-10); display: grid; place-items: center; font-weight: 600; font-size: 12px">
+G
+</span>
+<span style="flex: 1; color: var(--text)">GitHub Copilot</span>
+<span style="color: var(--dim); font-size: 12px">OAuth 登录</span>
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+</button>
+<button class="hv" type="button" style="display: flex; align-items: center; gap: 12px; height: 44px; width: 100%; padding: 0 10px; border-radius: 6px; font-size: 13px">
+<span style="width: 26px; height: 26px; border-radius: 6px; background: var(--tint-10); display: grid; place-items: center; font-weight: 600; font-size: 12px">
+G
+</span>
+<span style="flex: 1; color: var(--text)">Google</span>
+<span style="color: var(--dim); font-size: 12px">API key</span>
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+</button>
+<a class="hv" href="Settings.dc.html" style="display: flex; align-items: center; gap: 12px; height: 44px; width: 100%; padding: 0 10px; border-radius: 6px; font-size: 13px">
+<span style="width: 26px; height: 26px; border-radius: 6px; background: var(--tint-10); display: grid; place-items: center; font-weight: 600; font-size: 12px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"></path><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"></circle></svg>
+</span>
+<span style="color: var(--accent); flex: 1">All model providers</span>
+<span style="color: var(--dim); font-size: 12px">Or a compatible endpoint</span>
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+</a>
+</div></div>
+</div>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"material":{"editor":"enum","options":["Mica","Acrylic"],"default":"Mica","section":"外观"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? 'dd', material: this.props.material ?? 'Mica' };
+}
+}
+</script>
+</body>
+</html>

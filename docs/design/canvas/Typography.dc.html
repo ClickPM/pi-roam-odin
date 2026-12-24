@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>字体与字号</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="width: 1120px; height: 844px; padding: 48px; display: flex; flex-direction: column; gap: 36px; background: var(--bg); overflow: hidden; font-family: var(--ui); font-size: 12px; line-height: 1.45; color: var(--text)">
+<h1 style="font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: 0">字体与字号</h1>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">字体</h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px"><div style="border-top: 1px solid var(--hair); padding-top: 14px"><div style="font-size: 12px; color: var(--muted)">界面</div><div style="font-family: var(--ui); font-size: 30px; line-height: 1.35; color: var(--text); margin: 6px 0">定位原因，再补安全三角</div><div style="font-size: 12px; color: var(--muted); line-height: 1.5">macOS：SF Pro Text、PingFang SC<br>Windows：Segoe UI</div></div><div style="border-top: 1px solid var(--hair); padding-top: 14px"><div style="font-size: 12px; color: var(--muted)">代码与终端</div><div style="font-family: var(--mono); font-size: 30px; line-height: 1.35; color: var(--text); margin: 6px 0">submenu_track :: proc</div><div style="font-size: 12px; color: var(--muted); line-height: 1.5">SF Mono、Cascadia Mono、JetBrains Mono</div></div></div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">字号阶梯</h2>
+<div><div style="display: grid; grid-template-columns: 170px 90px 90px minmax(0, 1fr); gap: 16px; font-size: 12px; color: var(--dim); padding-bottom: 8px; border-bottom: 1px solid var(--hair)"><span>用途</span><span>程序内</span><span>画板上</span><span>样例</span></div><div style="display: grid; grid-template-columns: 170px 90px 90px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 52px; border-bottom: 1px solid var(--hair)"><span style="color: var(--text)">标签角标</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">8.5 dp</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">10.5 px</span><span style="font-size: 10.5px; color: var(--text); white-space: nowrap; ">Changes 2</span></div><div style="display: grid; grid-template-columns: 170px 90px 90px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 52px; border-bottom: 1px solid var(--hair)"><span style="color: var(--text)">说明、时间、快捷键</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">9 dp</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">11 px</span><span style="font-size: 11px; color: var(--text); white-space: nowrap; ">Click approved Admin at pi-roam-odin until 18:30</span></div><div style="display: grid; grid-template-columns: 170px 90px 90px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 52px; border-bottom: 1px solid var(--hair)"><span style="color: var(--text)">侧栏、菜单、按钮</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">10 dp</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">12 px</span><span style="font-size: 12px; color: var(--text); white-space: nowrap; ">Deploy fix &amp; multi-pane audit</span></div><div style="display: grid; grid-template-columns: 170px 90px 90px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 52px; border-bottom: 1px solid var(--hair)"><span style="color: var(--text)">对话正文、大按钮</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">11 dp</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">13 px</span><span style="font-size: 13px; color: var(--text); white-space: nowrap; ">改动在右侧 Changes 的 Uncommitted 里，2 个文件。</span></div><div style="display: grid; grid-template-columns: 170px 90px 90px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 52px; border-bottom: 1px solid var(--hair)"><span style="color: var(--text)">命令面板输入</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">12 dp</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">14 px</span><span style="font-size: 14px; color: var(--text); white-space: nowrap; ">Switch session…</span></div><div style="display: grid; grid-template-columns: 170px 90px 90px minmax(0, 1fr); gap: 16px; align-items: center; min-height: 52px; border-bottom: 1px solid var(--hair)"><span style="color: var(--text)">代码与差异</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">10 dp</span><span style="color: var(--muted); font-variant-numeric: tabular-nums">12 px</span><span style="font-size: 12px; color: var(--text); white-space: nowrap; font-family: var(--mono)">apex := m.aim - {8, 0}</span></div></div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 14px">
+<h2 style="font-size: 14px; font-weight: 600; color: var(--text)">字重与文字颜色</h2>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; font-size: 14px"><div><div style="font-weight: 400; color: var(--text)">正文与次要行</div><div style="font-size: 12px; color: var(--dim); margin-top: 6px">400，text</div></div><div><div style="font-weight: 500; color: var(--text)">选中行与主按钮</div><div style="font-size: 12px; color: var(--dim); margin-top: 6px">500，text</div></div><div><div style="font-weight: 600; color: var(--text)">标题与小节名</div><div style="font-size: 12px; color: var(--dim); margin-top: 6px">600，text</div></div><div><div style="font-weight: 400; color: var(--muted)">说明与未选中</div><div style="font-size: 12px; color: var(--dim); margin-top: 6px">400，muted</div></div></div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"default":"Default Dark","section":"外观"},"$preview":{"width":1120,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? 'dd' };
+}
+}
+</script>
+</body>
+</html>

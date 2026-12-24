@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Files 窗格</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 632.27px; height: 856px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--bg); border-radius: 6px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--fg)">
+<div style="height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--hair)">
+<a class="hv" href="CodingCompact.dc.html" aria-label="Parent folders" style="display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; background: none; box-shadow: none; height: 24px; padding: 0 6px; color: var(--muted); border-radius: 4px; margin-left: -6px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+</a>
+<nav aria-label="/Users/click/Projects/pi-roam-odin" style="display: flex; align-items: center; gap: 2px; white-space: nowrap">
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; flex: none; height: 22px; border-radius: 4px; background: none; padding: 0 4px; color: var(--muted)">
+~
+</button>
+<span style="color: var(--dim)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></span>
+<button class="hv" type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; flex: none; height: 22px; border-radius: 4px; background: none; padding: 0 4px; color: var(--muted)">
+Projects
+</button>
+<span style="color: var(--dim)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></span>
+<span style="color: var(--text); padding: 0 4px">pi-roam-odin</span>
+</nav>
+<span style="flex: 1"></span>
+</div>
+<div style="display: flex; flex: 1; min-height: 0">
+<div style="overflow: auto; min-height: 0; flex: 0 0 196px; padding: 6px; border-right: 1px solid var(--hair)"><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 6px">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">src</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 20px">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">render</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 20px">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">ui</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; position: relative; white-space: nowrap; background: var(--tint-12); color: var(--text); font-weight: 500; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 52px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12.5 8 15l2 2.5"></path><path d="m14 12.5 2 2.5-2 2.5"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">menu.odin</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 52px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12.5 8 15l2 2.5"></path><path d="m14 12.5 2 2.5-2 2.5"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">palette.odin</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 52px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12.5 8 15l2 2.5"></path><path d="m14 12.5 2 2.5-2 2.5"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">pane_layout.odin</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 38px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12.5 8 15l2 2.5"></path><path d="m14 12.5 2 2.5-2 2.5"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">main.odin</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 6px">
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">tests</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 24px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">AGENTS.md</span>
+</button><button class="hv" type="button" style="display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 8px; color: var(--muted); position: relative; white-space: nowrap; height: 26px; border-radius: 4px; padding-right: 4px; padding-left: 24px">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></svg>
+<span style="overflow: hidden; text-overflow: ellipsis; flex: 1">README.md</span>
+</button></div>
+<div style="overflow: auto; flex: 1; min-height: 0; padding: 8px 0"><div style="color: var(--muted); padding: 2px 14px 8px; font-style: italic">menu.odin</div><div style="font: 12px/20px var(--mono)"><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">1</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px"><span style="color: var(--dim); font-style: italic">// A sibling switch is a new instance:</span></pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">2</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px"><span style="color: var(--dim); font-style: italic">// it plays its own 100 ms reveal.</span></pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">3</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">submenu_reveal :: <span style="color: var(--purple)">proc</span>(ui: ^<span style="color: var(--cyan)">UI</span>, m: ^<span style="color: var(--cyan)">Menu</span>) {</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">4</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  level := m.level</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">5</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  key := <span style="color: var(--blue)">popup_key</span>(<span style="color: var(--green)">"pop"</span>, level, m.items_id)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">6</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  t := <span style="color: var(--blue)">animate</span>(ui, key, <span style="color: var(--yellow)">100</span> * ms, .Ease_Out_Cubic)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">7</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  scale := <span style="color: var(--blue)">lerp</span>(<span style="color: var(--yellow)">0.95</span>, <span style="color: var(--yellow)">1.0</span>, t)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">8</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  ui.opacity *= t</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">9</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--blue)">with_transform</span>(ui, m.rect.min, scale)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">10</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">}</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">11</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px"></pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">12</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">in_tri :: <span style="color: var(--purple)">proc</span>(p, a: <span style="color: var(--cyan)">vec2f</span>, e: [<span style="color: var(--yellow)">2</span>]<span style="color: var(--cyan)">vec2f</span>) -&gt; <span style="color: var(--cyan)">bool</span> {</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">13</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  d0 := <span style="color: var(--blue)">edge</span>(p, a, e[<span style="color: var(--yellow)">0</span>])</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">14</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  d1 := <span style="color: var(--blue)">edge</span>(p, e[<span style="color: var(--yellow)">0</span>], e[<span style="color: var(--yellow)">1</span>])</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">15</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  d2 := <span style="color: var(--blue)">edge</span>(p, e[<span style="color: var(--yellow)">1</span>], a)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">16</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">  <span style="color: var(--purple)">return</span> <span style="color: var(--blue)">same_sign</span>(d0, d1, d2)</pre>
+</div><div style="display: flex; min-height: 20px; position: relative">
+<i style="font-style: normal; width: 38px; flex: none; text-align: right; padding-right: 10px; color: var(--dim); opacity: .8">17</i>
+<pre style="font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; padding-right: 8px">}</pre>
+</div></div></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":633,"height":856}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+}
+}
+</script>
+</body>
+</html>

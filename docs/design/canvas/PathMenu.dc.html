@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>路径菜单</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./glass-odin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div data-t="{{ t }}" style="position: relative; width: 281.31px; height: 234.94px; font-family: var(--ui); font-size: 12px; line-height: 1.45; background: var(--glass); backdrop-filter: var(--glass-blur); border-radius: 6px; color: var(--text); padding: 5px; box-shadow: inset 0 0 0 1px var(--line), 0 4px 12px rgba(0, 0, 0, calc(var(--sh)*.65)); min-width: 280px"><div><div style="font-size: 11px; color: var(--dim); padding: 5px 8px 3px">Parent folders</div><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
+</span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>
+<span style="flex: 1; padding-right: 14px">/Users/click/Projects/pi-roam-odin</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>
+<span style="flex: 1; padding-right: 14px">/Users/click/Projects</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>
+<span style="flex: 1; padding-right: 14px">/Users/click</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>
+<span style="flex: 1; padding-right: 14px">/Users</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>
+<span style="flex: 1; padding-right: 14px">/</span>
+</button><div aria-hidden="true" style="border: 0; height: 1px; background: var(--line); margin: 4px 8px"></div><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative; color: color-mix(in srgb, var(--muted) 50%, var(--surface))">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width: 14px; color: inherit"><polyline points="9 10 4 15 9 20"></polyline><path d="M20 4v7a4 4 0 0 1-4 4H4"></path></svg>
+<span style="flex: 1; padding-right: 14px">Working folder</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"></path><circle cx="12" cy="12" r="3"></circle></svg>
+<span style="flex: 1; padding-right: 14px">Show hidden files</span>
+</button><button type="button" style="display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 4px; white-space: nowrap; width: 100%; position: relative">
+<span style="color: var(--muted); width: 14px; display: grid; place-items: center; flex: none; padding: 0"></span>
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--muted); width: 14px"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+<span style="flex: 1; padding-right: 14px">Upload here…</span>
+</button></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["Default Dark","Merino Dark","Default Light","Merino Light"],"section":"外观"},"$preview":{"width":282,"height":235}}'>
+class Component extends DCLogic {
+renderVals() {
+return { t: {'Merino Dark':'md','Default Light':'dl','Merino Light':'ml'}[this.props.theme] ?? (this.props.theme ? 'dd' : undefined) };
+}
+}
+</script>
+</body>
+</html>
