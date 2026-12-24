@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）与 S1-C 已完成，下一步是 S1-D CI 与真机验收，随后进入 S2。`honesty_test` 两张豁免表已清空并通过。
-> **基线**：代码为 `f1306b0`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）与 S1-C（`42a6c1a`）已完成。下一步是 S1-D：修复 S1-C 审查发现的问题并补上 CI，再做真机验收，随后进入 S2。
+> **基线**：代码为 `42a6c1a`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -101,7 +101,7 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | :--- | :--- |
 | `check-zero-fork.sh` | 通过 |
 | Odin 单测 | 42 / 42（含 C0.1–C0.8 与 C1–C4 新增 9 项测试，`honesty_test` 两张豁免表为空，零泄漏） |
-| 插件 `npm run check` 与 `npm test` | `tsc`、`biome check` 与 `npm test` 27 / 27 通过（16 项服务端/适配器/fixture + 11 项页面）；本机 Node 为 24.21.0（需 >= 26.15.1），`pi-roam plugin check .` 本轮未运行（`plugin/` 未改动） |
+| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`；`npm test` 27 / 27（16 项服务端/适配器/fixture + 11 项页面），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（链接当日重编的静态库） |
 | `visual-review` | 24 / 24 帧通过（en / zh-Hans 各 12 帧，均已逐张核验） |
 | Windows | 本轮未验证（本机无 `dotnet`）；`todo.md` 记载为 9 / 9 |
@@ -232,13 +232,63 @@ S1-A 复查发现的问题（B6–B10 已用临时测试复现，B11 来自读�
   - 标题栏：删除头像 `C` / `Click` 与"重制"等中英混排文字，头像位置用通用图标；调试用的 `aim ±8 dp` 不显示在界面上。
   - 菜单标签现在是"中文 / English"连写，全部改用键，由调用方传入 `I18n_State`。
 
-### S1-D CI
+### S1-D 收尾：S1-C 修复与 CI
 
-独占文件：`.github/workflows/ci.yml`（可与 A 同时开始）
+S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多数是更早就有的。S1 完成标准第 6 条还没有满足，所以先修完再进 S2。标"复现"的已用探针测试确认，标"读码"的只读过代码，动手时先写出失败的测试。
+
+**D1–D3 内容与会话对应**（先做，会把消息发错地方或显示错内容）
+
+- [ ] **D1 切换会话后仍显示上一个会话的消息**（复现）— `proto/stream.odin`、`shell.odin`、`board_coding.odin`
+  - 现状：从 A 切到 B，B 的快照到达前一直显示 A 的消息；订阅出错或离线时永久如此。A 迟到的 `snap` 还会覆盖 B，连带运行状态，于是 B 上出现 A 的 `Stop`，按下去停的是 B。
+  - 会话一变就清空消息、运行状态与旧订阅的错误，离线分支同样处理。`transcript.entries` 的 `snap` 与 `ops` 只接受当前 `subId`。
+  - 会话页区分四种状态：加载中、加载失败（可重试）、未连接、确实没有消息。只有最后一种显示开始提示。
+- [ ] **D2 Composer 草稿跟着切换走**（复现）— `shell.odin`、`engine.odin`
+  - 现状：Composer 只有一份文字。在 A 写了一半，或 A 发送失败后文字退回，切到 B 再按发送就发给了 B。
+  - 草稿按目标保存：会话 id，或新建会话页的工作区 id。切走时存起，切回时恢复，光标位置一并保存；正在进行的输入法组字先取消。
+  - 发送失败的文字回到自己目标的草稿：放在现有文字之前，单独成行，多条按发送顺序排列。规则与上游 `plugins/transcript/draft.ts` 一致，并替换现有的 `saved_drafts`。
+- [ ] **D3 离开新建会话页后仍被拉走**（复现）— `engine.odin`
+  - 现状：在新建会话页发送后切到别的会话，创建成功时界面跳到新会话。
+  - 只有仍停在发起创建的那一页时才跳转；否则只更新列表。上游 `start-composer.tsx` 也是这样处理。
+
+**D4–D6 点了没有效果或效果不对**
+
+- [ ] **D4 Inbox 行内"拒绝"点不了**（复现）— `board_inbox.odin`
+  - 现状：按钮只在卡片自身被悬停时创建，指针移到按钮上它就消失，按下没有任何效果，这一行也不会选中。
+  - 指针在整张卡片范围内时按钮保持存在，按下期间不消失。用真实的移动、按下、松开事件测试，不要直接调用处理函数。
+- [ ] **D5 设置打开了错误的目标**（复现，目标地址已核对上游）— `shell.odin`、`menu.odin`、`board_settings.odin`、`board_coding.odin`、`proto/stream.odin`
+  - "全局设置"（`⌘,`、菜单、命令面板）打开根工作区的 `/at/w/<root>/settings`，现在用的是当前会话。上游 `rail-foot.tsx` 的齿轮固定指向根工作区。
+  - 右键某个会话选"打开会话设置"，打开的必须是被点的那个会话，现在是当前会话。
+  - 会话设置的地址改为 `/at/w/<session>/-/~side/pi.coding.session-settings?app=pi.coding.app`（上游 `session-settings-route.ts`），附录 B 已更新。
+- [ ] **D6 窗格菜单**（复现）— `panes.odin`、`menu.odin`、`shell.odin`
+  - "关闭窗格"现在只关掉当前标签，在 Chat 上则没有反应。改为关闭整个右侧窗格；没有可关的窗格时不显示该项。
+  - "缩放"与"关闭窗格"只在 Coding 画面显示。现在在 Home 或 Inbox 使用，会悄悄改掉看不见的工作区。
+
+**D7–D10 界面说法与真实状态不符**
+
+- [ ] **D7 Composer 看不到正在输入的内容**（复现）— `widgets.odin`、`board_coding.odin`
+  - 现状：单行输入框不会横向滚动，文字超出宽度后光标跑到框外；`Quote` 接在已有文字后面，变成 `abc> line one`。
+  - 光标始终可见，点选定位、选区与输入法候选框位置随滚动量换算。引用从新的一行开始。多行 Composer 仍在 S6 做，这里不提前。
+- [ ] **D8 状态与类型标签** — `board_coding.odin`、`board_inbox.odin`
+  - 工具状态直接显示插件的 `running` / `done` / `error`（复现）：改用界面文字，未知值不显示标签；`honesty_test` 的 `collect_store_backend_texts` 不再放行 `tool_status`。
+  - 不认识的请求类型显示为"权限请求"（复现）：改用中性名称，新增 `inbox.kind.other`。
+  - 历史里已答复的提问显示为"已批准"（复现）：改用 `inbox.status.answered`。
+  - "上一条 / 下一条"到头仍可点（复现）：到头时禁用。
+- [ ] **D9 没有数据时说"全部处理完毕"**（复现）— `board_inbox.odin`、`proto/stream.odin`
+  - 未连接、加载中、加载失败与确实为空分开显示，等待与历史两页各用自己的空态文字。只有收到过快照才能说"全部处理完毕"。
+- [ ] **D10 连接完成前没有反应**（`⌘N` 复现，设置为读码）— `shell.odin`
+  - `hello` 之前没有根工作区 id，按 `⌘N` 或打开设置什么都不发生。改为提示 `status.not_connected`。
+
+**D11 小项**
+
+- [ ] 命令面板占位文字写着能搜索"文档"，实际不能，改掉这句。
+- [ ] 会话的无障碍 id 用满 1000 个后不再分配，新会话的右键与旁白失效。消失的会话 id 可以回收，但同一帧内不能换给别的会话。
+- [ ] `visual-review` 补上没有覆盖的画面：设置各分区、Account、Plugins、Inbox 历史、会话页的加载中与未连接，中英文各一张。
+
+**D12 CI** — 独占文件 `.github/workflows/ci.yml`，可与上面同时做
 
 - [ ] 现有零分叉检查保持不变。
 - [ ] Ubuntu：Node 26.15.1，运行 `npm run check` 与 `npm test`。
-- [ ] macOS：Odin `dev-2026-12`，先 `make -C odin` 再 `swift test`。`Package.swift` 要求 macOS 26.2 以上，上游自己的 Mac 作业用 `xcode-27` 镜像，可用的 runner 标签动手时确认。
+- [ ] macOS：Odin `dev-2026-12`，先 `make -C odin` 再跑 Odin 单测与 `swift test`。`Package.swift` 要求 macOS 26.2 以上，上游自己的 Mac 作业用 `xcode-27` 镜像，可用的 runner 标签动手时确认。
 - [ ] Windows：Odin 单测、`odin\build.ps1`、宿主编译、`PiRemastered.Tests`。
 - [ ] Odin 的 GPU 冒烟测试在没有显卡的 runner 上可能失败。若确需跳过，必须在日志里明确写出，不能静默通过。
 
@@ -261,7 +311,7 @@ S1-A 复查发现的问题（B6–B10 已用临时测试复现，B11 来自读�
 
 | 线 | 文件 | 工作 |
 | :---: | :--- | :--- |
-| **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin` | 由当前路由、会话、可见 pane、文件路径、Diff 路径与范围推导"应有订阅"，与已有订阅比对后统一 `sub` / `unsub`，替换 `engine.odin:483` 与 `shell.odin:1885` 的重复逻辑；`snap` 与 `ops` 核对 `subId`，过期的丢弃；带 `subId` 的 `error` 记为该 topic 的错误状态，不再弹成操作失败（接管 C0.3 对 `transcript.entries` 的单独处理） |
+| **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin` | 由当前路由、会话、可见 pane、文件路径、Diff 路径与范围推导"应有订阅"，与已有订阅比对后统一 `sub` / `unsub`，替换 `engine.odin:483` 与 `shell.odin:1885` 的重复逻辑；`snap` 与 `ops` 核对 `subId`，过期的丢弃；带 `subId` 的 `error` 记为该 topic 的错误状态，不再弹成操作失败，并退订出错的订阅。C0.3 与 D1 对 `transcript.entries` 的单独处理由这里统一接管 |
 | **S2-B 插件** | `plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | `git.status` 与 `git.diff` 增加 `scope?: "uncommitted" \| "branch"`；`providers` 增加 `status: "signedIn" \| "signInAgain"`，`connected` 改为与它一致；新增 topic `preferences`（`{ language: string \| null }`）与方法 `preferences.set_language`（`zh-Hans`、`en` 或 `null`），来源是 `MyPreferences`，键为 `pi.chrome.language` |
 | **S2-C Coding** | `board_coding.odin` | Changes、Files、Terminals 读 store；渲染全部 hunk；`files.read` 处理 `binary` 与 `size`；Tool 与 Thinking 按 `entry.id` 独立折叠；`Uncommitted / Branch` 切换 |
 | **S2-D 其余画板** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`menu.odin` | Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 恢复，用真实 id 与真实待应用数；Account 的 Preferences 页按 `AccountPreferences` 画板接上主题与语言，字号、详细程度、起始应用在接上后端前不显示 |
@@ -554,7 +604,8 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 | 会话的 Files | `/at/w/<session>/-/~side/pi.files.pane?app=pi.coding.app` |
 | 会话的 Terminals | `/at/w/<session>/-/~side/pi.terminals.pane?app=pi.coding.app` |
 | 会话的 Session Info | `/at/w/<session>/-/~side/pi.debug.session-info?app=pi.coding.app` |
-| 会话或项目设置 | `/at/w/<workspace>/settings` |
+| 全局或项目设置 | `/at/w/<workspace>/settings`，全局设置用根工作区 |
+| 会话设置 | `/at/w/<session>/-/~side/pi.coding.session-settings?app=pi.coding.app` |
 | Home | `/?app=pi.home.app` |
 | 新手引导 | `/?app=pi.onboarding.app` |
 | Plugins | `/?app=pi.chrome.plugins` |
