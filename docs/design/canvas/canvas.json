@@ -261,6 +261,15 @@
    "page": "screens",
    "is_interactive": true
   },
+  "AccountPreferences.dc.html": {
+   "x": 10640,
+   "y": 4340,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Preferences",
+   "page": "screens",
+   "is_interactive": true
+  },
   "DocMarkdown.dc.html": {
    "x": 0,
    "y": 5710,
@@ -527,6 +536,15 @@
    "w": 1440,
    "h": 900,
    "title": "06 Plugins · Windows",
+   "page": "windows",
+   "is_interactive": true
+  },
+  "WinAccountPreferences.dc.html": {
+   "x": 10640,
+   "y": 5766,
+   "w": 1440,
+   "h": 900,
+   "title": "06 Preferences · Windows",
    "page": "windows",
    "is_interactive": true
   },
@@ -1088,6 +1106,7 @@
   "AccountKeys.dc.html",
   "Share.dc.html",
   "Plugins.dc.html",
+  "AccountPreferences.dc.html",
   "DocMarkdown.dc.html",
   "DocCanvas.dc.html",
   "DocWidget.dc.html",
@@ -1118,6 +1137,7 @@
   "WinAccountKeys.dc.html",
   "WinShare.dc.html",
   "WinPlugins.dc.html",
+  "WinAccountPreferences.dc.html",
   "WinDocMarkdown.dc.html",
   "WinDocCanvas.dc.html",
   "WinDocWidget.dc.html",
@@ -1229,7 +1249,7 @@
    "y": 4110,
    "text": "06 设置、账户与分享",
    "kind": "title1",
-   "maxW": 10560,
+   "maxW": 12080,
    "page": "screens"
   },
   "screens-7": {
@@ -1293,7 +1313,7 @@
    "y": 5536,
    "text": "06 设置、账户与分享",
    "kind": "title1",
-   "maxW": 10560,
+   "maxW": 12080,
    "page": "windows"
   },
   "windows-8": {

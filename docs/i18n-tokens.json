@@ -1,0 +1,2721 @@
+{
+  "meta": {
+    "version": "1.0.0",
+    "locales": [
+      "en",
+      "zh-Hans"
+    ],
+    "fallback": "en",
+    "upstream_baseline": "v1.11.0"
+  },
+  "tokens": {
+    "common.cancel": {
+      "en": "Cancel",
+      "zh-Hans": "取消"
+    },
+    "common.close": {
+      "en": "Close",
+      "zh-Hans": "关闭"
+    },
+    "common.back": {
+      "en": "Back",
+      "zh-Hans": "返回"
+    },
+    "common.next": {
+      "en": "Next",
+      "zh-Hans": "下一步"
+    },
+    "common.done": {
+      "en": "Done",
+      "zh-Hans": "完成"
+    },
+    "common.save": {
+      "en": "Save",
+      "zh-Hans": "保存"
+    },
+    "common.saved": {
+      "en": "Saved",
+      "zh-Hans": "已保存"
+    },
+    "common.edit": {
+      "en": "Edit",
+      "zh-Hans": "编辑"
+    },
+    "common.add": {
+      "en": "Add",
+      "zh-Hans": "添加"
+    },
+    "common.remove": {
+      "en": "Remove",
+      "zh-Hans": "移除"
+    },
+    "common.delete": {
+      "en": "Delete",
+      "zh-Hans": "删除"
+    },
+    "common.rename": {
+      "en": "Rename",
+      "zh-Hans": "重命名"
+    },
+    "common.reset": {
+      "en": "Reset",
+      "zh-Hans": "重置"
+    },
+    "common.clear": {
+      "en": "Clear",
+      "zh-Hans": "清空"
+    },
+    "common.copy": {
+      "en": "Copy",
+      "zh-Hans": "复制"
+    },
+    "common.copied": {
+      "en": "Copied",
+      "zh-Hans": "已复制"
+    },
+    "common.quote": {
+      "en": "Quote",
+      "zh-Hans": "引用"
+    },
+    "common.reply": {
+      "en": "Reply",
+      "zh-Hans": "回复"
+    },
+    "common.resolve": {
+      "en": "Resolve",
+      "zh-Hans": "解决"
+    },
+    "common.resolved": {
+      "en": "Resolved",
+      "zh-Hans": "已解决"
+    },
+    "common.reopen": {
+      "en": "Reopen",
+      "zh-Hans": "重新打开"
+    },
+    "common.undo": {
+      "en": "Undo",
+      "zh-Hans": "撤销"
+    },
+    "common.redo": {
+      "en": "Redo",
+      "zh-Hans": "重做"
+    },
+    "common.retry": {
+      "en": "Retry",
+      "zh-Hans": "重试"
+    },
+    "common.refresh": {
+      "en": "Refresh",
+      "zh-Hans": "刷新"
+    },
+    "common.discard": {
+      "en": "Discard",
+      "zh-Hans": "放弃"
+    },
+    "common.apply": {
+      "en": "Apply",
+      "zh-Hans": "应用"
+    },
+    "common.restart": {
+      "en": "Restart",
+      "zh-Hans": "重启"
+    },
+    "common.create": {
+      "en": "Create",
+      "zh-Hans": "创建"
+    },
+    "common.leave": {
+      "en": "Leave",
+      "zh-Hans": "退出"
+    },
+    "common.upload": {
+      "en": "Upload",
+      "zh-Hans": "上传"
+    },
+    "common.download": {
+      "en": "Download",
+      "zh-Hans": "下载"
+    },
+    "common.filter": {
+      "en": "Filter",
+      "zh-Hans": "筛选"
+    },
+    "common.search": {
+      "en": "Search",
+      "zh-Hans": "搜索"
+    },
+    "common.more": {
+      "en": "More",
+      "zh-Hans": "更多"
+    },
+    "common.open": {
+      "en": "Open",
+      "zh-Hans": "打开"
+    },
+    "common.view": {
+      "en": "View",
+      "zh-Hans": "视图"
+    },
+    "common.fit": {
+      "en": "Fit",
+      "zh-Hans": "适应窗口"
+    },
+    "common.read": {
+      "en": "Read",
+      "zh-Hans": "读取"
+    },
+    "common.write": {
+      "en": "Write",
+      "zh-Hans": "写入"
+    },
+    "common.submit": {
+      "en": "Submit",
+      "zh-Hans": "提交"
+    },
+    "common.approve": {
+      "en": "Approve",
+      "zh-Hans": "批准"
+    },
+    "common.decline": {
+      "en": "Decline",
+      "zh-Hans": "拒绝"
+    },
+    "common.revoke": {
+      "en": "Revoke",
+      "zh-Hans": "撤销"
+    },
+    "common.take_back": {
+      "en": "Take back",
+      "zh-Hans": "收回"
+    },
+    "common.archive": {
+      "en": "Archive",
+      "zh-Hans": "归档"
+    },
+    "common.restore": {
+      "en": "Restore",
+      "zh-Hans": "恢复"
+    },
+    "common.pin": {
+      "en": "Pin",
+      "zh-Hans": "置顶"
+    },
+    "common.unpin": {
+      "en": "Unpin",
+      "zh-Hans": "取消置顶"
+    },
+    "common.share": {
+      "en": "Share",
+      "zh-Hans": "共享"
+    },
+    "common.share_ellipsis": {
+      "en": "Share…",
+      "zh-Hans": "共享…"
+    },
+    "common.change": {
+      "en": "Change",
+      "zh-Hans": "更改"
+    },
+    "common.collapse": {
+      "en": "Collapse",
+      "zh-Hans": "折叠"
+    },
+    "common.expand": {
+      "en": "Expand",
+      "zh-Hans": "展开"
+    },
+    "common.select": {
+      "en": "Select",
+      "zh-Hans": "选择"
+    },
+    "common.loading": {
+      "en": "Loading…",
+      "zh-Hans": "加载中…"
+    },
+    "common.unavailable": {
+      "en": "Unavailable",
+      "zh-Hans": "不可用"
+    },
+    "common.optional": {
+      "en": "Optional",
+      "zh-Hans": "可选"
+    },
+    "common.sign_in": {
+      "en": "Sign in",
+      "zh-Hans": "登录"
+    },
+    "common.connected": {
+      "en": "Connected",
+      "zh-Hans": "已连接"
+    },
+    "common.not_signed_in": {
+      "en": "Not signed in",
+      "zh-Hans": "未登录"
+    },
+    "common.enabled": {
+      "en": "Enabled",
+      "zh-Hans": "已启用"
+    },
+    "common.disabled": {
+      "en": "Disabled",
+      "zh-Hans": "已停用"
+    },
+    "common.always_on": {
+      "en": "Always on",
+      "zh-Hans": "始终开启"
+    },
+    "common.on": {
+      "en": "On",
+      "zh-Hans": "开启"
+    },
+    "common.off": {
+      "en": "Off",
+      "zh-Hans": "关闭"
+    },
+    "common.private": {
+      "en": "Private",
+      "zh-Hans": "私有"
+    },
+    "common.inherited": {
+      "en": "Inherited",
+      "zh-Hans": "已继承"
+    },
+    "common.global": {
+      "en": "Global",
+      "zh-Hans": "全局"
+    },
+    "common.coding": {
+      "en": "Coding",
+      "zh-Hans": "编程"
+    },
+    "common.session": {
+      "en": "Session",
+      "zh-Hans": "会话"
+    },
+    "common.settings": {
+      "en": "Settings",
+      "zh-Hans": "设置"
+    },
+    "common.model": {
+      "en": "Model",
+      "zh-Hans": "模型"
+    },
+    "common.thinking_level": {
+      "en": "Thinking level",
+      "zh-Hans": "思考级别"
+    },
+    "common.api_key": {
+      "en": "API key",
+      "zh-Hans": "API 密钥"
+    },
+    "common.this_device": {
+      "en": "This device",
+      "zh-Hans": "本设备"
+    },
+    "common.public_address": {
+      "en": "Public address",
+      "zh-Hans": "公开网址"
+    },
+    "common.branch": {
+      "en": "Branch",
+      "zh-Hans": "分支"
+    },
+    "common.size": {
+      "en": "Size",
+      "zh-Hans": "大小"
+    },
+    "common.you_suffix": {
+      "en": "{name} (you)",
+      "zh-Hans": "{name}（你）"
+    },
+    "common.agent": {
+      "en": "Agent",
+      "zh-Hans": "Agent"
+    },
+    "common.owner": {
+      "en": "Owner",
+      "zh-Hans": "所有者"
+    },
+    "common.role.viewer": {
+      "en": "Viewer",
+      "zh-Hans": "查看者"
+    },
+    "common.role.participant": {
+      "en": "Participant",
+      "zh-Hans": "参与者"
+    },
+    "common.role.editor": {
+      "en": "Editor",
+      "zh-Hans": "编辑者"
+    },
+    "common.role.admin": {
+      "en": "Admin",
+      "zh-Hans": "管理员"
+    },
+    "common.role.none": {
+      "en": "None",
+      "zh-Hans": "无"
+    },
+    "common.system": {
+      "en": "System",
+      "zh-Hans": "跟随系统"
+    },
+    "common.light": {
+      "en": "Light",
+      "zh-Hans": "浅色"
+    },
+    "common.dark": {
+      "en": "Dark",
+      "zh-Hans": "深色"
+    },
+    "common.level.low": {
+      "en": "Low",
+      "zh-Hans": "低"
+    },
+    "common.level.medium": {
+      "en": "Medium",
+      "zh-Hans": "中"
+    },
+    "common.level.high": {
+      "en": "High",
+      "zh-Hans": "高"
+    },
+    "common.level.max": {
+      "en": "Max",
+      "zh-Hans": "最大"
+    },
+    "common.show_more": {
+      "en": "Show more",
+      "zh-Hans": "显示更多"
+    },
+    "common.show_less": {
+      "en": "Show less",
+      "zh-Hans": "收起"
+    },
+    "common.total": {
+      "en": "Total",
+      "zh-Hans": "合计"
+    },
+    "common.error": {
+      "en": "Error",
+      "zh-Hans": "错误"
+    },
+    "common.details": {
+      "en": "Details",
+      "zh-Hans": "详细信息"
+    },
+    "common.count_items.one": {
+      "en": "{count} item",
+      "zh-Hans": "{count} 项"
+    },
+    "common.count_items.other": {
+      "en": "{count} items",
+      "zh-Hans": "{count} 项"
+    },
+    "common.time.today": {
+      "en": "Today",
+      "zh-Hans": "今天"
+    },
+    "common.time.yesterday": {
+      "en": "Yesterday",
+      "zh-Hans": "昨天"
+    },
+    "common.time.just_now": {
+      "en": "Just now",
+      "zh-Hans": "刚刚"
+    },
+    "common.time.since": {
+      "en": "Since {time}",
+      "zh-Hans": "自 {time} 起"
+    },
+    "common.time.ms": {
+      "en": "{value} ms",
+      "zh-Hans": "{value} 毫秒"
+    },
+    "common.time.seconds": {
+      "en": "{value} s",
+      "zh-Hans": "{value} 秒"
+    },
+    "window.app_title": {
+      "en": "Pi Roam Remastered",
+      "zh-Hans": "Pi Roam Remastered"
+    },
+    "window.titlebar": {
+      "en": "Title bar",
+      "zh-Hans": "标题栏"
+    },
+    "window.workspace_content": {
+      "en": "Workspace content",
+      "zh-Hans": "工作区内容"
+    },
+    "window.engine.remastered": {
+      "en": "Remastered",
+      "zh-Hans": "重制"
+    },
+    "window.engine.classic": {
+      "en": "Classic",
+      "zh-Hans": "经典"
+    },
+    "window.engine.toggle": {
+      "en": "Toggle Remastered / Classic",
+      "zh-Hans": "切换重制 / 经典"
+    },
+    "window.engine.switch_to_classic": {
+      "en": "Switch to Classic",
+      "zh-Hans": "切换到经典模式"
+    },
+    "window.quick_menu": {
+      "en": "Quick menu",
+      "zh-Hans": "快捷菜单"
+    },
+    "window.account_preferences": {
+      "en": "Account and preferences",
+      "zh-Hans": "账号与偏好设置"
+    },
+    "window.caption.minimize": {
+      "en": "Minimize",
+      "zh-Hans": "最小化"
+    },
+    "window.caption.maximize": {
+      "en": "Maximize",
+      "zh-Hans": "最大化"
+    },
+    "window.caption.restore": {
+      "en": "Restore",
+      "zh-Hans": "还原"
+    },
+    "window.key_conflicts.one": {
+      "en": "{count} shortcut conflict",
+      "zh-Hans": "{count} 个快捷键冲突"
+    },
+    "window.key_conflicts.other": {
+      "en": "{count} shortcut conflicts",
+      "zh-Hans": "{count} 个快捷键冲突"
+    },
+    "classic.open": {
+      "en": "Open in Classic",
+      "zh-Hans": "在经典模式中打开"
+    },
+    "classic.handle": {
+      "en": "Handle in Classic",
+      "zh-Hans": "在经典模式中处理"
+    },
+    "classic.interact": {
+      "en": "Interact in Classic",
+      "zh-Hans": "在经典模式中交互"
+    },
+    "classic.view": {
+      "en": "Classic view",
+      "zh-Hans": "经典模式视图"
+    },
+    "classic.webview": {
+      "en": "Classic WebView",
+      "zh-Hans": "经典 WebView"
+    },
+    "classic.fallback_title": {
+      "en": "This view is only in Classic for now",
+      "zh-Hans": "此视图目前只在经典模式中提供"
+    },
+    "classic.fallback_body": {
+      "en": "Open it in Classic to use it. Your session is not affected.",
+      "zh-Hans": "在经典模式中打开即可使用，会话不受影响。"
+    },
+    "classic.custom_route": {
+      "en": "(custom route)",
+      "zh-Hans": "（自定义路由）"
+    },
+    "classic.vault_backup_note": {
+      "en": "Vault and Backup are only in Classic for now. Switch with {shortcut} to manage secrets and exports.",
+      "zh-Hans": "保险库与备份目前只在经典模式中提供。按 {shortcut} 切换后管理机密与导出。"
+    },
+    "classic.terminal_screen_note": {
+      "en": "Interactive terminal screens open in Classic for now.",
+      "zh-Hans": "交互式终端屏幕暂由经典模式提供。"
+    },
+    "rail.a11y_label": {
+      "en": "Projects and sessions",
+      "zh-Hans": "项目和会话"
+    },
+    "rail.new": {
+      "en": "New",
+      "zh-Hans": "新建"
+    },
+    "rail.new_session": {
+      "en": "New session",
+      "zh-Hans": "新建会话"
+    },
+    "rail.pinned": {
+      "en": "Pinned",
+      "zh-Hans": "已置顶"
+    },
+    "rail.projects": {
+      "en": "Projects",
+      "zh-Hans": "项目"
+    },
+    "rail.sessions": {
+      "en": "Sessions",
+      "zh-Hans": "会话"
+    },
+    "rail.things": {
+      "en": "Things",
+      "zh-Hans": "条目"
+    },
+    "rail.collapse": {
+      "en": "Collapse sidebar",
+      "zh-Hans": "收起侧边栏"
+    },
+    "rail.expand": {
+      "en": "Expand sidebar",
+      "zh-Hans": "展开侧边栏"
+    },
+    "rail.hide": {
+      "en": "Hide sidebar",
+      "zh-Hans": "隐藏侧边栏"
+    },
+    "rail.show": {
+      "en": "Show sidebar",
+      "zh-Hans": "显示侧边栏"
+    },
+    "rail.resize": {
+      "en": "Resize sidebar",
+      "zh-Hans": "调整侧边栏大小"
+    },
+    "rail.inbox_unread.one": {
+      "en": "Inbox, {count} request waiting",
+      "zh-Hans": "收件箱，{count} 个请求待处理"
+    },
+    "rail.inbox_unread.other": {
+      "en": "Inbox, {count} requests waiting",
+      "zh-Hans": "收件箱，{count} 个请求待处理"
+    },
+    "rail.empty_sessions": {
+      "en": "No sessions yet. Press + to create one.",
+      "zh-Hans": "暂无会话，点击 + 新建。"
+    },
+    "rail.waiting_connection": {
+      "en": "Waiting for data stream connection…",
+      "zh-Hans": "等待数据流连接…"
+    },
+    "rail.show_content": {
+      "en": "Show content",
+      "zh-Hans": "显示内容"
+    },
+    "rail.show_all_things": {
+      "en": "Show all things",
+      "zh-Hans": "显示所有条目"
+    },
+    "rail.hide_things": {
+      "en": "Hide things",
+      "zh-Hans": "隐藏条目"
+    },
+    "rail.shared_with.one": {
+      "en": "Shared with {count} person or group",
+      "zh-Hans": "已与 {count} 个用户或群组共享"
+    },
+    "rail.shared_with.other": {
+      "en": "Shared with {count} people or groups",
+      "zh-Hans": "已与 {count} 个用户或群组共享"
+    },
+    "rail.elevated_admin.one": {
+      "en": "The agents are Admin at {count} place",
+      "zh-Hans": "Agent 在 {count} 个位置拥有管理员权限"
+    },
+    "rail.elevated_admin.other": {
+      "en": "The agents are Admin at {count} places",
+      "zh-Hans": "Agent 在 {count} 个位置拥有管理员权限"
+    },
+    "rail.elevated_shared.one": {
+      "en": "The agents are Admin at {count} place · {shared}",
+      "zh-Hans": "Agent 在 {count} 个位置拥有管理员权限 · {shared}"
+    },
+    "rail.elevated_shared.other": {
+      "en": "The agents are Admin at {count} places · {shared}",
+      "zh-Hans": "Agent 在 {count} 个位置拥有管理员权限 · {shared}"
+    },
+    "rail.toggle_things": {
+      "en": "Toggle things",
+      "zh-Hans": "切换条目显示"
+    },
+    "rail.open_settings": {
+      "en": "Open settings",
+      "zh-Hans": "打开设置"
+    },
+    "rail.open_inbox": {
+      "en": "Open inbox",
+      "zh-Hans": "打开收件箱"
+    },
+    "rail.open_home": {
+      "en": "Open home",
+      "zh-Hans": "打开主页"
+    },
+    "tab.chat": {
+      "en": "Chat",
+      "zh-Hans": "聊天"
+    },
+    "tab.summary": {
+      "en": "Summary #{entry}",
+      "zh-Hans": "摘要 #{entry}"
+    },
+    "tab.add_view": {
+      "en": "Add a view",
+      "zh-Hans": "添加视图"
+    },
+    "tab.add_view_unopened": {
+      "en": "Add a view, things here not open",
+      "zh-Hans": "添加视图（此处有未打开的条目）"
+    },
+    "tab.close_tab": {
+      "en": "Close tab",
+      "zh-Hans": "关闭标签页"
+    },
+    "tab.close_view": {
+      "en": "Close {view}",
+      "zh-Hans": "关闭 {view}"
+    },
+    "tab.things_here": {
+      "en": "Things here",
+      "zh-Hans": "此处的条目"
+    },
+    "tab.new_ellipsis": {
+      "en": "New…",
+      "zh-Hans": "新建…"
+    },
+    "tab.unseen": {
+      "en": "New",
+      "zh-Hans": "新"
+    },
+    "menu.context_menu": {
+      "en": "Context menu",
+      "zh-Hans": "右键菜单"
+    },
+    "menu.submenu": {
+      "en": "Submenu",
+      "zh-Hans": "子菜单"
+    },
+    "menu.filter_items": {
+      "en": "Filter menu items",
+      "zh-Hans": "筛选菜单项"
+    },
+    "menu.search_actions": {
+      "en": "Search actions…",
+      "zh-Hans": "搜索操作…"
+    },
+    "menu.search_placeholder": {
+      "en": "Search…",
+      "zh-Hans": "搜索…"
+    },
+    "menu.quote_in_reply": {
+      "en": "Quote in reply",
+      "zh-Hans": "引用回复"
+    },
+    "menu.comment_on_line": {
+      "en": "Comment on line…",
+      "zh-Hans": "评论代码行…"
+    },
+    "menu.blame_line": {
+      "en": "Blame line",
+      "zh-Hans": "查看行提交记录"
+    },
+    "menu.revert_change": {
+      "en": "Revert change…",
+      "zh-Hans": "还原更改…"
+    },
+    "menu.split_pane": {
+      "en": "Split pane",
+      "zh-Hans": "拆分窗格"
+    },
+    "menu.split.right": {
+      "en": "Right",
+      "zh-Hans": "向右"
+    },
+    "menu.split.down": {
+      "en": "Down",
+      "zh-Hans": "向下"
+    },
+    "menu.split.left": {
+      "en": "Left",
+      "zh-Hans": "向左"
+    },
+    "menu.split.up": {
+      "en": "Up",
+      "zh-Hans": "向上"
+    },
+    "menu.split_right_full": {
+      "en": "Split the pane to the right",
+      "zh-Hans": "向右拆分窗格"
+    },
+    "menu.split_down_full": {
+      "en": "Split the pane down",
+      "zh-Hans": "向下拆分窗格"
+    },
+    "menu.zoom_pane": {
+      "en": "Zoom the pane",
+      "zh-Hans": "放大窗格"
+    },
+    "menu.close_pane": {
+      "en": "Close the pane",
+      "zh-Hans": "关闭窗格"
+    },
+    "menu.next_tab": {
+      "en": "Next tab",
+      "zh-Hans": "下一个标签页"
+    },
+    "menu.move_to": {
+      "en": "Move to",
+      "zh-Hans": "移动到"
+    },
+    "menu.move.group_left": {
+      "en": "Group on the left",
+      "zh-Hans": "左侧窗格组"
+    },
+    "menu.move.group_right": {
+      "en": "Group on the right",
+      "zh-Hans": "右侧窗格组"
+    },
+    "menu.move.another_session": {
+      "en": "Another session",
+      "zh-Hans": "其他会话"
+    },
+    "menu.switch_theme": {
+      "en": "Switch theme",
+      "zh-Hans": "切换主题"
+    },
+    "menu.theme.match_system": {
+      "en": "Match system",
+      "zh-Hans": "跟随系统"
+    },
+    "menu.theme.dark_group": {
+      "en": "Dark themes",
+      "zh-Hans": "深色主题"
+    },
+    "menu.theme.light_group": {
+      "en": "Light themes",
+      "zh-Hans": "浅色主题"
+    },
+    "menu.backdrop": {
+      "en": "Backdrop",
+      "zh-Hans": "系统背板"
+    },
+    "menu.backdrop.mica": {
+      "en": "Mica",
+      "zh-Hans": "Mica"
+    },
+    "menu.backdrop.acrylic": {
+      "en": "Acrylic",
+      "zh-Hans": "Acrylic"
+    },
+    "menu.backdrop.vibrancy": {
+      "en": "Vibrancy",
+      "zh-Hans": "Vibrancy"
+    },
+    "menu.backdrop.opaque": {
+      "en": "Opaque",
+      "zh-Hans": "不透明"
+    },
+    "menu.pin_session": {
+      "en": "Pin session",
+      "zh-Hans": "置顶会话"
+    },
+    "menu.unpin_session": {
+      "en": "Unpin session",
+      "zh-Hans": "取消置顶会话"
+    },
+    "menu.open_session_settings": {
+      "en": "Open Session Settings",
+      "zh-Hans": "打开会话设置"
+    },
+    "menu.open_plugins": {
+      "en": "Open Plugins",
+      "zh-Hans": "打开插件页面"
+    },
+    "menu.workspace_view": {
+      "en": "Workspace view",
+      "zh-Hans": "工作区视图"
+    },
+    "menu.more_for": {
+      "en": "More for {name}",
+      "zh-Hans": "{name} 的更多操作"
+    },
+    "palette.title": {
+      "en": "Command menu",
+      "zh-Hans": "命令菜单"
+    },
+    "palette.search_label": {
+      "en": "Search commands, sessions, and documents",
+      "zh-Hans": "搜索命令、会话和文档"
+    },
+    "palette.search_placeholder": {
+      "en": "Search commands, sessions, and documents…",
+      "zh-Hans": "搜索命令、会话和文档…"
+    },
+    "palette.message_search": {
+      "en": "Search messages",
+      "zh-Hans": "搜索消息"
+    },
+    "palette.message_placeholder": {
+      "en": "Enter a word or phrase…",
+      "zh-Hans": "输入词语或短语…"
+    },
+    "palette.theme_preview_hint": {
+      "en": "Move selection to preview theme live…",
+      "zh-Hans": "移动选择即可实时预览主题…"
+    },
+    "palette.filter_placeholder": {
+      "en": "Type to filter…",
+      "zh-Hans": "输入以筛选…"
+    },
+    "palette.no_matches": {
+      "en": "No matching commands, sessions, or messages",
+      "zh-Hans": "未找到匹配的命令、会话或消息"
+    },
+    "palette.remove_crumb": {
+      "en": "Remove {label}",
+      "zh-Hans": "移除 {label}"
+    },
+    "palette.group.commands": {
+      "en": "Commands",
+      "zh-Hans": "命令"
+    },
+    "palette.group.documents": {
+      "en": "Documents",
+      "zh-Hans": "文档"
+    },
+    "palette.group.messages": {
+      "en": "Messages",
+      "zh-Hans": "消息"
+    },
+    "palette.group.models": {
+      "en": "Models",
+      "zh-Hans": "模型"
+    },
+    "palette.cmd.switch_session": {
+      "en": "Switch session…",
+      "zh-Hans": "切换会话…"
+    },
+    "palette.cmd.search_messages": {
+      "en": "Search messages…",
+      "zh-Hans": "搜索消息…"
+    },
+    "palette.cmd.change_model": {
+      "en": "Change model…",
+      "zh-Hans": "更换模型…"
+    },
+    "palette.cmd.thinking_level": {
+      "en": "Thinking level…",
+      "zh-Hans": "思考级别…"
+    },
+    "palette.cmd.switch_theme": {
+      "en": "Switch theme…",
+      "zh-Hans": "切换主题…"
+    },
+    "palette.cmd.new_project": {
+      "en": "New project…",
+      "zh-Hans": "新建项目…"
+    },
+    "palette.cmd.new_thing": {
+      "en": "New thing…",
+      "zh-Hans": "新建条目…"
+    },
+    "palette.cmd.take_back_admin": {
+      "en": "Take back agents’ Admin",
+      "zh-Hans": "收回 Agent 的管理员权限"
+    },
+    "palette.cmd.delete_session": {
+      "en": "Delete session…",
+      "zh-Hans": "删除会话…"
+    },
+    "palette.cmd.compact_context": {
+      "en": "Compact context…",
+      "zh-Hans": "压缩上下文…"
+    },
+    "palette.cmd.detail_level": {
+      "en": "Detail level…",
+      "zh-Hans": "详细程度…"
+    },
+    "palette.hint.subpage": {
+      "en": "Subpage",
+      "zh-Hans": "子页"
+    },
+    "palette.hint.back": {
+      "en": "Back",
+      "zh-Hans": "返回上级"
+    },
+    "home.tagline": {
+      "en": "Craft anything, with anyone, anywhere",
+      "zh-Hans": "与任何人、在任何地方，创造任何东西"
+    },
+    "home.sessions_active.one": {
+      "en": "{count} session running or waiting",
+      "zh-Hans": "{count} 个会话正在运行或等待"
+    },
+    "home.sessions_active.other": {
+      "en": "{count} sessions running or waiting",
+      "zh-Hans": "{count} 个会话正在运行或等待"
+    },
+    "home.show_around": {
+      "en": "Show me around",
+      "zh-Hans": "带我看看"
+    },
+    "home.tour_subtitle": {
+      "en": "5-step tour you can replay anytime",
+      "zh-Hans": "随时可以重看的 5 步导览"
+    },
+    "home.things_count.one": {
+      "en": "{count} thing",
+      "zh-Hans": "{count} 个条目"
+    },
+    "home.things_count.other": {
+      "en": "{count} things",
+      "zh-Hans": "{count} 个条目"
+    },
+    "home.things_inherited": {
+      "en": "{things} · inherited by all projects",
+      "zh-Hans": "{things} · 由所有项目继承"
+    },
+    "home.grid.agents_md": {
+      "en": "AGENTS.md files",
+      "zh-Hans": "AGENTS.md 文件"
+    },
+    "home.grid.mcp_json": {
+      "en": "mcp.json",
+      "zh-Hans": "mcp.json"
+    },
+    "home.grid.skills": {
+      "en": "Skills",
+      "zh-Hans": "技能"
+    },
+    "home.grid.prompts": {
+      "en": "Prompt templates",
+      "zh-Hans": "提示词模板"
+    },
+    "home.grid.backup": {
+      "en": "Backup",
+      "zh-Hans": "备份"
+    },
+    "home.grid.vault": {
+      "en": "Vault",
+      "zh-Hans": "保险库"
+    },
+    "home.global_hint": {
+      "en": "You're adding a thing: a model provider. Every project and session inherits Global.",
+      "zh-Hans": "你正在添加条目：模型提供商。所有项目和会话都会继承全局。"
+    },
+    "home.pick_provider": {
+      "en": "Pick a model provider",
+      "zh-Hans": "选择模型提供商"
+    },
+    "home.all_providers": {
+      "en": "All model providers",
+      "zh-Hans": "所有模型提供商"
+    },
+    "home.or_compatible": {
+      "en": "Or a compatible endpoint",
+      "zh-Hans": "或兼容端点"
+    },
+    "home.radius": {
+      "en": "Radius",
+      "zh-Hans": "Radius"
+    },
+    "home.radius.inference": {
+      "en": "Inference",
+      "zh-Hans": "模型推理"
+    },
+    "home.radius.roaming": {
+      "en": "Roaming",
+      "zh-Hans": "远程漫游"
+    },
+    "home.radius.multiplayer": {
+      "en": "Multiplayer",
+      "zh-Hans": "多人协作"
+    },
+    "home.radius.connected": {
+      "en": "Radius connected",
+      "zh-Hans": "Radius 已连接"
+    },
+    "home.radius.waiting_sign_in": {
+      "en": "Waiting for you to sign in…",
+      "zh-Hans": "正在等待你登录…"
+    },
+    "home.provider.status.signed_in": {
+      "en": "Signed in",
+      "zh-Hans": "已登录"
+    },
+    "home.provider.status.sign_in_again": {
+      "en": "Sign in again",
+      "zh-Hans": "重新登录"
+    },
+    "home.provider.connected_name": {
+      "en": "{name} connected",
+      "zh-Hans": "{name} 已连接"
+    },
+    "home.provider.oauth": {
+      "en": "OAuth sign-in",
+      "zh-Hans": "OAuth 登录"
+    },
+    "home.provider.payg": {
+      "en": "Pay as you go",
+      "zh-Hans": "按用量计费"
+    },
+    "home.provider.subscription": {
+      "en": "Subscription",
+      "zh-Hans": "订阅"
+    },
+    "home.provider.models_count.one": {
+      "en": "{count} model",
+      "zh-Hans": "{count} 个模型"
+    },
+    "home.provider.models_count.other": {
+      "en": "{count} models",
+      "zh-Hans": "{count} 个模型"
+    },
+    "home.tour.need_model_title": {
+      "en": "Pi needs a model to work.",
+      "zh-Hans": "Pi 需要一个模型才能工作。"
+    },
+    "home.tour.need_model_hint": {
+      "en": "Add a model provider first. You can add more anytime.",
+      "zh-Hans": "先添加一个模型提供商，之后可以随时增加。"
+    },
+    "home.tour.step_progress": {
+      "en": "{current} / {total}",
+      "zh-Hans": "{current} / {total}"
+    },
+    "home.tour.next_step": {
+      "en": "Next step",
+      "zh-Hans": "下一步"
+    },
+    "home.tour.previous_step": {
+      "en": "Previous step",
+      "zh-Hans": "上一步"
+    },
+    "home.tour.end": {
+      "en": "End the tour",
+      "zh-Hans": "结束导览"
+    },
+    "start.what_to_do": {
+      "en": "What do you want to do?",
+      "zh-Hans": "你想做什么？"
+    },
+    "start.work_on": {
+      "en": "Work on {place}",
+      "zh-Hans": "在 {place} 中工作"
+    },
+    "start.work_without_project": {
+      "en": "Work without a project",
+      "zh-Hans": "不使用项目"
+    },
+    "start.no_project": {
+      "en": "No project",
+      "zh-Hans": "无项目"
+    },
+    "start.search_or_type_folder": {
+      "en": "Search or type a folder…",
+      "zh-Hans": "搜索或输入文件夹…"
+    },
+    "start.hero_empty_hint": {
+      "en": "Select a session on the left, or start a conversation below.",
+      "zh-Hans": "在左侧选择一个会话，或在下方输入框直接开始对话。"
+    },
+    "start.creating_session": {
+      "en": "Creating session…",
+      "zh-Hans": "正在创建会话…"
+    },
+    "start.composer_placeholder": {
+      "en": "Work on {place}…",
+      "zh-Hans": "在 {place} 中工作…"
+    },
+    "start.remove_attachment": {
+      "en": "Remove attachment",
+      "zh-Hans": "移除附件"
+    },
+    "composer.message_label": {
+      "en": "Message",
+      "zh-Hans": "消息"
+    },
+    "composer.placeholder": {
+      "en": "Message Pi…",
+      "zh-Hans": "给 Pi 发消息…"
+    },
+    "composer.placeholder_chat": {
+      "en": "Message people here… Mention @Pi to ask Pi",
+      "zh-Hans": "给此处的用户发消息… @Pi 可向 Pi 提问"
+    },
+    "composer.attach_files": {
+      "en": "Attach files",
+      "zh-Hans": "附加文件"
+    },
+    "composer.mention": {
+      "en": "Mention",
+      "zh-Hans": "提及"
+    },
+    "composer.mention_hint": {
+      "en": "Mention file or person",
+      "zh-Hans": "提及文件或用户"
+    },
+    "composer.chat_mode": {
+      "en": "Chat mode",
+      "zh-Hans": "聊天模式"
+    },
+    "composer.send_mode": {
+      "en": "Send mode",
+      "zh-Hans": "发送模式"
+    },
+    "composer.mode.steer": {
+      "en": "Steer",
+      "zh-Hans": "插话"
+    },
+    "composer.mode.steer_desc": {
+      "en": "Steer the current turn",
+      "zh-Hans": "插入当前轮次"
+    },
+    "composer.mode.follow_up": {
+      "en": "Queue",
+      "zh-Hans": "排队"
+    },
+    "composer.mode.follow_up_desc": {
+      "en": "Queue for after this turn",
+      "zh-Hans": "排队到本轮次后"
+    },
+    "composer.mode.chat": {
+      "en": "Chat",
+      "zh-Hans": "聊天"
+    },
+    "composer.mode.chat_desc": {
+      "en": "Send to people without waking Pi",
+      "zh-Hans": "发给成员，不触发 Pi"
+    },
+    "composer.send": {
+      "en": "Send",
+      "zh-Hans": "发送"
+    },
+    "composer.stop": {
+      "en": "Stop",
+      "zh-Hans": "停止"
+    },
+    "composer.stop_agent": {
+      "en": "Stop the agent",
+      "zh-Hans": "停止 Agent"
+    },
+    "composer.no_model": {
+      "en": "No model selected",
+      "zh-Hans": "未选择模型"
+    },
+    "composer.no_thinking_levels": {
+      "en": "This model has no thinking levels.",
+      "zh-Hans": "此模型没有思考级别。"
+    },
+    "composer.billing_subscription": {
+      "en": "(sub)",
+      "zh-Hans": "（订阅）"
+    },
+    "composer.queued.steer": {
+      "en": "Queued (steer)",
+      "zh-Hans": "待插话"
+    },
+    "composer.queued.follow_up": {
+      "en": "Queued (follow-up)",
+      "zh-Hans": "已排队（后续消息）"
+    },
+    "composer.queued.gone": {
+      "en": "That message was no longer queued.",
+      "zh-Hans": "该消息已不在队列中。"
+    },
+    "composer.subagents_running.one": {
+      "en": "Subagents · {count} running",
+      "zh-Hans": "子 Agent · {count} 个运行中"
+    },
+    "composer.subagents_running.other": {
+      "en": "Subagents · {count} running",
+      "zh-Hans": "子 Agent · {count} 个运行中"
+    },
+    "composer.elevated.title": {
+      "en": "Agents' Admin",
+      "zh-Hans": "Agent 的管理员权限"
+    },
+    "composer.elevated.given_until": {
+      "en": "Given by {by} until {until}",
+      "zh-Hans": "由 {by} 授予，有效期至 {until}"
+    },
+    "composer.elevated.given_open": {
+      "en": "Given by {by} until taken back",
+      "zh-Hans": "由 {by} 授予，直到被收回"
+    },
+    "composer.compact.marker": {
+      "en": "Context compacted",
+      "zh-Hans": "上下文已压缩"
+    },
+    "composer.compact.view_summary": {
+      "en": "View summary",
+      "zh-Hans": "查看摘要"
+    },
+    "composer.compact.now": {
+      "en": "Compact now",
+      "zh-Hans": "立即压缩"
+    },
+    "composer.compact.compacting": {
+      "en": "Compacting context…",
+      "zh-Hans": "正在压缩上下文…"
+    },
+    "transcript.thinking": {
+      "en": "Thinking…",
+      "zh-Hans": "思考中…"
+    },
+    "transcript.thought": {
+      "en": "Thought",
+      "zh-Hans": "已思考"
+    },
+    "transcript.thought_duration": {
+      "en": "Thought for {duration}",
+      "zh-Hans": "已思考 {duration}"
+    },
+    "transcript.working": {
+      "en": "Working…",
+      "zh-Hans": "工作中…"
+    },
+    "transcript.running_now": {
+      "en": "Running…",
+      "zh-Hans": "运行中…"
+    },
+    "transcript.stopped": {
+      "en": "Stopped",
+      "zh-Hans": "已停止"
+    },
+    "transcript.status.failed": {
+      "en": "Failed",
+      "zh-Hans": "失败"
+    },
+    "transcript.status.interrupted": {
+      "en": "Interrupted",
+      "zh-Hans": "已中断"
+    },
+    "transcript.status.cancelled": {
+      "en": "Cancelled",
+      "zh-Hans": "已取消"
+    },
+    "transcript.step.read": {
+      "en": "Read",
+      "zh-Hans": "已读取"
+    },
+    "transcript.step.edited": {
+      "en": "Edited",
+      "zh-Hans": "已编辑"
+    },
+    "transcript.step.ran": {
+      "en": "Ran",
+      "zh-Hans": "已运行"
+    },
+    "transcript.step.running": {
+      "en": "Running",
+      "zh-Hans": "正在运行"
+    },
+    "transcript.step.lines": {
+      "en": "Lines {range}",
+      "zh-Hans": "第 {range} 行"
+    },
+    "transcript.copy_answer": {
+      "en": "Copy answer",
+      "zh-Hans": "复制回答"
+    },
+    "transcript.scroll_to_bottom": {
+      "en": "Scroll to bottom",
+      "zh-Hans": "滚动到底部"
+    },
+    "transcript.detail.answers_only": {
+      "en": "Answers only",
+      "zh-Hans": "仅回答"
+    },
+    "transcript.detail.with_thinking": {
+      "en": "With thinking",
+      "zh-Hans": "含思考过程"
+    },
+    "transcript.detail.every_step": {
+      "en": "Every step",
+      "zh-Hans": "全部步骤"
+    },
+    "transcript.compaction_summary": {
+      "en": "Compaction summary",
+      "zh-Hans": "压缩摘要"
+    },
+    "transcript.summary.goal": {
+      "en": "Goal",
+      "zh-Hans": "目标"
+    },
+    "transcript.summary.confirmed": {
+      "en": "Confirmed",
+      "zh-Hans": "已确认"
+    },
+    "transcript.summary.todo": {
+      "en": "To do",
+      "zh-Hans": "待办"
+    },
+    "transcript.no_output": {
+      "en": "No output.",
+      "zh-Hans": "无输出。"
+    },
+    "transcript.output": {
+      "en": "Output",
+      "zh-Hans": "输出"
+    },
+    "transcript.input": {
+      "en": "Input",
+      "zh-Hans": "输入"
+    },
+    "changes.title": {
+      "en": "Changes",
+      "zh-Hans": "更改"
+    },
+    "changes.scope.uncommitted": {
+      "en": "Uncommitted",
+      "zh-Hans": "未提交"
+    },
+    "changes.scope.all_changes": {
+      "en": "All changes",
+      "zh-Hans": "全部更改"
+    },
+    "changes.layout.unified": {
+      "en": "Unified",
+      "zh-Hans": "统一"
+    },
+    "changes.layout.split": {
+      "en": "Split",
+      "zh-Hans": "分栏"
+    },
+    "changes.files_changed.one": {
+      "en": "{count} file changed",
+      "zh-Hans": "{count} 个文件已更改"
+    },
+    "changes.files_changed.other": {
+      "en": "{count} files changed",
+      "zh-Hans": "{count} 个文件已更改"
+    },
+    "changes.files_count.one": {
+      "en": "{count} file",
+      "zh-Hans": "{count} 个文件"
+    },
+    "changes.files_count.other": {
+      "en": "{count} files",
+      "zh-Hans": "{count} 个文件"
+    },
+    "changes.commits_count.one": {
+      "en": "{count} commit",
+      "zh-Hans": "{count} 个提交"
+    },
+    "changes.commits_count.other": {
+      "en": "{count} commits",
+      "zh-Hans": "{count} 个提交"
+    },
+    "changes.show_all_commits.one": {
+      "en": "Show all {count} commit",
+      "zh-Hans": "显示全部 {count} 个提交"
+    },
+    "changes.show_all_commits.other": {
+      "en": "Show all {count} commits",
+      "zh-Hans": "显示全部 {count} 个提交"
+    },
+    "changes.commits_and_files": {
+      "en": "Commits and files",
+      "zh-Hans": "提交和文件"
+    },
+    "changes.pick_commit_hint": {
+      "en": "Select a commit to view it alone, or Shift-select another to view a range.",
+      "zh-Hans": "选择一个提交单独查看，按住 Shift 再选另一个，可查看两者之间的范围。"
+    },
+    "changes.detached": {
+      "en": "Detached",
+      "zh-Hans": "分离头指针"
+    },
+    "changes.no_base": {
+      "en": "No base branch found",
+      "zh-Hans": "未找到基准分支"
+    },
+    "changes.viewed": {
+      "en": "Viewed",
+      "zh-Hans": "已查看"
+    },
+    "changes.no_changes": {
+      "en": "No changes in this scope.",
+      "zh-Hans": "此范围内没有更改。"
+    },
+    "changes.nowhere": {
+      "en": "This conversation does not work in a folder, so there are no changes to show.",
+      "zh-Hans": "此对话不在任何文件夹中工作，因此没有可显示的更改。"
+    },
+    "changes.no_repository": {
+      "en": "{folder} is not in a repository this Pi can read.",
+      "zh-Hans": "{folder} 不在此 Pi 可读取的任何仓库中。"
+    },
+    "changes.binary": {
+      "en": "Binary file: no text to display.",
+      "zh-Hans": "二进制文件：没有可显示的文本。"
+    },
+    "changes.large_diff": {
+      "en": "This diff is large ({size} KB).",
+      "zh-Hans": "此差异较大（{size} KB）。"
+    },
+    "changes.show_diff": {
+      "en": "Show diff",
+      "zh-Hans": "显示差异"
+    },
+    "changes.patch_cut": {
+      "en": "This diff is too large to show in full: truncated here.",
+      "zh-Hans": "此差异太大，无法完整显示：内容在此截断。"
+    },
+    "changes.renamed_from": {
+      "en": "Renamed from {path}",
+      "zh-Hans": "重命名自 {path}"
+    },
+    "changes.no_text_change": {
+      "en": "No text changed (file mode or name only).",
+      "zh-Hans": "文本没有更改（仅文件权限或名称变化）。"
+    },
+    "changes.status.added": {
+      "en": "Added",
+      "zh-Hans": "已添加"
+    },
+    "changes.status.modified": {
+      "en": "Modified",
+      "zh-Hans": "已修改"
+    },
+    "changes.status.deleted": {
+      "en": "Deleted",
+      "zh-Hans": "已删除"
+    },
+    "changes.status.renamed": {
+      "en": "Renamed",
+      "zh-Hans": "已重命名"
+    },
+    "changes.status.copied": {
+      "en": "Copied",
+      "zh-Hans": "已复制"
+    },
+    "changes.status.typechange": {
+      "en": "Type changed",
+      "zh-Hans": "类型已更改"
+    },
+    "changes.review.comments_label": {
+      "en": "Comments",
+      "zh-Hans": "评论"
+    },
+    "changes.review.comments_count.one": {
+      "en": "{count} comment",
+      "zh-Hans": "{count} 条评论"
+    },
+    "changes.review.comments_count.other": {
+      "en": "{count} comments",
+      "zh-Hans": "{count} 条评论"
+    },
+    "changes.review.reply_placeholder": {
+      "en": "Reply…",
+      "zh-Hans": "回复…"
+    },
+    "changes.review.reply_thread_placeholder": {
+      "en": "Reply to thread…",
+      "zh-Hans": "回复讨论…"
+    },
+    "changes.review.draft": {
+      "en": "Draft",
+      "zh-Hans": "草稿"
+    },
+    "changes.review.outdated": {
+      "en": "Outdated",
+      "zh-Hans": "已过时"
+    },
+    "files.title": {
+      "en": "Files",
+      "zh-Hans": "文件"
+    },
+    "files.parent_folders": {
+      "en": "Parent folders",
+      "zh-Hans": "上级文件夹"
+    },
+    "files.working_folder": {
+      "en": "Working folder",
+      "zh-Hans": "工作文件夹"
+    },
+    "files.show_hidden": {
+      "en": "Show hidden files",
+      "zh-Hans": "显示隐藏文件"
+    },
+    "files.hide_hidden": {
+      "en": "Hide hidden files",
+      "zh-Hans": "不显示隐藏文件"
+    },
+    "files.upload_here": {
+      "en": "Upload here…",
+      "zh-Hans": "上传到此处…"
+    },
+    "files.copy_path": {
+      "en": "Copy path",
+      "zh-Hans": "复制路径"
+    },
+    "files.show_in_files": {
+      "en": "Show in Files",
+      "zh-Hans": "在“文件”中显示"
+    },
+    "files.no_file": {
+      "en": "No file open.",
+      "zh-Hans": "没有打开的文件。"
+    },
+    "files.is_folder": {
+      "en": "This is a folder.",
+      "zh-Hans": "这是一个文件夹。"
+    },
+    "files.empty_folder": {
+      "en": "This folder is empty.",
+      "zh-Hans": "此文件夹为空。"
+    },
+    "files.too_large": {
+      "en": "This file cannot be displayed here.",
+      "zh-Hans": "此文件无法在此处显示。"
+    },
+    "files.binary": {
+      "en": "Binary file: preview is unavailable.",
+      "zh-Hans": "二进制文件：无法预览。"
+    },
+    "files.unreachable": {
+      "en": "Cannot reach this machine right now.",
+      "zh-Hans": "目前无法连接到此机器。"
+    },
+    "files.not_found": {
+      "en": "No file or folder there.",
+      "zh-Hans": "此处没有该文件或文件夹。"
+    },
+    "terminals.title": {
+      "en": "Terminals",
+      "zh-Hans": "终端"
+    },
+    "terminals.new_terminal": {
+      "en": "New terminal",
+      "zh-Hans": "新建终端"
+    },
+    "terminals.input_label": {
+      "en": "Terminal input",
+      "zh-Hans": "终端输入"
+    },
+    "terminals.empty": {
+      "en": "No terminals in this session",
+      "zh-Hans": "此会话中没有终端"
+    },
+    "terminals.nowhere": {
+      "en": "This session has no working location, so no terminal can open here.",
+      "zh-Hans": "此会话没有工作位置，因此无法在此打开终端。"
+    },
+    "terminals.running": {
+      "en": "Running",
+      "zh-Hans": "运行中"
+    },
+    "terminals.watching": {
+      "en": "Watching only",
+      "zh-Hans": "仅查看"
+    },
+    "terminals.exited": {
+      "en": "Exited",
+      "zh-Hans": "已退出"
+    },
+    "terminals.exited_code": {
+      "en": "Exited ({code})",
+      "zh-Hans": "已退出（{code}）"
+    },
+    "terminals.kill": {
+      "en": "Kill",
+      "zh-Hans": "终止"
+    },
+    "terminals.start_again": {
+      "en": "Start again here",
+      "zh-Hans": "在此重新启动"
+    },
+    "terminals.connected_device": {
+      "en": "{status} · {device}",
+      "zh-Hans": "{status} · {device}"
+    },
+    "session_info.title": {
+      "en": "Session Info",
+      "zh-Hans": "会话信息"
+    },
+    "session_info.tab.overview": {
+      "en": "Overview",
+      "zh-Hans": "概览"
+    },
+    "session_info.tab.trace": {
+      "en": "Trace",
+      "zh-Hans": "跟踪"
+    },
+    "session_info.tab.prompt": {
+      "en": "Prompt",
+      "zh-Hans": "提示词"
+    },
+    "session_info.tab.context": {
+      "en": "Context",
+      "zh-Hans": "上下文"
+    },
+    "session_info.tab.tasks": {
+      "en": "Tasks",
+      "zh-Hans": "任务"
+    },
+    "session_info.tab.data": {
+      "en": "Data",
+      "zh-Hans": "数据"
+    },
+    "session_info.section.usage_cost": {
+      "en": "Usage and cost",
+      "zh-Hans": "用量与费用"
+    },
+    "session_info.section.live_tasks": {
+      "en": "Live tasks",
+      "zh-Hans": "活动任务"
+    },
+    "session_info.section.data_stores": {
+      "en": "Workspace data stores",
+      "zh-Hans": "工作区数据存储"
+    },
+    "session_info.session_id": {
+      "en": "Session ID",
+      "zh-Hans": "会话 ID"
+    },
+    "session_info.model_provider": {
+      "en": "Model provider",
+      "zh-Hans": "模型提供商"
+    },
+    "session_info.thinking": {
+      "en": "Thinking",
+      "zh-Hans": "思考"
+    },
+    "session_info.location": {
+      "en": "Location",
+      "zh-Hans": "工作位置"
+    },
+    "session_info.tokens_used": {
+      "en": "Tokens used",
+      "zh-Hans": "已用 Token"
+    },
+    "session_info.tokens_cumulative": {
+      "en": "Cumulative tokens",
+      "zh-Hans": "累计用量"
+    },
+    "session_info.cache_hit_rate": {
+      "en": "Cache hit rate",
+      "zh-Hans": "缓存命中率"
+    },
+    "session_info.estimated_cost": {
+      "en": "Estimated cost",
+      "zh-Hans": "预估费用"
+    },
+    "session_info.native_badge": {
+      "en": "Native",
+      "zh-Hans": "原生"
+    },
+    "session_info.empty": {
+      "en": "No session info available yet.",
+      "zh-Hans": "暂无会话信息。"
+    },
+    "session_info.calls_summary": {
+      "en": "{model_calls} model calls · {tool_calls} tool calls · {subagents} subagents",
+      "zh-Hans": "{model_calls} 次模型调用 · {tool_calls} 次工具调用 · {subagents} 个子 Agent"
+    },
+    "session_settings.title": {
+      "en": "Session Settings",
+      "zh-Hans": "会话设置"
+    },
+    "session_settings.defaults": {
+      "en": "Defaults",
+      "zh-Hans": "默认值"
+    },
+    "session_settings.only_this_session": {
+      "en": "Only for this session",
+      "zh-Hans": "仅影响此会话"
+    },
+    "session_settings.new_sessions_start_with": {
+      "en": "New sessions here start with this",
+      "zh-Hans": "此处的新会话默认使用它"
+    },
+    "session_settings.works_on": {
+      "en": "Works on",
+      "zh-Hans": "工作位置"
+    },
+    "session_settings.set_here": {
+      "en": "set here",
+      "zh-Hans": "设于此处"
+    },
+    "session_settings.from_place": {
+      "en": "from {place}",
+      "zh-Hans": "来自 {place}"
+    },
+    "session_settings.from_global": {
+      "en": "from Global",
+      "zh-Hans": "来自全局"
+    },
+    "session_settings.private_hint": {
+      "en": "Inherited roles stop here; inherited Admins still come in.",
+      "zh-Hans": "继承的角色在此处停止；继承的管理员仍可进入。"
+    },
+    "session_settings.project_group": {
+      "en": "Project",
+      "zh-Hans": "项目"
+    },
+    "inbox.title": {
+      "en": "Inbox",
+      "zh-Hans": "收件箱"
+    },
+    "inbox.subtitle": {
+      "en": "Requests from your agents",
+      "zh-Hans": "来自你的 Agent 的请求"
+    },
+    "inbox.waiting_for_me": {
+      "en": "Waiting for me",
+      "zh-Hans": "等待我处理"
+    },
+    "inbox.history": {
+      "en": "History",
+      "zh-Hans": "历史记录"
+    },
+    "inbox.empty": {
+      "en": "All caught up",
+      "zh-Hans": "全部处理完毕"
+    },
+    "inbox.select_request": {
+      "en": "Select a request on the left",
+      "zh-Hans": "选择左侧的一条请求查看详情"
+    },
+    "inbox.previous_request": {
+      "en": "Previous request",
+      "zh-Hans": "上一个请求"
+    },
+    "inbox.next_request": {
+      "en": "Next request",
+      "zh-Hans": "下一个请求"
+    },
+    "inbox.open_conversation": {
+      "en": "Open conversation",
+      "zh-Hans": "打开对话"
+    },
+    "inbox.open_in_session": {
+      "en": "Open in session",
+      "zh-Hans": "在会话中打开"
+    },
+    "inbox.back_to_inbox": {
+      "en": "Back to Inbox",
+      "zh-Hans": "返回收件箱"
+    },
+    "inbox.open_full_session": {
+      "en": "Open full session",
+      "zh-Hans": "打开完整会话"
+    },
+    "inbox.quick_reject": {
+      "en": "Quick reject",
+      "zh-Hans": "快速拒绝"
+    },
+    "inbox.kind.permission": {
+      "en": "Permission",
+      "zh-Hans": "权限请求"
+    },
+    "inbox.kind.question": {
+      "en": "Question",
+      "zh-Hans": "提问"
+    },
+    "inbox.kind.elevation": {
+      "en": "Admin for an agent",
+      "zh-Hans": "Agent 申请管理员权限"
+    },
+    "inbox.kind.thing": {
+      "en": "Thing request",
+      "zh-Hans": "条目请求"
+    },
+    "inbox.kind.mcp_sign_in": {
+      "en": "MCP sign-in",
+      "zh-Hans": "MCP 登录"
+    },
+    "inbox.status.waiting_approval": {
+      "en": "Waiting for approval",
+      "zh-Hans": "等待批准"
+    },
+    "inbox.status.waiting_answer": {
+      "en": "Waiting for an answer",
+      "zh-Hans": "等待答复"
+    },
+    "inbox.status.answered": {
+      "en": "Answered",
+      "zh-Hans": "已答复"
+    },
+    "inbox.status.approved": {
+      "en": "Approved",
+      "zh-Hans": "已批准"
+    },
+    "inbox.status.expired": {
+      "en": "Expired",
+      "zh-Hans": "已过期"
+    },
+    "inbox.status.closed": {
+      "en": "Closed",
+      "zh-Hans": "已关闭"
+    },
+    "inbox.status.withdrawn": {
+      "en": "Withdrawn",
+      "zh-Hans": "已撤回"
+    },
+    "inbox.decline_pending": {
+      "en": "Declining in 5 seconds",
+      "zh-Hans": "5 秒后拒绝"
+    },
+    "inbox.declined": {
+      "en": "Declined",
+      "zh-Hans": "已拒绝"
+    },
+    "inbox.not_sent": {
+      "en": "Not sent",
+      "zh-Hans": "未发送"
+    },
+    "inbox.declining": {
+      "en": "Declining request…",
+      "zh-Hans": "正在拒绝请求…"
+    },
+    "inbox.decline_failed": {
+      "en": "Could not decline that request.",
+      "zh-Hans": "无法拒绝该请求。"
+    },
+    "inbox.answered_by": {
+      "en": "Answered by {name}",
+      "zh-Hans": "由 {name} 回答"
+    },
+    "inbox.declined_by": {
+      "en": "Declined by {name}",
+      "zh-Hans": "由 {name} 拒绝"
+    },
+    "inbox.approved_by_until": {
+      "en": "{name} approved Admin at {place} until {until}",
+      "zh-Hans": "{name} 已批准在“{place}”的管理员权限，有效期至 {until}"
+    },
+    "inbox.closed_at": {
+      "en": "Closed {time}",
+      "zh-Hans": "关闭于 {time}"
+    },
+    "inbox.responses_count": {
+      "en": "{count} of {total} responded",
+      "zh-Hans": "已回复 {count}/{total}"
+    },
+    "inbox.context_source": {
+      "en": "Context",
+      "zh-Hans": "上下文"
+    },
+    "inbox.question.note": {
+      "en": "Additional note",
+      "zh-Hans": "补充说明"
+    },
+    "inbox.question.placeholder": {
+      "en": "Your answer",
+      "zh-Hans": "你的回答"
+    },
+    "inbox.question.invalid_choice": {
+      "en": "Please pick one of the listed options.",
+      "zh-Hans": "请选择列出的选项之一。"
+    },
+    "inbox.elevation.asks_for_admin": {
+      "en": "{asker} asks for Admin at {place}",
+      "zh-Hans": "{asker} 申请“{place}”的管理员权限"
+    },
+    "inbox.elevation.who_may_answer": {
+      "en": "Who may answer: Admins of the requested workspace (or the owner if there are none).",
+      "zh-Hans": "可答复者：所申请工作区的管理员（若无管理员，则为所有者）。"
+    },
+    "inbox.elevation.access": {
+      "en": "Access",
+      "zh-Hans": "权限"
+    },
+    "inbox.elevation.access_hint": {
+      "en": "Applies only at {place} for its main agent and subagents.",
+      "zh-Hans": "仅在“{place}”生效，由其主 Agent 和子 Agent 使用。"
+    },
+    "inbox.elevation.ends": {
+      "en": "Ends",
+      "zh-Hans": "结束时间"
+    },
+    "inbox.elevation.ends_hint": {
+      "en": "Ends automatically when time is up, or take it back anytime.",
+      "zh-Hans": "到期自动收回，也可以随时收回。"
+    },
+    "inbox.elevation.duration.minutes_15": {
+      "en": "In 15 minutes",
+      "zh-Hans": "15 分钟后"
+    },
+    "inbox.elevation.duration.hour_1": {
+      "en": "In 1 hour",
+      "zh-Hans": "1 小时后"
+    },
+    "inbox.elevation.duration.hours_4": {
+      "en": "In 4 hours",
+      "zh-Hans": "4 小时后"
+    },
+    "inbox.elevation.duration.day_1": {
+      "en": "In 1 day",
+      "zh-Hans": "1 天后"
+    },
+    "inbox.elevation.duration.week_1": {
+      "en": "In 1 week",
+      "zh-Hans": "1 周后"
+    },
+    "inbox.elevation.duration.take_back": {
+      "en": "Until I take it back",
+      "zh-Hans": "直到我收回"
+    },
+    "inbox.request_unavailable": {
+      "en": "This request is unavailable.",
+      "zh-Hans": "此请求不可用。"
+    },
+    "inbox.load_failed": {
+      "en": "Could not load Inbox.",
+      "zh-Hans": "无法加载收件箱。"
+    },
+    "collab.send_to_agent": {
+      "en": "Send to agent",
+      "zh-Hans": "发送给 Agent"
+    },
+    "collab.md.read": {
+      "en": "Read",
+      "zh-Hans": "阅读"
+    },
+    "collab.md.select_to_comment": {
+      "en": "Select any text in the document to add a comment.",
+      "zh-Hans": "选中正文任意文字可添加评论。"
+    },
+    "collab.canvas.pen": {
+      "en": "Pen",
+      "zh-Hans": "画笔"
+    },
+    "collab.canvas.text": {
+      "en": "Text",
+      "zh-Hans": "文本"
+    },
+    "collab.canvas.eraser": {
+      "en": "Eraser",
+      "zh-Hans": "橡皮擦"
+    },
+    "collab.canvas.ink": {
+      "en": "Ink",
+      "zh-Hans": "墨色"
+    },
+    "collab.canvas.gray": {
+      "en": "Gray",
+      "zh-Hans": "灰色"
+    },
+    "collab.canvas.red": {
+      "en": "Red",
+      "zh-Hans": "红色"
+    },
+    "collab.canvas.orange": {
+      "en": "Orange",
+      "zh-Hans": "橙色"
+    },
+    "collab.canvas.yellow": {
+      "en": "Yellow",
+      "zh-Hans": "黄色"
+    },
+    "collab.canvas.green": {
+      "en": "Green",
+      "zh-Hans": "绿色"
+    },
+    "collab.canvas.blue": {
+      "en": "Blue",
+      "zh-Hans": "蓝色"
+    },
+    "collab.canvas.violet": {
+      "en": "Violet",
+      "zh-Hans": "紫色"
+    },
+    "collab.canvas.thin": {
+      "en": "Thin",
+      "zh-Hans": "细"
+    },
+    "collab.canvas.medium": {
+      "en": "Medium",
+      "zh-Hans": "中"
+    },
+    "collab.canvas.thick": {
+      "en": "Thick",
+      "zh-Hans": "粗"
+    },
+    "collab.widget.version": {
+      "en": "Version {version}",
+      "zh-Hans": "版本 {version}"
+    },
+    "collab.widget.previous_version": {
+      "en": "Previous version",
+      "zh-Hans": "上一版本"
+    },
+    "collab.widget.next_version": {
+      "en": "Next version",
+      "zh-Hans": "下一版本"
+    },
+    "collab.widget.go_to_newest": {
+      "en": "Go to newest",
+      "zh-Hans": "转到最新版本"
+    },
+    "collab.widget.sandbox": {
+      "en": "Sandbox",
+      "zh-Hans": "沙箱"
+    },
+    "collab.widget.send_results": {
+      "en": "Send results to Pi",
+      "zh-Hans": "把结果发给 Pi"
+    },
+    "share.title": {
+      "en": "Share {name}",
+      "zh-Hans": "共享 {name}"
+    },
+    "share.people_with_access": {
+      "en": "People with access",
+      "zh-Hans": "有访问权限的用户"
+    },
+    "share.owner_from_pi": {
+      "en": "Owner · from Pi",
+      "zh-Hans": "所有者 · 来自此 Pi"
+    },
+    "share.session_agents": {
+      "en": "This session's main agent and subagents",
+      "zh-Hans": "这个会话的主 Agent 和子 Agent"
+    },
+    "share.admin_elevated": {
+      "en": "Admin · elevated",
+      "zh-Hans": "管理员 · 已提升权限"
+    },
+    "share.add_access": {
+      "en": "Add access",
+      "zh-Hans": "添加访问权限"
+    },
+    "share.agent_network_note": {
+      "en": "People here can message, read the answers of and stop the other sessions in the agent network of {place} through its agent.",
+      "zh-Hans": "此处的用户可以通过其 Agent，向“{place}”的 Agent 网络中的其他会话发送消息、读取其回答并停止它们。"
+    },
+    "share.by_link": {
+      "en": "Share by link",
+      "zh-Hans": "通过链接共享"
+    },
+    "share.create_link": {
+      "en": "Create link",
+      "zh-Hans": "创建链接"
+    },
+    "share.by_link_note": {
+      "en": "For people not in this Pi yet: anyone with the link joins with its role.",
+      "zh-Hans": "适用于尚未加入此 Pi 的用户：任何获得链接的人都会以该链接的角色加入。"
+    },
+    "share.used_invite_links": {
+      "en": "Used invite links",
+      "zh-Hans": "已使用的邀请链接"
+    },
+    "share.invite_usage": {
+      "en": "{role} · {used} of {total} · Joined: {names}",
+      "zh-Hans": "{role} · 已用 {used}/{total} 次 · 通过此链接加入：{names}"
+    },
+    "share.revoke_ellipsis": {
+      "en": "Revoke…",
+      "zh-Hans": "撤销…"
+    },
+    "share.access": {
+      "en": "Access",
+      "zh-Hans": "访问权限"
+    },
+    "settings.title": {
+      "en": "Global Settings",
+      "zh-Hans": "全局设置"
+    },
+    "settings.group.place": {
+      "en": "Place",
+      "zh-Hans": "位置"
+    },
+    "settings.group.current_session": {
+      "en": "Current session",
+      "zh-Hans": "当前会话"
+    },
+    "settings.group.model_agent": {
+      "en": "Model and Agent",
+      "zh-Hans": "模型与 Agent"
+    },
+    "settings.group.prompts_extensions": {
+      "en": "Prompts and extensions",
+      "zh-Hans": "提示词与扩展"
+    },
+    "settings.group.environment_security": {
+      "en": "Environment and security",
+      "zh-Hans": "环境与安全"
+    },
+    "settings.nav.model_providers": {
+      "en": "Model Providers",
+      "zh-Hans": "模型提供商"
+    },
+    "settings.nav.session_defaults": {
+      "en": "Session defaults",
+      "zh-Hans": "会话默认值"
+    },
+    "settings.nav.agents_skills": {
+      "en": "AGENTS.md and Skills",
+      "zh-Hans": "AGENTS.md 与技能"
+    },
+    "settings.nav.mcp_servers": {
+      "en": "MCP Servers",
+      "zh-Hans": "MCP 服务器"
+    },
+    "settings.nav.coding_tools": {
+      "en": "Coding tools",
+      "zh-Hans": "编程工具"
+    },
+    "settings.nav.context_tools": {
+      "en": "Context tools",
+      "zh-Hans": "上下文工具"
+    },
+    "settings.nav.model_tools": {
+      "en": "Model tools",
+      "zh-Hans": "模型工具"
+    },
+    "settings.nav.vault_backup": {
+      "en": "Vault and Backup",
+      "zh-Hans": "保险库与备份"
+    },
+    "settings.nav.your_settings": {
+      "en": "Your Settings",
+      "zh-Hans": "你的设置"
+    },
+    "settings.providers.section": {
+      "en": "Providers",
+      "zh-Hans": "提供商"
+    },
+    "settings.providers.add": {
+      "en": "Add a model provider",
+      "zh-Hans": "添加模型提供商"
+    },
+    "settings.providers.models_in_picker": {
+      "en": "Models in the picker",
+      "zh-Hans": "选择器中的模型"
+    },
+    "settings.providers.context_window": {
+      "en": "{size} context",
+      "zh-Hans": "{size} 上下文"
+    },
+    "settings.providers.thinking_range": {
+      "en": "Thinking: {from} to {to}",
+      "zh-Hans": "思考级别：{from} 到 {to}"
+    },
+    "settings.providers.cache": {
+      "en": "Cache",
+      "zh-Hans": "提示词缓存"
+    },
+    "settings.providers.keep_warm": {
+      "en": "Keep cache warm",
+      "zh-Hans": "保持缓存预热"
+    },
+    "settings.providers.keep_warm_hint": {
+      "en": "Refresh the cache before it expires when doing so is cheaper than rewriting it.",
+      "zh-Hans": "在对话的缓存过期前刷新缓存，前提是刷新比重新写入更省钱。"
+    },
+    "settings.providers.long_cache": {
+      "en": "Long cache retention",
+      "zh-Hans": "长缓存保留时长"
+    },
+    "settings.providers.waiting_sign_in": {
+      "en": "Waiting for sign in…",
+      "zh-Hans": "正在等待登录…"
+    },
+    "settings.appearance.backdrop_material": {
+      "en": "System backdrop material",
+      "zh-Hans": "系统背板材质"
+    },
+    "settings.appearance.palettes_count": {
+      "en": "Built-in palettes ({count} loaded)",
+      "zh-Hans": "内置调色板（已加载 {count} 套）"
+    },
+    "settings.defaults.model": {
+      "en": "Default model",
+      "zh-Hans": "默认模型"
+    },
+    "settings.defaults.model_hint": {
+      "en": "Model inherited by newly created sessions.",
+      "zh-Hans": "新建会话时自动继承的模型配置。"
+    },
+    "settings.defaults.thinking": {
+      "en": "Default thinking level",
+      "zh-Hans": "默认思考级别"
+    },
+    "settings.defaults.thinking_hint": {
+      "en": "Default thinking level for reasoning models.",
+      "zh-Hans": "支持推理的模型的默认思考级别。"
+    },
+    "settings.defaults.enter_send": {
+      "en": "Enter to send, Shift+Enter for newline",
+      "zh-Hans": "Enter 发送，Shift+Enter 换行"
+    },
+    "settings.defaults.enter_send_hint": {
+      "en": "When off, use the primary modifier key with Enter to send.",
+      "zh-Hans": "关闭后改为使用主修饰键加 Enter 发送。"
+    },
+    "settings.defaults.restore_layout": {
+      "en": "Restore last split layout on new sessions",
+      "zh-Hans": "新建会话自动恢复上次分屏布局"
+    },
+    "settings.tools.description": {
+      "en": "Agents read, write and edit files and run commands on the machine their session works on.",
+      "zh-Hans": "Agent 在其会话所在的机器上读取、写入和编辑文件，并运行命令。"
+    },
+    "settings.tools.section": {
+      "en": "Tools",
+      "zh-Hans": "工具"
+    },
+    "settings.tools.read_files": {
+      "en": "Read files",
+      "zh-Hans": "读取文件"
+    },
+    "settings.tools.read_files_desc": {
+      "en": "Read files.",
+      "zh-Hans": "读取文件。"
+    },
+    "settings.tools.write_files": {
+      "en": "Write files",
+      "zh-Hans": "写入文件"
+    },
+    "settings.tools.write_files_desc": {
+      "en": "Create files and overwrite them.",
+      "zh-Hans": "创建和覆盖文件。"
+    },
+    "settings.tools.edit_files": {
+      "en": "Edit files",
+      "zh-Hans": "编辑文件"
+    },
+    "settings.tools.edit_files_desc": {
+      "en": "Change parts of files.",
+      "zh-Hans": "修改文件的部分内容。"
+    },
+    "settings.tools.run_commands": {
+      "en": "Run commands",
+      "zh-Hans": "运行命令"
+    },
+    "settings.tools.run_commands_desc": {
+      "en": "Run commands in a shell.",
+      "zh-Hans": "在 Shell 中运行命令。"
+    },
+    "settings.tools.ask_first": {
+      "en": "Ask first",
+      "zh-Hans": "执行前询问"
+    },
+    "settings.tools.outside_folder": {
+      "en": "Paths outside the project folder",
+      "zh-Hans": "写入项目文件夹之外的路径"
+    },
+    "settings.tools.outside_folder_hint": {
+      "en": "Requests go to Inbox.",
+      "zh-Hans": "请求会进入收件箱。"
+    },
+    "settings.tools.network_commands": {
+      "en": "Commands that access the network",
+      "zh-Hans": "访问网络的命令"
+    },
+    "settings.tools.all_commands": {
+      "en": "All commands",
+      "zh-Hans": "所有命令"
+    },
+    "settings.tools.output_limits": {
+      "en": "Output limits",
+      "zh-Hans": "输出限制"
+    },
+    "settings.tools.lines": {
+      "en": "Lines",
+      "zh-Hans": "行数"
+    },
+    "settings.tools.lines_hint": {
+      "en": "Maximum lines returned by file reads and commands.",
+      "zh-Hans": "文件读取和命令最多返回这么多行。"
+    },
+    "settings.tools.size_hint": {
+      "en": "Commands show only the end; full output is saved to a file.",
+      "zh-Hans": "命令只显示末尾，完整输出另存为文件。"
+    },
+    "settings.tools.lines_value.one": {
+      "en": "{count} line",
+      "zh-Hans": "{count} 行"
+    },
+    "settings.tools.lines_value.other": {
+      "en": "{count} lines",
+      "zh-Hans": "{count} 行"
+    },
+    "settings.mcp.section": {
+      "en": "MCP servers",
+      "zh-Hans": "MCP 服务器"
+    },
+    "settings.mcp.needs_sign_in": {
+      "en": "Sign-in required",
+      "zh-Hans": "需要登录"
+    },
+    "settings.mcp.tools_count.one": {
+      "en": "{count} tool",
+      "zh-Hans": "{count} 个工具"
+    },
+    "settings.mcp.tools_count.other": {
+      "en": "{count} tools",
+      "zh-Hans": "{count} 个工具"
+    },
+    "settings.device.remote_ssh": {
+      "en": "Remote SSH hosts",
+      "zh-Hans": "远程 SSH 主机"
+    },
+    "settings.device.local_workspace": {
+      "en": "Local device workspace",
+      "zh-Hans": "本设备工作区"
+    },
+    "settings.device.local_workspace_hint": {
+      "en": "Direct access to the current machine's files and terminals without SSH tunnels.",
+      "zh-Hans": "直接访问本设备的文件与终端，无需配置 SSH 隧道。"
+    },
+    "plugins.title": {
+      "en": "Plugins",
+      "zh-Hans": "插件"
+    },
+    "plugins.all_up_to_date": {
+      "en": "All plugins up to date",
+      "zh-Hans": "所有插件均已是最新"
+    },
+    "plugins.changes_to_apply.one": {
+      "en": "{count} change to apply",
+      "zh-Hans": "{count} 项更改待应用"
+    },
+    "plugins.changes_to_apply.other": {
+      "en": "{count} changes to apply",
+      "zh-Hans": "{count} 项更改待应用"
+    },
+    "plugins.apply_changes.one": {
+      "en": "Apply {count} change",
+      "zh-Hans": "应用 {count} 项更改"
+    },
+    "plugins.apply_changes.other": {
+      "en": "Apply {count} changes",
+      "zh-Hans": "应用 {count} 项更改"
+    },
+    "plugins.apply_changes_generic": {
+      "en": "Apply changes",
+      "zh-Hans": "应用更改"
+    },
+    "plugins.applying": {
+      "en": "Applying…",
+      "zh-Hans": "正在应用…"
+    },
+    "plugins.restart_needed": {
+      "en": "Restart needed",
+      "zh-Hans": "需要重启"
+    },
+    "plugins.base_files_changed.one": {
+      "en": "Base files changed since the server started: {count} file",
+      "zh-Hans": "服务器启动后基础文件已更改：{count} 个文件"
+    },
+    "plugins.base_files_changed.other": {
+      "en": "Base files changed since the server started: {count} files",
+      "zh-Hans": "服务器启动后基础文件已更改：{count} 个文件"
+    },
+    "plugins.add_and_update": {
+      "en": "Add and update",
+      "zh-Hans": "添加和更新"
+    },
+    "plugins.add_plugin": {
+      "en": "Add plugin",
+      "zh-Hans": "添加插件"
+    },
+    "plugins.add_placeholder": {
+      "en": "npm:…, git:…, a git URL, or a folder on the server's machine",
+      "zh-Hans": "npm:…、git:…、Git 网址，或服务器所在机器上的文件夹"
+    },
+    "plugins.updates": {
+      "en": "Plugin updates",
+      "zh-Hans": "插件更新"
+    },
+    "plugins.checked_at": {
+      "en": "Checked {time}",
+      "zh-Hans": "检查于 {time}"
+    },
+    "plugins.updates_available.one": {
+      "en": "{count} plugin update",
+      "zh-Hans": "{count} 个插件更新"
+    },
+    "plugins.updates_available.other": {
+      "en": "{count} plugin updates",
+      "zh-Hans": "{count} 个插件更新"
+    },
+    "plugins.check_for_updates": {
+      "en": "Check for updates",
+      "zh-Hans": "检查更新"
+    },
+    "plugins.update_all": {
+      "en": "Update all ({count})",
+      "zh-Hans": "全部更新（{count}）"
+    },
+    "plugins.check_automatically": {
+      "en": "Check automatically",
+      "zh-Hans": "自动检查"
+    },
+    "plugins.group.yours": {
+      "en": "Yours",
+      "zh-Hans": "你的插件"
+    },
+    "plugins.group.earendil": {
+      "en": "Earendil",
+      "zh-Hans": "Earendil"
+    },
+    "plugins.new_version_installed": {
+      "en": "new version installed",
+      "zh-Hans": "已安装新版本"
+    },
+    "plugins.local_folder": {
+      "en": "Local folder",
+      "zh-Hans": "本地目录"
+    },
+    "plugins.source_update": {
+      "en": "{source} · {current}, update to {target}",
+      "zh-Hans": "{source} · {current}，可更新到 {target}"
+    },
+    "plugins.state.turning_on": {
+      "en": "Turning on",
+      "zh-Hans": "待启用"
+    },
+    "plugins.state.turning_off": {
+      "en": "Turning off",
+      "zh-Hans": "待停用"
+    },
+    "plugins.changes_applied": {
+      "en": "Plugin changes applied.",
+      "zh-Hans": "已应用插件更改。"
+    },
+    "account.nav.you": {
+      "en": "You",
+      "zh-Hans": "你"
+    },
+    "account.nav.profile": {
+      "en": "Profile",
+      "zh-Hans": "个人资料"
+    },
+    "account.nav.yours": {
+      "en": "Your preferences",
+      "zh-Hans": "你的偏好设置"
+    },
+    "account.nav.prefs": {
+      "en": "Preferences",
+      "zh-Hans": "偏好设置"
+    },
+    "account.nav.keys": {
+      "en": "Keyboard shortcuts",
+      "zh-Hans": "键盘快捷键"
+    },
+    "account.nav.security": {
+      "en": "Sign-ins and security",
+      "zh-Hans": "登录与安全"
+    },
+    "account.nav.another": {
+      "en": "Sign in another device",
+      "zh-Hans": "登录另一台设备"
+    },
+    "account.nav.signins": {
+      "en": "Sign-ins",
+      "zh-Hans": "登录"
+    },
+    "account.nav.signout": {
+      "en": "Sign out",
+      "zh-Hans": "退出登录"
+    },
+    "account.preferences.title": {
+      "en": "Preferences",
+      "zh-Hans": "偏好设置"
+    },
+    "account.preferences.close": {
+      "en": "Close",
+      "zh-Hans": "关闭"
+    },
+    "account.preferences.appearance": {
+      "en": "Appearance",
+      "zh-Hans": "外观"
+    },
+    "account.preferences.text_size": {
+      "en": "Text size",
+      "zh-Hans": "文字大小"
+    },
+    "account.preferences.text_size_hint": {
+      "en": "{up} for bigger text, {down} for smaller",
+      "zh-Hans": "{up} 放大，{down} 缩小"
+    },
+    "account.preferences.region": {
+      "en": "Language and region",
+      "zh-Hans": "语言和地区"
+    },
+    "account.preferences.language": {
+      "en": "Language",
+      "zh-Hans": "语言"
+    },
+    "account.preferences.language_hint": {
+      "en": "Classic uses this language too",
+      "zh-Hans": "经典模式也使用此语言"
+    },
+    "account.preferences.language.system": {
+      "en": "System language",
+      "zh-Hans": "系统语言"
+    },
+    "account.preferences.language.zh_hans": {
+      "en": "简体中文",
+      "zh-Hans": "简体中文"
+    },
+    "account.preferences.language.en": {
+      "en": "English",
+      "zh-Hans": "English"
+    },
+    "account.preferences.transcript": {
+      "en": "Transcript",
+      "zh-Hans": "对话记录"
+    },
+    "account.preferences.detail": {
+      "en": "Detail level",
+      "zh-Hans": "详细程度"
+    },
+    "account.preferences.detail_hint": {
+      "en": "How much of each turn the transcript shows",
+      "zh-Hans": "对话记录中每个轮次显示多少内容"
+    },
+    "account.preferences.standard": {
+      "en": "Standard",
+      "zh-Hans": "标准"
+    },
+    "account.preferences.this_pi": {
+      "en": "This Pi",
+      "zh-Hans": "此 Pi"
+    },
+    "account.preferences.start_app": {
+      "en": "Start app",
+      "zh-Hans": "起始应用"
+    },
+    "account.preferences.start_app_hint": {
+      "en": "The app everyone lands on by default",
+      "zh-Hans": "所有人默认进入的应用"
+    },
+    "account.preferences.home": {
+      "en": "Home",
+      "zh-Hans": "主页"
+    },
+    "account.preferences.theme.default_dark": {
+      "en": "Default Dark",
+      "zh-Hans": "默认深色"
+    },
+    "account.preferences.theme.merino_dark": {
+      "en": "Merino Dark",
+      "zh-Hans": "Merino 深色"
+    },
+    "account.preferences.theme.default_light": {
+      "en": "Default Light",
+      "zh-Hans": "默认浅色"
+    },
+    "account.preferences.theme.merino_light": {
+      "en": "Merino Light",
+      "zh-Hans": "Merino 浅色"
+    },
+    "account.keys.search_commands": {
+      "en": "Search commands",
+      "zh-Hans": "搜索命令"
+    },
+    "account.keys.search_by_keys": {
+      "en": "Search by pressing keys",
+      "zh-Hans": "通过按键搜索"
+    },
+    "account.keys.reset_shortcut": {
+      "en": "Reset shortcut",
+      "zh-Hans": "重置快捷键"
+    },
+    "account.keys.also_on": {
+      "en": "Also on: {command}",
+      "zh-Hans": "也用于：{command}"
+    },
+    "account.keys.group.panes": {
+      "en": "Panes",
+      "zh-Hans": "窗格"
+    },
+    "account.keys.group.window": {
+      "en": "Window",
+      "zh-Hans": "窗口"
+    },
+    "account.keys.group.canvas": {
+      "en": "Canvas",
+      "zh-Hans": "白板"
+    },
+    "account.keys.group.tour": {
+      "en": "Build your Pi",
+      "zh-Hans": "打造你的 Pi"
+    },
+    "account.device.one_time_link": {
+      "en": "One-time link",
+      "zh-Hans": "一次性链接"
+    },
+    "account.device.sign_in_link": {
+      "en": "Sign-in link",
+      "zh-Hans": "登录链接"
+    },
+    "account.device.qr_label": {
+      "en": "The sign-in link as a QR code",
+      "zh-Hans": "登录链接的二维码"
+    },
+    "account.device.open_before": {
+      "en": "Open this link on the other device before {time}, or scan its QR code.",
+      "zh-Hans": "请在 {time} 之前在另一台设备上打开此链接，或扫描其二维码。"
+    },
+    "account.device.works_once": {
+      "en": "It works once; a new link replaces it.",
+      "zh-Hans": "链接只能使用一次；生成新链接后，此链接即失效。"
+    },
+    "account.device.make_new_link": {
+      "en": "Make a new link",
+      "zh-Hans": "生成新链接"
+    },
+    "account.device.other_ways": {
+      "en": "Other ways",
+      "zh-Hans": "其他方式"
+    },
+    "account.device.this_pi_in_radius": {
+      "en": "This Pi in Radius",
+      "zh-Hans": "Radius 中的此 Pi"
+    },
+    "account.device.radius_hint": {
+      "en": "Open Radius on the other device and sign in with the same account to reach this Pi.",
+      "zh-Hans": "在另一台设备上打开 Radius，用同一账号登录后即可访问此 Pi。"
+    },
+    "account.device.copy_address": {
+      "en": "Copy address",
+      "zh-Hans": "复制网址"
+    },
+    "account.device.proxy_hint": {
+      "en": "Forwarded by a reverse proxy or tunnel.",
+      "zh-Hans": "由反向代理或隧道转发。"
+    },
+    "status.connecting": {
+      "en": "Connecting…",
+      "zh-Hans": "正在连接…"
+    },
+    "status.offline": {
+      "en": "Offline",
+      "zh-Hans": "离线"
+    },
+    "status.operation_failed": {
+      "en": "Operation failed: {message}",
+      "zh-Hans": "操作失败：{message}"
+    },
+    "status.theme_changed": {
+      "en": "Theme: {name}",
+      "zh-Hans": "主题：{name}"
+    },
+    "status.backdrop_changed": {
+      "en": "Backdrop: {name}",
+      "zh-Hans": "背板材质：{name}"
+    },
+    "status.model_changed": {
+      "en": "Model: {name}",
+      "zh-Hans": "模型：{name}"
+    },
+    "status.thinking_changed": {
+      "en": "Thinking level: {level}",
+      "zh-Hans": "思考级别：{level}"
+    },
+    "status.no_data": {
+      "en": "No data",
+      "zh-Hans": "暂无数据"
+    },
+    "status.not_connected": {
+      "en": "Not connected",
+      "zh-Hans": "未连接"
+    }
+  }
+}

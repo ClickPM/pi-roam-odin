@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
 > **状态**：计划已确认（2026-12-24），代码尚未动工。
-> **基线**：代码停在 `6b5bbee`（其后的提交只改文档与设计稿），设计稿为 `cd77e4c`（119 张画板），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **基线**：代码停在 `6b5bbee`（其后的提交只改文档与设计稿），设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -15,6 +15,7 @@
 | **D3** | Windows 的构建与测试在 S1 进入 CI；IME 与系统材质仍需真机验收 | S1、每个迭代 |
 | **D4** | 放弃 1.10 兼容，`peerDependencies` 收紧到 `>=1.11.0 <1.12.0` | S3 |
 | **D5** | 界面一律以最新设计稿为准，已实现的代码向设计稿对齐。Windows 增加 `Ctrl+Alt+G` 切换重制与经典 | SD，其余画板随各迭代 |
+| **D6** | 界面支持简体中文与英文，在 Your Settings → Preferences 切换，默认跟随系统语言。文字统一放在 [`i18n-tokens.json`](i18n-tokens.json) | S1（底座与改用键）、S2（设置入口与同步） |
 
 **D4 的影响**：[`todo.md`](todo.md) 与 [`architecture.md`](architecture.md) 记载保留 1.10 是为了兼容 macOS 正式版内置的 `1.10.0` 运行时。收紧后，仍停留在该版本的 Pi 装不上本插件，重制版会停在经典模式。S1、S2 不依赖这项改动，所以放到 S3，动手前先确认正式版客户端内置的运行时版本（见 S3-0）。
 
@@ -23,6 +24,12 @@
 - 稿子里有、后端还没接的控件先不显示，等对应迭代接上数据后再出现。
 - 依据的先后：[`design/canvas/`](design/canvas/README.md) 的画板，其次[原型](design/prototype/index.html)（画布上是静态画面的交互看原型），再次 [`design-system.md`](design-system.md)。Windows 外壳只看画布，原型的 Windows 模式没有跟进。
 - D2 不变：提权、分享等画板仍是目标，只是排在 S8+。
+
+**D6 的边界**
+- 语言选择不另存一份，读写上游的个人偏好 `pi.chrome.language`（`null` 为跟随系统，另有 `zh-Hans`、`en`），所以两套界面的语言始终一致。插件通过公开契约 `@earendil-works/pi-roam/v1/preferences` 的 `MyPreferences` 读写。
+- 用户在经典模式选了其他语言时，重制版显示英文，不改写该值。
+- 只翻译界面自己的文字。会话、消息、请求标题、插件名等后端内容原样显示。
+- 中文术语以上游 `translations` 插件的 `zh-Hans/GLOSSARY.md` 为准。画板里的中英混排只是示意，以 `i18n-tokens.json` 为准。
 
 ---
 
@@ -67,6 +74,7 @@ flowchart LR
 5. **测试不得发明上游能力**：mock 对象上只能出现上游契约里有的方法；Odin 的 fixture 与插件实际发送的类型一致。
 6. **空载零帧**：新增动画、计时与相对时间都不得让静态界面持续请求帧。
 7. **改到哪块画板，就对齐哪块**：按[附录 D](#附录-d画板与代码对照) 打开对应设计稿逐项对照，macOS 与 Windows 两套外壳都要看。暂时对不上的写明原因，不留默认的旧样式。
+8. **界面文字走键**：新增或改到的界面文字与无障碍标签先写进 [`i18n-tokens.json`](i18n-tokens.json) 的两种语言，代码只引用键。两种语言都要看截图，确认没有截断或错位。
 
 ### 统一验证命令
 
@@ -117,7 +125,7 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### S1-A 公共底座（先合并，其余各线以它为基线）
 
-独占文件：`odin/src/proto/stream.odin`、`odin/src/engine.odin`、`odin/src/ui/shell.odin`、`odin/src/ui/widgets.odin`、`odin/src/engine_test.odin`、`odin/src/craft_test.odin`、`odin/tools/visual_review/main.odin`
+独占文件：`odin/src/proto/stream.odin`、`odin/src/engine.odin`、`odin/src/ui/shell.odin`、`odin/src/ui/widgets.odin`、`odin/src/engine_test.odin`、`odin/src/craft_test.odin`、`odin/tools/visual_review/main.odin`，以及新增的 `odin/src/ui/i18n.odin`、`odin/src/honesty_test.odin`
 
 - [ ] **A1 发送模式**：新增 `Send_Mode :: enum {Steer, Follow_Up, Chat}` 替换字符串；`build_call_transcript_send` 的 `mode` 去掉默认值，改为必传。
 - [ ] **A2 新建会话**：`create_new_session` 传入选中的 `project_id`；没有选中项目时不带该字段。
@@ -129,8 +137,9 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 - [ ] **A5 延迟拒绝**：`Decline` 点击后先挂起 5 秒再发 `inbox.respond`，期间可撤销。到点唤醒用现有的 `wakeup` 消息。切到经典模式时立即发出；断线时标为"未发送"并允许重试。
 - [ ] **A6 删除无答案的批准入口**：无障碍动作只保留 `Decline`，并走 A5 的同一条路径。
 - [ ] **A7 清理 `shell.odin` 的假数据**：`shell_init` 里的模型、思考深度、文件名、项目名、`plugins_pending_count = 1`；Rail 的假 Things；Changes 标签的兜底计数 `"3"`。
-- [ ] **A8 诚实性测试**：新增 `odin/src/honesty_test.odin`，用空 `Stream_Store` 遍历全部路由、Settings 分区、pane 与 Session Info 标签，断言绘制文本不含[附录 C](#附录-c诚实性测试的禁用文本) 的字符串。初始带一份按画板列出的豁免表，其他各线完成后删除自己的条目。
+- [ ] **A8 诚实性测试**：新增 `odin/src/honesty_test.odin`，用空 `Stream_Store` 遍历全部路由、Settings 分区、pane 与 Session Info 标签，断言绘制文本不含[附录 C](#附录-c诚实性测试的禁用文本) 的字符串。初始带一份按画板列出的豁免表，其他各线完成后删除自己的条目。同一次遍历还要用"伪语言"（每条文字都加标记）找出没有走键的界面文字，豁免按画板记录。
 - [ ] **A9 fixture 纠正**：测试与 `visual_review` 的数据改用插件真实的字段类型。
+- [ ] **A10 双语底座**：新增 `odin/src/ui/i18n.odin`，编译期嵌入 `i18n-tokens.json`，提供按键取文字与占位符替换（对照表里占位符与中文之间统一留空格，代入的值以汉字相接时去掉该空格）；语言按系统偏好顺序取第一个支持的（`zh*` 用简体中文，`en*` 用英文），都没有时用英文；`shell.odin`、`widgets.odin` 以及 A1–A9 新增或改到的文字全部改用键。S1 只跟随系统语言，切换入口在 S2。
 
 ### S1-B 插件
 
@@ -143,6 +152,8 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 - [ ] **B5 跨端 fixture**：新增 `plugin/test/fixtures/*.json`，由插件测试断言与适配器输出一致，Odin 测试用 `#load` 读取同一份文件。先覆盖 `sessions.list`、`inbox.list`、`transcript.entries`。
 
 ### S1-C 画板清理（C1–C4 可由不同人并行）
+
+每条线同时把自己文件里留下来的界面文字改用 `i18n-tokens.json` 的键，缺的键补在对应区域，并删除 A8 里自己的豁免。
 
 - [ ] **C1 Inbox** — `board_inbox.odin`：删除假命令框、两套假选项、3 条假历史与假引用文案。详情区只展示真实标题与摘要，操作为 `Decline` 和"在经典模式中处理"。"Open conversation"选中对应会话。
 - [ ] **C2 Home / Settings** — `board_home.odin`、`board_settings.odin`：
@@ -176,7 +187,8 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 3. 真机：从 Home、Settings、Inbox、会话页分别按 `F5`，经典模式落在同一页。
 4. 真机：点 `Decline` 后 5 秒内撤销，请求仍在等待；不撤销则在经典模式显示为已拒绝。
 5. 界面与无障碍树里都没有能触发 `approve`、插件开关或 Apply 的入口。
-6. 统一验证命令全绿，CI 三个平台均有结果。
+6. 系统语言为简体中文与英文时，各画面的界面文字分别为全中文与全英文，后端内容除外。
+7. 统一验证命令全绿，CI 三个平台均有结果。
 
 ---
 
@@ -187,9 +199,9 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | 线 | 文件 | 工作 |
 | :---: | :--- | :--- |
 | **S2-A 底座**（先合并） | 新增 `odin/src/subscriptions.odin`；`engine.odin`、`shell.odin`、`proto/stream.odin` | 由当前路由、会话、可见 pane、文件路径、Diff 路径与范围推导"应有订阅"，与已有订阅比对后统一 `sub` / `unsub`，替换 `engine.odin:483` 与 `shell.odin:1885` 的重复逻辑；`snap` 与 `ops` 核对 `subId`，过期的丢弃；带 `subId` 的 `error` 记为该 topic 的错误状态，不再弹成操作失败 |
-| **S2-B 插件** | `plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | `git.status` 与 `git.diff` 增加 `scope?: "uncommitted" \| "branch"`；`providers` 增加 `status: "signedIn" \| "signInAgain"`，`connected` 改为与它一致 |
+| **S2-B 插件** | `plugin/protocol.ts`、`stream.ts`、`test/`、`docs/protocol.md` | `git.status` 与 `git.diff` 增加 `scope?: "uncommitted" \| "branch"`；`providers` 增加 `status: "signedIn" \| "signInAgain"`，`connected` 改为与它一致；新增 topic `preferences`（`{ language: string \| null }`）与方法 `preferences.set_language`（`zh-Hans`、`en` 或 `null`），来源是 `MyPreferences`，键为 `pi.chrome.language` |
 | **S2-C Coding** | `board_coding.odin` | Changes、Files、Terminals 读 store；渲染全部 hunk；`files.read` 处理 `binary` 与 `size`；Tool 与 Thinking 按 `entry.id` 独立折叠；`Uncommitted / Branch` 切换 |
-| **S2-D 其余画板** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`menu.odin` | Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 恢复，用真实 id 与真实待应用数 |
+| **S2-D 其余画板** | `board_home.odin`、`board_settings.odin`、`board_collab.odin`、`menu.odin` | Home、Providers、Plugins、Session Info 读 store；Plugins 开关与 Apply 恢复，用真实 id 与真实待应用数；Account 的 Preferences 页按 `AccountPreferences` 画板接上主题与语言，字号、详细程度、起始应用在接上后端前不显示 |
 
 **数据语义**
 - `scope` 缺省时保持现有行为，由 Odin 显式发送 `uncommitted`。上游 `Stack.revisions` 最新在前，未提交改动是 `kind: "working"` 的首项；没有改动时返回空列表，不回退到分支范围。
@@ -201,7 +213,8 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 2. Changes 默认只含未提交改动，与 `git status` 一致；切到 `Branch` 后与经典模式一致。
 3. 用真实项目打开 Files、Changes、Terminals、Session Info、Home、Plugins，内容与经典模式一致。
 4. 停用再启用一个插件并 Apply，经典模式显示相同结果。
-5. 统一验证命令全绿。
+5. 在任一套界面切换语言，另一套随即使用同一语言；重启后保持不变；选"系统语言"后跟随系统。
+6. 统一验证命令全绿。
 
 ---
 
@@ -504,9 +517,10 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 | `board_inbox.odin` | `Inbox`、`InboxList`、`InboxHistory`、`InboxConversation` | S4 |
 | `board_home.odin` | `Home`、`Start`、`StartComposer`、`LocationMenu` | S2 |
 | `board_home.odin` | `HomeRadius`、`HomeTour`、`TourCard`、`StartCreateFolder` | S8+ |
-| `board_settings.odin` | `Plugins`、`Settings`（Model Providers）、`SettingsNav`、`AccountNav`、`AccountKeys` | S2；快捷键页 SD |
+| `board_settings.odin` | `Plugins`、`Settings`（Model Providers）、`SettingsNav`、`AccountNav`、`AccountPreferences`、`AccountKeys` | S2；快捷键页 SD |
 | `board_settings.odin` | `SettingsTools`、`SettingsProject`、`AccountDevice`、`DeviceLink`、`Share`、`SharePanel` | S8+，之前是经典模式卡片 |
 | `board_collab.odin` | `SessionInfo` | S2 |
 | `board_collab.odin` | `DocMarkdown`、`DocCanvas`、`DocWidget` | 经典模式卡片 |
 | `widgets.odin`、`theme.odin`、`icons.odin` | `Button` 等 15 张元素画板；`Colors`、`Typography`、`Icons`、`Spacing`、`Glass`、`Motion` | 随用到的迭代 |
+| `i18n.odin`（S1-A 新增） | 语言下拉见 `AccountPreferences`；全部画板的界面文字见 `i18n-tokens.json` | S1；下拉 S2 |
 | `theme.odin`、`gpu/`：主题与材质 | `Theme*` 6 张、`WinLight`、`WinAcrylic`、`WinMenusLight`、`Backdrop` | 每个迭代都抽查深色与浅色 |

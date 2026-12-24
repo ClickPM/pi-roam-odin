@@ -1,11 +1,11 @@
 # 设计画布源文件
 
-Claude 设计画布《Pi Roam Remastered 设计稿》的源文件，由 [`../prototype/index.html`](../prototype/index.html) 拆分而来，共 119 张画板。文件与画布逐字节一致。
+Claude 设计画布《Pi Roam Remastered 设计稿》的源文件，由 [`../prototype/index.html`](../prototype/index.html) 拆分而来，共 121 张画板。文件与画布逐字节一致。
 
 | 页 | 画板 | 内容 | 文件（省略 `.dc.html`） |
 | :--- | ---: | :--- | :--- |
-| macOS 外壳 | 29 | 29 张 `1440×900` 界面状态，按原型 7 个板块编号，相关入口之间用链接跳转 | `Main`、`CodingBranch`、`CodingElevated`、`CodingAddView`、`CodingCompact`、`CodingSessionSettings`、`CodingTerminals`、`Menus`、`Palette`、`PaletteMessages`、`Inbox`、`InboxHistory`、`InboxConversation`、`Start`、`StartCreateFolder`、`Home`、`HomeRadius`、`HomeTour`、`Settings`、`SettingsTools`、`SettingsProject`、`AccountDevice`、`AccountKeys`、`Share`、`Plugins`、`DocMarkdown`、`DocCanvas`、`DocWidget`、`SessionInfo` |
-| Windows 外壳 | 33 | 外壳规格，同样 29 张界面的 Windows 版，另有浅色与 Acrylic 三张 | `WinShell`、`Win` 加上上一行的同名文件，如 `WinMain`、`WinInbox`，以及 `WinLight`、`WinAcrylic`、`WinMenusLight` |
+| macOS 外壳 | 30 | 30 张 `1440×900` 界面状态，按原型 7 个板块编号，相关入口之间用链接跳转 | `Main`、`CodingBranch`、`CodingElevated`、`CodingAddView`、`CodingCompact`、`CodingSessionSettings`、`CodingTerminals`、`Menus`、`Palette`、`PaletteMessages`、`Inbox`、`InboxHistory`、`InboxConversation`、`Start`、`StartCreateFolder`、`Home`、`HomeRadius`、`HomeTour`、`Settings`、`SettingsTools`、`SettingsProject`、`AccountDevice`、`AccountKeys`、`AccountPreferences`、`Share`、`Plugins`、`DocMarkdown`、`DocCanvas`、`DocWidget`、`SessionInfo` |
+| Windows 外壳 | 34 | 外壳规格，同样 30 张界面的 Windows 版，另有浅色与 Acrylic 三张 | `WinShell`、`Win` 加上上一行的同名文件，如 `WinMain`、`WinInbox`，以及 `WinLight`、`WinAcrylic`、`WinMenusLight` |
 | 组件 | 30 | 可复用组件，由界面画板引用 | `Rail`、`RailCompact`、`Backdrop`、`WindowActions`、`CaptionButtons`、`Transcript`、`ChangesPane`、`FilesPane`、`InboxList`、`QueuedMessage`、`SettledRequest`、`ReviewThread`、`ChatDock`、`Composer`、`StartComposer`、`RequestCard`、`ElevationRequest`、`ContextMenu`、`PathMenu`、`AddViewMenu`、`LocationMenu`、`ElevationPopover`、`Dropdown`、`CommandPalette`、`MessageSearch`、`SharePanel`、`TourCard`、`SettingsNav`、`AccountNav`、`DeviceLink` |
 | 元素 | 15 | 可调元素与全状态表 | `Button`、`IconButton`、`StatusChip`、`Toggle`、`CheckRow`、`Segmented`、`Tab`、`MenuItem`、`Avatar`、`Toast`、`Field`、`ButtonStates`、`ControlStates`、`FeedbackStates`、`ListStates` |
 | 基础规范 | 6 | 颜色、字体、图标、间距、毛玻璃、动效 | `Colors`、`Typography`、`Icons`、`Spacing`、`Glass`、`Motion` |
@@ -21,7 +21,8 @@ Claude 设计画布《Pi Roam Remastered 设计稿》的源文件，由 [`../pro
 
 ## 与原型的关系
 
-- 完整交互以原型为准。画布上可操作的只有级联菜单（安全三角、`200 ms` 等待、10× 慢放）、下拉、开关、勾选、分段切换、侧栏条目显示和动效重播，排队消息编辑、审批撤销等流程是静态画面。
+- 完整交互以原型为准。画布上可操作的只有级联菜单（安全三角、`200 ms` 等待、10× 慢放）、下拉、语言切换、开关、勾选、分段切换、侧栏条目显示和动效重播，排队消息编辑、审批撤销等流程是静态画面。
+- `AccountPreferences` 的语言下拉可以切换，对话框里的文字随之变成中文或英文；其余画板的中英混排只是示意，两种语言的正式文字见 [`../../i18n-tokens.json`](../../i18n-tokens.json)。
 - 画布没有 `1:1 dp` 开关：界面字号比程序内 `dp` 值大 `2 px`。
 - Windows 外壳以画布为准，原型里的 Windows 模式只换了窗控，没有跟进下面这些差异。
 - 主题和材质按画板单独设置，跳转后不沿用。

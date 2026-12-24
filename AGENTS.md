@@ -36,6 +36,7 @@
 | `odin/src/ui/` | 布局、控件、菜单与各画板（`board_*.odin`） |
 | `odin/src/{gpu,ime,a11y}/` | 渲染与字体、输入法、无障碍 |
 | `hosts/macos/`、`hosts/windows/` | SwiftUI + Metal、WinUI 3 + DX12 薄宿主 |
+| `docs/i18n-tokens.json` | 界面文字的中英文对照，编译期嵌入 Odin |
 | `odin/tools/visual_review/` | 离屏渲染画板截图，输出到 `.artifacts/visual-review/` |
 
 ## 命令
@@ -85,6 +86,7 @@ Windows 用 `.\scripts\check-zero-fork.ps1` 与 `.\odin\build.ps1 -Test`，宿�
 ## 代码约定
 
 - **Odin**：Tab 缩进；类型 `Ada_Case`，过程与变量 `snake_case`，常量 `SCREAMING_SNAKE_CASE`。每帧的临时字符串用 `context.temp_allocator`，跨帧保存的必须克隆并在 `*_destroy` 里释放。`odin test` 报告的泄漏一律修掉。
+- **界面文字**：先写进 `docs/i18n-tokens.json` 的 `en` 与 `zh-Hans`，Odin 代码只引用键。中文术语以 `vendor/pi/apps/roam/plugins/translations/catalogs/zh-Hans/GLOSSARY.md` 为准，后端内容不翻译。
 - **TypeScript**：由 Biome 与 `tsc` 约束，提交前运行 `npm run format`。持有的 Chord 引用必须在 `finally` 或 teardown 里释放。
 - **注释**：解释原因与限制，不复述代码。
 

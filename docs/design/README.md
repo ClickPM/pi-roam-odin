@@ -14,10 +14,11 @@
 | 文件 / 目录 | 说明 |
 | :--- | :--- |
 | [`prototype/index.html`](./prototype/index.html) | **定稿交互设计原型（单文件离线可打开，约 `260 KB`）**：完整覆盖 7 张 `1440×900` 桌面画板，支持 `#board-1` 至 `#board-7` 锚点直达、4 套主题实时切换（`Default Dark/Light`、`Merino Dark/Light`）、`Mica / Acrylic` 背板切换、`macOS / Windows` 窗控切换、`字号 1:1 dp` 切换、三级安全三角实时体验（含 10× 慢放与「演示斜移」）与全链路可操作流程。画板 01 另有「单人 / 协作」切换。 |
-| [`canvas/`](./canvas/README.md) | **设计画布源文件（119 张 `.dc.html` 画板）**：由原型拆分的 29 张界面，macOS 与 Windows 两套外壳各一份，另有 30 个组件、元素状态表、基础规范与主题对照，附 `glass-odin.css` 主题变量和四张背板图。需在 Claude 设计画布中查看，交互以原型为准。 |
+| [`canvas/`](./canvas/README.md) | **设计画布源文件（121 张 `.dc.html` 画板）**：由原型拆分的 30 张界面，macOS 与 Windows 两套外壳各一份，另有 30 个组件、元素状态表、基础规范与主题对照，附 `glass-odin.css` 主题变量和四张背板图。需在 Claude 设计画布中查看，交互以原型为准。 |
 | [`gap-signoff-v1.11.md`](./gap-signoff-v1.11.md) | **G1–G10 缺口核销对照表**：每项缺口落在哪些画板与文档，以及需要同步给 `plugin/` 和 `odin/src/ui/` 的后续工作。 |
 | [`../design-system.md`](../design-system.md) | **完整工程级设计系统规范 (`Glass-Odin v1.0`)**：含 19+5 语义色彩令牌、OKLab+WCAG 派生公式、三层半透明与无阴影污染毛玻璃管线、`glass_blur.wgsl` 与 `ui_uber.wgsl`（4 条带 `erf` 阴影）完整着色器代码、Odin 浮层入场与 `8dp / 200ms` 安全三角实现代码、11 条缓动曲线及 15 类组件精确度量。 |
 | [`../design-tokens.json`](../design-tokens.json) | **机器可读全量设计令牌 JSON**：43 套内置调色板（28 暗 + 15 亮）、毛玻璃参数矩阵、圆角/间距/层级栈与缓动曲线定义。 |
+| [`../i18n-tokens.json`](../i18n-tokens.json) | **中英文界面文案对照表**：每个键对应 `en` 与 `zh-Hans` 两种文字，中文术语沿用上游官方翻译。画板里的中英混排只是示意，界面文字以此为准。 |
 | [`requirements.md`](./requirements.md) | **产品设计需求说明书**：7 张核心画板功能清单、双模切换（重制/经典）约束与评审维度。 |
 | [`../upstream-frontend-audit.md`](../upstream-frontend-audit.md) | **上游 `v1.11.0` 前端全量分析**：相对 `b525f59` 的逐模块演进与提交全清单、4 大应用、1 个全局个人设置模态路由、10 大会话分屏窗格、3 类协作实体与配置实体清单（直接对照仓库内 `vendor/pi/apps/roam/` 源码）。 |
 | [`screenshots/`](./screenshots/) | **15 张上游 `b525f59` 真实运行 `1440×900` 实景参考截图**（含暗色与亮色对照）。未随 `v1.11.0` 重拍，侧栏、标签栏、Dock、Inbox 等已变化的部分以原型为准。 |
