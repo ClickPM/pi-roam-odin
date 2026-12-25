@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）、S7 收尾（`34fd0f9`、`bb40d50`）、SD-A（`a4db0dd`）、SD-B（`5de8950`）与 SD-C（`cc04a81`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 进行中（SD-A → SD-B → SD-C → SD-D）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）、S7 收尾（`34fd0f9`、`bb40d50`）、SD-A（`a4db0dd`）、SD-B（`5de8950`）、SD-C（`cc04a81`）与 SD-D（`7e60a6b`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 进行中（SD-A → SD-B → SD-C → SD-D → SD-E）。
 > **基线**：代码基于 `bb40d50`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -1680,6 +1680,8 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 | Session Info 页签 | 与 Inbox 相同的下划线页签 | 按钮式页签 | D |
 | Inbox 详情 | 内容宽 `584`，头部是图标块加两行来历 | 宽 `640`，头部是两个胶囊，来历在标题下面 | D |
 | 图标 | `Terminals` 用 `square-terminal`，刷新用 `refresh-cw`，新增的文件用 `file-plus`，语言用 `languages` | `terminal`、`rotate-ccw`、`file-code`、`globe` | D |
+| Inbox 图标与历史行 | 权限提升是闪电；历史行有一行原因 | 盾牌；没有原因 | E |
+| Home 右栏、Session Info 内边距 | 两栏都有 `background`；内容左右 `24` | 右栏透明；左右 `16` | E |
 
 已经一致、不用改的：Windows 三键的宽度与颜色（`PiWindow.Remastered.cs`）；等宽字体 Cascadia Mono；放不下时未选中的标签只留图标。
 
@@ -2025,6 +2027,37 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
   - Home 测试：字标只栅格化一次；图集重置后再次出现；静止后不请求帧。
   - 新增截图，中英文各一张：`Settings` 的 `Model Providers`（有数据）、`Home`、`Start`、`Plugins`（有待应用改动）、Inbox 详情、Inbox 历史、Session Info 单窗格铺满、终端列表。都用 `1440 × 900`；`Home`、`Plugins`、Inbox 详情再各加一张 Windows。`480 × 600` 下 `Home`、`Plugins` 与 Inbox 详情各一张，确认没有横向溢出。
   - 旧断言因为新布局必须改的，改成新布局的数值，不能删除或放宽。
+
+### SD-E：SD 收尾
+
+文件：`odin/src/ui/board_inbox.odin`、`board_collab.odin`、`board_home.odin`、`board_settings.odin`、`shell.odin`、`odin/src/engine.odin`、`odin/src/gpu/surface.odin`、`odin/src/proto/stream.odin`、`odin/src/engine_test.odin`、`s7a_test.odin`、`sdc_test.odin`、`sdd_test.odin`、新的 `odin/src/sde_test.odin`、`odin/tools/visual_review/main.odin`。对照画板：`Inbox`、`InboxHistory`、`InboxList`、`ElevationRequest`、`SettledRequest`、`SessionInfo`、`Home`，以及各自的 `Win*`。
+
+这一轮只修 SD-D 审查发现的问题，不加新功能，**不改协议、插件、C ABI、控制消息与宿主**。按严重程度排列。
+
+- [ ] **E1 Windows CI 失败**（复现，`7e60a6b`，run `51866563214`）— `test_sdc_c2_tab_strip_scroll_and_vertical_wheel` 报 `Markdown table must be wider than the Chat pane`。表格在 macOS 字体下宽 `707`，窗格 `602`，只超出 `105`；Windows 的 Segoe UI 更窄，超出量就不够了。本机用 `-define:PI_ODIN_DEFAULT_PLATFORM=windows` 跑的仍是 macOS 字体，测不出来。把表格加到至少 `12` 列，使它在任何字体下都超过窗格宽的 `1.5` 倍，断言改成按倍数判断。`sdc_test.odin`、`sdd_test.odin` 里其他依赖文字宽度、余量又小的断言一并检查。
+- [ ] **E2 Inbox 详情头部的链接被挤没**（复现）— "在会话中打开"是去会话的唯一入口，但它和种类、时间一起被压缩。英文界面下窗口宽 `620`、`640` 时宽度是 `0`，`680` 时 `10`，`760` 时 `34`，`900` 时 `61`，完整宽度是 `77`；中文在 `560–680` 也不完整。`620`、`640` 时状态胶囊还超出右栏（`622` 对 `614`）。原因是窄布局按窗口宽判断（`sh.win_w < 620`），没有看详情自己的宽度。
+  - 链接与分隔点不可压缩，先省略种类和时间；第一行先省略会话名，再省略请求方名字。种类与时间被省略时，完整文字仍在无障碍名称里。
+  - 头部的窄布局改按详情内容宽判断：小于 `420` 时状态胶囊换到第二行，左缘与图标块对齐。待回答与历史共用这条规则。
+  - 左栏宽改成一条连续的规则：`left_w = min(452, max(avail_w * 0.3825, min(280, avail_w * 0.45)))`，去掉在 `600` 处的跳变（现在窗口拉宽 `1`，左栏从 `251` 跳到 `300`）。
+  - 展开侧栏后留给 Inbox 的宽度不足 `420` 时，侧栏自动收成窄条（写进 `shell_rail_is_forced_mini`，只在 Inbox 页生效）。现在窗口宽 `560` 时详情只剩 `137`。
+- [ ] **E3 七处测试什么都没测到**（复现）— `fmt.tprintf` 把 JSON 里的单个 `{` 当成格式指令，拼出来的是乱码，引擎解析失败后静静忽略：`sdd_test.odin` 的两条安全区消息，`s7a_test.odin` 的五条（随机步骤测试从 `78c053d` 起一直在空跑）。
+  - 改成 `{{`、`}}` 或 `strings.concatenate`。在审查副本里修好后十四个相关测试都通过，没有藏着产品问题；如果这边修完有失败，先按产品问题查。
+  - 防止再发生：`parse_page_message` 与 `parse_stream_frame` 收到不是合法 JSON 的文本时计数，引擎用 `host_log` 记一条警告（只写来源与字节数，**不写内容**）；`mock_host_destroy` 看到这条警告就用 `log.error` 让测试失败。故意发送坏 JSON 的测试在 `Mock_Host_State` 上显式声明。这一步可能再揭出别的空跑测试，一并修掉。
+- [ ] **E4 丢掉的一帧不会补画**（读代码发现）
+  - 字形图集在一帧中途装满时，这一帧里没放进去的字和字标是空白；`needs_reset` 要到下一帧开头才清空图集，但没有人请求下一帧，静止的界面会一直缺字。画完后如果 `needs_reset` 为真，就再请求**一帧**；如果连续两帧都装满（一帧的字形本来就放不下），不再继续请求。
+  - `gpu_surface_render_frame` 在 `.Outdated`、`.Lost` 时重新配置后返回 `false`，这一帧同样丢了。让它区分"已显示、跳过、需要重试"三种结果（`.Timeout` 也算需要重试），需要重试时保持 `v.dirty = true` 并返回 `true`，连续最多 `3` 次，成功一次就清零。放弃时必须把 `v.dirty` 设回 `false`，否则 `view_mark_dirty` 不会再请求帧，界面就卡住了。`.Occluded` 与 `.Error` 维持现状。
+  - 测试：图集装满后恰好多出一帧、缺的字补上、随后静止不再请求帧；一帧本身超出图集时不会无限出帧；重试的计数与放弃用可以单独测的过程验证，不依赖真实 GPU。
+- [ ] **E5 Session Info 标题行在窄窗格里放不下**（复现）— 英文界面、窗格宽 `300` 时最右侧按钮超出窗格 `2`，右侧内边距也没了。窗格宽小于 `340` 时左右内边距改为 `8`、页签间距改为 `10`。
+- [ ] **E6 权限提升用错图标**（画板差异）— "Admin for an agent"在画板里是闪电，`inbox_kind_info` 用的是盾牌。改成 `.Zap`，待回答列表、历史、详情头部与请求卡片都会跟着变；普通的权限请求仍是 `.Shield`。
+- [ ] **E7 Inbox 历史行少一行原因**（画板差异）— 标题与状态行之间补上 `item.why`：样式与待回答行里的原因相同，没有内容或与标题相同时不占位置。
+- [ ] **E8 Home 右栏与左栏底色不一致**（SD-D 引入）— 右栏的提供方卡片和它的状态卡片（加载、出错、空）去掉底色后变成透明，左栏仍是 `background`。画板两栏都有 `background`。只在 Home 补上，设置弹窗里保持透明。
+- [ ] **E9 Session Info 内容的左右内边距**（画板差异）— 四个页签都改为 `24`，下 `28`（现在是 `16` 与 `20`）；窗格宽小于 `480` 时仍用 `16`。最宽 `860` 不变。
+- [ ] **E10 过期的说明** — `board_inbox.odin` 开头的注释还写着顶部栏有 `Open conversation`，按现在的结构改写。
+- [ ] **E11 测试与截图**
+  - `sde_test.odin`：Inbox 详情在窗口宽 `480` 到 `1440`、每 `20` 一档，待回答与历史、中英文、两个平台都核对：链接宽度不小于文字的自然宽度，头部所有控件在右栏以内，右栏宽不小于 `220`；侧栏状态不变时左栏宽随窗口单调不减。找不到控件就失败。
+  - Session Info 在 `300`、`340`、`480`、`900` 宽的窗格里，标题行所有控件都在内边距以内，两种语言都测。
+  - E6、E7、E8 各一条断言（图标种类、原因文字、两栏卡片底色相同）。
+  - 新增截图，中英文各一张：Inbox 待回答详情 `640`、`760`、`900` 宽，Inbox 历史 `760` 宽，Session Info 在 `300` 宽窗格里。原有截图有变化的只应是 Inbox、Home 与 Session Info，其他画面变了要说明原因。
 
 **完成标准**
 1. 上面差异表的每一行都已对齐，或写明为什么暂时不对齐。
