@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）与 S7 收尾（`34fd0f9`、`bb40d50`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 未开始。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）与 S7 收尾（`34fd0f9`、`bb40d50`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 进行中（SD-A → SD-B → SD-C）。
 > **基线**：代码基于 `bb40d50`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -232,7 +232,7 @@ S1-A 复查发现的问题（B6–B10 已用临时测试复现，B11 来自读�
   - `⌘K`：只列真实的会话、项目与主题；删除假消息、假模型、假思考深度、假文档，以及没有对应动作的页与命令；项目名的 `pi-roam-odin` 兜底也删除。
   - 模型与思考深度：没有真实列表与写入方法，删除下拉框、`.Set_Model` / `.Set_Thinking` 与"已切换"提示，S4 恢复。
   - 菜单：删除没有动作的项（`Copy`、`Quote in reply`、`Comment on line…`、`Blame line`、`Revert change…`、`Things here`、切换 `Things`）；`Split Down` 实际是向右分，删除；`Close the pane` 接上真实动作，否则删除；主题分组的数量用真实长度，不写死 28 与 15。
-  - 快捷键标注：`shell_handle_key` 只处理 `⌘K`、`⌘N`、`⌘B`、`⌘,`、`F5`、`Esc`、Inbox 的 `J` / `K` 与输入框编辑键，其余标注全部去掉，包括 `Steer` 旁的 `⏎`。SD-2 实现后再逐个恢复。
+  - 快捷键标注：`shell_handle_key` 只处理 `⌘K`、`⌘N`、`⌘B`、`⌘,`、`F5`、`Esc`、Inbox 的 `J` / `K` 与输入框编辑键，其余标注全部去掉，包括 `Steer` 旁的 `⏎`。SD-B 实现后再逐个恢复。
   - 标题栏：删除头像 `C` / `Click` 与"重制"等中英混排文字，头像位置用通用图标；调试用的 `aim ±8 dp` 不显示在界面上。
   - 菜单标签现在是"中文 / English"连写，全部改用键，由调用方传入 `I18n_State`。
 
@@ -1644,109 +1644,157 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 
 ## 9. SD：设计对齐
 
-**目标**：外壳、标签条、侧栏与快捷键和最新设计稿一致，两个平台都对齐。S2-A 合并后即可开始，与 S3–S7 并行，MVP 验收前必须完成。
+**目标**：外壳、标签条、侧栏与快捷键和最新设计稿一致，两个平台都对齐。MVP 验收前必须完成。
 
-这批新稿只新增了 Windows 外壳，macOS 画板的内容没有变化。下面的差异一部分来自新稿，一部分是代码原本就没跟上设计稿。
+2026-12-25 按 `51a3177` 重新核对过一遍。S2–S7 期间已经对齐的有：`+` 菜单里假的 `Things here` 二级菜单已删除，`menu_format_shortcut` 的修饰键顺序已正确，`Preferences` 里已有主题卡片、语言与完整调色板。下表是还没对齐的部分。
 
-| 位置 | 设计稿 | 现有代码 |
-| :--- | :--- | :--- |
-| Windows 标题栏高 | `48` | 收到安全区前按 `38`（`titlebar.odin:12`），宿主的兜底值是 `52`（`OdinLayer.cs:255`、`:326`） |
-| Windows 右侧让位 | 三键 `138` 加间隔 `8` | 收到安全区后为 `146`，正确；收到前只留 `138` |
-| Windows 切换键 | `F5`、`Ctrl+Alt+G` | 只有 `F5`（`plugin/web.tsx:50`、`OdinLayer.cs:134`） |
-| Windows 快捷键写法 | `Ctrl+Shift+F`、`Ctrl+Alt+Q`、`Enter`、`Backspace` | `Shift+Ctrl+F`、`Alt+Ctrl+Q`、`⏎`、`Bksp`（`widgets.odin:423`） |
-| Windows 界面字体 | Segoe UI Variable Text，其次 Segoe UI | 只加载 `segoeui.ttf`（`font.odin:154`） |
-| 标题栏右侧 | `重制 / 经典`，然后是账户 | 多出 `+`、插件、主题三个按钮；账户在切换控件左边；文案是 `Classic`（`titlebar.odin:65`） |
-| 页面标题 | `Inbox` 是加粗文字加一句灰色说明，不是标签 | 画成标签，写着 `Inbox · 审批中心`（`shell.odin:354`） |
-| 标签 | 宽 `64–192`，`+` 按钮 `26`、距末标签 `2` | 宽 `40–180`，`+` 按钮 `22`、间距 `3`（`shell.odin:659`、`:732`） |
-| `+` 菜单 | 一层三段 | `Things here` 是二级菜单，内容是假的（`menu.odin:964`） |
-| 侧栏宽 | `252` | `240`（`shell.odin:16`） |
-| 侧栏顶部 | 顶排只用来拖动窗口，下面依次是 `New`、`Search` 整行 | 顶排放了名称、搜索与 Inbox 图标，没有 `Search` 行（`shell.odin:883`） |
-| 侧栏底栏 | Home（彩色标志）、折叠、Inbox、Things、Settings | 缺 Inbox，标志是单色（`shell.odin:1151`） |
-| 收起后的侧栏 | 上：New、Search；下：Inbox、Settings、展开、Home | 上：Search、Inbox、New；标题栏还多一个展开按钮（`shell.odin:640`、`:1141`） |
-| 收起后首个标签 | macOS 右移 `28`，Windows 不右移 | macOS 右移 `30`（`MACOS_TRAFFIC_INSET` 为 `78`）；两端都被展开按钮再推开 |
+| 位置 | 设计稿 | 现有代码 | 轮次 |
+| :--- | :--- | :--- | :---: |
+| Windows 标题栏高 | `48` | 收到安全区前按 `38`；宿主的兜底值是 `52`（`OdinLayer.cs:258`、`:361`） | A |
+| Windows 右侧让位 | 三键 `138` 加间隔 `8` | 收到安全区前只留 `138`；全屏没有三键时仍留 `138` | A |
+| 标题栏右侧 | `重制 / 经典`，然后是账户（头像加名字） | 多出 `+`、插件、主题三个按钮；账户在切换控件左边，只有图标 | A |
+| 页面标题 | `Inbox` 是加粗文字加一句灰色说明，不是标签 | 画成标签（`titlebar_build`） | A |
+| 标签 | 宽 `64–192`、间距 `1`、选中的标签与窗格连成一体；`+` 按钮 `26` | 宽 `40–180`、间距 `3`、有描边；`+` 按钮 `22` | A |
+| 窗格 | 没有描边 | 有描边，当前窗格是强调色描边 | A |
+| `+` 菜单 | 宽 `200`、没有搜索框，只列还没打开的视图 | 有搜索框，已打开的也列出 | A |
+| 侧栏 | 宽 `252`；顶排只用来拖动窗口；`New`、`Search` 两个整行；行高 `32` | 宽 `240`；顶排放了名称、搜索与 Inbox 图标；没有 `Search` 行；行高 `28–30` | A |
+| 会话行 | 行首没有圆点，状态点在行尾代替时间 | 行首一直有圆点，空闲也画绿点 | A |
+| 侧栏底栏 | Home（彩色标志）、折叠、Inbox、Things、Settings | 缺 Inbox，标志是单色 | A |
+| 收起后的侧栏 | 上：New、Search；下：Inbox、Settings、展开、Home | 上：Search、Inbox、New；标题栏还多一个展开按钮 | A |
+| 收起后首个标签 | macOS 右移 `28`，Windows 不右移 | macOS 右移 `30`；两端都被展开按钮再推开 | A |
+| L1 上的次级文字 | `design-system.md` §7.3 的加强色 | 与窗格内用同一个灰 | A |
+| 快捷键写法 | Windows 用 `Ctrl+Shift+F`、`Ctrl+Alt+Q`、`Enter`、`Backspace` | 两份格式化函数：`widgets.odin:447` 的顺序与键名都不对，`menu.odin:1239` 不换键名 | B |
+| 快捷键动作 | 见 SD-B 的表 | 大多没有；`⌘K`、`⌘N`、`⌘B`、`⌘,` 不检查 `Alt` 与 `Shift` | B |
+| Windows 切换键 | `F5`、`Ctrl+Alt+G` | 只有 `F5` | B |
+| 主题与背板的位置 | `Your Settings → Preferences` | `Settings` 里还有一个 `Appearance` 分区 | B |
+| 分屏方向 | 右、下、左、上 | 只有左右两组，`Split Right` 打开的是 `Session Info` | C |
+| Windows 界面字体 | Segoe UI Variable Text，其次 Segoe UI | 只加载 `segoeui.ttf` | C |
 
-已经一致、不用改的：Windows 三键的宽度，悬停、按下与失焦颜色（`PiWindow.Remastered.cs:64`）；等宽字体 Cascadia Mono；放不下时未选中的标签只留图标。
+已经一致、不用改的：Windows 三键的宽度与颜色（`PiWindow.Remastered.cs`）；等宽字体 Cascadia Mono；放不下时未选中的标签只留图标。
 
-### SD-1 Windows 外壳
+**有意不同的地方**
 
-文件：`odin/src/ui/titlebar.odin`、`hosts/windows/OdinLayer.cs`
+- **`+` 菜单的 `New…`、"此处的条目"与蓝点**：要等 `session.things`、`things.create` 接上（S8+），在此之前不显示。侧栏底栏的 Things 三态同理。
+- **Plugins 页左上角的返回按钮**：画板没有，但它是这一页唯一看得见的出口，保留。
+- **macOS 真机的标题栏**：官方原生工具栏会占用标题栏一段宽度，安全区以宿主上报为准，画板的 `38` 是没有工具栏时的高度。
+- **字号**：画布的界面字号比程序内大 `2 px`，不算差异，本迭代不改字阶。
 
-- [ ] 平台为 Windows 且没有收到安全区时，标题栏高取 `48`，右侧让位取 `146`。
-- [ ] 宿主兜底高度由 `52.0` 改为 `48.0`，与上游 `TitleBarHeightOption.Tall` 一致。
-- [ ] 全屏时上游上报高度 `0` 且没有窗控，现在仍会退回默认高并留出 `138`（`titlebar.odin:49`）。改为不留窗控位置，切换控件仍可点。
+### SD-A：外壳、标签条与侧栏
 
-### SD-2 快捷键
+文件：`odin/src/ui/titlebar.odin`、`shell.odin`、`panes.odin`、`menu.odin`、`widgets.odin`、`theme.odin`、`icons.odin`、`hosts/windows/OdinLayer.cs`、`odin/tools/visual_review/main.odin`。对照画板：`Main`、`CodingCompact`、`CodingAddView`、`Rail`、`RailCompact`、`WindowActions`、`Tab`、`AddViewMenu`、`Inbox`、`Start`、`Home`、`Plugins`，以及各自的 `Win*`。
 
-文件：`plugin/web.tsx`、`plugin/test/bridge.test.tsx`、`hosts/windows/OdinLayer.cs`、`odin/src/ui/shell.odin`、`widgets.odin`、`menu.odin`
+这一轮不改协议、C ABI 与控制消息，不加快捷键，不动 `Appearance` 分区。下面的数字单位都是 `dp`。
 
+- [ ] **A1 标题栏高度与右侧让位**（`titlebar.odin`、`OdinLayer.cs`）
+  - `titlebar_compute_height` 改为带上平台：收到的高度在 `24–80` 之间就用它；没收到，或收到 `0`（全屏）时，macOS 用 `38`、Windows 用 `48`。
+  - Windows 右侧让位：没收到安全区时 `146`；收到且高度大于 `0` 时，取 `146` 与上报值中较大的一个；收到且高度为 `0` 时没有三键，不留窗控位置，和 macOS 一样只留右边距。
+  - macOS 右边距 `6`，与窗格右缘齐；上报的 `inset_right` 更大时用它。
+  - `OdinLayer.cs` 两处 `52.0` 改为 `48.0`。提成一个常量，`PiRemastered.Tests` 能测到就补一条。
+  - 测试：两个平台各测没收到、正常、全屏三种；全屏时账户按钮的右缘贴着窗口右边距，`重制 / 经典` 仍可点。
+- [ ] **A2 标题栏右侧**（`titlebar_build_right_controls`）
+  - 只留两样，从左到右：`重制 / 经典`、账户。删掉 `##tb_quick_menu`、`##tb_plugins_pill`、`##tb_theme_toggle`，以及不再有人用的 `Titlebar_Action` 成员、`quick_btn_rect`、无障碍节点常量与参数。对应功能仍在 `⌘K`、右键菜单与设置里，逐个确认入口还在。
+  - 切换控件高 `24`、圆角 `6`、内边距 `2`，两个按钮高 `20`、左右内边距 `8`、圆角 `4`，按钮之间没有间距，外框没有描边；选中的底色是 `overlay_tint` 的 `0.14`，深浅主题都一样。
+  - 账户是高 `26`、圆角 `13` 的胶囊，内边距左 `3` 右 `8`，间距 `6`：直径 `20` 的圆形头像（底色 `COLOR_PI_DOT_SKY`，字 `#071018`，内容是 `store.user_name` 的第一个字符，字母转大写），后面是名字。名字最宽 `96`，超出省略。`user_name` 为空时显示 `26` 的 `User` 图标按钮，不显示占位名字。
+  - 两样之间间距 `6`，左侧留 `10`。
+  - 窗口变窄时先收起名字，只留头像；`重制 / 经典` 在任何宽度下都完整可点。
+  - 右侧控件的宽度用实际文字宽度算，去掉写死的 `180` 与 `106`，标签条按它让位。
+- [ ] **A3 标签条与窗格**（`build_pane_group_column`、`pane_pod_tab_bridge_draw`）
+  - 标签高 `32`、贴底，宽 `64–192`，左内边距 `12`、右 `8`，间距 `7`，图标 `14`，标签之间 `1`。`Chat` 没有图标。选中且不是 `Chat` 的标签有 `18 × 18`、圆角 `4` 的关闭按钮。数量用 L1 三级文字色，不用强调色。
+  - 图标用文字的颜色：选中是 `text_color`，未选中是 L1 次级文字色；不用强调色。
+  - 选中的标签没有描边，底色与窗格相同，上方两角圆角 `6`。右下角有一个半径 `6` 的内凹圆角接到窗格上；左下角同样有，除非标签左缘与窗格左缘对齐，这时改为把窗格左上角画成直角。内凹圆角可以用 `dl_push_arc_ring` 加 `6 × 6` 的裁剪来画。
+  - 窗格左上角只在"选中的标签与窗格左缘对齐"时是直角，其余情况是圆角 `6`。单窗格页面（Inbox、Start、Plugins、经典模式卡片）四角都是圆角 `6`。
+  - 去掉窗格的描边，包括当前窗格的强调色描边。`##content_pod` 与 Inbox 的两块同样处理。
+  - `+` 按钮 `26 × 26`、圆角 `6`、图标 `16`，离末标签 `2`，底边距标题栏底 `3`。
+  - 放不下时按这个顺序收缩：先收账户名字；再把未选中的非 `Chat` 标签收成只有图标；仍放不下再压缩选中标签的文字。`+` 与关闭按钮任何时候都不变窄。去掉按标签个数写死的 `crowded` 一类分支，改为按实际宽度判断。
+  - 窄窗口的规则不变：macOS 原生工具栏让标签放不下时，标签移到第二行（`tabs_on_row2`）。
+- [ ] **A4 `+` 菜单**（`menu_open_add_view`、`populate_submenu_items`）
+  - 宽 `200`，没有搜索框，只有一层。
+  - 只列**还没打开**的视图，任意一组里打开了都算；顺序为 `Files`、`Terminals`、`Changes`、`Session Settings`、`Session Info`。右键菜单里的 `Add a view` 子菜单用同一份列表。
+  - 五个都打开时不显示 `+`，右键菜单也不显示这一项。上游同样如此（`hasAddChoices`）。
+  - 从哪一组的 `+` 打开，就放进哪一组（上游 `onAdd(pick, group)`）；从右键菜单打开时放进当前组。现在一律放进右组。
+  - 测试：每个列出的项都能打开对应视图，且打开后从菜单里消失，关闭后重新出现。
+- [ ] **A5 收起后的首个标签**
+  - 去掉 `##tb_rail_toggle` 的两处（标签条与 `titlebar_build`）。展开只靠侧栏底部的按钮与 `⌘B`。
+  - macOS 没有收到安全区时左侧让位由 `78` 改为 `76`，收起后（侧栏 `48`）首个标签正好右移 `28`；收到时照旧用上报值。Windows 不右移，标签贴住窗格左缘。
+- [ ] **A6 侧栏展开态**（`build_sidebar_rail`、`ui_session_row`）
+  - 默认宽 `252`，仍可在 `180–360` 之间拖动。
+  - 顶排与标题栏等高，留空，整块可拖动窗口。删掉 `emit_rail_header_items` 与 `use_second_row`。
+  - 下面是一个滚动区，内边距上下 `4`、左右 `8`，行与行之间没有间距，所有行高 `32`、圆角 `6`、左右内边距 `8`、图标 `16`、间距 `8`，悬停底色 `0.06`、选中 `0.12`。
+  - 依次为：`New` 整行（行尾不标快捷键，在新建页时选中）；`Search` 整行，行尾标 `⌘K`（Windows 为 `Ctrl+K`），是普通小字，不是按键框；`Pinned`、`Projects`、`Sessions` 三组；`Archive`（上方空 `8`，行尾箭头 `14`）。`New`、`Search` 随列表一起滚动，与稿子一致。
+  - 分组标题内边距 `12 8 4`。文字用 L1 三级文字色。
+  - 项目行只有文件夹图标与名称，去掉行首箭头；点击仍然折叠或展开，图标在打开与合上之间切换，无障碍节点要有展开状态。项目下的会话左内边距 `32`。
+  - 会话行：去掉行首圆点与置顶图标。行尾平时显示时间；运行中显示强调色圆点，失败红点，已停止黄点，有未读强调色圆点，显示圆点时不显示时间；圆点直径 `7`、左右各空 `3`。空闲且已读时没有圆点。悬停时换成 `⋯`。圆点是静态的，不为它请求帧。
+  - 空列表的提示改为引用 `New` 这一行，不再写"点击 +"。
+- [ ] **A7 侧栏底栏与收起态**
+  - 展开时底栏高 `44`，内边距左右 `8`、下 `6`，间距 `2`，按钮 `28`、圆角 `6`、图标 `16`。顺序为 Home（`18` 的彩色标志，复用 `Pi_Logo_Draw`）、收起、弹性空白、Inbox、Settings。
+  - Inbox 有等待项时，右上角有直径 `6` 的强调色圆点，距右 `4`、距上 `4`；在 Inbox 页时底色 `0.12`。数量写在无障碍名称里（现有的 `rail.inbox_unread.*`）。
+  - 收起时宽 `48`：顶排留空；上方是 `New`、`Search`，按钮 `32`、间距 `4`、上下内边距 `4`；底部从上到下为 Inbox、Settings、展开、Home，下内边距 `8`。中间不放内容。展开按钮用带箭头的面板图标（画板 `RailCompact` 里的 `m14 9 3 3-3 3`），`icons.odin` 没有就补上。
+  - 窗口窄于 `540` 时侧栏被强制收起，这时点展开没有效果，所以不显示展开按钮，`⌘B` 也不改变保存的状态。
+- [ ] **A8 L1 上的文字颜色**（`theme.odin`）
+  - `Theme` 增加两个派生色：L1 次级文字与 L1 三级文字。四套核心主题用 `design-system.md` §7.3 的表。其余调色板在 `background` 上求解：深色 `13.0:1` 与 `10.0:1`，浅色 `9.8:1` 与 `7.8:1`，达不到时取 `text_color`。
+  - 用在侧栏、标签条、标题栏右侧控件与 Inbox 标题的说明文字，也包括只有图标的按钮。窗格、菜单与弹窗里不用。
+  - 测试：43 套调色板都有值，且次级不弱于三级、三级不弱于 `text_muted_color` 在 `background` 上的对比度。
+- [ ] **A9 页面标题**（`titlebar_build`）
+  - Inbox：左侧留 `12`，加粗的 `Inbox` 后面空 `8` 接一句 L1 三级文字色的 `inbox.subtitle`，都不是标签，也不可点；放不下时先省略说明，再省略标题。
+  - Start、Home、Plugins 不显示标题；Plugins 保留返回按钮。经典模式卡片页用与 Inbox 相同的文字样式，只有标题。
+- [ ] **A10 截图**（`visual_review/main.odin`）
+  - Windows 场景的安全区统一为高 `48`、宽 `1294`、右 `146`（窄窗口按比例换算宽度），现在有六处是 `38`、`1302`、`138`。
+  - 场景的 `hello` 带上 `userName: "Ann"`，至少留一个没有 `userName` 的场景。
+  - 新增场景，都以画板的 `1440 × 900` 出图：`Main`、`CodingCompact`、`Inbox`、`Menus` 与对应的 `WinMain`、`WinCodingCompact`、`WinInbox`、`WinMenus`，再加 `WinLight`。另加 `CodingAddView` 一张，以及 Windows 全屏一张。
+  - 每个新场景用断言核对位置，误差不超过 `1`：标题栏高、侧栏宽、首个标签的左缘与上缘、`+` 的左缘、切换控件与账户的左右缘、底栏按钮的左缘。期望值从画板算出来写在场景旁边，注明来自哪张画板。
+- [ ] **A11 收尾**
+  - 现有测试里断言旧布局的（例如 `engine_test.odin:865` 起的工具栏避让）改为断言新布局，不能只删断言：标签仍要避开 `329` 宽的原生工具栏，标题栏控件仍然互不重叠，`480` 宽时 `Chat` 仍在第二行。
+  - `honesty_test` 的点击遍历覆盖新的侧栏行、底栏按钮与账户按钮，每个都要有效果。
+  - 展开、收起、窄窗口三种布局下空闲时不请求帧。
+  - 删掉不再引用的 i18n 键之前，先确认 `docs/i18n-tokens.json` 的键没有别处在用；画板里有、只是还没接数据的键保留。
+  - `docs/architecture.md`、`README.md` 里提到标题栏按钮的地方同步修改。
+
+### SD-B：快捷键与外观设置
+
+SD-A 审查后补全细节，这里先定范围与做法。
+
+文件：`plugin/web.tsx`、`plugin/test/bridge.test.tsx`、`odin/src/ui/shell.odin`、`widgets.odin`、`menu.odin`、`board_settings.odin`
+
+- [ ] **一份格式化函数**：`format_shortcut` 与 `menu_format_shortcut` 合成一个。Windows 按 Ctrl、Alt、Shift 的顺序，键名用 `Enter`、`Backspace`、`Tab`；macOS 按 `⌃⌥⇧⌘`。
+- [ ] **修饰键精确匹配**：macOS 只认 `⌘`，Windows 只认 `Ctrl`，其余修饰键必须完全相符。`AltGr` 等于 `Ctrl+Alt`，不能触发只写了 `Ctrl` 的快捷键。
 - [ ] **`Ctrl+Alt+G`**
-  - 插件：`ToggleEngine.keys` 改为 `["f5", "alt+mod+g"]`，`mod` 在 Windows 上就是 `Ctrl`；`onKeyDown` 的兜底判断同步放开。
-  - Windows 宿主：`focusHost` 增加第二个 `KeyboardAccelerator`。不用 `RegisterHotKey`，那是为了拦住 `F5` 刷新。
+  - 重制版里由 `shell_handle_key` 处理，走现有的 `toggle` 消息。Windows 宿主已经用 `StripAltGrModifiers` 去掉 `AltGr`，不需要改宿主。不用第二个 `KeyboardAccelerator`：它分不出 `AltGr+G`，匈牙利语等键盘会打不出 `]`。
+  - 经典模式里由插件自己的 `keydown` 处理，用 `getModifierState("AltGraph")` 排除 `AltGr`。不注册成上游的快捷键，上游的匹配同样分不出 `AltGr`。
   - 上线时同步 `README.md` 与 `architecture.md` 的快捷键说明。
-- [ ] **修饰键精确匹配**：现在 `ctrl || meta` 都算主修饰键，也不看 `Alt` 与 `Shift`，所以 Windows 上 `Ctrl+Alt+K` 会打开命令面板，macOS 上 `⌃K`、`⌃N` 会被抢走。改为 macOS 只认 `⌘`，Windows 只认 `Ctrl`，其余修饰键必须完全相符。`AltGr` 等于 `Ctrl+Alt`，不能触发只写了 `Ctrl` 的快捷键。
-- [ ] **写法**：Windows 按 Ctrl、Alt、Shift 的顺序，键名用 `Enter`、`Backspace`，与上游 `key-events.ts` 的 `otherModifiers` 一致。
-- [ ] **补齐下表**。先有动作，再恢复标注。
+- [ ] **补齐下表**，先有动作，再恢复标注。菜单、命令面板与 `Your Settings → Shortcuts` 都从同一张表取，`Shortcuts` 按 `AccountKeys` 分为 Coding、Panes、Window 三组，带搜索框。
+- [ ] **外观设置**：`Settings` 的 `Appearance` 分区并入 `Your Settings → Preferences`，背板材质一起移过去，不删除选项。稿子里材质没有选择入口，只作为画板的显示选项。
 
 | 命令 | macOS | Windows | 归属 |
 | :--- | :--- | :--- | :---: |
-| 搜索消息 | `⇧⌘F` | `Ctrl+Shift+F` | SD |
-| 切换会话 | `⌘J` | `Ctrl+J` | SD |
-| 打开 Inbox | `⇧⌘I` | `Ctrl+Shift+I` | SD |
-| 向右、向下分屏 | `⌘\`、`⇧⌘\` | `Ctrl+\`、`Ctrl+Shift+\` | SD |
-| 向左、向上分屏 | `⌥⌘←`、`⌥⌘↑` | `Ctrl+Alt+←`、`Ctrl+Alt+↑` | SD |
-| 放大窗格 | `⌘;` 然后 `Z` | `Ctrl+;` 然后 `Z` | SD |
-| 关闭窗格 | `⌘W` | `Ctrl+W` | SD |
-| 下一个标签 | `⌃Tab` | `Ctrl+Tab` | SD |
-| 切换模型 | `⇧⌘M` | `Ctrl+Shift+M` | S4 |
-| 引用回复 | `⌥⌘Q` | `Ctrl+Alt+Q` | S5 |
-| 评论某行 | `⌘/` | `Ctrl+/` | S8+ |
+| 切换会话 | `⌘J` | `Ctrl+J` | SD-B |
+| 打开 Inbox | `⇧⌘I` | `Ctrl+Shift+I` | SD-B |
+| 切换模型 | `⇧⌘M` | `Ctrl+Shift+M` | SD-B |
+| 放大窗格 | `⌘;` 然后 `Z` | `Ctrl+;` 然后 `Z` | SD-B |
+| 关闭标签 | `⌘W` | `Ctrl+W` | SD-B |
+| 下一个标签 | `⌃Tab` | `Ctrl+Tab` | SD-B |
+| 向右、向下分屏 | `⌘\`、`⇧⌘\` | `Ctrl+\`、`Ctrl+Shift+\` | SD-C |
+| 向左、向上分屏 | `⌥⌘←`、`⌥⌘↑` | `Ctrl+Alt+←`、`Ctrl+Alt+↑` | SD-C |
+| 引用回复 | `⌥⌘Q` | `Ctrl+Alt+Q` | S5 已完成 |
+| 搜索消息 | `⇧⌘F` | `Ctrl+Shift+F` | S8+，随 `⌘K` 真检索 |
+| 评论某行 | `⌘/` | `Ctrl+/` | S8+，随评审评论 |
 
 > 经典模式的默认键位不同：分屏、放大与关闭都在 `⌘;`（`Ctrl+;`）之后按第二个键，侧栏没有默认键位。上表的直达键只在重制版生效，不去改经典模式。自定义与重置快捷键走经典模式。
->
-> 菜单里的 `Split Down` 目前执行的是向右分屏（`menu.odin:980`），`panes.odin` 也只支持左右两组。向下、向左、向上分屏要先扩展窗格布局，做不完就不显示这几项。
 
-### SD-3 标题栏与标签条
+### SD-C：四向分屏、Windows 字体与逐张对照
 
-文件：`odin/src/ui/titlebar.odin`、`shell.odin`、`panes.odin`、`menu.odin`
+SD-B 审查后补全细节，这里先定范围与做法。
 
-- [ ] 右侧只留 `重制 / 经典` 与账户，顺序和度量按 `WindowActions`。账户名用 S3 的 `userName`，没有时只显示图标。
-- [ ] 主题入口：`⌘K` 的 `Switch theme…`、右键菜单，以及 `Your Settings → Preferences`。插件入口：设置导航底部的 `Plugins`。现有 `Appearance` 分区移到 `Preferences`。
-- [ ] Inbox 的标题按稿子改成文字；Start、Home、Plugins 不显示标题。
-- [ ] 标签宽 `64–192`、高 `32`、贴底；`+` 紧贴末标签；`+` 菜单一层三段，没有数据的段不显示。
-- [ ] 侧栏收起时，去掉标题栏里的展开按钮；macOS 首个标签右移 `28`，Windows 贴住左缘，并把窗格左上角补成直角。
-
-> 背板材质（Mica、Acrylic）在稿子里没有选择入口，只作为画板的显示选项。现有选项随 `Appearance` 一起移到 `Preferences`，不删除。
-
-### SD-4 侧栏
-
-文件：`odin/src/ui/shell.odin`、`icons.odin`
-
-- [ ] 默认宽 `252`，仍可拖动。顶排留空用于拖动窗口，与标题栏等高。
-- [ ] `New`、`Search` 两个整行，`Search` 行尾标 `⌘K`（`Ctrl+K`）。
-- [ ] 底栏依次为 Home（彩色标志）、折叠、Inbox（有等待项时带蓝点）、Settings。Things 三态等 `session.things` 接上后再放。
-- [ ] 收起态：New、Search 在上，Inbox、Settings、展开、Home 在下，中间不放内容。
-- [ ] L1 上的次级文字用 `design-system.md` §7.3 的加强色。
-
-> macOS 真机上官方原生工具栏会占用标题栏一段宽度，安全区以宿主上报为准，画板的 `38` 是没有工具栏时的高度。顶排留空后，现在为避让工具栏而另起一行的代码（`use_second_row`）可以删掉。
-
-### SD-5 Windows 字体
-
-文件：`odin/src/gpu/font.odin`
-
-- [ ] Segoe UI Variable 是可变字体，现在 Windows 用的 `stb_truetype` 不能选字重与光学尺寸。先花一天试 DirectWrite 光栅化，做法对应 macOS 的 `font_darwin.odin`。
-- [ ] 不可行就保留 Segoe UI，它是稿子字体栈的第二项，并在 `design-system.md` 写明原因。
-
-### SD-6 截图与对照
-
-文件：`odin/tools/visual_review/main.odin`
-
-- [ ] 现有的 Windows 截图用的是高 `38`、右侧 `138` 的安全区（`main.odin:401`），与真实值不符。改为高 `48`、右侧 `146`，并增加 `WinMain`、`WinLight`、`WinCodingCompact`、`WinInbox`、`WinMenus` 对应的画面。
-- [ ] macOS 同样补 `Main`、`CodingCompact`、`Inbox`、`Menus` 四张。
+- [ ] **四向分屏**（`panes.odin` 及所有用到两组布局的地方）
+  - 现在的两组布局表达不了"Chat 在左，Changes 在右上，Terminals 在右下"，默认布局下 `Split Down` 就需要第三组。改为最多四组的二叉树，参照上游 `plugins/layout/tree.ts`：节点是横向或纵向切分加比例，叶子是一组标签。
+  - 分屏把当前标签移到新的一组，与上游一致；一组只有一个标签时不能再分，菜单项与快捷键都不可用。现在的 `Split Right` 打开 `Session Info`，要改掉。
+  - 一轮做不完就保留左右两组，`Down`、`Left`、`Up` 不显示，差异写进上面"有意不同的地方"。
+- [ ] **Windows 字体**：Segoe UI Variable 是可变字体，现在 Windows 用的 `stb_truetype` 不能选字重与光学尺寸。试 DirectWrite 光栅化，做法对应 `font_darwin.odin`，任何一步失败都退回现在的实现；在 CI 的 Windows 任务里跑测试并产出截图来看效果。不可行就保留 Segoe UI，它是稿子字体栈的第二项，并在 `design-system.md` 写明原因。
+- [ ] **逐张对照**：SD-A 新增的截图与画板并排看一遍，剩余差异要么改掉，要么写进"有意不同的地方"。
 
 **完成标准**
 1. 上面差异表的每一行都已对齐，或写明为什么暂时不对齐。
-2. SD-6 的截图与设计稿并排对照，外壳各区的位置误差不超过 `1 dp`。画布的界面字号比程序内大 `2 px`，不算差异。
-3. Odin 测试覆盖：两个平台的快捷键写法、修饰键精确匹配、`Ctrl+Alt+G` 与 `AltGr`、安全区缺失时的标题栏高。
+2. 新增截图与设计稿并排对照，外壳各区的位置误差不超过 `1 dp`。画布的界面字号比程序内大 `2 px`，不算差异。
+3. Odin 测试覆盖：两个平台的快捷键写法、修饰键精确匹配、`Ctrl+Alt+G` 与 `AltGr`、安全区缺失与全屏时的标题栏高。
 4. 真机：Windows 上 `F5` 与 `Ctrl+Alt+G` 在两种模式下都能来回切换；最大化、还原、全屏后标题栏没有错位。
 5. 界面上每个快捷键标注都能触发对应动作。
 6. 统一验证命令全绿。
@@ -1778,8 +1826,8 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 | `elevation`、`thing`、`sign-in` 的审批问题来自读代码，尚未对真实服务器复现 | 至今未做。S1 验收前各触发一次，结果写进测试说明 |
 | 附录 B 的地址由上游路由代码推出，尚未在真机上逐条打开 | S1-A4 逐条验证后更新附录 |
 | Windows 只有 CI、没有真机时，IME 与材质问题会漏过 | S6 与 MVP 验收必须有真机结果，没有就不算完成 |
-| `SD` 与 S4、S7 都会碰 `shell.odin`、`menu.odin` | `SD-3`、`SD-4` 尽早合并；S4 在 `menu.odin` 只改模型与思考深度的下拉框 |
-| Windows 外壳目前没有真机截图，稿子的数值来自代码与上游源码 | SD-6 先在离屏截图里喂真实安全区，再上真机核对 |
+| `SD` 与 S4、S7 都会碰 `shell.odin`、`menu.odin` | 已按先后错开：S4–S7 完成后才开始 `SD-A` |
+| Windows 外壳目前没有真机截图，稿子的数值来自代码与上游源码 | SD-A 的 A10 先在离屏截图里喂真实安全区，再上真机核对 |
 | S1 期间审批都要切到经典模式，操作变多 | 深链直接落到该请求；S4 恢复 `question` |
 
 ---
