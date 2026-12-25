@@ -586,19 +586,24 @@ view_set_focus :: proc(v: ^View, focused: bool) {
 		if len(v.shell.focused_answer_request_id) > 0 {
 			v.shell.composer_focused = false
 			v.shell.composer_restore_focus = false
-		} else if ui.shell_composer_visible(&v.shell, &v.store) {
-			v.shell.composer_focused = true
-			v.shell.composer_restore_focus = false
-		} else {
-			// J3: Window regained focus while Composer is hidden (palette, Files pane, Settings):
-			// arm restore flag so Composer automatically regains focus once visible again.
+		} else if v.shell.composer_focused || v.shell.composer_restore_focus {
+			if ui.shell_composer_visible(&v.shell, &v.store) {
+				v.shell.composer_focused = true
+				v.shell.composer_restore_focus = false
+			} else {
+				// J3: Window regained focus while Composer is hidden (palette, Files pane, Settings):
+				// arm restore flag so Composer automatically regains focus once visible again.
+				v.shell.composer_focused = false
+				v.shell.composer_restore_focus = true
+			}
+		}
+	} else {
+		if v.shell.composer_focused {
 			v.shell.composer_focused = false
 			v.shell.composer_restore_focus = true
 		}
-	} else {
-		v.shell.composer_focused = false
-		v.shell.composer_restore_focus = false
 	}
+	ui.shell_sync_ime_target(&v.shell, &v.store)
 	view_mark_dirty(v)
 }
 

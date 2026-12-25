@@ -431,7 +431,7 @@ build_request_card :: proc(
 						if rsig.clicked {
 							request_draft_set_choice(draft, ch)
 							request_draft_set_error(draft, "")
-							shell_blur_inbox_answer(sh)
+							shell_leave_inbox_answer(sh, store)
 							sh.effects.dirty = true
 						}
 					}

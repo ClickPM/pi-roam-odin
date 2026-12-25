@@ -927,26 +927,26 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 以下都来自审查 `d52b2b1`，X1–X5 已用探针复现。
 
-- [ ] **X1 离开答复框后打的字丢了**（S4-C 引入）— `shell_active_text_target`、`shell_submit_inbox_answer`、`shell_handle_key`
+- [x] **X1 离开答复框后打的字丢了**（S4-C 引入）— `shell_active_text_target`、`shell_submit_inbox_answer`、`shell_handle_key`
   - 复现：在对话的卡片里提交答复，或按 `Esc` 离开答复框，接着打字，没有任何输入框收到。在 Inbox 答复后打开会话也一样。S4-C 之前这些字会进 Composer。原因是现在要求 `composer_focused` 为真，而这几条路径都没有把焦点交出去。
   - 分两种情况：
     - **用户自己离开**（提交、`Esc`、点选项）：Composer 可见就得到焦点；不可见就等它可见时得到（`composer_restore_focus`）。
     - **被动失去**（请求被别人处理、不能再答，包括弹层打开期间发生的）：不交给 Composer。用户可能正打到一半，随后的 `Enter` 会把半句话发给 Agent。W4 的这条测试保留。
-- [ ] **X2 点"停止"后断线，自己排队的消息丢了** — `shell_stop_session`、`shell_handle_transport_closed`
+- [x] **X2 点"停止"后断线，自己排队的消息丢了** — `shell_stop_session`、`shell_handle_transport_closed`
   - 复现：插件已经撤回了消息，结果还没回来就断线。重连后队列里没有，草稿里也没有，也没有提示。C5 只处理了单条撤回。
   - 停止时按 C5 记下该会话里自己的、`text` 不为空的排队消息，断线后走同一套判断与提示。收到结果或错误就丢弃这份记录。
   - 同一条消息既在单条撤回、又在停止的记录里时只判断一次，不能放回两份。多条放回时保持排队顺序。
-- [ ] **X3 撤回的结果抢走答复框的焦点** — `shell_put_back_draft`
+- [x] **X3 撤回的结果抢走答复框的焦点** — `shell_put_back_draft`
   - 复现：点"编辑"后马上去答复框打字，结果回来时焦点跳到 Composer，正在组字的内容也丢了。
   - 结果回来时答复框有焦点，就只放回草稿，不动焦点与组字。其他情况仍按 C3 聚焦 Composer。
-- [ ] **X4 组字期间打开弹层，未完成的内容进了弹层的搜索框** — `palette_open`、`menu_open_quick` 的调用处
+- [x] **X4 组字期间打开弹层，未完成的内容进了弹层的搜索框** — `palette_open`、`menu_open_quick` 的调用处
   - 复现：在 Composer 或答复框里组字时打开带搜索的菜单，或不经快捷键打开命令面板，随后上屏的文字进了搜索框。用 `⌘K` 打开时会清掉组字，没有这个问题。
   - 焦点从一个输入框换到另一个时，一律结束组字，在一处判断，不逐个入口处理。放回文字（C3）不算换输入框，组字要保留。
-- [ ] **X5 换页面后答复框仍有焦点** — `shell_on_route_or_session_changed`
+- [x] **X5 换页面后答复框仍有焦点** — `shell_on_route_or_session_changed`
   - 复现：在 Inbox 的答复框里打字，然后打开该会话，继续打的字进了对话里的同一张卡片，它可能在可见范围之外。反过来从会话到 Inbox 也一样。
   - B4 规定换页面就失去焦点。底层页面或会话变化时失去焦点，焦点按 X1 的"用户自己离开"处理；设置、账号这类盖在页面上的弹层不算换页面。
-- [ ] **X6 小问题**：`live.test.ts` 的 "carries a question whole…" 里有一行重复的 `assert.ok(conv.view !== undefined, …)`，删掉一行。
-- [ ] **X7 测试**：X1–X5 各有回归测试，先确认在修复前会失败。X1 要覆盖每条离开路径，以及失去焦点后按 `Enter` 不发送；X2 要覆盖 C5 的三种情况、与单条撤回重叠、换会话。
+- [x] **X6 小问题**：`live.test.ts` 的 "carries a question whole…" 里有一行重复的 `assert.ok(conv.view !== undefined, …)`，删掉一行。
+- [x] **X7 测试**：X1–X5 各有回归测试，先确认在修复前会失败。X1 要覆盖每条离开路径，以及失去焦点后按 `Enter` 不发送；X2 要覆盖 C5 的三种情况、与单条撤回重叠、换会话。
 
 **完成标准**
 1. 切换模型后，经典模式显示相同模型，下一次运行确由新模型执行。

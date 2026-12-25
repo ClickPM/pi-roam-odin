@@ -528,7 +528,6 @@ describe("the data plane on a real Pi", () => {
 				const conv = await ctx.get(AgentConversation, { session: session as SessionId, conversation: ROOT_MAIN });
 				try {
 					assert.ok(conv.view !== undefined, "conversation must expose view");
-					assert.ok(conv.view !== undefined, "conversation must expose view");
 					const watch = await conv.view.watch(ctx);
 					const viewVal = watch.value as ConversationView | null | undefined;
 					const entries = viewVal?.entries ?? [];
