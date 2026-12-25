@@ -301,6 +301,7 @@ Shell :: struct {
 	files_tree:              Files_Tree_State,
 	git_scope:               proto.Git_Scope,
 	git_commit:              string,
+	changes_layout:          Changes_Diff_Layout, // C11: run-scoped, session-independent, default .Unified
 	changes:                 Changes_State,
 
 	// Composer & Dropdown state
@@ -367,6 +368,7 @@ Shell :: struct {
 
 	// S5-D/E Content selection & per-frame selectable targets
 	selection:                 Content_Selection,
+	diff_select_all_eligible:  bool, // S7-C C8: cleared when user types/moves/edits in Composer
 	sel_targets:               [dynamic]Sel_Target,
 	sel_targets_built_frame:   u64,
 
@@ -447,6 +449,9 @@ Shell :: struct {
 	toast_duration_s:      f64,
 	toast_active:          bool,
 	toast_needs_arm:       bool,
+	// Lightweight per-frame hover tooltip (`LAYER_TOOLTIP`, frame-arena text, 0 idle frames)
+	hover_tooltip_text:    string,
+	hover_tooltip_anchor:  Rect,
 	queued_toasts:         [dynamic]string,
 	decline:               Inbox_Decline_Tracker,
 	scheduled_wakeup_at_s: f64,
@@ -2385,6 +2390,15 @@ shell_set_tool_expanded :: proc(sh: ^Shell, entry_id: string, expanded: bool) {
 
 shell_set_git_scope :: proc(sh: ^Shell, store: ^proto.Stream_Store, scope: proto.Git_Scope) {
 	changed := sh.git_scope != scope || len(sh.git_commit) > 0
+	// S7-C C9: If the server's currently displayed effective scope & commit already match what was clicked
+	// (e.g. Auto resolved to Uncommitted and the user clicks Uncommitted), remember the choice without
+	// clearing data, flashing Loading, or resetting scroll.
+	same_effective := store != nil &&
+		proto.store_topic_showable(store, .Git_Status) &&
+		store.git_status_state == .Normal &&
+		store.git_has_actual_scope &&
+		store.git_actual_scope == scope &&
+		len(store.git_actual_commit) == 0
 	sh.git_scope = scope
 	if len(store.active_session_id) > 0 && scope != .Auto {
 		if _, exists := sh.session_git_scopes[store.active_session_id]; exists {
@@ -2398,11 +2412,15 @@ shell_set_git_scope :: proc(sh: ^Shell, store: ^proto.Stream_Store, scope: proto
 			delete(sh.git_commit)
 			sh.git_commit = ""
 		}
-		changes_clear_jump(&sh.changes)
-		changes_clear_anchor(&sh.changes)
-		proto.store_clear_topic_data(store, .Git_Status)
-		if store.connected && store.hello_valid {
-			store.topics[.Git_Status].status = .Loading
+		if !same_effective {
+			changes_clear_jump(&sh.changes)
+			changes_clear_anchor(&sh.changes)
+			sh.changes.narrow_nav_has_choice = false
+			sh.changes.narrow_nav_open = false
+			proto.store_clear_topic_data(store, .Git_Status)
+			if store.connected && store.hello_valid {
+				store.topics[.Git_Status].status = .Loading
+			}
 		}
 		sh.effects.dirty = true
 	}
@@ -2410,6 +2428,12 @@ shell_set_git_scope :: proc(sh: ^Shell, store: ^proto.Stream_Store, scope: proto
 
 shell_set_git_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, commit: string) {
 	if sh.git_commit == commit && (len(commit) == 0 || sh.git_scope == .Branch) do return
+	same_effective := store != nil &&
+		proto.store_topic_showable(store, .Git_Status) &&
+		store.git_status_state == .Normal &&
+		store.git_has_actual_scope &&
+		store.git_actual_scope == .Branch &&
+		store.git_actual_commit == commit
 	if len(sh.git_commit) > 0 {
 		delete(sh.git_commit)
 		sh.git_commit = ""
@@ -2425,13 +2449,27 @@ shell_set_git_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, commit: str
 			}
 		}
 	}
-	changes_clear_jump(&sh.changes)
-	changes_clear_anchor(&sh.changes)
+	if !same_effective {
+		changes_clear_jump(&sh.changes)
+		changes_clear_anchor(&sh.changes)
+	}
 	sh.effects.dirty = true
 }
 
 shell_on_git_status_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	changes_on_git_status_updated(sh, store)
+}
+
+// S7-C C11/C14: Switch Changes diff layout (Unified / Split). Run-scoped across all sessions,
+// clears any active Diff selection or Diff caret anchor, keeps scroll anchor so C4 pins top line.
+shell_set_changes_layout :: proc(sh: ^Shell, layout: Changes_Diff_Layout) {
+	if sh == nil || sh.changes_layout == layout do return
+	sh.changes_layout = layout
+	if sh.selection.region == .Diff || (sh.selection.has_caret_anchor && sh.selection.caret_region == .Diff) {
+		shell_clear_selection(sh)
+	}
+	sh.diff_select_all_eligible = false
+	sh.effects.dirty = true
 }
 
 shell_tick_changes_dwell :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) -> int {
@@ -3684,6 +3722,8 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	sh.wall_now_utc = time.now()
 	sh.ui.measure_fn = sh.measure_fn
 	sh.ui.measure_ud = sh.measure_ud
+	sh.hover_tooltip_text = ""
+	sh.hover_tooltip_anchor = {}
 	sync_menu_context(sh, store)
 
 	// Craft: major route/mode transitions snap all continuous animation state 1:1 this frame.
@@ -3945,6 +3985,33 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 			sh.dock_pulse_active = false
 			sh.dock_pulse_next_wakeup_s = 0
 		}
+	}
+
+	// C16: Lightweight per-frame hover tooltip (`LAYER_TOOLTIP`, zero idle frames, hidden behind popups/modals).
+	if len(sh.hover_tooltip_text) > 0 && !rect_is_empty(sh.hover_tooltip_anchor) &&
+	   !sh.menu.open && !sh.dropdown.open && !sh.palette.open && !sh.plugin_confirm_disable_self {
+		ui_push_layer(&sh.ui, LAYER_TOOLTIP)
+		tfont := UI_Font_Spec{size_dp = 11.0}
+		tw := ui_measure_text(&sh.ui, sh.hover_tooltip_text, tfont) + 16.0
+		th: f32 = 24.0
+		tx := clamp(sh.hover_tooltip_anchor.x0, 8.0, max(8.0, sh.win_w - tw - 8.0))
+		ty := sh.hover_tooltip_anchor.y1 + 6.0
+		if ty + th > sh.win_h - 8.0 {
+			ty = max(8.0, sh.hover_tooltip_anchor.y0 - th - 6.0)
+		}
+		tt := ui_make_box_s(&sh.ui, "###UI__HoverTooltip", {.Float_X, .Float_Y, .Draw_Background, .Draw_Border, .Draw_Text, .No_Touchy})
+		tt.float_pos = {tx, ty}
+		tt.text = sh.hover_tooltip_text
+		tt.style.size = {ui_px(tw, 1.0), ui_px(th, 1.0)}
+		tt.style.padding = {8.0, 0, 8.0, 0}
+		tt.style.border_radius = {5.0, 5.0, 5.0, 5.0}
+		tt.style.background_color = sh.theme.tooltip_background_color
+		tt.style.border_color = sh.theme.tooltip_border_color
+		tt.style.border_width = 1.0
+		tt.style.font = tfont
+		tt.style.text_color = sh.theme.tooltip_text_color
+		tt.style.text_align = .Center
+		ui_pop_layer(&sh.ui)
 	}
 
 	// Synchronize single unified host wakeup timer across menu, delayed decline, toast, and Dock pulse.
@@ -4405,9 +4472,13 @@ build_pane_group_column :: proc(
 	grp.rect = pod.rect
 
 	ui_push_parent(&sh.ui, pod)
+	vp_cur := panes_visible(&sh.panes, sh.win_w)
+	split_gap: f32 = vp_cur.show_two ? PANE_MARGIN_DP : 0.0
+	live_pane_w := max(120.0, (sh.win_w - rail_w - PANE_MARGIN_DP - split_gap) * weight)
+	live_pane_h := max(60.0, sh.win_h - PANE_MARGIN_DP - tb_h - (tabs_on_row2 ? 32.0 : 0.0))
 	switch grp.active_tab {
 	case .Chat:             build_chat_pane(sh, store, now_s)
-	case .Changes:          build_changes_pane(sh, store, g_idx)
+	case .Changes:          build_changes_pane(sh, store, g_idx, live_pane_w, live_pane_h)
 	case .Files:            build_files_pane(sh, store, g_idx)
 	case .Terminals:        build_terminals_pane(sh, store, g_idx)
 	case .Markdown:         build_markdown_pane(sh, store, g_idx)
@@ -5099,8 +5170,9 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 		}
 	}
 
-	// B12: Wheel or touchpad scroll over the Changes diff viewport immediately ends jump-to-file top hold.
-	if ev.phase == 4 && sh.changes.jump_active && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001) {
+	// B12 + S7-C C7: Wheel, touchpad scroll, or pointer down inside the Changes diff viewport
+	// immediately ends jump-to-file top hold (matching upstream `READER_SCROLLS`).
+	if sh.changes.jump_active && (ev.phase == 1 || (ev.phase == 4 && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001))) {
 		if !rect_is_empty(sh.changes.last_diff_scroll_rect) && rect_contains(sh.changes.last_diff_scroll_rect, p) && !ui_point_occluded(&sh.ui, p, LAYER_MAIN) {
 			changes_clear_jump(&sh.changes)
 		}
@@ -5654,6 +5726,12 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		prev_anc := sh.composer.anchor
 		if handle_text_buffer_edit_key(sh, store, &sh.composer, &sh.composer_editor, platform, ev, now_s) {
 			if sh.composer.version != prev_ver || sh.composer.cursor != prev_cur || sh.composer.anchor != prev_anc {
+				// S7-C C8: Moving cursor or editing in Composer returns Cmd/Ctrl+A ownership to Composer.
+				sh.diff_select_all_eligible = false
+				if sh.selection.caret_region == .Diff {
+					sh.selection.has_caret_anchor = false
+					sh.selection.caret_region = .None
+				}
 				shell_sync_mention_trigger(sh, store, .User_Edit)
 			}
 			return true
@@ -5714,6 +5792,7 @@ shell_handle_editor_press :: proc(
 		shell_blur_inbox_answer(sh)
 		sh.composer_focused = true
 		sh.composer_restore_focus = false
+		sh.diff_select_all_eligible = false
 		sh.selection.has_caret_anchor = false
 		sh.selection.caret_region = .None
 	} else {
@@ -5968,15 +6047,18 @@ handle_text_buffer_edit_key :: proc(
 
 	// 1. Select All: ⌘A (macOS) / Ctrl+A (Windows). Note: ⌃A on macOS is Line Start!
 	if mods == pri_mod && key_is(platform, ev.key_code, .A) {
-		// S7-B B14: In split view, if the user's active selection or caret is in a Diff section,
-		// Select All selects that file's diff section instead of hijacking into the Composer.
-		if buf == &sh.composer && !ime.text_buffer_has_selection(buf) &&
+		// S7-B B14 + S7-C C8: In split view, if the user clicked/selected in Diff and has NOT
+		// subsequently typed/edited/moved the cursor in Composer, Select All selects that diff section.
+		if buf == &sh.composer && sh.diff_select_all_eligible && !ime.text_buffer_has_selection(buf) &&
 		   ((sh.selection.active && sh.selection.region == .Diff) || (sh.selection.has_caret_anchor && sh.selection.caret_region == .Diff)) {
 			if shell_select_all_in_diff_section(sh, store) {
 				return true
 			}
 		}
 		ime.text_buffer_select_all(buf)
+		if buf == &sh.composer {
+			sh.diff_select_all_eligible = false
+		}
 		if ed != nil {
 			ed.affinity = .Downstream
 			ed.has_goal_x = false
@@ -6434,6 +6516,12 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 			sh.composer_focused = true
 			sh.composer_restore_focus = false
 		}
+		// S7-C C8: Typing/pasting into Composer returns Cmd/Ctrl+A ownership to Composer.
+		sh.diff_select_all_eligible = false
+		if sh.selection.caret_region == .Diff {
+			sh.selection.has_caret_anchor = false
+			sh.selection.caret_region = .None
+		}
 		clean := sanitize_multiline_text(utf8_text)
 		if len(clean) > 0 {
 			if sh.mention_popup.has_dismissed_trigger {
@@ -6515,6 +6603,12 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 		if sh.window_focused {
 			sh.composer_focused = true
 			sh.composer_restore_focus = false
+		}
+		// S7-C C8: IME commit into Composer returns Cmd/Ctrl+A ownership to Composer.
+		sh.diff_select_all_eligible = false
+		if sh.selection.caret_region == .Diff {
+			sh.selection.has_caret_anchor = false
+			sh.selection.caret_region = .None
 		}
 		clean := sanitize_multiline_text(committed_utf8)
 		if sh.mention_popup.has_dismissed_trigger {

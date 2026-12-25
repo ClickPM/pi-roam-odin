@@ -1,9 +1,105 @@
 // Generates plugin/test/fixtures/patch.cases.json using the upstream parser
-// (`vendor/pi/apps/roam/plugins/vcs/patch.ts`), so Odin's `proto/patch.odin`
-// can be verified 1:1 against every note, hunk, line, line number, and noNewline flag.
+// (`vendor/pi/apps/roam/plugins/vcs/patch.ts`) and upstream split pairing
+// (`vendor/pi/apps/roam/plugins/vcs/diff-lines.tsx:splitRows`), so Odin's
+// `proto/patch.odin` can be verified 1:1 against every note, hunk, line,
+// line number, noNewline flag, and split row pair.
 // Run `node odin/tools/patch_cases/gen.mjs`, then `(cd plugin && npm run format)`.
 import fs from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { parsePatch } from "../../../vendor/pi/apps/roam/plugins/vcs/patch.ts";
+
+function loadUpstreamSplitRows() {
+	const srcUrl = new URL("../../../vendor/pi/apps/roam/plugins/vcs/diff-lines.tsx", import.meta.url);
+	const src = fs.readFileSync(srcUrl, "utf8");
+	const match = /function\s+splitRows\s*\(/.exec(src);
+	if (!match) {
+		throw new Error(`Could not locate function splitRows in ${srcUrl.pathname}`);
+	}
+	const start = match.index;
+	let i = src.indexOf("{", start);
+	if (i < 0) {
+		throw new Error(`Could not locate opening brace of splitRows in ${srcUrl.pathname}`);
+	}
+	let depth = 0;
+	let inSingle = false;
+	let inDouble = false;
+	let inTemplate = false;
+	let inLineComment = false;
+	let inBlockComment = false;
+	let end = -1;
+	for (; i < src.length; i++) {
+		const ch = src[i];
+		const next = src[i + 1];
+		if (inLineComment) {
+			if (ch === "\n") inLineComment = false;
+			continue;
+		}
+		if (inBlockComment) {
+			if (ch === "*" && next === "/") {
+				inBlockComment = false;
+				i++;
+			}
+			continue;
+		}
+		if (inSingle) {
+			if (ch === "\\") i++;
+			else if (ch === "'") inSingle = false;
+			continue;
+		}
+		if (inDouble) {
+			if (ch === "\\") i++;
+			else if (ch === '"') inDouble = false;
+			continue;
+		}
+		if (inTemplate) {
+			if (ch === "\\") i++;
+			else if (ch === "`") inTemplate = false;
+			continue;
+		}
+		if (ch === "/" && next === "/") {
+			inLineComment = true;
+			i++;
+			continue;
+		}
+		if (ch === "/" && next === "*") {
+			inBlockComment = true;
+			i++;
+			continue;
+		}
+		if (ch === "'") {
+			inSingle = true;
+			continue;
+		}
+		if (ch === '"') {
+			inDouble = true;
+			continue;
+		}
+		if (ch === "`") {
+			inTemplate = true;
+			continue;
+		}
+		if (ch === "{") depth++;
+		else if (ch === "}") {
+			depth--;
+			if (depth === 0) {
+				end = i + 1;
+				break;
+			}
+		}
+	}
+	if (end < 0) {
+		throw new Error(`Unbalanced braces while extracting splitRows from ${srcUrl.pathname}`);
+	}
+	const fnTs = src.slice(start, end);
+	const fnJs = stripTypeScriptTypes(fnTs, { mode: "strip" });
+	const fn = new Function(`${fnJs}\nreturn splitRows;`)();
+	if (typeof fn !== "function") {
+		throw new Error("Extracted splitRows is not a function");
+	}
+	return fn;
+}
+
+const splitRows = loadUpstreamSplitRows();
 
 const CASES = [
 	{
@@ -274,6 +370,29 @@ const CASES = [
 		].join("\n"),
 	},
 	{
+		name: "split_add_then_remove_and_uneven_runs",
+		patch: [
+			"diff --git a/src/split.odin b/src/split.odin",
+			"--- a/src/split.odin",
+			"+++ b/src/split.odin",
+			"@@ -1,10 +1,10 @@ split_demo :: proc() {",
+			" keep_start",
+			"+add_first_1",
+			"+add_first_2",
+			"-rem_after_add_1",
+			"-rem_after_add_2",
+			"-rem_after_add_3",
+			"+add_paired_1",
+			" keep_mid",
+			"-rem_1",
+			"+add_1",
+			"+add_2",
+			"+add_3",
+			" keep_end",
+			"",
+		].join("\n"),
+	},
+	{
 		name: "empty_patch",
 		patch: "",
 	},
@@ -281,6 +400,7 @@ const CASES = [
 
 const out = CASES.map(({ name, patch }) => {
 	const parsed = parsePatch(patch);
+	const split = splitRows(parsed.rows);
 	return {
 		name,
 		patch,
@@ -295,6 +415,15 @@ const out = CASES.map(({ name, patch }) => {
 						...(r.new !== undefined ? { new: r.new } : {}),
 						text: r.text,
 						noNewline: r.noNewline,
+					},
+		),
+		split: split.map((s) =>
+			s.kind === "hunk"
+				? { kind: "hunk", row: s.row }
+				: {
+						kind: "pair",
+						...(s.left !== undefined ? { left: s.left } : {}),
+						...(s.right !== undefined ? { right: s.right } : {}),
 					},
 		),
 	};

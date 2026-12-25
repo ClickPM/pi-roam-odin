@@ -23,6 +23,8 @@ CHANGES_LARGE_PATCH_BYTES     :: 256 * 1024
 CHANGES_FOLDED_COMMITS        :: 5
 
 CHANGES_NAV_WIDTH_DP          :: f32(212.0)
+CHANGES_NARROW_PANE_W_DP      :: f32(560.0)
+CHANGES_NARROW_BAR_H_DP       :: f32(32.0)
 CHANGES_SECTION_HEADER_H_DP   :: f32(32.0)
 CHANGES_HUNK_ROW_H_DP         :: f32(22.0)
 CHANGES_CODE_ROW_H_DP         :: f32(20.0)
@@ -33,6 +35,11 @@ CHANGES_GUTTER_OLD_W_DP       :: f32(38.0)
 CHANGES_GUTTER_NEW_W_DP       :: f32(38.0)
 CHANGES_GUTTER_SIGN_W_DP      :: f32(14.0)
 CHANGES_GUTTER_TOTAL_W_DP     :: CHANGES_GUTTER_OLD_W_DP + CHANGES_GUTTER_NEW_W_DP + CHANGES_GUTTER_SIGN_W_DP
+
+Changes_Diff_Layout :: enum u8 {
+	Unified = 0,
+	Split,
+}
 
 Patch_Load_Status :: enum u8 {
 	Idle = 0,
@@ -63,10 +70,11 @@ Patch_Entry :: struct {
 	req_to:          string, // owned
 	req_path:        string, // owned
 
-	near_since_s:    f64,  // valid when `has_near_since` is true
-	has_near_since:  bool,
-	near_dist:       f32, // distance from viewport center (smaller = higher priority)
-	near_now:        bool,
+	near_since_s:     f64,  // valid when `has_near_since` is true
+	has_near_since:   bool,
+	near_in_viewport: bool, // S7-C C10: intersecting viewport always sorts ahead of offscreen
+	near_dist:        f32,  // distance from viewport (smaller = higher priority)
+	near_now:         bool,
 }
 
 Section_Visual_Row_Kind :: enum u8 {
@@ -75,18 +83,30 @@ Section_Visual_Row_Kind :: enum u8 {
 }
 
 Section_Visual_Row :: struct {
-	kind:          Section_Visual_Row_Kind,
-	patch_row_idx: u32,
-	seg_start:     u32, // byte offset within the line's text (0..len)
-	seg_end:       u32,
-	is_first:      bool,
-	is_last:       bool,
+	kind:            Section_Visual_Row_Kind,
+	patch_row_idx:   u32,  // Unified: row index; Split: left row index (or hunk row index)
+	seg_start:       u32,  // Unified / Split-left byte offset within the line's text
+	seg_end:         u32,
+	is_first:        bool,
+	is_last:         bool,
+	// S7-C C13: Split layout fields (ignored when `Section_Wrap_Cache.layout == .Unified`)
+	has_left:        bool,
+	left_has_seg:    bool,
+	has_right:       bool,
+	right_has_seg:   bool,
+	right_row_idx:   u32,
+	right_seg_start: u32,
+	right_seg_end:   u32,
+	right_is_first:  bool,
+	right_is_last:   bool,
 }
 
 Section_Wrap_Cache :: struct {
 	valid:       bool,
+	layout:      Changes_Diff_Layout, // S7-C C13: cache key includes layout
 	content_rev: u64,
 	avail_w:     f32,
+	num_col_w:   f32, // S7-C C10: per-file line number column width (>= 38dp)
 	font_size:   f32,
 	dpi_scale:   f32,
 	rows:        [dynamic]Section_Visual_Row,
@@ -122,6 +142,7 @@ Section_Metric :: struct {
 	rows_y0:       f32,
 	rows_h:        f32,
 	cut_h:         f32,
+	num_col_w:     f32,
 	show_rows:     bool,
 	show_large:    bool,
 	show_binary:   bool,
@@ -129,6 +150,48 @@ Section_Metric :: struct {
 	show_loading:  bool,
 	show_failed:   bool,
 	large_kb:      int,
+}
+
+Diff_Anchor_Row_Kind :: enum u8 {
+	None = 0,
+	Section_Header,
+	Hunk,
+	Line,
+}
+
+Anchor_Row_Sig :: struct {
+	kind:      proto.Diff_Row_Kind,
+	change:    proto.Diff_Change,
+	has_old:   bool,
+	has_new:   bool,
+	old_line:  int,
+	new_line:  int,
+	text_hash: u64,
+	text_len:  int,
+}
+
+Changes_Scroll_Anchor :: struct {
+	valid:          bool,
+	path:           string, // owned
+	row_kind:       Diff_Anchor_Row_Kind,
+	abs_y0:         f32,                 // absolute Y in diff_scroll content when captured
+	row_y0_in_sec:  f32,                 // offset inside section rows_y0 for O(1) fast path
+	content_rev:    u64,                 // fast-path stamp
+	wrap_w:         f32,                 // fast-path stamp
+	layout:         Changes_Diff_Layout, // fast-path stamp (C13 layout switch)
+	patch_row_idx:  u32,                 // fast-path index
+	sig:            Anchor_Row_Sig,
+	next_sigs:      [4]Anchor_Row_Sig,
+	next_sig_count: int,
+}
+
+Changes_Path_Draw_Data :: struct {
+	dir_part:       string, // frame-arena string (includes trailing '/')
+	name_part:      string, // frame-arena string
+	dir_color:      Color,
+	name_color:     Color,
+	font:           UI_Font_Spec,
+	underline_name: bool,
 }
 
 Changes_State :: struct {
@@ -141,10 +204,14 @@ Changes_State :: struct {
 	folders_closed:        map[string]bool,
 	commits_unfolded:      bool,
 
-	// Current range/read state
+	// Current scope/read state
 	last_read_seq:         u64,
-	range_key:             string, // owned
+	range_key:             string, // owned (session + machine + root + actual_scope + actual_commit)
+	nav_scope_key:         string, // owned (session + machine + root + actual_scope — excludes commit for C15)
 	many_files_picked:     string, // owned
+	last_picked_file:      string, // owned (C15 narrow bar current file label)
+	narrow_nav_has_choice: bool,   // C15: true after manual toggle or file pick in current scope
+	narrow_nav_open:       bool,   // C15: explicit narrow navigator state when `narrow_nav_has_choice`
 
 	// On-demand patch cache & scheduler
 	patches:               map[string]Patch_Entry,
@@ -152,16 +219,17 @@ Changes_State :: struct {
 	total_wrap_count:      u64,
 	dwell_deadline_s:      f64, // cached earliest 150ms dwell deadline (0 = none)
 
-	// Jump hold (clicking a file in summary list / tree keeps it at top until user scrolls)
+	// Jump hold (clicking a file in summary list / tree keeps it at top until user scrolls/presses)
 	jump_active:           bool,
 	jump_target_path:      string, // owned
 
-	// Scroll anchor for same-frame height-change stability above viewport
-	has_anchor:            bool,
-	anchor_path:           string, // owned
-	anchor_sec_y0:         f32,
-	last_diff_scroll_key:  UI_Key,
-	last_diff_scroll_rect: Rect,
+	// Unified same-frame scroll positioning (C3 sticky collapse pin + C4 top-row anchor)
+	pin_section_path:        string, // owned (one-shot pin to section top on sticky collapse)
+	sticky_section_path:     string, // owned (section currently pinned sticky on last frame)
+	last_sticky_header_rect: Rect,   // C10: blocks starting diff text selection under sticky header
+	anchor:                  Changes_Scroll_Anchor,
+	last_diff_scroll_key:    UI_Key,
+	last_diff_scroll_rect:   Rect,
 
 	// Cached folded file tree for Branch / >100 files navigator
 	tree_version:          u64,
@@ -235,9 +303,10 @@ changes_clear_jump :: proc(ch: ^Changes_State) {
 }
 
 changes_clear_anchor :: proc(ch: ^Changes_State) {
-	ch.has_anchor = false
-	changes_set_owned_str(&ch.anchor_path, "")
-	ch.anchor_sec_y0 = 0
+	if len(ch.anchor.path) > 0 {
+		delete(ch.anchor.path)
+	}
+	ch.anchor = {}
 }
 
 changes_clear_session :: proc(ch: ^Changes_State) {
@@ -253,11 +322,18 @@ changes_clear_session :: proc(ch: ^Changes_State) {
 	ch.commits_unfolded = false
 	ch.last_read_seq = 0
 	changes_set_owned_str(&ch.range_key, "")
+	changes_set_owned_str(&ch.nav_scope_key, "")
 	changes_set_owned_str(&ch.many_files_picked, "")
+	changes_set_owned_str(&ch.last_picked_file, "")
+	ch.narrow_nav_has_choice = false
+	ch.narrow_nav_open = false
 	changes_free_patches(ch)
 	ch.dwell_deadline_s = 0
 	changes_clear_jump(ch)
 	changes_clear_anchor(ch)
+	changes_set_owned_str(&ch.pin_section_path, "")
+	changes_set_owned_str(&ch.sticky_section_path, "")
+	ch.last_sticky_header_rect = {}
 	ch.last_diff_scroll_key = {}
 	ch.last_diff_scroll_rect = {}
 	changes_free_tree_rows(ch)
@@ -318,6 +394,12 @@ changes_set_viewed :: proc(sh: ^Shell, path: string, viewed: bool) {
 		} else {
 			ch.viewed[path] = true
 		}
+		// S7-C C3: Collapsing a section whose top is already scrolled past the viewport pins its
+		// collapsed header to the top of the viewport so the next file follows immediately below.
+		if len(ch.sticky_section_path) > 0 && ch.sticky_section_path == path {
+			changes_set_owned_str(&ch.pin_section_path, path)
+			changes_clear_jump(ch)
+		}
 		// Collapsing/viewing a section cancels any queued (unsent) patch load and resets dwell.
 		if pe, has_pe := &ch.patches[path]; has_pe {
 			pe.near_now = false
@@ -350,6 +432,11 @@ changes_set_opened :: proc(sh: ^Shell, path: string, open: bool) {
 		ch.opened[path] = open
 	}
 	if !open {
+		// S7-C C3: Collapsing from sticky header pins its collapsed header at the viewport top.
+		if len(ch.sticky_section_path) > 0 && ch.sticky_section_path == path {
+			changes_set_owned_str(&ch.pin_section_path, path)
+			changes_clear_jump(ch)
+		}
 		if pe, has_pe := &ch.patches[path]; has_pe {
 			pe.near_now = false
 			pe.has_near_since = false
@@ -375,6 +462,10 @@ changes_jump_to_file :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: strin
 	ch := &sh.changes
 	if len(path) == 0 do return
 	many := store != nil && len(store.git_changed_files) > CHANGES_MANY_FILES_LIMIT
+	// S7-C C15: Picking a file remembers it for the narrow bar and collapses the narrow navigator.
+	changes_set_owned_str(&ch.last_picked_file, path)
+	ch.narrow_nav_has_choice = true
+	ch.narrow_nav_open = false
 	// B12: Expand collapsed section; keep "Viewed" state untouched!
 	if !ch.viewed[path] {
 		changes_set_opened(sh, path, true)
@@ -396,18 +487,53 @@ changes_jump_to_file :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: strin
 	sh.effects.dirty = true
 }
 
+// S7-C C16: Open a changed file from its diff section header in the Files pane.
+// Uses `proto.path_appended(git_root, rel_path)`, leaves `files_browse_path` untouched,
+// and still opens deleted files so Files pane shows the real read failure.
+changes_open_file_in_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, rel_path: string, pane_idx: int) -> bool {
+	if sh == nil || store == nil || len(store.git_root) == 0 || len(rel_path) == 0 do return false
+	full_path, ok := proto.path_appended(store.git_root, rel_path, context.temp_allocator)
+	if !ok || len(full_path) == 0 do return false
+	shell_set_selected_file_name(sh, proto.path_last_name(full_path))
+	panes_open_tab(&sh.panes, .Files, pane_idx)
+	_ = shell_request_file_read(sh, store, full_path)
+	shell_sync_composer_visibility(sh, store)
+	sh.effects.dirty = true
+	return true
+}
+
 @(private)
-changes_compute_range_key :: proc(store: ^proto.Stream_Store, allocator := context.temp_allocator) -> string {
+changes_compute_nav_scope_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, allocator := context.temp_allocator) -> string {
 	if store == nil || store.git_status_state != .Normal || !store.git_has_range {
 		return ""
 	}
+	eff_scope := changes_actual_scope(sh, store)
 	return fmt.aprintf(
-		"%s\x1f%s\x1f%s\x1f%s\x1f%s",
+		"%s\x1f%s\x1f%s\x1f%d",
 		store.git_status_session,
 		store.git_machine,
 		store.git_root,
-		store.git_range_from,
-		store.git_range_to,
+		int(eff_scope),
+		allocator = allocator,
+	)
+}
+
+// S7-C C2: Scope identity (session, machine, root, effective scope, actual commit) is separated from
+// range endpoints (`from`/`to`) so a branch refresh whose endpoint moves (`c5 -> working`) is treated
+// as a same-scope refresh and preserves diffs, scroll position, large_shown, selection, etc.
+@(private)
+changes_compute_range_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, allocator := context.temp_allocator) -> string {
+	if store == nil || store.git_status_state != .Normal || !store.git_has_range {
+		return ""
+	}
+	eff_scope := changes_actual_scope(sh, store)
+	return fmt.aprintf(
+		"%s\x1f%s\x1f%s\x1f%d\x1f%s",
+		store.git_status_session,
+		store.git_machine,
+		store.git_root,
+		int(eff_scope),
+		store.git_actual_commit,
 		allocator = allocator,
 	)
 }
@@ -444,8 +570,9 @@ changes_dispatch_queued_patches :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 	if in_flight >= CHANGES_PATCH_CONCURRENCY_MAX do return 0
 
 	Candidate :: struct {
-		path: string,
-		dist: f32,
+		path:        string,
+		in_viewport: bool,
+		dist:        f32,
 	}
 	cands := make([dynamic]Candidate, 0, 16, context.temp_allocator)
 	for k, &pe in ch.patches {
@@ -456,12 +583,14 @@ changes_dispatch_queued_patches :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 			pe.near_since_s = 0
 			continue
 		}
-		append(&cands, Candidate{path = k, dist = pe.near_dist})
+		append(&cands, Candidate{path = k, in_viewport = pe.near_in_viewport, dist = pe.near_dist})
 	}
 	if len(cands) == 0 do return 0
 
-	// Priority: closest to viewport first, deterministic tiebreak by path.
+	// S7-C C10: Any section intersecting the viewport ALWAYS sorts strictly ahead of offscreen sections;
+	// within each bucket sort by edge distance, with deterministic tiebreak by path.
 	slice.sort_by(cands[:], proc(a, b: Candidate) -> bool {
+		if a.in_viewport != b.in_viewport do return a.in_viewport
 		if abs(a.dist - b.dist) > 0.5 do return a.dist < b.dist
 		return a.path < b.path
 	})
@@ -562,10 +691,15 @@ changes_tick_dwell_wakeup :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 }
 
 // Keyboard scroll handling for the Changes diff scroller: scrolls AND immediately cancels jump hold (B12).
+// S7-C C8: Only handled when the active pane group's active tab is `.Changes`.
 changes_handle_scroll_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, key_id: Key_Id) -> bool {
 	if sh == nil || store == nil || store.route_kind != .Coding_Session do return false
 	vp := panes_visible(&sh.panes, sh.win_w)
 	if !(.Changes in vp.mask) do return false
+	active_g := vp.show_two ? clamp(sh.panes.active_group, 0, 1) : vp.primary_group
+	if len(sh.panes.groups[active_g].tabs) == 0 || sh.panes.groups[active_g].active_tab != .Changes {
+		return false
+	}
 	ch := &sh.changes
 	if ch.last_diff_scroll_key.u64 == 0 do return false
 	sb, ok := sh.ui.box_cache[ch.last_diff_scroll_key]
@@ -631,17 +765,30 @@ changes_on_git_status_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	ch.last_read_seq = store.git_read_seq
 	ch.tree_version += 1
 
-	new_rk := changes_compute_range_key(store, context.temp_allocator)
+	// S7-C C15: Reset narrow navigator open/close override ONLY when scope/session/machine/root changes
+	// (picking a commit inside Branch scope must NOT collapse or reset the narrow navigator!).
+	new_nsk := changes_compute_nav_scope_key(sh, store, context.temp_allocator)
+	if new_nsk != ch.nav_scope_key {
+		changes_set_owned_str(&ch.nav_scope_key, new_nsk)
+		ch.narrow_nav_has_choice = false
+		ch.narrow_nav_open = false
+		changes_set_owned_str(&ch.last_picked_file, "")
+	}
+
+	new_rk := changes_compute_range_key(sh, store, context.temp_allocator)
 	if new_rk != ch.range_key {
-		// Range/scope/commit/repo changed: drop old patches & jump/anchor state.
+		// Scope/commit/repo/session changed: drop old patches & jump/anchor state.
 		changes_set_owned_str(&ch.range_key, new_rk)
 		changes_free_patches(ch)
 		ch.dwell_deadline_s = 0
 		changes_set_owned_str(&ch.many_files_picked, "")
+		changes_set_owned_str(&ch.last_picked_file, "")
 		for k in ch.large_shown do delete(k)
 		clear(&ch.large_shown)
 		changes_clear_jump(ch)
 		changes_clear_anchor(ch)
+		changes_set_owned_str(&ch.pin_section_path, "")
+		changes_set_owned_str(&ch.sticky_section_path, "")
 		if ch.last_diff_scroll_key.u64 != 0 {
 			if sb, ok := sh.ui.box_cache[ch.last_diff_scroll_key]; ok && sb != nil {
 				sb.scroll.y = 0
@@ -651,7 +798,8 @@ changes_on_git_status_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		return
 	}
 
-	// Same range reread (B10): keep existing diffs on screen; prune removed files; re-read nearby sections.
+	// Same scope reread (B10 + S7-C C2 + C5): keep existing diffs on screen; prune removed files;
+	// invalidate in-flight requests whose from/to is now stale; reset failed sections to unread; re-read nearby.
 	present := make(map[string]bool, len(store.git_changed_files), context.temp_allocator)
 	for cf in store.git_changed_files {
 		present[cf.path] = true
@@ -659,6 +807,9 @@ changes_on_git_status_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 
 	if len(ch.many_files_picked) > 0 && !(ch.many_files_picked in present) {
 		changes_set_owned_str(&ch.many_files_picked, "")
+	}
+	if len(ch.last_picked_file) > 0 && !(ch.last_picked_file in present) {
+		changes_set_owned_str(&ch.last_picked_file, "")
 	}
 	if ch.jump_active && len(ch.jump_target_path) > 0 && !(ch.jump_target_path in present) {
 		changes_clear_jump(ch)
@@ -683,14 +834,28 @@ changes_on_git_status_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		}
 	}
 
-	// Mark remaining entries for the new read_seq. Nearby loaded sections queue immediately so refreshes
-	// don't wait another 150ms; far-away sections stay idle until scrolled near.
+	// Mark remaining entries for the new read_seq. Nearby sections queue immediately so refreshes
+	// don't wait another 150ms; far-away sections stay unread/ready until scrolled near.
 	for k, &pe in ch.patches {
 		pe.want_read_seq = store.git_read_seq
 		if cf, ok := changes_find_file(store, k); ok && cf.binary {
 			pe.status = .Idle
 			changes_set_owned_str(&pe.latest_call_id, "")
 			continue
+		}
+		// S7-C C2: Invalidate any in-flight request issued for an older from/to range so it re-requests.
+		if pe.status == .Loading && (pe.req_from != store.git_range_from || pe.req_to != store.git_range_to) {
+			changes_set_owned_str(&pe.latest_call_id, "")
+			pe.status = pe.has_loaded ? .Ready : .Idle
+			pe.has_near_since = false
+			pe.near_since_s = 0
+		}
+		// S7-C C5: A fresh git.status read resets failed sections back to unread so they retry when near.
+		if pe.status == .Failed {
+			changes_set_owned_str(&pe.error_msg, "")
+			pe.status = pe.has_loaded ? .Ready : .Idle
+			pe.has_near_since = false
+			pe.near_since_s = 0
 		}
 		if pe.near_now {
 			if pe.status != .Loading {
@@ -739,7 +904,11 @@ changes_handle_patch_result :: proc(
 	if sh == nil || store == nil || len(call_id) == 0 || len(path) == 0 do return
 	ch := &sh.changes
 	pe, ok := &ch.patches[path]
+	// S7-C C1: A request can only be ended by its own call_id (never touches a newer request).
 	if !ok || pe.latest_call_id != call_id do return
+
+	// Always end this in-flight request's call_id regardless of whether identity check passes.
+	changes_set_owned_str(&pe.latest_call_id, "")
 
 	// B10: Verify all 6 identity fields (session, machine, root, from, to, path + call_id).
 	valid := session_id == store.active_session_id &&
@@ -752,10 +921,17 @@ changes_handle_patch_result :: proc(
 		store.git_status_state == .Normal &&
 		store.git_has_range
 	if !valid {
+		// S7-C C1: Discard stale payload, clear in-flight state back to unread/ready so it never
+		// stays stuck in Loading or holds a concurrency slot.
+		pe.status = pe.has_loaded ? .Ready : .Idle
+		pe.has_near_since = false
+		pe.near_since_s = 0
+		_ = changes_dispatch_queued_patches(sh, store)
+		changes_refresh_dwell_deadline(sh, store)
+		sh.effects.dirty = true
 		return
 	}
 
-	changes_set_owned_str(&pe.latest_call_id, "")
 	changes_set_owned_str(&pe.error_msg, "")
 
 	new_hash := ui_hash_str64(patch_text)
@@ -801,18 +977,28 @@ changes_handle_patch_error :: proc(
 	pe, ok := &ch.patches[path]
 	if !ok || pe.latest_call_id != call_id do return
 
+	// S7-C C1: Always end this in-flight request's call_id.
+	changes_set_owned_str(&pe.latest_call_id, "")
+
 	valid := session_id == store.active_session_id &&
 		pe.req_session == store.active_session_id &&
 		pe.req_machine == store.git_machine &&
 		pe.req_root == store.git_root &&
 		pe.req_from == store.git_range_from &&
 		pe.req_to == store.git_range_to &&
-		pe.req_path == path
+		pe.req_path == path &&
+		store.git_status_state == .Normal &&
+		store.git_has_range
 	if !valid {
+		pe.status = pe.has_loaded ? .Ready : .Idle
+		pe.has_near_since = false
+		pe.near_since_s = 0
+		_ = changes_dispatch_queued_patches(sh, store)
+		changes_refresh_dwell_deadline(sh, store)
+		sh.effects.dirty = true
 		return
 	}
 
-	changes_set_owned_str(&pe.latest_call_id, "")
 	pe.status = .Failed
 	changes_set_owned_str(&pe.error_msg, len(error_msg) > 0 ? error_msg : shell_tr(sh, .Changes_Diff_Load_Failed))
 	sh.effects.dirty = true
@@ -852,6 +1038,29 @@ changes_strip_cr :: #force_inline proc(s: string) -> string {
 }
 
 @(private)
+changes_wrap_line_into :: proc(
+	ctx: ^UI_Context,
+	txt: string,
+	clamped_w: f32,
+	font: UI_Font_Spec,
+	cache: ^UI_Rune_Width_Cache,
+	out: ^[dynamic]UI_Wrap_Span,
+) {
+	clear(out)
+	if len(txt) == 0 {
+		append(out, UI_Wrap_Span{start = 0, end = 0})
+		return
+	}
+	if fits, is_ascii := ascii_line_fits_cached(ctx, txt, clamped_w, cache); is_ascii && fits {
+		append(out, UI_Wrap_Span{start = 0, end = u32(len(txt))})
+		return
+	}
+	ui_wrap_para_spans(ctx, txt, clamped_w, font, cache, out)
+	if len(out) == 0 {
+		append(out, UI_Wrap_Span{start = 0, end = 0})
+	}
+}
+
 section_wrap_sync :: proc(
 	ch: ^Changes_State,
 	path: string,
@@ -859,6 +1068,7 @@ section_wrap_sync :: proc(
 	pe: ^Patch_Entry,
 	avail_w: f32,
 	font: UI_Font_Spec,
+	layout: Changes_Diff_Layout = .Unified,
 ) -> ^Section_Wrap_Cache {
 	wc, ok := &ch.section_wraps[path]
 	if !ok {
@@ -867,6 +1077,7 @@ section_wrap_sync :: proc(
 	}
 	clamped_w := math.round(max(avail_w, 48.0))
 	if wc.valid &&
+	   wc.layout == layout &&
 	   wc.content_rev == pe.content_rev &&
 	   abs(wc.avail_w - clamped_w) < 0.5 &&
 	   abs(wc.font_size - font.size_dp) < 0.01 &&
@@ -878,6 +1089,7 @@ section_wrap_sync :: proc(
 	clear(&wc.rows)
 	clear(&wc.y_offsets)
 	wc.valid = true
+	wc.layout = layout
 	wc.content_rev = pe.content_rev
 	wc.avail_w = clamped_w
 	wc.font_size = font.size_dp
@@ -890,46 +1102,25 @@ section_wrap_sync :: proc(
 
 	cache: UI_Rune_Width_Cache
 	ui_rune_width_cache_init(&cache, font, context.temp_allocator)
-	spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
 
 	y: f32 = 0.0
-	for r, ri in pe.parsed.rows {
-		switch r.kind {
-		case .Hunk:
-			append(&wc.rows, Section_Visual_Row{
-				kind          = .Hunk,
-				patch_row_idx = u32(ri),
-				is_first      = true,
-				is_last       = true,
-			})
-			y += CHANGES_HUNK_ROW_H_DP
-			append(&wc.y_offsets, y)
+	if layout == .Unified {
+		spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
+		for r, ri in pe.parsed.rows {
+			switch r.kind {
+			case .Hunk:
+				append(&wc.rows, Section_Visual_Row{
+					kind          = .Hunk,
+					patch_row_idx = u32(ri),
+					is_first      = true,
+					is_last       = true,
+				})
+				y += CHANGES_HUNK_ROW_H_DP
+				append(&wc.y_offsets, y)
 
-		case .Line:
-			txt := changes_strip_cr(proto.patch_row_text(&pe.parsed, r))
-			if len(txt) == 0 {
-				append(&wc.rows, Section_Visual_Row{
-					kind          = .Line,
-					patch_row_idx = u32(ri),
-					is_first      = true,
-					is_last       = true,
-				})
-				y += CHANGES_CODE_ROW_H_DP
-				append(&wc.y_offsets, y)
-			} else if fits, is_ascii := ascii_line_fits_cached(ctx, txt, clamped_w, &cache); is_ascii && fits {
-				append(&wc.rows, Section_Visual_Row{
-					kind          = .Line,
-					patch_row_idx = u32(ri),
-					seg_start     = 0,
-					seg_end       = u32(len(txt)),
-					is_first      = true,
-					is_last       = true,
-				})
-				y += CHANGES_CODE_ROW_H_DP
-				append(&wc.y_offsets, y)
-			} else {
-				clear(&spans)
-				ui_wrap_para_spans(ctx, txt, clamped_w, font, &cache, &spans)
+			case .Line:
+				txt := changes_strip_cr(proto.patch_row_text(&pe.parsed, r))
+				changes_wrap_line_into(ctx, txt, clamped_w, font, &cache, &spans)
 				for sp, si in spans {
 					append(&wc.rows, Section_Visual_Row{
 						kind          = .Line,
@@ -942,6 +1133,95 @@ section_wrap_sync :: proc(
 					y += CHANGES_CODE_ROW_H_DP
 					append(&wc.y_offsets, y)
 				}
+			}
+		}
+		return wc
+	}
+
+	// S7-C C13: Split layout — pair via `proto.patch_split_rows`, wrap left & right independently,
+	// row height is max(left_lines, right_lines) * CHANGES_CODE_ROW_H_DP.
+	split_rows := proto.patch_split_rows(pe.parsed.rows[:], context.temp_allocator)
+	l_spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
+	r_spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
+	for sr in split_rows {
+		switch sr.kind {
+		case .Hunk:
+			append(&wc.rows, Section_Visual_Row{
+				kind          = .Hunk,
+				patch_row_idx = u32(sr.row),
+				is_first      = true,
+				is_last       = true,
+			})
+			y += CHANGES_HUNK_ROW_H_DP
+			append(&wc.y_offsets, y)
+
+		case .Pair:
+			if sr.has_left && sr.has_right && sr.left == sr.right {
+				// Same-line optimization: both halves share identical text & width -> wrap once!
+				txt := changes_strip_cr(proto.patch_row_text(&pe.parsed, pe.parsed.rows[sr.left]))
+				changes_wrap_line_into(ctx, txt, clamped_w, font, &cache, &l_spans)
+				for sp, si in l_spans {
+					is_f := si == 0
+					is_l := si == len(l_spans) - 1
+					append(&wc.rows, Section_Visual_Row{
+						kind            = .Line,
+						patch_row_idx   = u32(sr.left),
+						seg_start       = sp.start,
+						seg_end         = sp.end,
+						is_first        = is_f,
+						is_last         = is_l,
+						has_left        = true,
+						left_has_seg    = true,
+						has_right       = true,
+						right_has_seg   = true,
+						right_row_idx   = u32(sr.right),
+						right_seg_start = sp.start,
+						right_seg_end   = sp.end,
+						right_is_first  = is_f,
+						right_is_last   = is_l,
+					})
+					y += CHANGES_CODE_ROW_H_DP
+					append(&wc.y_offsets, y)
+				}
+				continue
+			}
+
+			clear(&l_spans)
+			clear(&r_spans)
+			if sr.has_left {
+				ltxt := changes_strip_cr(proto.patch_row_text(&pe.parsed, pe.parsed.rows[sr.left]))
+				changes_wrap_line_into(ctx, ltxt, clamped_w, font, &cache, &l_spans)
+			}
+			if sr.has_right {
+				rtxt := changes_strip_cr(proto.patch_row_text(&pe.parsed, pe.parsed.rows[sr.right]))
+				changes_wrap_line_into(ctx, rtxt, clamped_w, font, &cache, &r_spans)
+			}
+			n_sub := max(1, max(len(l_spans), len(r_spans)))
+			for si := 0; si < n_sub; si += 1 {
+				vr := Section_Visual_Row{
+					kind          = .Line,
+					has_left      = sr.has_left,
+					has_right     = sr.has_right,
+					patch_row_idx = sr.has_left ? u32(sr.left) : (sr.has_right ? u32(sr.right) : 0),
+					right_row_idx = sr.has_right ? u32(sr.right) : 0,
+				}
+				if sr.has_left && si < len(l_spans) {
+					vr.left_has_seg = true
+					vr.seg_start = l_spans[si].start
+					vr.seg_end = l_spans[si].end
+					vr.is_first = si == 0
+					vr.is_last = si == len(l_spans) - 1
+				}
+				if sr.has_right && si < len(r_spans) {
+					vr.right_has_seg = true
+					vr.right_seg_start = r_spans[si].start
+					vr.right_seg_end = r_spans[si].end
+					vr.right_is_first = si == 0
+					vr.right_is_last = si == len(r_spans) - 1
+				}
+				append(&wc.rows, vr)
+				y += CHANGES_CODE_ROW_H_DP
+				append(&wc.y_offsets, y)
 			}
 		}
 	}
@@ -1153,28 +1433,245 @@ changes_status_pill :: proc(sh: ^Shell, status: string) -> (label: string, tone:
 	return "", .Neutral, false
 }
 
-// Emits a single file section header (`32dp`) — used both inline and when floating sticky at top!
+// S7-C C10: Per-file line-number column width (`>= 38dp`, widens cleanly for 5+ digit line numbers).
+@(private)
+changes_patch_num_col_w :: proc(ctx: ^UI_Context, pp: ^proto.Parsed_Patch) -> f32 {
+	if pp == nil || pp.max_line < 10000 {
+		return CHANGES_GUTTER_OLD_W_DP
+	}
+	num_font := UI_Font_Spec{size_dp = 10.5, is_mono = true}
+	w := ui_measure_text(ctx, fmt.tprintf("%d", pp.max_line), num_font)
+	return max(CHANGES_GUTTER_OLD_W_DP, math.ceil(w + 16.0))
+}
+
+// S7-C C10: PathText custom draw matching upstream `file-section.tsx` (`PathText`) + `vcs.module.css` (`.filePath`):
+// Folder prefix renders in muted color and truncates FIRST; filename only truncates if filename alone overflows.
+@(private)
+changes_path_text_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	d := (^Changes_Path_Draw_Data)(box.custom_user)
+	if d == nil do return
+	eff_op := box.draw_opacity
+	if eff_op <= 0.001 do return
+
+	r := box.draw_rect
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do return
+
+	avail_w := rect_w(r)
+	if avail_w <= 0.5 do return
+
+	font := d.font
+	is_bold := font.weight >= 600
+	ty := r.y0 + (rect_h(r) - font.size_dp) * 0.5 - 0.25
+	name_col := color_with_alpha(d.name_color, d.name_color.a * eff_op)
+	dir_col := color_with_alpha(d.dir_color, d.dir_color.a * eff_op)
+
+	draw_name_x := r.x0
+	draw_name_str := d.name_part
+	draw_name_w: f32 = 0.0
+
+	name_w := ui_measure_text(ctx, d.name_part, font)
+	if len(d.dir_part) == 0 || name_w >= avail_w - 0.5 {
+		draw_name_str = ellipsize_text(d.name_part, avail_w, font.size_dp, font.is_mono, ctx.measure_fn, ctx.measure_ud, is_bold)
+		draw_name_w = ui_measure_text(ctx, draw_name_str, font)
+		dl_push_text(dl, r.x0, ty, draw_name_str, font.size_dp, name_col, font.is_mono, clip, is_bold, font.is_italic)
+	} else {
+		dir_avail := avail_w - name_w
+		dir_w := ui_measure_text(ctx, d.dir_part, font)
+		if dir_w <= dir_avail + 0.5 {
+			dl_push_text(dl, r.x0, ty, d.dir_part, font.size_dp, dir_col, font.is_mono, clip, is_bold, font.is_italic)
+			draw_name_x = r.x0 + dir_w
+		} else {
+			trunc_dir := ellipsize_text(d.dir_part, dir_avail, font.size_dp, font.is_mono, ctx.measure_fn, ctx.measure_ud, is_bold)
+			td_w := ui_measure_text(ctx, trunc_dir, font)
+			if len(trunc_dir) > 0 && td_w + name_w <= avail_w + 0.5 {
+				dl_push_text(dl, r.x0, ty, trunc_dir, font.size_dp, dir_col, font.is_mono, clip, is_bold, font.is_italic)
+				draw_name_x = r.x0 + td_w
+			}
+		}
+		draw_name_w = name_w
+		dl_push_text(dl, draw_name_x, ty, draw_name_str, font.size_dp, name_col, font.is_mono, clip, is_bold, font.is_italic)
+	}
+
+	if d.underline_name && draw_name_w > 1.0 {
+		uy := ty + font.size_dp + 1.5
+		dl_push_rect(dl, Rect{draw_name_x, uy, draw_name_x + draw_name_w, uy + 1.0}, name_col, 0, clip)
+	}
+}
+
+@(private)
+changes_attach_path_draw :: proc(
+	sh: ^Shell,
+	box: ^UI_Box,
+	path: string,
+	font: UI_Font_Spec,
+	dir_color, name_color: Color,
+	underline_name: bool = false,
+) {
+	cut := strings.last_index_byte(path, '/')
+	dir_s := cut >= 0 ? path[:cut + 1] : ""
+	name_s := cut >= 0 ? path[cut + 1:] : path
+	d := ui_frame_new(&sh.ui, Changes_Path_Draw_Data)
+	d^ = Changes_Path_Draw_Data{
+		dir_part       = ui_frame_string(&sh.ui, dir_s),
+		name_part      = ui_frame_string(&sh.ui, name_s),
+		dir_color      = dir_color,
+		name_color     = name_color,
+		font           = font,
+		underline_name = underline_name,
+	}
+	box.custom_draw = changes_path_text_custom_draw
+	box.custom_user = d
+}
+
+// ============================================================================
+// Unified Same-Frame Scroll Positioning Helpers (C3 + C4)
+// ============================================================================
+
+@(private)
+changes_row_sig :: proc(pp: ^proto.Parsed_Patch, row_idx: int) -> Anchor_Row_Sig {
+	if pp == nil || row_idx < 0 || row_idx >= len(pp.rows) do return {}
+	r := pp.rows[row_idx]
+	txt := r.kind == .Line ? changes_strip_cr(proto.patch_row_text(pp, r)) : proto.patch_row_text(pp, r)
+	return Anchor_Row_Sig{
+		kind      = r.kind,
+		change    = r.change,
+		has_old   = r.has_old,
+		has_new   = r.has_new,
+		old_line  = r.old_line,
+		new_line  = r.new_line,
+		text_hash = ui_hash_str64(txt),
+		text_len  = len(txt),
+	}
+}
+
+@(private)
+changes_visual_row_for_patch_idx :: proc(wc: ^Section_Wrap_Cache, target_patch_idx: u32) -> int {
+	if wc == nil || len(wc.rows) == 0 do return -1
+	if wc.layout == .Unified {
+		// Binary search: `wc.rows` is monotonically non-decreasing by `patch_row_idx` in Unified mode.
+		lo := 0
+		hi := len(wc.rows)
+		for lo < hi {
+			mid := lo + (hi - lo) / 2
+			if wc.rows[mid].patch_row_idx < target_patch_idx {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo < len(wc.rows) && wc.rows[lo].patch_row_idx == target_patch_idx {
+			return lo
+		}
+		return -1
+	}
+	// Split layout: paired rows may interleave removed (left) and added (right) indices within a run;
+	// only called on content/width/layout-change frames, never on normal scroll/idle frames.
+	for vr, vri in wc.rows {
+		if vr.kind == .Hunk {
+			if vr.patch_row_idx == target_patch_idx do return vri
+		} else {
+			if (vr.has_left && vr.patch_row_idx == target_patch_idx) || (vr.has_right && vr.right_row_idx == target_patch_idx) {
+				return vri
+			}
+		}
+	}
+	return -1
+}
+
+// S7-C C4: Finds the matching row in `pp` for `anchor` ONLY on content/width/layout-change frames.
+// Priority: (1) exact old/new line + content, (2) matching content + either line, (3) matching content
+// closest to old line numbers (handles insertions above!), (4) first surviving subsequent row (`next_sigs`),
+// (5) nearest line at or after the anchored line number.
+@(private)
+changes_find_anchored_patch_row :: proc(pp: ^proto.Parsed_Patch, anc: ^Changes_Scroll_Anchor) -> int {
+	if pp == nil || len(pp.rows) == 0 do return -1
+
+	sig := anc.sig
+	best_tier := 99
+	best_dist := max(int)
+	best_idx := -1
+
+	line_dist :: proc(r: proto.Diff_Row, s: Anchor_Row_Sig) -> int {
+		if r.has_new && s.has_new do return abs(r.new_line - s.new_line)
+		if r.has_old && s.has_old do return abs(r.old_line - s.old_line)
+		return 1_000_000
+	}
+
+	for r, ri in pp.rows {
+		if r.kind != sig.kind do continue
+		if r.kind == .Line && r.change != sig.change do continue
+		txt := r.kind == .Line ? changes_strip_cr(proto.patch_row_text(pp, r)) : proto.patch_row_text(pp, r)
+		if len(txt) != sig.text_len || ui_hash_str64(txt) != sig.text_hash do continue
+
+		exact_old := r.has_old == sig.has_old && (!r.has_old || r.old_line == sig.old_line)
+		exact_new := r.has_new == sig.has_new && (!r.has_new || r.new_line == sig.new_line)
+		tier := 3
+		if exact_old && exact_new {
+			tier = 1
+		} else if (r.has_new && sig.has_new && r.new_line == sig.new_line) ||
+		          (r.has_old && sig.has_old && r.old_line == sig.old_line) {
+			tier = 2
+		}
+		d := line_dist(r, sig)
+		if tier < best_tier || (tier == best_tier && d < best_dist) {
+			best_tier = tier
+			best_dist = d
+			best_idx = ri
+			if tier == 1 && d == 0 do return ri
+		}
+	}
+	if best_idx >= 0 do return best_idx
+
+	// Fallback 1: Anchor row disappeared — try the next surviving subsequent rows captured right after it.
+	for ni := 0; ni < anc.next_sig_count; ni += 1 {
+		ns := anc.next_sigs[ni]
+		n_best := -1
+		n_dist := max(int)
+		for r, ri in pp.rows {
+			if r.kind != ns.kind do continue
+			if r.kind == .Line && r.change != ns.change do continue
+			txt := r.kind == .Line ? changes_strip_cr(proto.patch_row_text(pp, r)) : proto.patch_row_text(pp, r)
+			if len(txt) != ns.text_len || ui_hash_str64(txt) != ns.text_hash do continue
+			d := line_dist(r, ns)
+			if d < n_dist {
+				n_dist = d
+				n_best = ri
+			}
+		}
+		if n_best >= 0 do return n_best
+	}
+
+	// Fallback 2: First row at or after the anchored old/new line number.
+	for r, ri in pp.rows {
+		if sig.has_new && r.has_new && r.new_line >= sig.new_line do return ri
+		if sig.has_old && r.has_old && r.old_line >= sig.old_line do return ri
+	}
+	return len(pp.rows) - 1
+}
+
+// Emits a single file section header (`32dp`) — used both inline and when floating sticky inside `diff_scroll`!
 @(private)
 build_changes_section_header :: proc(
 	sh: ^Shell,
+	store: ^proto.Stream_Store,
 	cf: proto.Git_Changed_File,
 	pane_idx, sec_idx: int,
 	open, is_viewed, single_mode, is_sticky: bool,
-	sticky_y, sticky_w: f32,
-) {
+	sticky_y: f32,
+	has_scrollbar: bool,
+) -> ^UI_Box {
 	ph := ui_hash_str64(cf.path)
 	hdr_flags := UI_Box_Flags{.Draw_Background}
 	if is_sticky {
+		// S7-C C10: Keep sticky header on LAYER_MAIN as the last child of `diff_scroll` so its opaque
+		// background spans 100% width while `diff_scroll`'s scrollbar draws ON TOP and stays draggable!
 		hdr_flags += {.Float_X, .Float_Y, .Mouse_Sink}
-		ui_push_layer(&sh.ui, LAYER_MAIN + 1)
-	}
-	defer if is_sticky {
-		ui_pop_layer(&sh.ui)
 	}
 	hdr := ui_make_box_f(&sh.ui, hdr_flags, "##chg_shdr_%d_%016x", pane_idx, ph)
 	if is_sticky {
 		hdr.float_pos = {0.0, sticky_y}
-		hdr.style.size = {ui_px(sticky_w, 1.0), ui_px(CHANGES_SECTION_HEADER_H_DP, 1.0)}
+		hdr.style.size = {ui_pct(1.0, 0.0), ui_px(CHANGES_SECTION_HEADER_H_DP, 1.0)}
 	} else {
 		hdr.style.size = {ui_pct(1.0, 0.0), ui_px(CHANGES_SECTION_HEADER_H_DP, 1.0)}
 	}
@@ -1188,14 +1685,15 @@ build_changes_section_header :: proc(
 	row.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
 	row.style.direction = .X
 	row.style.align = {.Start, .Center}
-	row.style.padding = {12.0, 0, 12.0, 0}
+	right_pad: f32 = has_scrollbar ? 16.0 : 12.0
+	row.style.padding = {12.0, 0, right_pad, 0}
 	row.style.gap = 8.0
 	ui_push_parent(&sh.ui, row)
 
-	// Collapse / expand chevron button
+	// Collapse / expand chevron button (C10: a11y label includes file path)
 	chev_btn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##chg_sh_c_%d_%016x", pane_idx, ph)
 	chev_btn.role = .Button
-	chev_btn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, open ? .Common_Collapse : .Common_Expand))
+	chev_btn.aria.label = ui_frame_string(&sh.ui, shell_tr_fmt(sh, open ? .Changes_Collapse_File : .Changes_Expand_File, {{key = "path", value = cf.path}}))
 	chev_btn.aria.expanded = open
 	chev_btn.style.size = {ui_px(20.0, 1.0), ui_px(20.0, 1.0)}
 	chev_btn.style.align = {.Center, .Center}
@@ -1214,12 +1712,33 @@ build_changes_section_header :: proc(
 	cic.style.size = {ui_px(14.0), ui_px(14.0)}
 	ui_pop_parent(&sh.ui)
 
-	// Monospace file path
-	plbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##chg_sh_p_%d_%d", pane_idx, sec_idx)
+	// Monospace PathText button (C10: muted folder, truncates folder first before filename;
+	// C16: clickable to open in Files pane, underline filename & tooltip "Open file" on hover).
+	pfont := UI_Font_Spec{size_dp = 11.5, is_mono = true}
+	full_pw := ui_measure_text(&sh.ui, cf.path, pfont)
+	can_open_file := store != nil && len(store.git_root) > 0 && len(cf.path) > 0
+	pflags: UI_Box_Flags = can_open_file ? {.Clickable, .Hoverable} : {.No_Touchy}
+	plbl := ui_make_box_f(&sh.ui, pflags, "##chg_sh_p_%d_%016x", pane_idx, ph)
 	plbl.text = ui_frame_string(&sh.ui, cf.path)
-	plbl.style.size = {ui_text_sz(0, 0.2), ui_px(20.0)}
-	plbl.style.font = {size_dp = 11.5, is_mono = true}
-	plbl.style.text_color = is_viewed ? sh.theme.text_muted_color : sh.theme.text_color
+	plbl.style.size = {ui_px(full_pw, 0.0), ui_px(20.0)}
+	plbl.style.font = pfont
+	path_hovered := false
+	if can_open_file {
+		plbl.role = .Button
+		plbl.style.cursor = .Pointer
+		plbl.aria.label = ui_frame_string(&sh.ui, shell_tr_fmt(sh, .Changes_Open_File_Path, {{key = "path", value = cf.path}}))
+		psig := ui_signal_from_box(&sh.ui, plbl)
+		path_hovered = psig.hovered
+		if path_hovered && !rect_is_empty(plbl.rect) {
+			sh.hover_tooltip_text = ui_frame_string(&sh.ui, shell_tr(sh, .Changes_Open_File))
+			sh.hover_tooltip_anchor = plbl.rect
+		}
+		if psig.clicked {
+			changes_open_file_in_files_pane(sh, store, cf.path, pane_idx)
+		}
+	}
+	name_col := (is_viewed && !path_hovered) ? sh.theme.text_muted_color : sh.theme.text_color
+	changes_attach_path_draw(sh, plbl, cf.path, pfont, sh.theme.text_muted_color, name_col, underline_name = path_hovered)
 
 	// Optional status pill (omitted for Modified)
 	if st_lbl, st_tone, show_st := changes_status_pill(sh, cf.status); show_st {
@@ -1247,10 +1766,10 @@ build_changes_section_header :: proc(
 		}
 	}
 
-	// Viewed toggle button (`22dp`, radius 4)
+	// Viewed toggle button (`22dp`, radius 4; C10: a11y label includes file path)
 	vbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##chg_sh_v_%d_%016x", pane_idx, ph)
 	vbtn.role = .Button
-	vbtn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Changes_Viewed))
+	vbtn.aria.label = ui_frame_string(&sh.ui, shell_tr_fmt(sh, .Changes_Viewed_File, {{key = "path", value = cf.path}}))
 	vbtn.aria.selected = is_viewed
 	vbtn.style.size = {ui_children_sum(1.0), ui_px(22.0, 1.0)}
 	vbtn.style.direction = .X
@@ -1282,9 +1801,10 @@ build_changes_section_header :: proc(
 	ui_pop_parent(&sh.ui) // row
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##chg_sh_b_%d_%d", pane_idx, sec_idx), true, true)
 	ui_pop_parent(&sh.ui) // hdr
+	return hdr
 }
 
-build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
+build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int, pane_w: f32 = 0, pane_h: f32 = 0) {
 	classic_target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.vcs.changes") : proto.route_home()
 	gs_status := proto.store_topic_status(store, .Git_Status)
 	gs_error := proto.store_topic_error(store, .Git_Status)
@@ -1369,7 +1889,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 		return
 	}
 
-	// 1. Branch Header (`36dp` — NO Unified/Split toggle in S7-B!)
+	// 1. Branch Header (`36dp` — with C11 Unified/Split segmented control to the left of Refresh)
 	hdr := ui_make_box_f(&sh.ui, {}, "##diff_hdr_%d", pane_idx)
 	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
 	hdr.style.direction = .X
@@ -1410,6 +1930,53 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 
 	sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_sp_%d", pane_idx)
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
+
+	// C11: Unified / Split segmented control (same dimensions as scope control, left of Refresh)
+	lseg := ui_make_box_f(&sh.ui, {.Draw_Background}, "##diff_layout_seg_%d", pane_idx)
+	lseg.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
+	lseg.style.direction = .X
+	lseg.style.align = {.Start, .Center}
+	lseg.style.padding = {2.0, 2.0, 2.0, 2.0}
+	lseg.style.gap = 2.0
+	lseg.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+	lseg.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06)
+	ui_push_parent(&sh.ui, lseg)
+
+	layout_items := [2]struct {
+		layout: Changes_Diff_Layout,
+		key:    I18n_Key,
+	}{
+		{.Unified, .Changes_Layout_Unified},
+		{.Split, .Changes_Layout_Split},
+	}
+	for li, lidx in layout_items {
+		on := sh.changes_layout == li.layout
+		bflags := UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Text}
+		if on && !sh.theme.is_dark do bflags += {.Draw_Border}
+		b := ui_make_box_f(&sh.ui, bflags, "##diff_layout_%d_%d", pane_idx, lidx)
+		b.role = .Button
+		b.aria.selected = on
+		b.text = ui_frame_string(&sh.ui, shell_tr(sh, li.key))
+		b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
+		b.style.padding = {9.0, 0, 9.0, 0}
+		b.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+		b.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
+		b.style.text_align = .Center
+		b.style.cursor = .Pointer
+		s := ui_signal_from_box(&sh.ui, b)
+		if on {
+			b.style.background_color = sh.theme.is_dark ? color_with_alpha(sh.theme.overlay_tint_color, 0.14) : Color{1.0, 1.0, 1.0, 1.0}
+			b.style.border_color = sh.theme.hairline_color
+			b.style.border_width = 1.0
+		} else {
+			b.style.background_color = Color{}
+		}
+		b.style.text_color = (on || s.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
+		if s.clicked && !on {
+			shell_set_changes_layout(sh, li.layout)
+		}
+	}
+	ui_pop_parent(&sh.ui) // lseg
 
 	refresh_flags: UI_Box_Flags = gs_status == .Loading ? {.Disabled} : {}
 	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##diff_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 28.0, extra_flags = refresh_flags)
@@ -1561,33 +2128,169 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 		return
 	}
 
-	// Main Split Body: optional 212dp left navigator + right diff viewport
+	// Main Body:
+	// - Wide (>= 560dp) with Branch or >100 files: 212dp left navigator + right diff viewport.
+	// - Narrow (< 560dp) with Branch or >100 files (C15): 32dp collapsible bar on top; when expanded,
+	//   navigator renders above diffs capped at 60% of remaining height with its own scroll.
+	// - Uncommitted <= 100 files: no navigator, unaffected.
+	has_nobase_notice := gs_showable && store.git_status_state == .Normal && len(store.git_base_branch) == 0
+	top_chrome_h: f32 = 36.0 + (has_nobase_notice ? 22.0 : 0.0) + 1.0 + 36.0 + 1.0
+	eff_pane_w := pane_w > 1.0 ? pane_w : max(sh.win_w * 0.5, 260.0)
+	eff_pane_h := pane_h > 1.0 ? pane_h : max(sh.win_h - 60.0, 260.0)
+	body_h := max(60.0, eff_pane_h - top_chrome_h)
+
+	is_narrow_nav := show_left_nav && eff_pane_w < CHANGES_NARROW_PANE_W_DP
+
 	body := ui_make_box_f(&sh.ui, {}, "##chg_body_%d", pane_idx)
 	body.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
-	body.style.direction = .X
+	body.style.direction = is_narrow_nav ? .Y : .X
 	ui_push_parent(&sh.ui, body)
 
-	if show_left_nav {
-		build_changes_navigator(sh, store, pane_idx, actual_scope == .Branch)
+	diff_vp_w := eff_pane_w
+	diff_vp_h := body_h
+
+	if is_narrow_nav {
+		ch := &sh.changes
+		default_open := (many_files && len(ch.many_files_picked) == 0) || len(store.git_changed_files) == 0
+		nav_open := ch.narrow_nav_has_choice ? ch.narrow_nav_open : default_open
+
+		// Current selected file or commit label shown on right side of the 32dp bar.
+		bar_right_txt := ""
+		bar_right_is_path := false
+		if len(ch.many_files_picked) > 0 {
+			bar_right_txt = ch.many_files_picked
+			bar_right_is_path = true
+		} else if len(ch.last_picked_file) > 0 {
+			bar_right_txt = ch.last_picked_file
+			bar_right_is_path = true
+		} else if len(store.git_actual_commit) > 0 {
+			for cm in store.git_commits {
+				if cm.id == store.git_actual_commit {
+					bar_right_txt = len(cm.title) > 0 ? cm.title : (len(cm.short) > 0 ? cm.short : cm.id)
+					break
+				}
+			}
+			if len(bar_right_txt) == 0 {
+				bar_right_txt = store.git_actual_commit
+			}
+		}
+
+		// 32dp collapsible navigator bar
+		nbar := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##chg_nbar_%d", pane_idx)
+		nbar.role = .Button
+		nbar.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Changes_Commits_And_Files))
+		nbar.aria.expanded = nav_open
+		nbar.style.size = {ui_pct(1.0, 0.0), ui_px(CHANGES_NARROW_BAR_H_DP, 1.0)}
+		nbar.style.direction = .X
+		nbar.style.align = {.Start, .Center}
+		nbar.style.padding = {12.0, 0, 12.0, 0}
+		nbar.style.gap = 6.0
+		nbar.style.cursor = .Pointer
+		nsig := ui_signal_from_box(&sh.ui, nbar)
+		nbar.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * nbar.hot_t + 0.05 * nbar.active_t)
+		if nsig.clicked {
+			ch.narrow_nav_has_choice = true
+			ch.narrow_nav_open = !nav_open
+			sh.effects.dirty = true
+		}
+		ui_push_parent(&sh.ui, nbar)
+
+		nic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##chg_nbar_ic_%d", pane_idx)
+		nic.icon = nav_open ? .Chevron_Down : .Chevron_Right
+		nic.icon_size = 13.0
+		nic.icon_color = nsig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+		nic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+		nlbl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##chg_nbar_l_%d", pane_idx)
+		nlbl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Changes_Commits_And_Files))
+		nlbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+		nlbl.style.font = {size_dp = 11.5, weight = 500}
+		nlbl.style.text_color = sh.theme.text_color
+
+		if len(bar_right_txt) > 0 {
+			bsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##chg_nbar_sp_%d", pane_idx)
+			bsp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
+
+			br := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##chg_nbar_r_%d", pane_idx)
+			br.text = ui_frame_string(&sh.ui, bar_right_txt)
+			br.style.size = {ui_text_sz(0, 0.0), ui_px(18.0)}
+			br.style.font = {size_dp = 11.0, is_mono = bar_right_is_path}
+			br.style.text_color = sh.theme.text_muted_color
+			br.style.text_align = .Center_Right
+		}
+		ui_pop_parent(&sh.ui) // nbar
+
+		_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##chg_nbar_div_%d", pane_idx), true, true)
+		avail_below_bar := max(60.0, body_h - CHANGES_NARROW_BAR_H_DP - 1.0)
+		diff_vp_h = avail_below_bar
+
+		if nav_open {
+			max_nav_h := math.floor(avail_below_bar * 0.60)
+			used_nav_h := build_changes_navigator(sh, store, pane_idx, actual_scope == .Branch, eff_pane_w, max_nav_h, is_narrow = true)
+			_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##chg_nav_div_%d", pane_idx), true, true)
+			diff_vp_h = max(48.0, avail_below_bar - used_nav_h - 1.0)
+		}
+	} else if show_left_nav {
+		_ = build_changes_navigator(sh, store, pane_idx, actual_scope == .Branch, CHANGES_NAV_WIDTH_DP, body_h, is_narrow = false)
 		_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##chg_nav_div_%d", pane_idx), false, true)
+		diff_vp_w = max(80.0, eff_pane_w - CHANGES_NAV_WIDTH_DP - 1.0)
 	}
 
-	build_changes_diffs_area(sh, store, pane_idx, show_left_nav, many_files)
+	build_changes_diffs_area(sh, store, pane_idx, show_left_nav, many_files, diff_vp_w, diff_vp_h, is_narrow_nav)
 
 	ui_pop_parent(&sh.ui) // body
 }
 
 // ============================================================================
-// Left Navigator (`212dp`): Commits (Branch only) + Folded File Tree (B13)
+// Navigator: Commits (Branch only) + Folded File Tree (B13 + C15 narrow mode)
 // ============================================================================
 
 @(private)
-build_changes_navigator :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int, show_commits: bool) {
+build_changes_navigator :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	pane_idx: int,
+	show_commits: bool,
+	nav_w, nav_max_h: f32,
+	is_narrow: bool,
+) -> f32 {
 	ch := &sh.changes
+	// Pre-compute natural content height so narrow mode sizes cleanly up to 60% max height without empty slack.
+	changes_sync_file_tree(ch, store)
+	n_rows := len(ch.tree_rows)
+	tree_total_h: f32 = n_rows > 0 ? ch.tree_y_offsets[n_rows] : 0.0
+
+	est_commits_h: f32 = 0.0
+	if show_commits {
+		n_commits := len(store.git_commits)
+		shown_commits := ch.commits_unfolded ? n_commits : min(n_commits, CHANGES_FOLDED_COMMITS)
+		est_commits_h += 30.0 + f32(shown_commits) * 44.0
+		if shown_commits < n_commits do est_commits_h += 28.0
+		if store.git_commits_cut && shown_commits == n_commits do est_commits_h += 26.0
+		est_commits_h += 8.0
+	}
+
+	cut_note_h: f32 = 0.0
+	if store.git_status_cut {
+		cut_txt := shell_tr(sh, .Changes_List_Cut)
+		cut_font := UI_Font_Spec{size_dp = 10.5}
+		cut_avail_w := max(48.0, nav_w - 12.0 - 16.0)
+		cut_lines := ui_wrap_text_lines(&sh.ui, cut_txt, cut_avail_w, cut_font)
+		cut_line_h := max(cut_font.size_dp * 1.52, 16.0)
+		cut_note_h = f32(max(1, len(cut_lines))) * cut_line_h + 10.0 + 2.0
+	}
+
+	natural_h := 12.0 + est_commits_h + tree_total_h + cut_note_h
+	actual_nav_h := is_narrow ? min(max(36.0, nav_max_h), max(44.0, natural_h)) : nav_max_h
+
 	nav := ui_make_box_f(&sh.ui, {.Clip, .Scroll_Y}, "##chg_nav_%d", pane_idx)
 	nav.role = .Group
 	nav.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Changes_Commits_And_Files))
-	nav.style.size = {ui_px(CHANGES_NAV_WIDTH_DP, 1.0), ui_pct(1.0, 0.0)}
+	if is_narrow {
+		nav.style.size = {ui_pct(1.0, 0.0), ui_px(actual_nav_h, 1.0)}
+	} else {
+		nav.style.size = {ui_px(CHANGES_NAV_WIDTH_DP, 1.0), ui_pct(1.0, 0.0)}
+	}
 	nav.style.direction = .Y
 	nav.style.padding = {6.0, 6.0, 6.0, 6.0}
 	nav.style.gap = 2.0
@@ -1726,13 +2429,10 @@ build_changes_navigator :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx
 		commits_prefix_h += 8.0
 	}
 
-	// File tree (virtualized, scroll-clamped before computing visible rows per B1)
-	changes_sync_file_tree(ch, store)
-	n_rows := len(ch.tree_rows)
+	// File tree (virtualized, scroll-clamped before computing visible rows per B1 + C10 cut note height)
 	if n_rows > 0 {
-		tree_total_h := ch.tree_y_offsets[n_rows]
-		nav_view_h := !rect_is_empty(nav.rect) ? rect_h(nav.rect) : max(sh.win_h - 140.0, 300.0)
-		nav_total_h := nav.style.padding[1] + nav.style.padding[3] + commits_prefix_h + tree_total_h
+		nav_view_h := actual_nav_h > 1.0 ? actual_nav_h : (!rect_is_empty(nav.rect) ? rect_h(nav.rect) : max(sh.win_h - 140.0, 300.0))
+		nav_total_h := nav.style.padding[1] + nav.style.padding[3] + commits_prefix_h + tree_total_h + cut_note_h
 		max_nav_scroll := max(0.0, nav_total_h - nav_view_h)
 		nav.scroll.y = clamp(nav.scroll.y, 0.0, max_nav_scroll)
 		nav.scroll_target.y = clamp(nav.scroll_target.y, 0.0, max_nav_scroll)
@@ -1882,6 +2582,7 @@ build_changes_navigator :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx
 	}
 
 	ui_pop_parent(&sh.ui) // nav
+	return actual_nav_h
 }
 
 // ============================================================================
@@ -1896,12 +2597,16 @@ build_changes_diffs_area :: proc(
 	pane_idx: int,
 	has_left_nav: bool,
 	many_files: bool,
+	live_vp_w: f32,
+	live_vp_h: f32,
+	is_narrow: bool = false,
 ) {
 	ch := &sh.changes
+	ch.last_sticky_header_rect = {}
 
 	// Viewport wrapper (clips floating sticky section header cleanly!)
 	diff_vp := ui_make_box_f(&sh.ui, {.Clip}, "##chg_dvp_%d", pane_idx)
-	diff_vp.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
+	diff_vp.style.size = is_narrow ? {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)} : {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	diff_vp.style.direction = .Y
 	ui_push_parent(&sh.ui, diff_vp)
 
@@ -1932,12 +2637,10 @@ build_changes_diffs_area :: proc(
 		}
 	}
 
-	// Code line width for wrapping
-	vp_rect_was_empty := rect_is_empty(diff_vp.rect)
-	vp_w := !vp_rect_was_empty ? rect_w(diff_vp.rect) : max(sh.win_w * 0.5 - (has_left_nav ? CHANGES_NAV_WIDTH_DP : 0.0) - 24.0, 260.0)
-	view_h := !rect_is_empty(diff_scroll.rect) ? rect_h(diff_scroll.rect) : max(sh.win_h - 140.0, 300.0)
+	// Exact current-frame viewport size so resize/layout switches resolve in ONE frame (zero 1-frame lag).
+	vp_w := live_vp_w > 1.0 ? live_vp_w : (!rect_is_empty(diff_vp.rect) ? rect_w(diff_vp.rect) : max(sh.win_w * 0.5 - (has_left_nav ? CHANGES_NAV_WIDTH_DP : 0.0) - 24.0, 260.0))
+	view_h := live_vp_h > 1.0 ? live_vp_h : (!rect_is_empty(diff_scroll.rect) ? rect_h(diff_scroll.rect) : max(sh.win_h - 140.0, 300.0))
 	code_font := UI_Font_Spec{size_dp = 12.0, is_mono = true}
-	code_avail_w := max(64.0, vp_w - CHANGES_GUTTER_TOTAL_W_DP - 4.0 - 22.0) // 4dp left pad + 8dp right pad + 14dp scrollbar room
 
 	// 1. Compute exact prefix height above sections
 	prefix_h: f32 = 0.0
@@ -1949,9 +2652,11 @@ build_changes_diffs_area :: proc(
 
 	// B12: Uncommitted (no left nav) renders file list inside the same scroller above the sections
 	summary_row_count := 0
+	summary_h: f32 = 0.0
 	if !has_left_nav && (len(store.git_changed_files) > 0 || len(store.git_changed_folders) > 0) {
 		summary_row_count = len(store.git_changed_files) + len(store.git_changed_folders)
-		prefix_h += 4.0 + 4.0 + f32(summary_row_count) * CHANGES_SUMMARY_ROW_H_DP + 1.0 // padding 4 top/bot + divider
+		summary_h = 4.0 + 4.0 + f32(summary_row_count) * CHANGES_SUMMARY_ROW_H_DP + 1.0 // padding 4 top/bot + divider
+		prefix_h += summary_h
 	}
 
 	// 2. Compute exact section geometry for EVERY displayed section BEFORE emitting boxes
@@ -1968,6 +2673,7 @@ build_changes_diffs_area :: proc(
 			is_viewed = is_v,
 			y0        = cur_y,
 			header_h  = CHANGES_SECTION_HEADER_H_DP,
+			num_col_w = CHANGES_GUTTER_OLD_W_DP,
 		}
 		y := cur_y + m.header_h
 		m.body_y0 = y
@@ -2015,13 +2721,20 @@ build_changes_diffs_area :: proc(
 					m.rows_h = 34.0
 					y += m.rows_h
 				} else {
-					wc := section_wrap_sync(ch, cf.path, &sh.ui, pe, code_avail_w, code_font)
+					m.num_col_w = changes_patch_num_col_w(&sh.ui, &pe.parsed)
+					code_avail_w: f32
+					if sh.changes_layout == .Split {
+						half_w := max(48.0, (vp_w - 1.0) * 0.5)
+						code_avail_w = max(48.0, half_w - m.num_col_w - CHANGES_GUTTER_SIGN_W_DP - 4.0 - 16.0)
+					} else {
+						gutter_total := 2.0 * m.num_col_w + CHANGES_GUTTER_SIGN_W_DP
+						code_avail_w = max(64.0, vp_w - gutter_total - 4.0 - 22.0) // 4dp left pad + 8dp right pad + 14dp scrollbar room
+					}
+					wc := section_wrap_sync(ch, cf.path, &sh.ui, pe, code_avail_w, code_font, sh.changes_layout)
+					wc.num_col_w = m.num_col_w
 					m.show_rows = true
 					m.rows_h = len(wc.y_offsets) > 0 ? wc.y_offsets[len(wc.y_offsets) - 1] : 0.0
 					y += m.rows_h
-					if vp_rect_was_empty && len(wc.rows) > 0 {
-						sh.effects.dirty = true
-					}
 				}
 				if m.show_rows && pe.cut {
 					m.cut_h = 28.0
@@ -2035,11 +2748,25 @@ build_changes_diffs_area :: proc(
 		cur_y = y
 	}
 
-	total_content_h := cur_y + diff_scroll.style.padding[3]
+	// S7-C C6: New-folders notice at end of diffs area whenever `folders` is non-empty (and not in single/many-files mode).
+	show_folders_note := !single_mode && !many_files && len(store.git_changed_folders) > 0 && len(displayed_indices) > 0
+	folders_note_h: f32 = show_folders_note ? 32.0 : 0.0
+
+	total_content_h := cur_y + folders_note_h + diff_scroll.style.padding[3]
 	max_scroll := max(0.0, total_content_h - view_h)
 
-	// 3. Same-frame jump hold OR above-viewport height-change anchoring + scroll clamping (B1/B11/B12)!
-	if ch.jump_active && len(ch.jump_target_path) > 0 {
+	// 3. Unified same-frame scroll positioning (C3 sticky collapse pin, B12 jump hold, C4 top-row anchor) + clamping!
+	if len(ch.pin_section_path) > 0 {
+		for m in metrics {
+			if store.git_changed_files[m.file_idx].path == ch.pin_section_path {
+				target_sy := clamp(m.y0, 0.0, max_scroll)
+				diff_scroll.scroll.y = target_sy
+				diff_scroll.scroll_target.y = target_sy
+				break
+			}
+		}
+		changes_set_owned_str(&ch.pin_section_path, "")
+	} else if ch.jump_active && len(ch.jump_target_path) > 0 {
 		found_jump := false
 		for m in metrics {
 			if store.git_changed_files[m.file_idx].path == ch.jump_target_path {
@@ -2053,46 +2780,144 @@ build_changes_diffs_area :: proc(
 		if !found_jump {
 			changes_clear_jump(ch)
 		}
-	} else if ch.has_anchor && len(ch.anchor_path) > 0 && diff_scroll.scroll.y > 0.5 {
+	} else if ch.anchor.valid && len(ch.anchor.path) > 0 && diff_scroll.scroll.y > 0.5 {
 		for m in metrics {
-			if store.git_changed_files[m.file_idx].path == ch.anchor_path {
-				delta := m.y0 - ch.anchor_sec_y0
-				if abs(delta) > 0.25 {
-					diff_scroll.scroll.y = max(0.0, diff_scroll.scroll.y + delta)
-					diff_scroll.scroll_target.y = max(0.0, diff_scroll.scroll_target.y + delta)
+			if store.git_changed_files[m.file_idx].path != ch.anchor.path do continue
+			new_abs_y0 := m.y0
+			if ch.anchor.row_kind != .Section_Header && m.show_rows {
+				pe := &ch.patches[ch.anchor.path]
+				wc := &ch.section_wraps[ch.anchor.path]
+				if pe.content_rev == ch.anchor.content_rev && wc.layout == ch.anchor.layout && abs(wc.avail_w - ch.anchor.wrap_w) < 0.5 {
+					// O(1) fast path: zero scanning on normal scroll/idle/other-section-load frames!
+					new_abs_y0 = m.rows_y0 + ch.anchor.row_y0_in_sec
+				} else {
+					// Content, width, or layout changed this frame: locate exact same row (or next surviving row).
+					match_pr := int(ch.anchor.patch_row_idx)
+					if pe.content_rev != ch.anchor.content_rev || match_pr >= len(pe.parsed.rows) {
+						match_pr = changes_find_anchored_patch_row(&pe.parsed, &ch.anchor)
+					}
+					if match_pr >= 0 {
+						vri := changes_visual_row_for_patch_idx(wc, u32(match_pr))
+						if vri >= 0 && vri < len(wc.y_offsets) {
+							new_abs_y0 = m.rows_y0 + wc.y_offsets[vri]
+						}
+					}
 				}
-				break
 			}
+			delta := new_abs_y0 - ch.anchor.abs_y0
+			if abs(delta) > 0.25 {
+				diff_scroll.scroll.y = max(0.0, diff_scroll.scroll.y + delta)
+				diff_scroll.scroll_target.y = max(0.0, diff_scroll.scroll_target.y + delta)
+			}
+			break
 		}
 	}
 
-	// Clamp BEFORE computing visible rows & sticky header (B1)!
+	// Clamp BEFORE computing sticky header, anchor, and visible rows (B1 + C3 + C4)!
 	diff_scroll.scroll.y = clamp(diff_scroll.scroll.y, 0.0, max_scroll)
 	diff_scroll.scroll_target.y = clamp(diff_scroll.scroll_target.y, 0.0, max_scroll)
 	scroll_y := diff_scroll.scroll.y
 
-	// Update scroll anchor for next frame (section currently at or just above viewport top).
+	// 4. Find sticky header section (`sec_y0 < scroll_y && scroll_y < sec_y1`) (B11 + C3)
+	sticky_si := -1
+	sticky_y: f32 = 0.0
+	for m, si in metrics {
+		if m.y0 < scroll_y && scroll_y < m.y1 {
+			sticky_si = si
+			rem := m.y1 - scroll_y
+			if rem < CHANGES_SECTION_HEADER_H_DP {
+				sticky_y = rem - CHANGES_SECTION_HEADER_H_DP
+			}
+			break
+		}
+	}
+	if sticky_si >= 0 && sticky_si < len(metrics) {
+		changes_set_owned_str(&ch.sticky_section_path, store.git_changed_files[metrics[sticky_si].file_idx].path)
+	} else {
+		changes_set_owned_str(&ch.sticky_section_path, "")
+	}
+	// Suppress top edge fade while opaque sticky header covers the top edge (C10).
+	diff_scroll.style.edge_fade[1] = sticky_si >= 0 ? 0.0 : 12.0
+
+	// 5. Capture top-row scroll anchor for next frame in O(log N) time (C4).
 	changes_clear_anchor(ch)
 	if scroll_y > 0.5 && len(metrics) > 0 {
-		for m in metrics {
-			if m.y1 > scroll_y {
-				ch.has_anchor = true
-				changes_set_owned_str(&ch.anchor_path, store.git_changed_files[m.file_idx].path)
-				ch.anchor_sec_y0 = m.y0
-				break
+		sticky_bottom: f32 = sticky_si >= 0 ? max(0.0, CHANGES_SECTION_HEADER_H_DP + sticky_y) : 0.0
+		probe_y := scroll_y + sticky_bottom
+		// Binary search first section with `m.y1 > probe_y`
+		lo_s := 0
+		hi_s := len(metrics)
+		for lo_s < hi_s {
+			mid := lo_s + (hi_s - lo_s) / 2
+			if metrics[mid].y1 <= probe_y {
+				lo_s = mid + 1
+			} else {
+				hi_s = mid
+			}
+		}
+		if lo_s < len(metrics) {
+			m := metrics[lo_s]
+			apath := store.git_changed_files[m.file_idx].path
+			ch.anchor.valid = true
+			changes_set_owned_str(&ch.anchor.path, apath)
+			if m.show_rows && probe_y >= m.rows_y0 && probe_y < m.rows_y0 + m.rows_h {
+				pe := &ch.patches[apath]
+				wc := &ch.section_wraps[apath]
+				if len(wc.rows) > 0 && len(wc.y_offsets) == len(wc.rows) + 1 {
+					rel_y := clamp(probe_y - m.rows_y0, 0.0, max(0.0, m.rows_h - 0.1))
+					r_lo := 0
+					r_hi := len(wc.rows) - 1
+					for r_lo < r_hi {
+						mid := r_lo + (r_hi - r_lo) / 2
+						if wc.y_offsets[mid + 1] <= rel_y {
+							r_lo = mid + 1
+						} else {
+							r_hi = mid
+						}
+					}
+					// Step back to first visual row of this logical patch row so wrapped lines anchor cleanly!
+					vr0 := wc.rows[r_lo]
+					pri := (wc.layout == .Split && vr0.kind == .Line && !vr0.has_left && vr0.has_right) ? vr0.right_row_idx : vr0.patch_row_idx
+					for r_lo > 0 {
+						prev := wc.rows[r_lo - 1]
+						prev_pri := (wc.layout == .Split && prev.kind == .Line && !prev.has_left && prev.has_right) ? prev.right_row_idx : prev.patch_row_idx
+						if prev_pri != pri do break
+						r_lo -= 1
+					}
+					ch.anchor.row_kind = wc.rows[r_lo].kind == .Hunk ? .Hunk : .Line
+					ch.anchor.row_y0_in_sec = wc.y_offsets[r_lo]
+					ch.anchor.abs_y0 = m.rows_y0 + wc.y_offsets[r_lo]
+					ch.anchor.content_rev = pe.content_rev
+					ch.anchor.wrap_w = wc.avail_w
+					ch.anchor.layout = wc.layout
+					ch.anchor.patch_row_idx = pri
+					ch.anchor.sig = changes_row_sig(&pe.parsed, int(pri))
+					ns := 0
+					for next_i := int(pri) + 1; next_i < len(pe.parsed.rows) && ns < len(ch.anchor.next_sigs); next_i += 1 {
+						ch.anchor.next_sigs[ns] = changes_row_sig(&pe.parsed, next_i)
+						ns += 1
+					}
+					ch.anchor.next_sig_count = ns
+				} else {
+					ch.anchor.row_kind = .Section_Header
+					ch.anchor.abs_y0 = m.y0
+				}
+			} else {
+				ch.anchor.row_kind = .Section_Header
+				ch.anchor.abs_y0 = m.y0
 			}
 		}
 	}
 
-	// 4. Update near-viewport flags, 150ms dwell timers, and dispatch up to 4 concurrent `git.patch` calls (B10)!
+	// 6. Update near-viewport flags, 150ms dwell timers, and dispatch up to 4 concurrent `git.patch` calls (B10 + C10)!
 	near_lo := scroll_y - view_h
 	near_hi := scroll_y + 2.0 * view_h
-	vp_center := scroll_y + view_h * 0.5
 	now_s := sh.last_now_s
 
 	// Mark all patches not near first; visible/near open non-binary sections set `near_now = true`.
 	for _, &pe in ch.patches {
 		pe.near_now = false
+		pe.near_in_viewport = false
 	}
 	for m in metrics {
 		cf := store.git_changed_files[m.file_idx]
@@ -2102,11 +2927,15 @@ build_changes_diffs_area :: proc(
 		is_near := m.y1 >= near_lo && m.y0 <= near_hi
 		if is_near {
 			pe.near_now = true
-			sec_mid := (m.y0 + m.y1) * 0.5
-			if m.y0 <= scroll_y + view_h && m.y1 >= scroll_y {
-				pe.near_dist = abs(sec_mid - vp_center) * 0.25 // directly in viewport beats offscreen near
+			in_vp := m.y0 < scroll_y + view_h && m.y1 > scroll_y
+			pe.near_in_viewport = in_vp
+			if in_vp {
+				// Top-to-bottom within viewport (0 for section crossing top edge).
+				pe.near_dist = max(0.0, m.y0 - scroll_y)
+			} else if m.y1 <= scroll_y {
+				pe.near_dist = scroll_y - m.y1
 			} else {
-				pe.near_dist = abs(sec_mid - vp_center) + view_h
+				pe.near_dist = m.y0 - (scroll_y + view_h)
 			}
 			needs := !pe.has_loaded || pe.loaded_read_seq < store.git_read_seq
 			if needs && pe.status != .Loading && pe.status != .Queued && pe.status != .Failed {
@@ -2140,21 +2969,7 @@ build_changes_diffs_area :: proc(
 	_ = changes_dispatch_queued_patches(sh, store)
 	changes_refresh_dwell_deadline(sh, store)
 
-	// 5. Find sticky header section (`sec_y0 < scroll_y && scroll_y < sec_y1`) (B11)
-	sticky_si := -1
-	sticky_y: f32 = 0.0
-	for m, si in metrics {
-		if m.y0 < scroll_y && scroll_y < m.y1 {
-			sticky_si = si
-			rem := m.y1 - scroll_y
-			if rem < CHANGES_SECTION_HEADER_H_DP {
-				sticky_y = rem - CHANGES_SECTION_HEADER_H_DP
-			}
-			break
-		}
-	}
-
-	// 6. Emit diff_scroll children
+	// 7. Emit diff_scroll children
 	ui_push_parent(&sh.ui, diff_scroll)
 
 	if show_cut_banner {
@@ -2192,8 +3007,11 @@ build_changes_diffs_area :: proc(
 		ui_pop_parent(&sh.ui)
 	}
 
-	// B12: Uncommitted flat summary list (inside the same scroller)
-	if summary_row_count > 0 {
+	// B12: Uncommitted flat summary list (inside the same scroller; replaced by spacer when scrolled offscreen)
+	if summary_row_count > 0 && scroll_y > prefix_h + 120.0 {
+		fsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##diff_flist_sp_%d", pane_idx)
+		fsp.style.size = {ui_pct(1.0, 0.0), ui_px(summary_h, 1.0)}
+	} else if summary_row_count > 0 {
 		flist := ui_make_box_f(&sh.ui, {}, "##diff_flist_%d", pane_idx)
 		flist.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		flist.style.direction = .Y
@@ -2226,11 +3044,14 @@ build_changes_diffs_area :: proc(
 			fic.icon_color = fs.hovered ? sh.theme.text_color : sh.theme.text_muted_color
 			fic.style.size = {ui_px(14.0), ui_px(14.0)}
 
-			fp := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##df_p_%d_%d", pane_idx, fi)
+			// C10: PathText in flat summary list — muted folder, truncates folder before filename.
+			fp_font := UI_Font_Spec{size_dp = 11.5}
+			fp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##df_p_%d_%d", pane_idx, fi)
 			fp.text = ui_frame_string(&sh.ui, cf.path)
 			fp.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-			fp.style.font = {size_dp = 11.5}
-			fp.style.text_color = fs.hovered ? sh.theme.text_color : (is_v ? sh.theme.text_muted_color : sh.theme.foreground)
+			fp.style.font = fp_font
+			fp_name_col := fs.hovered ? sh.theme.text_color : (is_v ? sh.theme.text_muted_color : sh.theme.foreground)
+			changes_attach_path_draw(sh, fp, cf.path, fp_font, sh.theme.text_muted_color, fp_name_col)
 
 			// B12: NO status badge on summary list rows; +add −del omitted for binary.
 			if !cf.binary {
@@ -2284,7 +3105,7 @@ build_changes_diffs_area :: proc(
 		_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##diff_flist_div_%d", pane_idx), true, true)
 	}
 
-	// Many-files empty right side prompt (B13) or zero-changes note in Branch scope
+	// Many-files empty right side prompt (B13), new-folders Classic note (C6), or zero-changes note in Branch scope
 	if len(displayed_indices) == 0 {
 		if many_files && !single_mode {
 			build_pane_state_view(
@@ -2292,6 +3113,16 @@ build_changes_diffs_area :: proc(
 				fmt.tprintf("##chg_many_%d", pane_idx),
 				.File_Text, sh.theme.text_muted_color,
 				shell_tr(sh, .Changes_Many_Files),
+			)
+		} else if len(store.git_changed_folders) > 0 {
+			// S7-C C6: Never claim "No changes" when new folders with many files exist!
+			classic_target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.vcs.changes") : proto.route_home()
+			build_pane_state_view(
+				sh, store,
+				fmt.tprintf("##chg_folders_only_%d", pane_idx),
+				.Folder, sh.theme.text_muted_color,
+				shell_tr(sh, .Changes_Folders_Classic_Note),
+				classic_route = classic_target,
 			)
 		} else {
 			build_pane_state_view(
@@ -2357,12 +3188,12 @@ build_changes_diffs_area :: proc(
 		cf := store.git_changed_files[m.file_idx]
 		ph := ui_hash_str64(cf.path)
 
-		// Header: if sticky, put an inert 32dp spacer in flow; the single interactive header floats in `diff_vp` below!
+		// Header: if sticky, put an inert 32dp spacer in flow; the single interactive header floats at end of `diff_scroll`!
 		if si == sticky_si {
 			hsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##chg_sh_ph_%d_%d", pane_idx, si)
 			hsp.style.size = {ui_pct(1.0, 0.0), ui_px(CHANGES_SECTION_HEADER_H_DP, 1.0)}
 		} else {
-			build_changes_section_header(sh, cf, pane_idx, si, m.open, m.is_viewed, single_mode, false, 0, 0)
+			_ = build_changes_section_header(sh, store, cf, pane_idx, si, m.open, m.is_viewed, single_mode, false, 0, max_scroll > 0.5)
 		}
 
 		if !m.open do continue
@@ -2462,6 +3293,9 @@ build_changes_diffs_area :: proc(
 				diff_wrap        = wc,
 				diff_content_rev = pe.content_rev,
 				diff_range_key   = ui_frame_string(&sh.ui, ch.range_key),
+				diff_gutter_w    = 2.0 * m.num_col_w + CHANGES_GUTTER_SIGN_W_DP,
+				diff_layout      = wc.layout,
+				diff_num_col_w   = m.num_col_w,
 				code_font        = code_font,
 			})
 
@@ -2469,6 +3303,8 @@ build_changes_diffs_area :: proc(
 			sec_vis_y0 := max(0.0, scroll_y - m.rows_y0)
 			sec_vis_y1 := max(sec_vis_y0, (scroll_y + view_h) - m.rows_y0)
 			r_first, r_last := virtual_visible_range(wc.y_offsets[:], sec_vis_y0, sec_vis_y1, overscan = 120.0)
+
+			empty_half_bg := color_with_alpha(sh.theme.surface_color, 0.4)
 
 			ui_push_parent(&sh.ui, vlist)
 			if r_first > 0 {
@@ -2479,9 +3315,9 @@ build_changes_diffs_area :: proc(
 			for vri := r_first; vri < r_last; vri += 1 {
 				vr := wc.rows[vri]
 				row_h := wc.y_offsets[vri + 1] - wc.y_offsets[vri]
-				pr := pe.parsed.rows[vr.patch_row_idx]
 				switch vr.kind {
 				case .Hunk:
+					pr := pe.parsed.rows[vr.patch_row_idx]
 					sec_txt := proto.patch_row_text(&pe.parsed, pr)
 					hunk_lbl := len(sec_txt) > 0 ? fmt.tprintf("@@ -%d +%d @@ %s", pr.old_line, pr.new_line, sec_txt) : fmt.tprintf("@@ -%d +%d @@", pr.old_line, pr.new_line)
 					hk := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Text, .Text_Truncate, .No_Touchy}, "##chg_hk_%d_%d_%d", pane_idx, si, vri)
@@ -2494,6 +3330,99 @@ build_changes_diffs_area :: proc(
 					hk.style.text_align = .Center_Left
 
 				case .Line:
+					if wc.layout == .Split {
+						// S7-C C13: Two equal halves separated by a 1dp center hairline divider.
+						pair_row := ui_make_box_f(&sh.ui, {}, "##chg_sp_%d_%d_%d", pane_idx, si, vri)
+						pair_row.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
+						pair_row.style.direction = .X
+						pair_row.style.align = {.Start, .Stretch}
+						ui_push_parent(&sh.ui, pair_row)
+
+						for side_i in 0 ..< 2 {
+							if side_i == 1 {
+								cdiv := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##chg_sd_%d_%d_%d", pane_idx, si, vri)
+								cdiv.style.size = {ui_px(1.0, 1.0), ui_px(row_h, 1.0)}
+								cdiv.style.background_color = sh.theme.hairline_color
+							}
+							is_left := side_i == 0
+							has_side := is_left ? vr.has_left : vr.has_right
+							half := ui_make_box_f(&sh.ui, {.Draw_Background, .Clip}, "##chg_shf_%d_%d_%d_%d", pane_idx, si, vri, side_i)
+							half.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
+							half.style.direction = .X
+							half.style.align = {.Start, .Center}
+							if !has_side {
+								half.style.background_color = empty_half_bg
+								continue
+							}
+
+							side_row_idx := is_left ? vr.patch_row_idx : vr.right_row_idx
+							pr := pe.parsed.rows[side_row_idx]
+							half.style.background_color = pr.change == .Add ? add_bg : (pr.change == .Remove ? del_bg : Color{})
+							ui_push_parent(&sh.ui, half)
+
+							has_seg := is_left ? vr.left_has_seg : vr.right_has_seg
+							is_f := is_left ? vr.is_first : vr.right_is_first
+							is_l := is_left ? vr.is_last : vr.right_is_last
+							s0 := is_left ? vr.seg_start : vr.right_seg_start
+							s1 := is_left ? vr.seg_end : vr.right_seg_end
+
+							lnum := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##chg_sn_%d_%d_%d_%d", pane_idx, si, vri, side_i)
+							if is_f && has_seg {
+								if is_left && pr.has_old {
+									lnum.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", pr.old_line))
+								} else if !is_left && pr.has_new {
+									lnum.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", pr.new_line))
+								}
+							}
+							lnum.style.size = {ui_px(m.num_col_w, 1.0), ui_px(row_h, 1.0)}
+							lnum.style.padding = {0, 0, 10.0, 0}
+							lnum.style.font = {size_dp = 10.5, is_mono = true}
+							lnum.style.text_color = sh.theme.line_number_color
+							lnum.style.text_align = .Center_Right
+
+							pm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##chg_spm_%d_%d_%d_%d", pane_idx, si, vri, side_i)
+							pm.text = (is_f && has_seg) ? (pr.change == .Add ? "+" : (pr.change == .Remove ? "−" : " ")) : " "
+							pm.style.size = {ui_px(CHANGES_GUTTER_SIGN_W_DP, 1.0), ui_px(row_h, 1.0)}
+							pm.style.font = {size_dp = 11.5, is_mono = true, weight = 600}
+							pm.style.text_color = pr.change == .Add ? sh.theme.status_green : (pr.change == .Remove ? sh.theme.status_red : sh.theme.text_muted_color)
+							pm.style.text_align = .Center
+
+							if has_seg {
+								full_txt := changes_strip_cr(proto.patch_row_text(&pe.parsed, pr))
+								seg_txt := (s1 > s0 && int(s1) <= len(full_txt)) ? full_txt[s0:s1] : ""
+								cd := ui_make_box_f(&sh.ui, {.No_Touchy}, "##chg_scd_%d_%d_%d_%d", pane_idx, si, vri, side_i)
+								cd.text = ui_frame_string(&sh.ui, seg_txt)
+								cd.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
+								cd.style.padding = {4.0, 0, 8.0, 0}
+								cd.style.font = code_font
+								cd.style.text_color = sh.theme.foreground
+								cd.style.text_align = .Center_Left
+								cd_draw := ui_frame_new(&sh.ui, Code_Line_Draw_Data)
+								cd_draw^ = Code_Line_Draw_Data{
+									sh             = sh,
+									is_diff        = true,
+									diff_side      = is_left ? .Left : .Right,
+									diff_file_path = ui_frame_string(&sh.ui, cf.path),
+									diff_row       = side_row_idx,
+									line_rel_start = s0,
+									line_rel_end   = s1,
+									full_line_len  = len(full_txt),
+									no_newline_end = pr.no_newline && is_l,
+								}
+								cd.custom_draw = code_line_custom_draw
+								cd.custom_user = cd_draw
+							} else {
+								// Continuation padding when opposite half wrapped onto more visual lines.
+								csp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##chg_scp_%d_%d_%d_%d", pane_idx, si, vri, side_i)
+								csp.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
+							}
+							ui_pop_parent(&sh.ui) // half
+						}
+						ui_pop_parent(&sh.ui) // pair_row
+						continue
+					}
+
+					pr := pe.parsed.rows[vr.patch_row_idx]
 					ln := ui_make_box_f(&sh.ui, {.Draw_Background}, "##chg_ln_%d_%d_%d", pane_idx, si, vri)
 					ln.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
 					ln.style.direction = .X
@@ -2503,7 +3432,7 @@ build_changes_diffs_area :: proc(
 
 					lo := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##chg_lo_%d_%d_%d", pane_idx, si, vri)
 					lo.text = (vr.is_first && pr.has_old) ? ui_frame_string(&sh.ui, fmt.tprintf("%d", pr.old_line)) : ""
-					lo.style.size = {ui_px(CHANGES_GUTTER_OLD_W_DP, 1.0), ui_px(row_h, 1.0)}
+					lo.style.size = {ui_px(m.num_col_w, 1.0), ui_px(row_h, 1.0)}
 					lo.style.padding = {0, 0, 10.0, 0}
 					lo.style.font = {size_dp = 10.5, is_mono = true}
 					lo.style.text_color = sh.theme.line_number_color
@@ -2511,7 +3440,7 @@ build_changes_diffs_area :: proc(
 
 					lnew := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##chg_lnw_%d_%d_%d", pane_idx, si, vri)
 					lnew.text = (vr.is_first && pr.has_new) ? ui_frame_string(&sh.ui, fmt.tprintf("%d", pr.new_line)) : ""
-					lnew.style.size = {ui_px(CHANGES_GUTTER_NEW_W_DP, 1.0), ui_px(row_h, 1.0)}
+					lnew.style.size = {ui_px(m.num_col_w, 1.0), ui_px(row_h, 1.0)}
 					lnew.style.padding = {0, 0, 10.0, 0}
 					lnew.style.font = {size_dp = 10.5, is_mono = true}
 					lnew.style.text_color = sh.theme.line_number_color
@@ -2537,6 +3466,7 @@ build_changes_diffs_area :: proc(
 					cd_draw^ = Code_Line_Draw_Data{
 						sh             = sh,
 						is_diff        = true,
+						diff_side      = .Unified,
 						diff_file_path = ui_frame_string(&sh.ui, cf.path),
 						diff_row       = vr.patch_row_idx,
 						line_rel_start = vr.seg_start,
@@ -2577,17 +3507,28 @@ build_changes_diffs_area :: proc(
 		}
 	}
 
-	ui_pop_parent(&sh.ui) // diff_scroll
+	// S7-C C6: New-folders Classic notice at the tail of the diffs list when folders are present.
+	if show_folders_note {
+		fn_box := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##chg_folders_tail_%d", pane_idx)
+		fn_box.text = ui_frame_string(&sh.ui, shell_tr(sh, .Changes_Folders_Classic_Note))
+		fn_box.style.size = {ui_pct(1.0, 0.0), ui_px(folders_note_h, 1.0)}
+		fn_box.style.padding = {12.0, 4.0, 12.0, 4.0}
+		fn_box.style.font = {size_dp = 11.5}
+		fn_box.style.text_color = sh.theme.text_muted_color
+		fn_box.style.text_align = .Center_Left
+	}
 
-	// 8. Floating sticky header (single interactive & a11y instance, pinned to top of `diff_vp`!)
+	// 8. Floating sticky header (C10: last child of `diff_scroll` on LAYER_MAIN so its opaque background
+	//    covers 100% width while `diff_scroll`'s scrollbar draws ON TOP and stays interactive!).
 	if sticky_si >= 0 && sticky_si < len(metrics) {
 		sm := metrics[sticky_si]
 		scf := store.git_changed_files[sm.file_idx]
-		// Leave room for the scrollbar on the right edge when content overflows.
-		sb_w: f32 = max_scroll > 0.5 ? 12.0 : 0.0
-		sticky_w := max(80.0, vp_w - sb_w)
-		build_changes_section_header(sh, scf, pane_idx, sticky_si, sm.open, sm.is_viewed, single_mode, true, sticky_y, sticky_w)
+		shdr := build_changes_section_header(sh, store, scf, pane_idx, sticky_si, sm.open, sm.is_viewed, single_mode, true, sticky_y, max_scroll > 0.5)
+		if shdr != nil {
+			ch.last_sticky_header_rect = shdr.rect
+		}
 	}
 
+	ui_pop_parent(&sh.ui) // diff_scroll
 	ui_pop_parent(&sh.ui) // diff_vp
 }

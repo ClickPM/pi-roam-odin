@@ -904,12 +904,12 @@ test_s7b_b11_b12_sections_sticky_viewed_scroll_anchor_and_jump_hold :: proc(t: ^
 		v.dirty = true
 		_ = view_render_frame(v, 2.60)
 
-		// Count sticky Viewed buttons (effective_layer == LAYER_MAIN + 1) — must be strictly ONE!
+		// Count sticky Viewed buttons at the top of diff_scroll — must be strictly ONE!
 		viewed_btns := 0
 		sticky_viewed_rect := ui.Rect{}
 		for _, b in v.shell.ui.box_cache {
 			if b.last_frame_touched != v.shell.ui.frame_index do continue
-			if b.role == .Button && b.aria.label == "Viewed" && b.effective_layer == ui.LAYER_MAIN + 1 {
+			if b.role == .Button && strings.contains(b.aria.label, "Viewed") && strings.contains(b.aria.label, "mid.odin") && b.rect.y0 <= diff_sb.rect.y0 + 36.0 {
 				viewed_btns += 1
 				sticky_viewed_rect = b.rect
 			}
@@ -918,7 +918,7 @@ test_s7b_b11_b12_sections_sticky_viewed_scroll_anchor_and_jump_hold :: proc(t: ^
 		// Also verify a11y tree has no duplicate Viewed button at the top sticky header
 		sticky_a11y_viewed := 0
 		for n in v.a11y_tree.nodes {
-			if n.role == .Button && n.name == "Viewed" && n.y <= diff_sb.rect.y0 + 36.0 {
+			if n.role == .Button && strings.contains(n.name, "Viewed") && strings.contains(n.name, "mid.odin") && n.y <= diff_sb.rect.y0 + 36.0 {
 				sticky_a11y_viewed += 1
 			}
 		}
@@ -987,7 +987,7 @@ test_s7b_b13_b14_branch_nav_100_101_boundary_header_and_selection :: proc(t: ^te
 		testing.expect(t, s7a_has_text(v, "No base branch found"), "B14: missing base branch must show notice")
 		testing.expect(t, s7a_has_text(v, "122 files changed"), "B14: file count must include folders[]")
 		testing.expect(t, !s7a_has_text(v, "Shift"), "B13: Shift span hint must NOT appear")
-		testing.expect(t, !s7a_has_text(v, "Unified") && !s7a_has_text(v, "Split"), "B14: Unified/Split must NOT appear")
+		testing.expect(t, s7a_has_text(v, "Unified") && s7a_has_text(v, "Split"), "S7-C C11: Unified/Split toggle must appear")
 
 		// B13: Only newest 5 commits shown initially + "Show all 7 commits"
 		testing.expect(t, s7a_has_text(v, "Commit 1") && s7a_has_text(v, "Commit 5"), "B13: newest 5 commits visible")

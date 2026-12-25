@@ -319,6 +319,12 @@ I18n_Key :: enum u16 {
 	Changes_Many_Files,
 	Changes_All_Files,
 	Changes_No_Newline,
+	Changes_Folders_Classic_Note,
+	Changes_Collapse_File,
+	Changes_Expand_File,
+	Changes_Viewed_File,
+	Changes_Open_File,
+	Changes_Open_File_Path,
 
 	// files.*
 	Files_Title,
@@ -781,6 +787,12 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Changes_Many_Files             = "changes.many_files",
 	.Changes_All_Files              = "changes.all_files",
 	.Changes_No_Newline             = "changes.no_newline",
+	.Changes_Folders_Classic_Note   = "changes.folders_classic_note",
+	.Changes_Collapse_File          = "changes.collapse_file",
+	.Changes_Expand_File            = "changes.expand_file",
+	.Changes_Viewed_File            = "changes.viewed_file",
+	.Changes_Open_File              = "changes.open_file",
+	.Changes_Open_File_Path         = "changes.open_file_path",
 
 	.Files_Title                 = "files.title",
 	.Files_Parent_Folders        = "files.parent_folders",

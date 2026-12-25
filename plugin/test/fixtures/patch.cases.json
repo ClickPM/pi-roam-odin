@@ -48,6 +48,31 @@
 					"text": "\treturn",
 					"noNewline": false
 				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 3
+				},
+				{
+					"kind": "pair",
+					"right": 4
+				},
+				{
+					"kind": "pair",
+					"left": 5,
+					"right": 5
+				}
 			]
 		},
 		{
@@ -128,6 +153,53 @@
 					"text": "\treturn x",
 					"noNewline": false
 				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"right": 2
+				},
+				{
+					"kind": "pair",
+					"left": 3,
+					"right": 3
+				},
+				{
+					"kind": "pair",
+					"left": 4,
+					"right": 4
+				},
+				{
+					"kind": "hunk",
+					"row": 5
+				},
+				{
+					"kind": "pair",
+					"left": 6,
+					"right": 6
+				},
+				{
+					"kind": "pair",
+					"left": 7
+				},
+				{
+					"kind": "pair",
+					"left": 8
+				},
+				{
+					"kind": "pair",
+					"left": 9,
+					"right": 9
+				}
 			]
 		},
 		{
@@ -167,6 +239,24 @@
 					"text": "third line",
 					"noNewline": false
 				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"right": 2
+				},
+				{
+					"kind": "pair",
+					"right": 3
+				}
 			]
 		},
 		{
@@ -198,6 +288,20 @@
 					"old": 2,
 					"text": "gone 2",
 					"noNewline": false
+				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2
 				}
 			]
 		},
@@ -247,6 +351,27 @@
 					"text": "line 3",
 					"noNewline": false
 				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 3
+				},
+				{
+					"kind": "pair",
+					"left": 4,
+					"right": 4
+				}
 			]
 		},
 		{
@@ -258,7 +383,8 @@
 					"from": "a.txt"
 				}
 			],
-			"rows": []
+			"rows": [],
+			"split": []
 		},
 		{
 			"name": "copy_only",
@@ -269,7 +395,8 @@
 					"from": "orig.txt"
 				}
 			],
-			"rows": []
+			"rows": [],
+			"split": []
 		},
 		{
 			"name": "mode_only",
@@ -281,7 +408,8 @@
 					"to": "100755"
 				}
 			],
-			"rows": []
+			"rows": [],
+			"split": []
 		},
 		{
 			"name": "binary_files_line",
@@ -291,7 +419,8 @@
 					"kind": "binary"
 				}
 			],
-			"rows": []
+			"rows": [],
+			"split": []
 		},
 		{
 			"name": "git_binary_patch",
@@ -305,7 +434,8 @@
 					"kind": "binary"
 				}
 			],
-			"rows": []
+			"rows": [],
+			"split": []
 		},
 		{
 			"name": "no_newline_old_only",
@@ -339,6 +469,22 @@
 					"new": 2,
 					"text": "with eof",
 					"noNewline": false
+				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 3
 				}
 			]
 		},
@@ -375,6 +521,22 @@
 					"text": "without eof",
 					"noNewline": true
 				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 3
+				}
 			]
 		},
 		{
@@ -401,6 +563,17 @@
 					"new": 1,
 					"text": "new no eof",
 					"noNewline": true
+				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 2
 				}
 			]
 		},
@@ -433,6 +606,17 @@
 					"new": 1,
 					"text": "新内容：包含中文与 emoji 🚀",
 					"noNewline": false
+				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 2
 				}
 			]
 		},
@@ -507,6 +691,45 @@
 					"text": "diff --git a/fake b/fake",
 					"noNewline": false
 				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 2
+				},
+				{
+					"kind": "pair",
+					"left": 3,
+					"right": 3
+				},
+				{
+					"kind": "pair",
+					"left": 4,
+					"right": 4
+				},
+				{
+					"kind": "pair",
+					"left": 5,
+					"right": 6
+				},
+				{
+					"kind": "pair",
+					"right": 7
+				},
+				{
+					"kind": "pair",
+					"right": 8
+				}
 			]
 		},
 		{
@@ -549,6 +772,27 @@
 					"new": 3,
 					"text": "line 3",
 					"noNewline": false
+				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 3
+				},
+				{
+					"kind": "pair",
+					"left": 4,
+					"right": 4
 				}
 			]
 		},
@@ -593,6 +837,27 @@
 					"text": "end\r",
 					"noNewline": false
 				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 3
+				},
+				{
+					"kind": "pair",
+					"left": 4,
+					"right": 4
+				}
 			]
 		},
 		{
@@ -621,6 +886,18 @@
 					"new": 1,
 					"text": "c\r",
 					"noNewline": false
+				}
+			],
+			"split": [
+				{
+					"kind": "pair",
+					"left": 0,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 2
 				}
 			]
 		},
@@ -665,13 +942,197 @@
 					"text": "c",
 					"noNewline": false
 				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"left": 2,
+					"right": 2
+				},
+				{
+					"kind": "pair",
+					"left": 3,
+					"right": 4
+				}
+			]
+		},
+		{
+			"name": "split_add_then_remove_and_uneven_runs",
+			"patch": "diff --git a/src/split.odin b/src/split.odin\n--- a/src/split.odin\n+++ b/src/split.odin\n@@ -1,10 +1,10 @@ split_demo :: proc() {\n keep_start\n+add_first_1\n+add_first_2\n-rem_after_add_1\n-rem_after_add_2\n-rem_after_add_3\n+add_paired_1\n keep_mid\n-rem_1\n+add_1\n+add_2\n+add_3\n keep_end\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": "split_demo :: proc() {"
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "keep_start",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 2,
+					"text": "add_first_1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 3,
+					"text": "add_first_2",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 2,
+					"text": "rem_after_add_1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 3,
+					"text": "rem_after_add_2",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 4,
+					"text": "rem_after_add_3",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 4,
+					"text": "add_paired_1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 5,
+					"new": 5,
+					"text": "keep_mid",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 6,
+					"text": "rem_1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 6,
+					"text": "add_1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 7,
+					"text": "add_2",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 8,
+					"text": "add_3",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 7,
+					"new": 9,
+					"text": "keep_end",
+					"noNewline": false
+				}
+			],
+			"split": [
+				{
+					"kind": "hunk",
+					"row": 0
+				},
+				{
+					"kind": "pair",
+					"left": 1,
+					"right": 1
+				},
+				{
+					"kind": "pair",
+					"right": 2
+				},
+				{
+					"kind": "pair",
+					"right": 3
+				},
+				{
+					"kind": "pair",
+					"left": 4,
+					"right": 7
+				},
+				{
+					"kind": "pair",
+					"left": 5
+				},
+				{
+					"kind": "pair",
+					"left": 6
+				},
+				{
+					"kind": "pair",
+					"left": 8,
+					"right": 8
+				},
+				{
+					"kind": "pair",
+					"left": 9,
+					"right": 10
+				},
+				{
+					"kind": "pair",
+					"right": 11
+				},
+				{
+					"kind": "pair",
+					"right": 12
+				},
+				{
+					"kind": "pair",
+					"left": 13,
+					"right": 13
+				}
 			]
 		},
 		{
 			"name": "empty_patch",
 			"patch": "",
 			"notes": [],
-			"rows": []
+			"rows": [],
+			"split": []
 		}
 	]
 }

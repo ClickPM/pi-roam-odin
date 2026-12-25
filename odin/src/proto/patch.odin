@@ -53,6 +53,7 @@ Diff_Row :: struct {
 Parsed_Patch :: struct {
 	raw:        string, // owned single copy when `owns_raw` is true
 	owns_raw:   bool,
+	max_line:   int,    // highest old/new line number across all `.Line` rows (O(1) gutter width)
 	notes:      [dynamic]Patch_Note,
 	rows:       [dynamic]Diff_Row,
 }
@@ -251,6 +252,8 @@ parse_patch :: proc(text: string, clone_raw: bool = true, allocator := context.a
 				text_start = line_off,
 				text_end   = line_off,
 			})
+			if old_num > p.max_line do p.max_line = old_num
+			if new_num > p.max_line do p.max_line = new_num
 			old_num += 1
 			new_num += 1
 		} else {
@@ -265,6 +268,7 @@ parse_patch :: proc(text: string, clone_raw: bool = true, allocator := context.a
 					text_start = line_off + 1,
 					text_end   = line_off + u32(len(line)),
 				})
+				if new_num > p.max_line do p.max_line = new_num
 				new_num += 1
 			case '-':
 				append(&p.rows, Diff_Row{
@@ -275,6 +279,7 @@ parse_patch :: proc(text: string, clone_raw: bool = true, allocator := context.a
 					text_start = line_off + 1,
 					text_end   = line_off + u32(len(line)),
 				})
+				if old_num > p.max_line do p.max_line = old_num
 				old_num += 1
 			case ' ':
 				append(&p.rows, Diff_Row{
@@ -287,6 +292,8 @@ parse_patch :: proc(text: string, clone_raw: bool = true, allocator := context.a
 					text_start = line_off + 1,
 					text_end   = line_off + u32(len(line)),
 				})
+				if old_num > p.max_line do p.max_line = old_num
+				if new_num > p.max_line do p.max_line = new_num
 				old_num += 1
 				new_num += 1
 			}
@@ -299,4 +306,82 @@ parse_patch :: proc(text: string, clone_raw: bool = true, allocator := context.a
 	}
 
 	return p
+}
+
+// ============================================================================
+// Split Diff Pairing (`patch_split_rows`), mirroring upstream `diff-lines.tsx:splitRows`.
+// ============================================================================
+
+Split_Row_Kind :: enum u8 {
+	Hunk = 0,
+	Pair,
+}
+
+Split_Row :: struct {
+	kind:      Split_Row_Kind,
+	row:       int,  // for `.Hunk`: index into `Parsed_Patch.rows`
+	has_left:  bool, // for `.Pair`: whether `left` is present
+	left:      int,  // index into `Parsed_Patch.rows` (old side)
+	has_right: bool, // for `.Pair`: whether `right` is present
+	right:     int,  // index into `Parsed_Patch.rows` (new side)
+}
+
+// Pairs unified diff rows for split layout:
+// - `.Hunk` spans full width as a single `.Hunk` entry.
+// - `.Same` lines appear on both left and right.
+// - A run of consecutive `.Remove` lines followed by `.Add` lines pairs 1:1, leaving extra slots empty.
+// - A `.Remove` after `.Add` starts a new run.
+patch_split_rows :: proc(rows: []Diff_Row, allocator := context.allocator) -> [dynamic]Split_Row {
+	found := make([dynamic]Split_Row, 0, len(rows), allocator)
+	removed := make([dynamic]int, 0, 16, context.temp_allocator)
+	added := make([dynamic]int, 0, 16, context.temp_allocator)
+
+	at := 0
+	for at < len(rows) {
+		r := rows[at]
+		if r.kind == .Hunk {
+			append(&found, Split_Row{kind = .Hunk, row = at})
+			at += 1
+			continue
+		}
+		if r.change == .Same {
+			append(&found, Split_Row{
+				kind      = .Pair,
+				has_left  = true,
+				left      = at,
+				has_right = true,
+				right     = at,
+			})
+			at += 1
+			continue
+		}
+		clear(&removed)
+		clear(&added)
+		for at < len(rows) {
+			next := rows[at]
+			if next.kind != .Line || next.change == .Same do break
+			// A removal after additions starts a new run.
+			if next.change == .Remove && len(added) > 0 do break
+			if next.change == .Remove {
+				append(&removed, at)
+			} else {
+				append(&added, at)
+			}
+			at += 1
+		}
+		n := max(len(removed), len(added))
+		for pair := 0; pair < n; pair += 1 {
+			sr := Split_Row{kind = .Pair}
+			if pair < len(removed) {
+				sr.has_left = true
+				sr.left = removed[pair]
+			}
+			if pair < len(added) {
+				sr.has_right = true
+				sr.right = added[pair]
+			}
+			append(&found, sr)
+		}
+	}
+	return found
 }

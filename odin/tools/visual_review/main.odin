@@ -3325,8 +3325,12 @@ run_locale_suite :: proc(
 		view.dirty = true
 
 		has_sticky_hdr := false
+		diff_sb_y0 := f32(0)
+		if dsb, ok_d := view.shell.ui.box_cache[view.shell.changes.last_diff_scroll_key]; ok_d && dsb != nil {
+			diff_sb_y0 = dsb.rect.y0
+		}
 		for _, b in view.shell.ui.box_cache {
-			if b.last_frame_touched == view.shell.ui.frame_index && b.effective_layer == ui.LAYER_MAIN + 1 && b.aria.label == ui.shell_tr(&view.shell, .Changes_Viewed) {
+			if b.last_frame_touched == view.shell.ui.frame_index && (.Float_Y in b.flags) && b.rect.y0 <= diff_sb_y0 + 2.0 && ui.rect_h(b.rect) >= 31.0 && ui.rect_h(b.rect) <= 33.0 {
 				has_sticky_hdr = true
 				break
 			}
@@ -3397,7 +3401,7 @@ run_locale_suite :: proc(
 			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 93/94] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 93/98] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	// =========================================================================
@@ -3444,7 +3448,170 @@ run_locale_suite :: proc(
 			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 94/94] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 94/98] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 95. 95-s7c-changes-split-dark (C17: Dark macOS, Split diff with paired lines, one-side-empty rows, wrapped lines)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.28
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.changes_clear_session(&view.shell.changes)
+		ui.shell_set_git_scope(&view.shell, &view.store, .Uncommitted)
+		ui.shell_set_changes_layout(&view.shell, .Split)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 96.00)
+
+		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"session":"ses_deploy","rev":1,"scope":"uncommitted","machine":"mach_local","root":"/work/pi-roam-odin","range":{"from":"HEAD","to":"working"},"branch":"feat/split-diff","baseBranch":"main","changedFiles":[{"path":"odin/src/ui/board_changes.odin","status":"M","additions":9,"deletions":4},{"path":"odin/src/proto/patch.odin","status":"M","additions":5,"deletions":0}]}}`)
+		vr_seed_patch(view, "odin/src/ui/board_changes.odin",
+			"diff --git a/odin/src/ui/board_changes.odin b/odin/src/ui/board_changes.odin\n--- a/odin/src/ui/board_changes.odin\n+++ b/odin/src/ui/board_changes.odin\n@@ -240,9 +240,14 @@ build_changes_diffs_area :: proc(sh: ^Shell, store: ^proto.Stream_Store) {\n \tcode_font := UI_Font_Spec{size_dp = 11.5, is_mono = true}\n-\tgutter_total := 2.0 * m.num_col_w + CHANGES_GUTTER_SIGN_W_DP\n-\tcode_avail_w := max(64.0, vp_w - gutter_total - 26.0)\n+\tif sh.changes_layout == .Split {\n+\t\thalf_w := max(48.0, (vp_w - 1.0) * 0.5)\n+\t\tcode_avail_w = max(48.0, half_w - m.num_col_w - CHANGES_GUTTER_SIGN_W_DP - 20.0) // wrap left and right halves independently inside split columns\n+\t} else {\n+\t\tcode_avail_w = max(64.0, vp_w - (2.0 * m.num_col_w + CHANGES_GUTTER_SIGN_W_DP) - 26.0)\n+\t}\n \twc := section_wrap_sync(ch, cf.path, &sh.ui, pe, code_avail_w, code_font, sh.changes_layout)\n-\t// Legacy single-column scroll anchor skipped wrapped lines on resize\n-\tanchor_old_section(ch, m.y0)\n+\t// Unified same-frame scroll anchoring pins the exact top visible reading row across content edits, width changes, and Unified/Split switches\n \tfor vri := r_first; vri < r_last; vri += 1 {\n+\t\temit_diff_visual_row(sh, wc, vri)\n \t}\n")
+		vr_seed_patch(view, "odin/src/proto/patch.odin",
+			"diff --git a/odin/src/proto/patch.odin b/odin/src/proto/patch.odin\n--- a/odin/src/proto/patch.odin\n+++ b/odin/src/proto/patch.odin\n@@ -305,2 +305,7 @@ patch_split_rows :: proc(rows: []Diff_Row)\n \treturn p\n }\n+\n+// Pairs consecutive removals with following additions for split view.\n+patch_split_rows :: proc(rows: []Diff_Row, allocator := context.allocator) -> [dynamic]Split_Row {\n+\treturn found\n+}\n")
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 96.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "95-s7c-changes-split-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 96.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.changes_layout == .Split &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 95/98] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 96. 96-s7c-changes-split-selection-win-light (C17: Light Windows, Split diff with active selection on one side)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":false}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.28
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.shell_set_changes_layout(&view.shell, .Split)
+		view.dirty = true
+		for step in 1 ..= 2 {
+			_ = pi.pi_odin_view_frame(view, 97.00 + f64(step) * 0.02)
+		}
+		// Select right-side lines 4..10 in board_changes.odin so selection highlight appears strictly on the new (right) half!
+		ui.shell_set_selection_range(
+			&view.shell,
+			&view.store,
+			.Diff,
+			ui.Selection_Pos{diff_row = 4, byte_offset = 1, diff_side = .Right},
+			ui.Selection_Pos{diff_row = 10, byte_offset = 42, diff_side = .Right},
+			diff_file_path = "odin/src/ui/board_changes.odin",
+		)
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 97.08 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "96-s7c-changes-split-selection-win-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 97.25)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.changes_layout == .Split &&
+			view.shell.selection.active && view.shell.selection.anchor.diff_side == .Right &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 96/98] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 97. 97-s7c-changes-narrow-collapsed-dark (C17: Dark, narrow Changes pane < 560dp, navigator bar collapsed)
+	// =========================================================================
+	{
+		ui.shell_clear_selection(&view.shell)
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1122,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1200, 820, 1.0)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.54 // Changes pane ~420dp (< 560dp)
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.changes_clear_session(&view.shell.changes)
+		ui.shell_set_changes_layout(&view.shell, .Unified)
+		ui.shell_set_git_scope(&view.shell, &view.store, .Branch)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 98.00)
+
+		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"session":"ses_deploy","rev":1,"scope":"branch","machine":"mach_local","root":"/work/pi-roam-odin","range":{"from":"main","to":"c1"},"branch":"feat/s7c-narrow","baseBranch":"main","commits":[{"id":"c1","short":"9a1b2c3","title":"Fold navigator below 560dp","author":"Lin","at":1766563200000},{"id":"c2","short":"4d5e6f7","title":"Add Split diff layout","author":"Sam","at":1766559600000},{"id":"c3","short":"8a9b0c1","title":"Anchor top reading row","author":"Lin","at":1766556000000}],"changedFiles":[{"path":"odin/src/ui/board_changes.odin","status":"M","additions":18,"deletions":6},{"path":"odin/src/ui/selection.odin","status":"M","additions":12,"deletions":3},{"path":"odin/src/proto/patch.odin","status":"M","additions":24,"deletions":0}]}}`)
+		vr_seed_patch(view, "odin/src/ui/board_changes.odin",
+			"diff --git a/odin/src/ui/board_changes.odin b/odin/src/ui/board_changes.odin\n--- a/odin/src/ui/board_changes.odin\n+++ b/odin/src/ui/board_changes.odin\n@@ -1920,5 +1920,9 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store) {\n \tshow_left_nav := actual_scope == .Branch || many_files\n+\tis_narrow_nav := show_left_nav && eff_pane_w < CHANGES_NARROW_PANE_W_DP\n \tbody := ui_make_box_f(&sh.ui, {}, \"##chg_body_%d\", pane_idx)\n-\tbody.style.direction = .X\n+\tbody.style.direction = is_narrow_nav ? .Y : .X\n \tui_push_parent(&sh.ui, body)\n")
+		vr_seed_patch(view, "odin/src/ui/selection.odin",
+			"diff --git a/odin/src/ui/selection.odin b/odin/src/ui/selection.odin\n--- a/odin/src/ui/selection.odin\n+++ b/odin/src/ui/selection.odin\n@@ -1460,3 +1460,5 @@ sel_hit_test_target\n \tcase .Diff_Viewer:\n+\t\tif tgt.diff_layout == .Split {\n+\t\t\t// Restrict drag strictly to pressed side\n+\t\t}\n")
+		vr_seed_patch(view, "odin/src/proto/patch.odin",
+			"diff --git a/odin/src/proto/patch.odin b/odin/src/proto/patch.odin\n--- a/odin/src/proto/patch.odin\n+++ b/odin/src/proto/patch.odin\n@@ -310,2 +310,6 @@ patch_split_rows\n \tfound := make([dynamic]Split_Row, 0, len(rows), allocator)\n+\tfor at < len(rows) {\n+\t\tr := rows[at]\n+\t\t// Pair removals with following additions\n+\t}\n")
+		ui.changes_jump_to_file(&view.shell, &view.store, "odin/src/ui/board_changes.odin")
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 98.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "97-s7c-changes-narrow-collapsed-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 98.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && !view.shell.changes.narrow_nav_open &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 97/98] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 98. 98-s7c-changes-narrow-expanded-light (C17: Light, narrow Changes pane < 560dp, navigator expanded above diffs)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":false}`)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.changes.narrow_nav_has_choice = true
+		view.shell.changes.narrow_nav_open = true
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 99.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "98-s7c-changes-narrow-expanded-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 99.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.changes.narrow_nav_open &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 98/98] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		// Restore default 1440x900 & Unified layout cleanly for next locale pass
+		ui.shell_set_changes_layout(&view.shell, .Unified)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
 	}
 
 	return all_passed

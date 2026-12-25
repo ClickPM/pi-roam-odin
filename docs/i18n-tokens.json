@@ -3009,6 +3009,30 @@
       "en": "No newline at end of file",
       "zh-Hans": "文件末尾没有换行符"
     },
+    "changes.folders_classic_note": {
+      "en": "New folders with many files can be viewed in Classic.",
+      "zh-Hans": "包含大量文件的新文件夹，请在经典模式中查看。"
+    },
+    "changes.collapse_file": {
+      "en": "Collapse {path}",
+      "zh-Hans": "折叠 {path}"
+    },
+    "changes.expand_file": {
+      "en": "Expand {path}",
+      "zh-Hans": "展开 {path}"
+    },
+    "changes.viewed_file": {
+      "en": "Viewed: {path}",
+      "zh-Hans": "已查看：{path}"
+    },
+    "changes.open_file": {
+      "en": "Open file",
+      "zh-Hans": "打开文件"
+    },
+    "changes.open_file_path": {
+      "en": "Open file: {path}",
+      "zh-Hans": "打开文件：{path}"
+    },
     "files.load_failed": {
       "en": "Could not load folder.",
       "zh-Hans": "无法加载文件夹。"

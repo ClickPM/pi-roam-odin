@@ -6948,9 +6948,10 @@ test_k3_changes_scope_persistence_hunks_statuses_and_edge_cases :: proc(t: ^test
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_a?app=pi.coding.app"}`))
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 
-	// Before git.status ready, Changes tab must NOT display a badge count; no Unified/Split controls.
-	testing.expect(t, !has_text(v, "Unified"), "Changes must not show dead Unified control")
-	testing.expect(t, !has_text(v, "Split"), "Changes must not show dead Split control")
+	// S7-C C11: Unified/Split segmented control is now live and defaults to Unified.
+	testing.expect(t, has_text(v, "Unified"), "Changes must show live Unified control")
+	testing.expect(t, has_text(v, "Split"), "Changes must show live Split control")
+	testing.expect_value(t, v.shell.changes_layout, ui.Changes_Diff_Layout.Unified)
 	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Auto)
 
 	// Feed git.status with statuses + folders + cut + binary file + mode-only file (S7-B data plane)

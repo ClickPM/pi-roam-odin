@@ -37,6 +37,12 @@ Sel_Drag_Granularity :: enum u8 {
 	Paragraph_Or_Line,
 }
 
+Diff_Side :: enum u8 {
+	Unified = 0,
+	Left,
+	Right,
+}
+
 Selection_Pos :: struct {
 	// Transcript coordinates
 	entry_id:    string, // owned in persistent `Content_Selection` fields
@@ -48,8 +54,9 @@ Selection_Pos :: struct {
 	// File coordinates (1-based source line number + line-relative `byte_offset`)
 	file_line:   u32,
 
-	// Diff coordinates (row index in `Parsed_Patch.rows` + line-relative `byte_offset`)
+	// Diff coordinates (row index in `Parsed_Patch.rows` + line-relative `byte_offset` + side for Split)
 	diff_row:    u32,
+	diff_side:   Diff_Side,
 }
 
 Sel_Target_Kind :: enum u8 {
@@ -78,7 +85,10 @@ Sel_Target :: struct {
 	diff_patch:       ^proto.Parsed_Patch,
 	diff_wrap:        ^Section_Wrap_Cache,
 	diff_content_rev: u64,
-	diff_range_key:   string, // frame-arena string
+	diff_range_key:   string,              // frame-arena string
+	diff_gutter_w:    f32,                 // S7-C C10: per-file gutter width (min 90dp for Unified)
+	diff_layout:      Changes_Diff_Layout, // S7-C C14: Unified vs Split hit-testing
+	diff_num_col_w:   f32,                 // S7-C C14: per-side line-number width in Split
 	code_font:        UI_Font_Spec,
 }
 
@@ -124,6 +134,7 @@ Content_Selection :: struct {
 Code_Line_Draw_Data :: struct {
 	sh:             ^Shell,
 	is_diff:        bool,
+	diff_side:      Diff_Side, // S7-C C14: Unified / Left / Right
 	file_line:      u32,
 	diff_file_path: string, // frame-arena string
 	diff_row:       u32,
@@ -203,6 +214,7 @@ shell_set_selection_range :: proc(
 	selection_pos_assign(&sel.anchor, anchor)
 	selection_pos_assign(&sel.focus, focus)
 	sel.active = selection_pos_compare(sel.anchor, sel.focus, region, store) != 0
+	sh.diff_select_all_eligible = (region == .Diff)
 	if sel.active {
 		shell_clear_text_input_selections(sh, store)
 		sel_record_stamp(sh, store)
@@ -601,10 +613,16 @@ shell_validate_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		}
 
 	case .Diff:
-		// S7-B B14: Preserve selection when reread leaves patch raw text unchanged; clear if range/content changed or file gone.
+		// S7-B B14 + S7-C C14: Preserve selection when reread leaves patch raw text unchanged;
+		// clear if range/content/layout changed or file gone.
 		if len(sel.diff_path) == 0 ||
 		   store.git_status_state != .Normal ||
 		   sh.changes.range_key != sel.diff_range_key {
+			shell_clear_selection(sh)
+			return
+		}
+		is_split := sh.changes_layout == .Split
+		if (sel.anchor.diff_side != .Unified) != is_split {
 			shell_clear_selection(sh)
 			return
 		}
@@ -616,7 +634,19 @@ shell_validate_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	}
 }
 
-// S7-B B14: Select all selectable code lines inside the active/focused Diff file section.
+@(private)
+sel_diff_row_on_side :: #force_inline proc(r: proto.Diff_Row, side: Diff_Side) -> bool {
+	if r.kind != .Line do return false
+	switch side {
+	case .Unified: return true
+	case .Left:    return r.change != .Add
+	case .Right:   return r.change != .Remove
+	}
+	return false
+}
+
+// S7-B B14 + S7-C C14: Select all selectable code lines inside the active/focused Diff file section.
+// In Split layout, selects the currently active/clicked side, defaulting to `.Right` (new side) if unclicked.
 shell_select_all_in_diff_section :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
 	if sh == nil || store == nil || store.route_kind != .Coding_Session do return false
 	vp := panes_visible(&sh.panes, sh.win_w)
@@ -641,19 +671,32 @@ shell_select_all_in_diff_section :: proc(sh: ^Shell, store: ^proto.Stream_Store)
 	pe, ok := &sh.changes.patches[path_copy]
 	if !ok || !pe.has_loaded || len(pe.parsed.rows) == 0 do return false
 
+	side := Diff_Side.Unified
+	if sh.changes_layout == .Split {
+		if sh.selection.active && sh.selection.region == .Diff && sh.selection.diff_path == path_copy &&
+		   (sh.selection.anchor.diff_side == .Left || sh.selection.anchor.diff_side == .Right) {
+			side = sh.selection.anchor.diff_side
+		} else if sh.selection.has_caret_anchor && sh.selection.caret_region == .Diff && sh.selection.caret_diff_path == path_copy &&
+		          (sh.selection.caret_anchor.diff_side == .Left || sh.selection.caret_anchor.diff_side == .Right) {
+			side = sh.selection.caret_anchor.diff_side
+		} else {
+			side = .Right
+		}
+	}
+
 	first_row := -1
 	last_row := -1
 	last_len := 0
 	for r, ri in pe.parsed.rows {
-		if r.kind != .Line do continue
+		if !sel_diff_row_on_side(r, side) do continue
 		if first_row < 0 do first_row = ri
 		last_row = ri
 		last_len = len(changes_strip_cr(proto.patch_row_text(&pe.parsed, r)))
 	}
 	if first_row < 0 || last_row < 0 do return false
 
-	anchor := Selection_Pos{diff_row = u32(first_row), byte_offset = 0}
-	focus := Selection_Pos{diff_row = u32(last_row), byte_offset = last_len}
+	anchor := Selection_Pos{diff_row = u32(first_row), byte_offset = 0, diff_side = side}
+	focus := Selection_Pos{diff_row = u32(last_row), byte_offset = last_len, diff_side = side}
 	shell_set_selection_range(sh, store, .Diff, anchor, focus, diff_file_path = path_copy)
 	sh.selection.has_caret_anchor = true
 	sh.selection.caret_region = .Diff
@@ -962,12 +1005,13 @@ shell_extract_selection_text :: proc(
 	case .Diff:
 		pe, ok := &sh.changes.patches[sel.diff_path]
 		if !ok || !pe.has_loaded || len(pe.parsed.rows) == 0 do return ""
+		side := sel.anchor.diff_side
 		emitted := false
 		r_start := clamp(int(lo.diff_row), 0, len(pe.parsed.rows) - 1)
 		r_end := clamp(int(hi.diff_row), r_start, len(pe.parsed.rows) - 1)
 		for ri := r_start; ri <= r_end; ri += 1 {
 			r := pe.parsed.rows[ri]
-			if r.kind != .Line do continue
+			if !sel_diff_row_on_side(r, side) do continue
 			txt := changes_strip_cr(proto.patch_row_text(&pe.parsed, r))
 			s0 := ri == int(lo.diff_row) ? clamp(lo.byte_offset, 0, len(txt)) : 0
 			s1 := ri == int(hi.diff_row) ? clamp(hi.byte_offset, s0, len(txt)) : len(txt)
@@ -1280,6 +1324,7 @@ sel_hit_test_target :: proc(
 	mouse: Vec2,
 	clamp_to_bounds: bool,
 	for_word: bool = false,
+	restrict_diff_side: Diff_Side = .Unified,
 ) -> (pos: Selection_Pos, ok: bool) {
 	box := tgt.content_box
 	if box == nil || rect_is_empty(box.rect) do return {}, false
@@ -1466,10 +1511,6 @@ sel_hit_test_target :: proc(
 		wc := tgt.diff_wrap
 		pp := tgt.diff_patch
 		if wc == nil || pp == nil || len(wc.rows) == 0 || len(wc.y_offsets) != len(wc.rows) + 1 do return {}, false
-		// Gutter: old_line (38) + new_line (38) + +/- (14) = 90dp; code box has 4dp left padding.
-		gutter_x1 := box.rect.x0 + CHANGES_GUTTER_TOTAL_W_DP
-		code_x0 := gutter_x1 + 4.0
-		if !clamp_to_bounds && mouse.x < gutter_x1 do return {}, false // Line numbers & +/- are not selectable
 		rel_y := mouse.y - box.rect.y0
 		total_h := wc.y_offsets[len(wc.rows)]
 		if !clamp_to_bounds && (rel_y < 0 || rel_y > total_h) do return {}, false
@@ -1484,6 +1525,106 @@ sel_hit_test_target :: proc(
 				hi = mid
 			}
 		}
+
+		if tgt.diff_layout == .Split {
+			// S7-C C14: Split-side isolated hit-testing; dragging across the center divider clamps strictly to pressed side.
+			total_w := rect_w(box.rect)
+			half_w := max(1.0, (total_w - 1.0) * 0.5)
+			left_x0 := box.rect.x0
+			left_x1 := left_x0 + half_w
+			right_x0 := left_x1 + 1.0
+			num_w := tgt.diff_num_col_w > 0 ? tgt.diff_num_col_w : CHANGES_GUTTER_OLD_W_DP
+			half_gutter := num_w + CHANGES_GUTTER_SIGN_W_DP
+
+			side: Diff_Side
+			if clamp_to_bounds && (restrict_diff_side == .Left || restrict_diff_side == .Right) {
+				side = restrict_diff_side
+			} else if mouse.x < left_x1 {
+				if mouse.x < left_x0 + half_gutter do return {}, false
+				side = .Left
+			} else if mouse.x >= right_x0 {
+				if mouse.x < right_x0 + half_gutter do return {}, false
+				side = .Right
+			} else {
+				return {}, false // On center 1dp divider
+			}
+
+			is_left := side == .Left
+			vr := wc.rows[lo]
+			row_has_seg :: #force_inline proc(r: Section_Visual_Row, left_side: bool) -> bool {
+				if r.kind != .Line do return false
+				return left_side ? (r.has_left && r.left_has_seg) : (r.has_right && r.right_has_seg)
+			}
+
+			if !row_has_seg(vr, is_left) {
+				// If hovering/clicking continuation blank padding of a wrapped line on this side, step up to its last segment.
+				if vr.kind == .Line && (is_left ? vr.has_left : vr.has_right) {
+					target_pr := is_left ? vr.patch_row_idx : vr.right_row_idx
+					snapped := -1
+					for k := lo - 1; k >= 0; k -= 1 {
+						cand := wc.rows[k]
+						if cand.kind != .Line do break
+						c_pr := is_left ? cand.patch_row_idx : cand.right_row_idx
+						if c_pr != target_pr do break
+						if row_has_seg(cand, is_left) {
+							snapped = k
+							break
+						}
+					}
+					if snapped >= 0 {
+						vr = wc.rows[snapped]
+					} else if !clamp_to_bounds {
+						return {}, false
+					}
+				} else if !clamp_to_bounds {
+					return {}, false // Empty half or hunk row is not selectable on initial press/hover
+				}
+
+				if !row_has_seg(vr, is_left) {
+					// Drag clamp: snap to nearest visual row that has a segment on `side`.
+					best_idx := -1
+					best_d: f32 = 1e9
+					for r_i in 0 ..< len(wc.rows) {
+						if !row_has_seg(wc.rows[r_i], is_left) do continue
+						ry0 := wc.y_offsets[r_i]
+						ry1 := wc.y_offsets[r_i + 1]
+						d := cy < ry0 ? (ry0 - cy) : (cy > ry1 ? (cy - ry1) : 0.0)
+						if d < best_d {
+							best_d = d
+							best_idx = r_i
+						}
+					}
+					if best_idx < 0 do return {}, false
+					vr = wc.rows[best_idx]
+				}
+			}
+
+			pr_idx := is_left ? vr.patch_row_idx : vr.right_row_idx
+			if int(pr_idx) >= len(pp.rows) do return {}, false
+			pr := pp.rows[pr_idx]
+			txt := changes_strip_cr(proto.patch_row_text(pp, pr))
+			s0 := is_left ? vr.seg_start : vr.right_seg_start
+			s1 := is_left ? vr.seg_end : vr.right_seg_end
+			seg := (s1 > s0 && int(s1) <= len(txt)) ? txt[s0:s1] : ""
+			code_x0 := (is_left ? left_x0 : right_x0) + half_gutter + 4.0
+			probe_x := mouse.x
+			if clamp_to_bounds {
+				if is_left && probe_x > left_x1 do probe_x = left_x1 + 1000.0
+				if !is_left && probe_x < right_x0 do probe_x = right_x0 - 1.0
+			}
+			rel := sel_hit_test_x_in_text(&sh.ui, seg, tgt.code_font, code_x0, probe_x, for_word)
+			return Selection_Pos{
+				diff_row    = pr_idx,
+				byte_offset = int(s0) + rel,
+				diff_side   = side,
+			}, true
+		}
+
+		// Unified layout: gutter is 2 * num_col_w + sign (14) (min 90dp); code box has 4dp left padding.
+		gutter_w := tgt.diff_gutter_w > 0 ? tgt.diff_gutter_w : CHANGES_GUTTER_TOTAL_W_DP
+		gutter_x1 := box.rect.x0 + gutter_w
+		code_x0 := gutter_x1 + 4.0
+		if !clamp_to_bounds && mouse.x < gutter_x1 do return {}, false // Line numbers & +/- are not selectable
 		vr := wc.rows[lo]
 		if vr.kind != .Line {
 			if !clamp_to_bounds do return {}, false // Hunk header is not selectable on press/hover
@@ -1513,6 +1654,7 @@ sel_hit_test_target :: proc(
 		return Selection_Pos{
 			diff_row    = vr.patch_row_idx,
 			byte_offset = int(vr.seg_start) + rel,
+			diff_side   = .Unified,
 		}, true
 	}
 	return {}, false
@@ -1527,6 +1669,7 @@ sel_hit_test_region :: proc(
 	clamp_to_bounds: bool,
 	for_word: bool = false,
 	restrict_diff_path: string = "",
+	restrict_diff_side: Diff_Side = .Unified,
 ) -> (pos: Selection_Pos, hit_region: Selection_Region, hit_diff_path: string, ok: bool) {
 	// 1. Exact hit first: reject by visible geometry before querying occlusion (E1).
 	for tgt in sh.sel_targets {
@@ -1539,7 +1682,8 @@ sel_hit_test_region :: proc(
 		if !clamp_to_bounds && ui_point_occluded(&sh.ui, mouse, tgt.layer, include_local_controls = true) {
 			continue
 		}
-		if p, hit := sel_hit_test_target(sh, store, tgt, mouse, clamp_to_bounds = false, for_word = for_word); hit {
+		clamp_in_box := clamp_to_bounds && tgt.kind == .Diff_Viewer && restrict_diff_side != .Unified
+		if p, hit := sel_hit_test_target(sh, store, tgt, mouse, clamp_to_bounds = clamp_in_box, for_word = for_word, restrict_diff_side = restrict_diff_side); hit {
 			return p, tgt.region, tgt.diff_file_path, true
 		}
 	}
@@ -1568,7 +1712,7 @@ sel_hit_test_region :: proc(
 	} else if mouse.y > r.y1 {
 		probe = {r.x1 + 1000.0, r.y1 - 1.0}
 	}
-	if p, hit := sel_hit_test_target(sh, store, tgt, probe, clamp_to_bounds = true, for_word = for_word); hit {
+	if p, hit := sel_hit_test_target(sh, store, tgt, probe, clamp_to_bounds = true, for_word = for_word, restrict_diff_side = restrict_diff_side); hit {
 		return p, tgt.region, tgt.diff_file_path, true
 	}
 	return {}, .None, "", false
@@ -1579,6 +1723,11 @@ sel_hit_test_region :: proc(
 @(private)
 sel_point_over_blocking_control :: proc(sh: ^Shell, mouse: Vec2) -> bool {
 	if sh.ui.scrollbar_drag_key.u64 != 0 || sh.md_table_drag.active do return true
+	// S7-C C10: Sticky section header sits on LAYER_MAIN inside diff_scroll so scrollbar stays visible/draggable;
+	// block starting diff text selection on hidden lines underneath the sticky header.
+	if !rect_is_empty(sh.changes.last_sticky_header_rect) && rect_contains(sh.changes.last_sticky_header_rect, mouse) {
+		return true
+	}
 	if sh.md_pressed_link.active do return false
 	for _, b in sh.ui.box_cache {
 		if b.last_frame_touched != sh.ui.frame_index do continue
@@ -1651,6 +1800,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 
 			if cc >= 3 {
 				// Triple-click (and macOS click_count >= 3): select paragraph or code line.
+				sh.diff_select_all_eligible = hit_reg == .Diff
 				if hit_reg == .Diff {
 					sel_set_owned_str(&sel.diff_path, hit_dpath)
 					sel_set_owned_str(&sel.caret_diff_path, hit_dpath)
@@ -1679,6 +1829,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				sh.effects.dirty = true
 			} else if cc == 2 {
 				// Double-click: select word and extend by word on continued drag.
+				sh.diff_select_all_eligible = hit_reg == .Diff
 				if hit_reg == .Diff {
 					sel_set_owned_str(&sel.diff_path, hit_dpath)
 					sel_set_owned_str(&sel.caret_diff_path, hit_dpath)
@@ -1705,8 +1856,11 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				}
 				md_pressed_link_clear(&sh.md_pressed_link)
 				sh.effects.dirty = true
-			} else if shift_held && ((sel.active && sel.region == hit_reg && (hit_reg != .Diff || sel.diff_path == hit_dpath)) || (sel.has_caret_anchor && sel.caret_region == hit_reg && (hit_reg != .Diff || sel.caret_diff_path == hit_dpath))) {
+			} else if shift_held &&
+			          ((sel.active && sel.region == hit_reg && (hit_reg != .Diff || (sel.diff_path == hit_dpath && sel.anchor.diff_side == hit_pos.diff_side))) ||
+			           (sel.has_caret_anchor && sel.caret_region == hit_reg && (hit_reg != .Diff || (sel.caret_diff_path == hit_dpath && sel.caret_anchor.diff_side == hit_pos.diff_side)))) {
 				// Shift + Click: move focus to clicked position while keeping anchor (same file section for .Diff).
+				sh.diff_select_all_eligible = hit_reg == .Diff
 				if !sel.active {
 					sel.region = hit_reg
 					if hit_reg == .Diff {
@@ -1730,6 +1884,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				sh.effects.dirty = true
 			} else {
 				// Single press on selectable text: wait for > 3dp movement before starting drag.
+				sh.diff_select_all_eligible = hit_reg == .Diff
 				in_existing := false
 				if sel.active && sel.region == hit_reg && (hit_reg != .Diff || sel.diff_path == hit_dpath) {
 					lo, hi := selection_ordered(sel, store)
@@ -1754,6 +1909,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 			}
 		} else {
 			// Single press outside any selectable text (empty space, margin, etc.): clear selection.
+			sh.diff_select_all_eligible = false
 			sel.pending_press = false
 			sel.dragging = false
 			if sel.active {
@@ -1839,7 +1995,8 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 		}
 
 		// Update `focus` to current pointer position (with word / paragraph granularity when applicable)
-		if cur_pos, _, _, ok := sel_hit_test_region(sh, store, sel.region, mouse, clamp_to_bounds = true, for_word = (sel.granularity == .Word), restrict_diff_path = sel.diff_path); ok {
+		drag_side := sel.region == .Diff ? sel.anchor.diff_side : Diff_Side.Unified
+		if cur_pos, _, _, ok := sel_hit_test_region(sh, store, sel.region, mouse, clamp_to_bounds = true, for_word = (sel.granularity == .Word), restrict_diff_path = sel.diff_path, restrict_diff_side = drag_side); ok {
 			if sel.granularity == .Char {
 				if selection_pos_compare(cur_pos, sel.focus, sel.region, store) != 0 {
 					selection_pos_assign(&sel.focus, cur_pos)
@@ -2084,7 +2241,7 @@ code_line_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 
 	// 1. Selection highlight rect (below text, above parent Diff add/del background)
 	sel := &d.sh.selection
-	if sel.active && ((d.is_diff && sel.region == .Diff && d.diff_file_path == sel.diff_path) || (!d.is_diff && sel.region == .File)) {
+	if sel.active && ((d.is_diff && sel.region == .Diff && d.diff_file_path == sel.diff_path && d.diff_side == sel.anchor.diff_side) || (!d.is_diff && sel.region == .File)) {
 		// Order endpoints directly by line/row coordinates (no store lookup needed at draw time).
 		a := sel.anchor
 		b := sel.focus

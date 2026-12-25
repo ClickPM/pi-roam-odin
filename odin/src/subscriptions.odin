@@ -334,9 +334,10 @@ sub_manager_reconcile :: proc(
 		}
 		m.retry_needed -= {tk}
 
-		// E8 + S7-A A5 + S7-B B8: clear stale topic data only when parameters actually changed.
+		// E8 + S7-A A5 + S7-B B8 + S7-C C9: clear stale topic data only when parameters actually changed.
 		// - For `files.tree`, toggling `hidden` on the same `(session, path)` keeps old content on screen.
-		// - For `git.status`, dropping a stale commit that the server already ignored keeps the branch data on screen.
+		// - For `git.status`, dropping a stale commit that the server already ignored, OR locking an
+		//   already-displayed effective scope/commit (e.g. Auto -> Uncommitted), keeps data on screen.
 		if params_changed_from_last {
 			keep_files_on_hidden_toggle := tk == .Files_Tree &&
 				m.last_params[tk].session == d.params.session &&
@@ -347,7 +348,13 @@ sub_manager_reconcile :: proc(
 				len(d.params.commit) == 0 &&
 				len(store.git_actual_commit) == 0 &&
 				store.git_actual_scope == .Branch
-			if !keep_files_on_hidden_toggle && !keep_git_on_stale_commit_drop {
+			keep_git_on_same_effective_scope := tk == .Git_Status &&
+				m.last_params[tk].session == d.params.session &&
+				store.git_status_state == .Normal &&
+				store.git_has_actual_scope &&
+				store.git_actual_scope == d.params.scope &&
+				store.git_actual_commit == d.params.commit
+			if !keep_files_on_hidden_toggle && !keep_git_on_stale_commit_drop && !keep_git_on_same_effective_scope {
 				proto.store_clear_topic_data(store, tk)
 			}
 		}
