@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）与 S6 收尾（`bf7be67`、`e8b3994`）的代码已完成。S1–S6 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次。S7 进行中：S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）、S7 收尾（`34fd0f9`）已完成，接下来是 S7 第二次收尾。SD 未开始。
-> **基线**：代码基于 `69c620e`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）与 S7 收尾（`34fd0f9`、`bb40d50`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 未开始。
+> **基线**：代码基于 `bb40d50`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -97,16 +97,16 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-25，S6 第二次收尾 `e8b3994`） |
+| 检查 | 结果（2026-12-25，S7 第二次收尾 `bb40d50`） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
-| Odin 单测 | 211 / 211，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
-| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 66 / 66（55 项服务端 + 11 项页面，含 14 项真实 Pi 测试，零引用泄漏），用 Node 26.15.1 运行 |
+| Odin 单测 | 259 / 259，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
+| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 73 / 73（62 项服务端 + 11 项页面，含 16 项真实 Pi 测试，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 65 / 65（13 suites，链接当日重编的静态库） |
-| `visual-review` | 170 / 170 帧通过（en / zh-Hans 各 85 帧，新增场景 74–85） |
-| CI（`.github/workflows/ci.yml`） | `e8b3994` 四个任务全部通过：macOS（Odin 211 / 211，`swift test` 65 / 65）、Windows（Odin 211 / 211，宿主 `PiRemastered.Tests` 12 / 12）、插件（66 / 66）与零分叉。macOS 任务第一次没有分到 runner，重跑后通过 |
-| 插件在 1.10.0 的包上 | 类型检查通过，`npm test` 66 / 66（含 14 项真实 Pi 测试），在 `81dd465` 上运行，之后插件没有改动 |
-| 真机界面操作 | 未验证（Windows 与 macOS 的真机交互，包括中文输入法组字、候选框位置与换输入框时结束组字） |
+| `visual-review` | 196 / 196 帧通过（en / zh-Hans 各 98 帧，新增场景 86–98） |
+| CI（`.github/workflows/ci.yml`） | `bb40d50` 四个任务一次全部通过：macOS（Odin 259 / 259，`swift test` 65 / 65）、Windows（Odin 259 / 259，宿主 `PiRemastered.Tests` 12 / 12）、插件（73 / 73）与零分叉 |
+| 插件在 1.10.0 的包上 | 类型检查通过，`npm test` 73 / 73（含 16 项真实 Pi 测试），在 `8b15080` 上运行，之后插件只改过测试用的 fixture 与生成脚本 |
+| 真机界面操作 | 未验证（Windows 与 macOS 的真机交互，包括中文输入法组字、候选框位置与换输入框时结束组字）。Files 与 Changes 的内容只和真实 Pi、真实 `git` 的输出自动核对过，没有与经典模式的界面逐项对照 |
 
 **macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通全部步骤。每次会话要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，用 `DEVELOPER_DIR` 指向 `/Applications` 里的 Xcode 27。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
 
