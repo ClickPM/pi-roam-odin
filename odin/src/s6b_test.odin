@@ -339,24 +339,28 @@ test_s6b_b2_double_click_character_hit_and_soft_wrap :: proc(t: ^testing.T) {
 	v.dirty = true
 	_ = view_render_frame(v, 2.85)
 	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status), context.temp_allocator)
-	gd_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Diff), context.temp_allocator)
-	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"session":"ses_1","branch":"main","changedFiles":[{"path":"a.odin","status":"M","additions":1,"deletions":0}]}}`, gs_sub)
-	gd_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.diff","data":{"session":"ses_1","path":"a.odin","commits":[],"hunks":[{"header":"@@ -1,1 +1,2 @@","lines":[{"kind":"add","newLine":1,"text":"delta gamma"}]}]}}`, gd_sub)
+	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"session":"ses_1","scope":"uncommitted","machine":"m1","root":"/repo","range":{"from":"HEAD","to":"working"},"branch":"main","changedFiles":[{"path":"a.odin","status":"M","additions":1,"deletions":0}]}}`, gs_sub)
 	view_handle_transport_frame(v, transmute([]u8)gs_snap, true)
-	view_handle_transport_frame(v, transmute([]u8)gd_snap, true)
 	v.dirty = true
-	_ = view_render_frame(v, 2.9)
+	_ = view_render_frame(v, 2.86)
+	_ = view_render_frame(v, 3.05) // 150ms dwell wakeup dispatches git.patch
+	gp_cid := strings.clone(proto.last_pending_call_id(&v.store), context.temp_allocator)
+	testing.expect(t, len(gp_cid) > 0, "B2: git.patch call must be dispatched after dwell")
+	gp_res := tjson_id(`{"kind":"result","callId":"%s","data":{"text":"diff --git a/a.odin b/a.odin\n--- a/a.odin\n+++ b/a.odin\n@@ -1,1 +1,2 @@\n+delta gamma\n","cut":false}}`, gp_cid)
+	view_handle_transport_frame(v, transmute([]u8)gp_res, true)
+	v.dirty = true
+	_ = view_render_frame(v, 3.10)
 	found_diff := false
 	for tgt in v.shell.sel_targets {
-		if tgt.region == .Diff && tgt.content_box != nil && tgt.diff_cache != nil && len(tgt.diff_cache.rows) >= 2 {
+		if tgt.region == .Diff && tgt.content_box != nil && tgt.diff_wrap != nil && len(tgt.diff_wrap.rows) >= 2 {
 			w_delt := ui.ui_measure_text(&v.shell.ui, "delt", tgt.code_font)
 			w_delta := ui.ui_measure_text(&v.shell.ui, "delta", tgt.code_font)
-			code_x0 := tgt.content_box.rect.x0 + 84.5
+			code_x0 := tgt.content_box.rect.x0 + ui.CHANGES_GUTTER_TOTAL_W_DP + 4.0
 			px := code_x0 + w_delt + (w_delta - w_delt) * 0.85
-			py := tgt.content_box.rect.y0 + tgt.diff_cache.y_offsets[1] + 8.0
-			_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 1, x = px, y = py, click_count = 2, timestamp_sec = 2.91})
-			_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = px, y = py, click_count = 2, timestamp_sec = 2.92})
-			_ = view_render_frame(v, 2.93)
+			py := tgt.content_box.rect.y0 + tgt.diff_wrap.y_offsets[1] + 8.0
+			_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 1, x = px, y = py, click_count = 2, timestamp_sec = 3.11})
+			_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = px, y = py, click_count = 2, timestamp_sec = 3.12})
+			_ = view_render_frame(v, 3.13)
 			_ = view_handle_key(v, Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(.MacOS, .C), modifiers = 8})
 			testing.expect_value(t, hs.base.clipboard, "delta")
 			found_diff = true

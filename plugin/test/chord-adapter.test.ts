@@ -5620,4 +5620,155 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		assert.ok(Buffer.byteLength(JSON.stringify(cutRes), "utf8") <= 768 * 1024);
 		assert.equal(openRefs, 0, "git.patch must release Vcs ref");
 	});
+
+	it("S7-B B2 & B6: files.tree sends access (use/read + empty reach) and git.status captures activity arriving during initial read", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		const accessWatch = makeWatchable<{ kind: "use" } | { kind: "read"; folders: string[] }>({
+			kind: "read",
+			folders: [],
+		});
+		const activityWatch = makeWatchable({ touchedAt: 1, attention: "none", summary: { run: "idle", main: "1" } });
+		let stackCalls = 0;
+		const initialStackGate = Promise.withResolvers<void>();
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Ann", signIn: "si_1" },
+			incarnation: "inc_s7b_b2_b6",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef({ activity: activityWatch }, ["present"]);
+					case ThingsList.name:
+						return trackRef({
+							list: makeWatchable({ rows: [{ thing: "agt_1", kind: AgentKind.name, name: "Agent" }] }),
+						});
+					case AgentKind.contract.name:
+						return trackRef({
+							location: makeWatchable({ machine: "mach_1", folder: "/repo" }),
+							conversations: makeWatchable({ rows: [] }),
+						});
+					case Files.name:
+						return trackRef({
+							home: makeWatchable({ kind: "found" as const, home: "/Users/ann", scratch: "/Users/ann/.s" }),
+							access: accessWatch,
+						});
+					case FolderListing.name:
+						return trackRef({
+							entries: makeWatchable({ rows: [], moreAfter: false }),
+							status: makeWatchable({ kind: "read" as const, count: 0 }),
+						});
+					case Vcs.name:
+						return trackRef({
+							stack: async () => {
+								stackCalls++;
+								if (stackCalls === 1) await initialStackGate.promise;
+								return {
+									kind: "repository",
+									stack: {
+										root: "/repo",
+										backend: "git",
+										branch: "main",
+										base: null,
+										revisions: [],
+										cut: false,
+									},
+								};
+							},
+							files: async () => ({ files: [], folders: [], cut: false }),
+						});
+					default:
+						throw forbidden(`Unhandled ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+		const abort = new AbortController();
+
+		// B2: files.tree emits access: "read" with reach: [] and updates to access: "use" without reach.
+		const treeOps: StreamOp[] = [];
+		const unsubTree = await backend.subscribe(
+			"s_b2",
+			"files.tree",
+			{ session: "ses_1" },
+			{
+				emitSnap: () => {},
+				emitOps: (o) => treeOps.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		await new Promise((r) => setTimeout(r, 20));
+		const op1 = treeOps.at(-1) as { op: string; access?: string; reach?: string[] } | undefined;
+		assert.equal(op1?.op, "replace_tree");
+		assert.equal(op1?.access, "read");
+		assert.deepEqual(op1?.reach, []);
+
+		await accessWatch.update({ kind: "use" });
+		await new Promise((r) => setTimeout(r, 10));
+		const op2 = treeOps.at(-1) as { op: string; access?: string; reach?: string[] } | undefined;
+		assert.equal(op2?.op, "replace_tree");
+		assert.equal(op2?.access, "use");
+		assert.equal(op2?.reach, undefined);
+		unsubTree();
+
+		// B6: activity arriving DURING initial git.status read triggers a follow-up replace_git (rev 2) after snap (rev 1).
+		let gitSnap: GitStatusSnap | undefined;
+		const gitOps: StreamOp[] = [];
+		const subPromise = backend.subscribe(
+			"s_b6",
+			"git.status",
+			{ session: "ses_1", scope: "auto" },
+			{
+				emitSnap: (d) => {
+					gitSnap = d;
+				},
+				emitOps: (o) => gitOps.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(stackCalls, 1, "Initial stack() should be in flight");
+		await activityWatch.update({ touchedAt: 2, attention: "none", summary: { run: "idle", main: "1" } });
+		initialStackGate.resolve();
+		const unsubGit = await subPromise;
+		await new Promise((r) => setTimeout(r, 25));
+		assert.equal(gitSnap?.rev, 1);
+		assert.equal(stackCalls, 2, "B6: activity during initial read must trigger one follow-up reread");
+		assert.equal(gitOps.length, 1, "B6: follow-up reread must emit replace_git");
+		assert.equal(gitOps[0]?.op === "replace_git" ? gitOps[0].rev : undefined, 2);
+		unsubGit();
+		assert.equal(openRefs, 0, "All refs must be released");
+	});
 });

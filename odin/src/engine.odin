@@ -221,6 +221,17 @@ view_render_frame :: proc(v: ^View, now_seconds: f64) -> bool {
 		return false
 	}
 
+	// S7-B B10: When only the 150ms Changes dwell wakeup is due and nothing else needs a visual frame,
+	// dispatch any eligible `git.patch` requests (or re-arm the next dwell deadline) with ZERO visual frames!
+	if !v.dirty && !animating && wakeup_due && !ui.shell_has_non_changes_wakeup_due(&v.shell, now_seconds) {
+		_ = ui.shell_tick_changes_dwell(&v.shell, &v.store, now_seconds)
+		flush_shell_effects(v)
+		if !v.dirty {
+			v.was_animating = false
+			return false
+		}
+	}
+
 	v.dirty = false
 	ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, now_seconds, advance_clock = true)
 	flush_shell_effects(v)
@@ -409,23 +420,9 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Git_Updated:
-		// K3: If the explicitly selected diff file disappeared from `git.status`, fall back to auto-selection.
-		if len(v.shell.git_diff_path) > 0 &&
-		   proto.store_topic_status(&v.store, .Git_Status) == .Ready &&
-		   v.store.git_status_state == .Normal &&
-		   v.store.git_status_session == v.store.active_session_id {
-			found := false
-			for cf in v.store.git_changed_files {
-				if cf.path == v.shell.git_diff_path {
-					found = true
-					break
-				}
-			}
-			if !found {
-				ui.shell_select_git_diff_path(&v.shell, &v.store, "")
-				sync_subscriptions(v)
-			}
-		}
+		ui.shell_on_git_status_updated(&v.shell, &v.store)
+		flush_shell_effects(v)
+		sync_subscriptions(v)
 		view_mark_dirty(v)
 
 	case .Models_Updated:
@@ -517,6 +514,8 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			ev.call_info_path,
 			ev.call_info_kind,
 			ev.call_info_size,
+			ev.call_patch_text,
+			ev.call_patch_cut,
 		)
 		flush_shell_effects(v)
 		view_mark_dirty(v)

@@ -1884,10 +1884,7 @@ dropdown_populate_options :: proc(
 		if len(cur_path) == 0 && store != nil {
 			cur_path = store.files_path
 		}
-		top := ""
-		if store != nil && len(store.files_reach) > 0 && len(cur_path) > 0 {
-			top, _ = proto.path_outermost_reach(store.files_reach[:], cur_path)
-		}
+		top := proto.store_files_top_boundary(store, cur_path)
 		ancestors := proto.path_ancestors(cur_path, top, context.temp_allocator)
 		for anc, idx in ancestors {
 			target_arg := anc.path

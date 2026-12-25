@@ -255,14 +255,70 @@ send_sub_snap :: proc(v: ^pi.View, tk: proto.Topic_Kind, tpl: string) {
 	send_stream_frame(v, frame)
 }
 
+vr_seed_patch :: proc(v: ^pi.View, path, raw: string, cut: bool = false, fail_msg: string = "") {
+	ch := &v.shell.changes
+	if ch.last_read_seq != v.store.git_read_seq {
+		ui.changes_on_git_status_updated(&v.shell, &v.store)
+	}
+	if old_k, old_pe := delete_key(&ch.patches, path); len(old_k) > 0 {
+		pe_mut := old_pe
+		proto.parsed_patch_destroy(&pe_mut.parsed)
+		if len(pe_mut.error_msg) > 0 do delete(pe_mut.error_msg)
+		if len(pe_mut.latest_call_id) > 0 do delete(pe_mut.latest_call_id)
+		if len(pe_mut.req_session) > 0 do delete(pe_mut.req_session)
+		if len(pe_mut.req_machine) > 0 do delete(pe_mut.req_machine)
+		if len(pe_mut.req_root) > 0 do delete(pe_mut.req_root)
+		if len(pe_mut.req_from) > 0 do delete(pe_mut.req_from)
+		if len(pe_mut.req_to) > 0 do delete(pe_mut.req_to)
+		if len(pe_mut.req_path) > 0 do delete(pe_mut.req_path)
+		delete(old_k)
+	}
+	if len(fail_msg) > 0 {
+		ch.patches[strings.clone(path)] = ui.Patch_Entry{
+			status          = .Failed,
+			error_msg       = strings.clone(fail_msg),
+			loaded_read_seq = v.store.git_read_seq,
+			want_read_seq   = v.store.git_read_seq,
+		}
+		return
+	}
+	ch.patches[strings.clone(path)] = ui.Patch_Entry{
+		status          = .Ready,
+		has_loaded      = true,
+		parsed          = proto.parse_patch(raw, clone_raw = true),
+		cut             = cut,
+		raw_hash        = ui.ui_hash_str64(raw),
+		raw_len         = len(raw),
+		content_rev     = 1,
+		loaded_read_seq = v.store.git_read_seq,
+		want_read_seq   = v.store.git_read_seq,
+	}
+}
+
 feed_changes_uncommitted :: proc(v: ^pi.View) {
-	send_sub_snap(v, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"branch":"feat/s2c-coding","baseBranch":"main","changedFiles":[{"path":"odin/src/gpu/font.odin","status":"M","additions":68,"deletions":14},{"path":"odin/src/gpu/shaders/ui_uber.wgsl","status":"M","additions":42,"deletions":8},{"path":"odin/src/ui/virtual_lines.odin","status":"A","additions":254,"deletions":0},{"path":"odin/src/ui/board_coding.odin","status":"M","additions":312,"deletions":96}]}}`)
-	send_sub_snap(v, .Git_Diff, `{"kind":"snap","subId":"$SUB","topic":"git.diff","data":{"branch":"feat/s2c-coding","baseBranch":"main","path":"odin/src/gpu/font.odin","commits":[{"hash":"90363a5","title":"Phase 3: 2x2 oversampled CJK atlas & specular glass","author":"Click","at":"now"}],"hunks":[{"header":"@@ -162,7 +162,14 @@ rasterize_glyph :: proc(atlas: ^Font_Atlas, key: Glyph_Key)","lines":[{"kind":"ctx","oldLine":162,"newLine":162,"text":"    scale := stbtt.ScaleForPixelHeight(&face.info, size_px)"},{"kind":"del","oldLine":163,"newLine":0,"text":"    stbtt.MakeGlyphBitmap(&face.info, dst, w, h, w, scale, scale, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":163,"text":"    if size_px <= 40.0 {"},{"kind":"add","oldLine":0,"newLine":164,"text":"        // 2x2 oversampled rasterization + box filter for print-sharp 9dp-12dp CJK"},{"kind":"add","oldLine":0,"newLine":165,"text":"        stbtt.MakeGlyphBitmap(&face.info, os_buf, ow, oh, ow, scale*2, scale*2, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":166,"text":"        downsample_2x2_box(os_buf, dst, w, h, ow, oh)"},{"kind":"add","oldLine":0,"newLine":167,"text":"    }"},{"kind":"ctx","oldLine":164,"newLine":168,"text":"    atlas_upload_region(atlas, gx, gy, w, h, dst)"}]}]}}`)
+	send_sub_snap(v, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"session":"ses_deploy","rev":1,"scope":"uncommitted","machine":"mach_local","root":"/work/pi-roam-odin","range":{"from":"HEAD","to":"working"},"branch":"feat/s2c-coding","baseBranch":"main","changedFiles":[{"path":"odin/src/gpu/font.odin","status":"M","additions":68,"deletions":14},{"path":"odin/src/gpu/shaders/ui_uber.wgsl","status":"M","additions":42,"deletions":8},{"path":"odin/src/ui/virtual_lines.odin","status":"A","additions":254,"deletions":0},{"path":"odin/src/ui/board_coding.odin","status":"M","additions":312,"deletions":96}]}}`)
+	vr_seed_patch(v, "odin/src/gpu/font.odin",
+		"diff --git a/odin/src/gpu/font.odin b/odin/src/gpu/font.odin\n--- a/odin/src/gpu/font.odin\n+++ b/odin/src/gpu/font.odin\n@@ -162,4 +162,8 @@ rasterize_glyph :: proc(atlas: ^Font_Atlas, key: Glyph_Key)\n     scale := stbtt.ScaleForPixelHeight(&face.info, size_px)\n-    stbtt.MakeGlyphBitmap(&face.info, dst, w, h, w, scale, scale, glyph_idx)\n+    if size_px <= 40.0 {\n+        // 2x2 oversampled rasterization + box filter for print-sharp 9dp-12dp CJK\n+        stbtt.MakeGlyphBitmap(&face.info, os_buf, ow, oh, ow, scale*2, scale*2, glyph_idx)\n+        downsample_2x2_box(os_buf, dst, w, h, ow, oh)\n+    }\n     atlas_upload_region(atlas, gx, gy, w, h, dst)\n")
+	vr_seed_patch(v, "odin/src/gpu/shaders/ui_uber.wgsl",
+		"diff --git a/odin/src/gpu/shaders/ui_uber.wgsl b/odin/src/gpu/shaders/ui_uber.wgsl\n--- a/odin/src/gpu/shaders/ui_uber.wgsl\n+++ b/odin/src/gpu/shaders/ui_uber.wgsl\n@@ -88,3 +88,5 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32>\n     let dist = sd_rounded_box(p, half_size, radius);\n-    let alpha = 1.0 - smoothstep(-0.5, 0.5, dist);\n+    let aa = max(fwidth(dist), 0.5);\n+    let alpha = 1.0 - smoothstep(-aa, aa, dist);\n     return vec4<f32>(color.rgb, color.a * alpha);\n")
+	vr_seed_patch(v, "odin/src/ui/virtual_lines.odin",
+		"diff --git a/odin/src/ui/virtual_lines.odin b/odin/src/ui/virtual_lines.odin\n--- /dev/null\n+++ b/odin/src/ui/virtual_lines.odin\n@@ -0,0 +1,4 @@\n+package pi_odin_ui\n+\n+// K7: Virtualized Visible-Line Layout Cache\n+Virtual_File_Cache :: struct {\n")
+	vr_seed_patch(v, "odin/src/ui/board_coding.odin",
+		"diff --git a/odin/src/ui/board_coding.odin b/odin/src/ui/board_coding.odin\n--- a/odin/src/ui/board_coding.odin\n+++ b/odin/src/ui/board_coding.odin\n@@ -12,2 +12,3 @@ build_pane_state_view\n     box.style.align = {.Center, .Center}\n+    box.style.gap = 8.0\n")
 }
 
 feed_changes_branch :: proc(v: ^pi.View) {
-	send_sub_snap(v, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"branch":"feat/s2c-coding","baseBranch":"main","cut":true,"folders":[{"path":"docs/generated-snapshots","files":124}],"changedFiles":[{"path":"odin/src/ui/virtual_lines.odin","status":"A","additions":264,"deletions":0},{"path":"odin/src/ui/board_coding.odin","status":"M","additions":418,"deletions":112},{"path":"odin/src/ui/legacy_pane.odin","status":"D","additions":0,"deletions":88},{"path":"odin/src/proto/stream.odin","status":"R","additions":94,"deletions":18}]}}`)
-	send_sub_snap(v, .Git_Diff, `{"kind":"snap","subId":"$SUB","topic":"git.diff","data":{"branch":"feat/s2c-coding","baseBranch":"main","path":"odin/src/ui/virtual_lines.odin","truncated":true,"hunks":[{"header":"@@ -1,4 +1,6 @@ package pi_odin_ui","lines":[{"kind":"ctx","oldLine":1,"newLine":1,"text":"package pi_odin_ui"},{"kind":"add","oldLine":0,"newLine":2,"text":"// K7: Virtualized Visible-Line Layout Cache"},{"kind":"add","oldLine":0,"newLine":3,"text":"Virtual_File_Cache :: struct {"},{"kind":"ctx","oldLine":2,"newLine":4,"text":"    y_offsets: [dynamic]f32,"}]},{"header":"@@ -190,3 +194,5 @@ virtual_visible_range","lines":[{"kind":"del","oldLine":190,"newLine":0,"text":"    return 0, len(y_offsets) - 1"},{"kind":"add","oldLine":0,"newLine":194,"text":"    lo_y := max(0.0, vis_y0 - overscan)"},{"kind":"add","oldLine":0,"newLine":195,"text":"    hi_y := max(lo_y, vis_y1 + overscan)"}]}]}}`)
+	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+	snap := fmt.tprintf(`{{"kind":"snap","subId":"$SUB","topic":"git.status","data":{{"session":"ses_deploy","rev":1,"scope":"branch","machine":"mach_local","root":"/work/pi-roam-odin","range":{{"from":"base_main","to":"head_s2c"}},"branch":"feat/s2c-coding","baseBranch":"main","cut":true,"commits":[{{"id":"c90363a5","short":"90363a5","title":"Phase 3: 2x2 oversampled CJK atlas & specular glass","author":"Click","at":%d}},{{"id":"c72a91bc","short":"72a91bc","title":"K7: virtualized line cache for 10k-line diffs","author":"Click","at":%d}}],"folders":[{{"path":"docs/generated-snapshots","files":124}}],"changedFiles":[{{"path":"odin/src/ui/virtual_lines.odin","status":"A","additions":264,"deletions":0}},{{"path":"odin/src/ui/board_coding.odin","status":"M","additions":418,"deletions":112}},{{"path":"odin/src/ui/legacy_pane.odin","status":"D","additions":0,"deletions":88}},{{"path":"odin/src/proto/stream.odin","status":"R","previous":"odin/src/proto/old_stream.odin","additions":94,"deletions":18}}]}}}}`, now_ms - 18 * 60 * 1000, now_ms - 3 * 3600 * 1000)
+	send_sub_snap(v, .Git_Status, snap)
+	vr_seed_patch(v, "odin/src/ui/virtual_lines.odin",
+		"diff --git a/odin/src/ui/virtual_lines.odin b/odin/src/ui/virtual_lines.odin\n--- /dev/null\n+++ b/odin/src/ui/virtual_lines.odin\n@@ -1,4 +1,6 @@ package pi_odin_ui\n package pi_odin_ui\n+// K7: Virtualized Visible-Line Layout Cache\n+Virtual_File_Cache :: struct {\n     y_offsets: [dynamic]f32,\n@@ -190,3 +194,5 @@ virtual_visible_range\n-    return 0, len(y_offsets) - 1\n+    lo_y := max(0.0, vis_y0 - overscan)\n+    hi_y := max(lo_y, vis_y1 + overscan)\n", cut = true)
+	vr_seed_patch(v, "odin/src/ui/board_coding.odin",
+		"diff --git a/odin/src/ui/board_coding.odin b/odin/src/ui/board_coding.odin\n--- a/odin/src/ui/board_coding.odin\n+++ b/odin/src/ui/board_coding.odin\n@@ -40,2 +40,3 @@\n     pane.style.direction = .Y\n+    pane.style.gap = 6.0\n")
+	vr_seed_patch(v, "odin/src/ui/legacy_pane.odin",
+		"diff --git a/odin/src/ui/legacy_pane.odin b/odin/src/ui/legacy_pane.odin\n--- a/odin/src/ui/legacy_pane.odin\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-package pi_odin_ui\n-// removed legacy pane\n")
+	vr_seed_patch(v, "odin/src/proto/stream.odin",
+		"diff --git a/odin/src/proto/old_stream.odin b/odin/src/proto/stream.odin\nrename from odin/src/proto/old_stream.odin\nrename to odin/src/proto/stream.odin\n--- a/odin/src/proto/old_stream.odin\n+++ b/odin/src/proto/stream.odin\n@@ -10,2 +10,3 @@\n Stream_Store :: struct {\n+    git_read_seq: u64,\n")
 }
 
 feed_files_root_and_text :: proc(v: ^pi.View) {
@@ -1125,7 +1181,8 @@ run_locale_suite :: proc(
 		record_common(&sr, view, hc, 24.20)
 		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
-		sr.assertions_passed = ok && view.shell.git_scope == .Branch && len(view.store.git_changed_folders) == 1 && view.store.git_diff_truncated && !sr.idle_frame_returned
+		pe_vl, has_vl := view.shell.changes.patches["odin/src/ui/virtual_lines.odin"]
+		sr.assertions_passed = ok && view.shell.git_scope == .Branch && len(view.store.git_changed_folders) == 1 && has_vl && pe_vl.cut && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		fmt.printf("[%s 24/28] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
@@ -2347,28 +2404,32 @@ run_locale_suite :: proc(
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
+		ui.shell_set_git_scope(&view.shell, &view.store, .Uncommitted)
 		view.dirty = true
 		_ = pi.pi_odin_view_frame(view, 73.90)
-		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"branch":"feat/s5d-selection","baseBranch":"main","changedFiles":[{"path":"odin/src/gpu/font.odin","status":"M","additions":5,"deletions":1},{"path":"odin/src/ui/selection.odin","status":"A","additions":720,"deletions":0},{"path":"odin/src/ui/markdown.odin","status":"M","additions":180,"deletions":24}]}}`)
-		view.dirty = true
-		_ = pi.pi_odin_view_frame(view, 73.95)
-		send_sub_snap(view, .Git_Diff, `{"kind":"snap","subId":"$SUB","topic":"git.diff","data":{"branch":"feat/s5d-selection","baseBranch":"main","path":"odin/src/gpu/font.odin","commits":[{"hash":"ece58f2","title":"S5-C scroll & table layout","author":"Click","at":"now"}],"hunks":[{"header":"@@ -162,7 +162,14 @@ rasterize_glyph :: proc(atlas: ^Font_Atlas, key: Glyph_Key)","lines":[{"kind":"ctx","oldLine":162,"newLine":162,"text":"\tscale := stbtt.ScaleForPixelHeight(&face.info, size_px)"},{"kind":"del","oldLine":163,"newLine":0,"text":"\tstbtt.MakeGlyphBitmap(&face.info, dst, w, h, w, scale, scale, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":163,"text":"\tif size_px <= 40.0 {"},{"kind":"add","oldLine":0,"newLine":164,"text":"\t\t// 2x2 oversampled rasterization + box filter for crisp CJK"},{"kind":"add","oldLine":0,"newLine":165,"text":"\t\tstbtt.MakeGlyphBitmap(&face.info, os_buf, ow, oh, ow, scale*2, scale*2, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":166,"text":"\t\tdownsample_2x2_box(os_buf, dst, w, h, ow, oh)"},{"kind":"add","oldLine":0,"newLine":167,"text":"\t}"},{"kind":"ctx","oldLine":164,"newLine":168,"text":"\tatlas_upload_region(atlas, gx, gy, w, h, dst)"}]}]}}`)
+		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"session":"ses_deploy","rev":1,"scope":"uncommitted","machine":"mach_local","root":"/work/pi-roam-odin","range":{"from":"HEAD","to":"working"},"branch":"feat/s5d-selection","baseBranch":"main","changedFiles":[{"path":"odin/src/gpu/font.odin","status":"M","additions":5,"deletions":1},{"path":"odin/src/ui/selection.odin","status":"A","additions":720,"deletions":0},{"path":"odin/src/ui/markdown.odin","status":"M","additions":180,"deletions":24}]}}`)
+		vr_seed_patch(view, "odin/src/gpu/font.odin",
+			"diff --git a/odin/src/gpu/font.odin b/odin/src/gpu/font.odin\n--- a/odin/src/gpu/font.odin\n+++ b/odin/src/gpu/font.odin\n@@ -162,4 +162,8 @@ rasterize_glyph :: proc(atlas: ^Font_Atlas, key: Glyph_Key)\n \tscale := stbtt.ScaleForPixelHeight(&face.info, size_px)\n-\tstbtt.MakeGlyphBitmap(&face.info, dst, w, h, w, scale, scale, glyph_idx)\n+\tif size_px <= 40.0 {\n+\t\t// 2x2 oversampled rasterization + box filter for crisp CJK\n+\t\tstbtt.MakeGlyphBitmap(&face.info, os_buf, ow, oh, ow, scale*2, scale*2, glyph_idx)\n+\t\tdownsample_2x2_box(os_buf, dst, w, h, ow, oh)\n+\t}\n \tatlas_upload_region(atlas, gx, gy, w, h, dst)\n")
+		vr_seed_patch(view, "odin/src/ui/selection.odin",
+			"diff --git a/odin/src/ui/selection.odin b/odin/src/ui/selection.odin\n--- /dev/null\n+++ b/odin/src/ui/selection.odin\n@@ -0,0 +1,2 @@\n+package pi_odin_ui\n+Selection_Region :: enum u8 { None, Transcript, File, Diff }\n")
+		vr_seed_patch(view, "odin/src/ui/markdown.odin",
+			"diff --git a/odin/src/ui/markdown.odin b/odin/src/ui/markdown.odin\n--- a/odin/src/ui/markdown.odin\n+++ b/odin/src/ui/markdown.odin\n@@ -1,2 +1,3 @@\n package pi_odin_ui\n+// markdown selection\n")
 		view.dirty = true
 		_ = pi.pi_odin_view_frame(view, 74.0)
 		_ = pi.pi_odin_view_frame(view, 74.05)
 
 		diff_drag_ok := false
 		for tgt in view.shell.sel_targets {
-			if tgt.kind != .Diff_Viewer || tgt.diff_cache == nil || tgt.content_box == nil do continue
-			dc := tgt.diff_cache
+			if tgt.kind != .Diff_Viewer || tgt.diff_file_path != "odin/src/gpu/font.odin" || tgt.diff_wrap == nil || tgt.content_box == nil do continue
+			wc := tgt.diff_wrap
 			// Row 0 is hunk header, Row 1 is ctx, Row 2 is del, Row 3..6 are add lines!
-			if len(dc.rows) >= 6 && len(dc.y_offsets) >= 7 {
+			if len(wc.rows) >= 6 && len(wc.y_offsets) >= 7 {
 				box := tgt.content_box
-				code_x0 := box.rect.x0 + 84.5
+				code_x0 := box.rect.x0 + ui.CHANGES_GUTTER_TOTAL_W_DP
 				start_x := code_x0 + 24.0
-				start_y := box.rect.y0 + (dc.y_offsets[2] + dc.y_offsets[3]) * 0.5 // del line
+				start_y := box.rect.y0 + (wc.y_offsets[2] + wc.y_offsets[3]) * 0.5 // del line
 				end_x := code_x0 + 210.0
-				end_y := box.rect.y0 + (dc.y_offsets[5] + dc.y_offsets[6]) * 0.5 // 3rd add line
+				end_y := box.rect.y0 + (wc.y_offsets[5] + wc.y_offsets[6]) * 0.5 // 3rd add line
 
 				p_down := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 1, button = 1, x = start_x, y = start_y, click_count = 1, timestamp_sec = 74.10}
 				p_move := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 0, button = 0, x = end_x, y = end_y, timestamp_sec = 74.12}
@@ -3119,7 +3180,271 @@ run_locale_suite :: proc(
 			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 89/89] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 89/94] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 90. 90-s7b-changes-uncommitted-macos-dark (B15: Dark macOS, Uncommitted scope, 2 files)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		ui.dropdown_close(&view.shell.dropdown)
+		ui.shell_clear_selection(&view.shell)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.42
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.changes_clear_session(&view.shell.changes)
+		ui.shell_set_git_scope(&view.shell, &view.store, .Uncommitted)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 91.00)
+
+		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"session":"ses_deploy","rev":1,"scope":"uncommitted","machine":"mach_local","root":"/work/pi-roam-odin","range":{"from":"HEAD","to":"working"},"branch":"feat/s7b-changes","baseBranch":"main","changedFiles":[{"path":"odin/src/proto/patch.odin","status":"A","additions":14,"deletions":0},{"path":"odin/src/ui/board_changes.odin","status":"M","additions":8,"deletions":3}]}}`)
+		vr_seed_patch(view, "odin/src/proto/patch.odin",
+			"diff --git a/odin/src/proto/patch.odin b/odin/src/proto/patch.odin\n--- /dev/null\n+++ b/odin/src/proto/patch.odin\n@@ -0,0 +1,9 @@\n+package pi_odin_proto\n+\n+// Zero-copy unified diff parser matching upstream patch.ts.\n+parse_patch :: proc(raw: string, clone_raw := true) -> Parsed_Patch {\n+\tout := Parsed_Patch{raw = clone_raw ? strings.clone(raw) : raw, owns_raw = clone_raw}\n+\treturn out\n+}\n")
+		vr_seed_patch(view, "odin/src/ui/board_changes.odin",
+			"diff --git a/odin/src/ui/board_changes.odin b/odin/src/ui/board_changes.odin\n--- a/odin/src/ui/board_changes.odin\n+++ b/odin/src/ui/board_changes.odin\n@@ -42,5 +42,7 @@ build_changes_diffs_area\n \tscroll_y := diff_scroll.scroll.y\n-\tsticky_si := -1\n+\t// Single sticky section header pinned to top of diff viewport\n+\tsticky_si := find_sticky_section(metrics, scroll_y)\n \tif sticky_si >= 0 {\n+\t\temit_sticky_header(sh, metrics[sticky_si])\n \t}\n")
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 91.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "90-s7b-changes-uncommitted-macos-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 91.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.store.host_ctx.platform == .MacOS &&
+			len(view.store.git_changed_files) == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 90/94] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 91. 91-s7b-changes-branch-macos-light (B15: Light macOS, Branch scope, commits + folded file tree + diffs)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.34
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.changes_clear_session(&view.shell.changes)
+		ui.shell_set_git_scope(&view.shell, &view.store, .Branch)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 92.00)
+
+		now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+		br_snap := fmt.tprintf(`{{"kind":"snap","subId":"$SUB","topic":"git.status","data":{{"session":"ses_deploy","rev":1,"scope":"branch","machine":"mach_local","root":"/work/pi-roam-odin","range":{{"from":"main_base","to":"feat_head"}},"branch":"feat/s7b-changes","baseBranch":"main","commitsCut":false,"commits":[{{"id":"c1","short":"a84f2c1","title":"Wire sticky section headers and dwell scheduler","author":"Click","at":%d}},{{"id":"c2","short":"5d19e04","title":"Add unified diff parser with upstream parity","author":"Click","at":%d}},{{"id":"c3","short":"1b7c93e","title":"Fix file tree shrink scroll and symlink cancel","author":"Click","at":%d}}],"folders":[{{"path":"vendor/generated","files":128}}],"changedFiles":[{{"path":"odin/src/proto/patch.odin","status":"A","additions":286,"deletions":0}},{{"path":"odin/src/ui/board_changes.odin","status":"M","additions":640,"deletions":48}},{{"path":"odin/src/ui/selection.odin","status":"M","additions":112,"deletions":64}},{{"path":"plugin/stream.ts","status":"M","additions":24,"deletions":8}}]}}}}`,
+			now_ms - 12 * 60 * 1000, now_ms - 2 * 3600 * 1000, now_ms - 26 * 3600 * 1000)
+		send_sub_snap(view, .Git_Status, br_snap)
+		vr_seed_patch(view, "odin/src/proto/patch.odin",
+			"diff --git a/odin/src/proto/patch.odin b/odin/src/proto/patch.odin\n--- /dev/null\n+++ b/odin/src/proto/patch.odin\n@@ -0,0 +1,7 @@\n+package pi_odin_proto\n+\n+Diff_Row :: struct {\n+\tkind:       Diff_Row_Kind,\n+\tchange:     Diff_Change,\n+\tno_newline: bool,\n+}\n")
+		vr_seed_patch(view, "odin/src/ui/board_changes.odin",
+			"diff --git a/odin/src/ui/board_changes.odin b/odin/src/ui/board_changes.odin\n--- a/odin/src/ui/board_changes.odin\n+++ b/odin/src/ui/board_changes.odin\n@@ -120,4 +120,6 @@ changes_dispatch_queued_patches\n \tin_flight := changes_in_flight_count(ch)\n-\tif in_flight >= 8 do return 0\n+\tif in_flight >= CHANGES_PATCH_CONCURRENCY_MAX do return 0\n+\t// Priority: closest to viewport center first\n \tslice.sort_by(cands[:], sort_by_dist)\n")
+		vr_seed_patch(view, "odin/src/ui/selection.odin",
+			"diff --git a/odin/src/ui/selection.odin b/odin/src/ui/selection.odin\n--- a/odin/src/ui/selection.odin\n+++ b/odin/src/ui/selection.odin\n@@ -540,2 +540,3 @@ sel_hit_test_region\n \tif region == .Diff && len(restrict_diff_path) > 0 && tgt.diff_file_path != restrict_diff_path do continue\n+\t// Clamped drag strictly remains inside the starting file section\n")
+		vr_seed_patch(view, "plugin/stream.ts",
+			"diff --git a/plugin/stream.ts b/plugin/stream.ts\n--- a/plugin/stream.ts\n+++ b/plugin/stream.ts\n@@ -3200,2 +3200,3 @@ subscribeGitStatus\n \t// Watch workspace activity BEFORE initial read so no turn is missed\n+\tconst unwatch = watchActivity()\n")
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 92.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "91-s7b-changes-branch-macos-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 92.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.host_ctx.platform == .MacOS &&
+			len(view.store.git_commits) == 3 && len(view.shell.changes.tree_rows) > 0 &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 91/94] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 92. 92-s7b-changes-sticky-viewed-win-dark (B15: Dark Windows, scrolled to middle of 2nd section with sticky header + 1 Viewed section)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.40
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.changes_clear_session(&view.shell.changes)
+		ui.shell_set_git_scope(&view.shell, &view.store, .Uncommitted)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 93.00)
+
+		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"session":"ses_deploy","rev":1,"scope":"uncommitted","machine":"mach_win","root":"C:\\Users\\dev\\pi-roam-odin","range":{"from":"HEAD","to":"working"},"branch":"feat/s7b-sticky","baseBranch":"main","changedFiles":[{"path":"odin/src/proto/paths.odin","status":"M","additions":6,"deletions":2},{"path":"odin/src/ui/board_changes.odin","status":"M","additions":36,"deletions":4},{"path":"odin/src/ui/shell.odin","status":"M","additions":12,"deletions":3}]}}`)
+		vr_seed_patch(view, "odin/src/proto/paths.odin",
+			"diff --git a/odin/src/proto/paths.odin b/odin/src/proto/paths.odin\n--- a/odin/src/proto/paths.odin\n+++ b/odin/src/proto/paths.odin\n@@ -1,3 +1,5 @@\n package pi_odin_proto\n+path_is_below :: proc(child, parent: string) -> bool {\n+\treturn true\n+}\n")
+		pb92 := strings.builder_make(0, 2048, context.temp_allocator)
+		strings.write_string(&pb92, "diff --git a/odin/src/ui/board_changes.odin b/odin/src/ui/board_changes.odin\n--- a/odin/src/ui/board_changes.odin\n+++ b/odin/src/ui/board_changes.odin\n@@ -210,4 +210,36 @@ build_changes_diffs_area\n")
+		for li := 1; li <= 32; li += 1 {
+			if li % 5 == 0 {
+				fmt.sbprintf(&pb92, "-    old_step_%02d := compute_legacy_offset(metrics, %d)\n", li, li)
+				fmt.sbprintf(&pb92, "+    new_step_%02d := compute_anchored_offset(metrics, scroll_y, %d)\n", li, li)
+			} else if li % 3 == 0 {
+				fmt.sbprintf(&pb92, "+    sticky_row_%02d := clamp_visible_row(wc, sec_vis_y0, %d)\n", li, li)
+			} else {
+				fmt.sbprintf(&pb92, "     context_line_%02d := metrics[si].y0 + f32(%d)\n", li, li)
+			}
+		}
+		vr_seed_patch(view, "odin/src/ui/board_changes.odin", strings.to_string(pb92))
+		vr_seed_patch(view, "odin/src/ui/shell.odin",
+			"diff --git a/odin/src/ui/shell.odin b/odin/src/ui/shell.odin\n--- a/odin/src/ui/shell.odin\n+++ b/odin/src/ui/shell.odin\n@@ -80,2 +80,6 @@ shell_next_wakeup_deadline\n+\tif sh.changes.dwell_deadline_s > 0 {\n+\t\tconsider(&best, sh.changes.dwell_deadline_s)\n+\t}\n")
+		// Mark 1st file Viewed (collapsed) so the 3rd section or sticky 2nd section + Viewed state are clearly shown;
+		// actually mark 3rd file Viewed so while scrolled into middle of 2nd section, sticky 2nd header is pinned at top AND 3rd Viewed section appears below!
+		ui.changes_set_viewed(&view.shell, "odin/src/ui/shell.odin", true)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 93.05)
+		_ = pi.pi_odin_view_frame(view, 93.08)
+
+		// Scroll into the middle of 2nd section (`board_changes.odin`) so its header floats sticky at top!
+		if sb, ok := view.shell.ui.box_cache[view.shell.changes.last_diff_scroll_key]; ok && sb != nil {
+			sb.scroll.y = 420.0
+			sb.scroll_target.y = 420.0
+		}
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 93.10 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		has_sticky_hdr := false
+		for _, b in view.shell.ui.box_cache {
+			if b.last_frame_touched == view.shell.ui.frame_index && b.effective_layer == ui.LAYER_MAIN + 1 && b.aria.label == ui.shell_tr(&view.shell, .Changes_Viewed) {
+				has_sticky_hdr = true
+				break
+			}
+		}
+
+		base := "92-s7b-changes-sticky-viewed-win-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 93.25)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.store.host_ctx.platform == .Windows &&
+			has_sticky_hdr && ui.changes_section_is_viewed(&view.shell.changes, "odin/src/ui/shell.odin") &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 92/94] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 93. 93-s7b-changes-edge-sections-light (B15: Light, 5 sections: renamed, binary, mode-only, >256KB large gate, failed + Retry)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":false}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.36
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.changes_clear_session(&view.shell.changes)
+		ui.shell_set_git_scope(&view.shell, &view.store, .Uncommitted)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 94.00)
+
+		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"session":"ses_deploy","rev":1,"scope":"uncommitted","machine":"mach_local","root":"/work/pi-roam-odin","range":{"from":"HEAD","to":"working"},"branch":"feat/s7b-edges","baseBranch":"main","changedFiles":[{"path":"src/renamed_target.odin","status":"R","previous":"src/legacy_name.odin","additions":1,"deletions":1},{"path":"assets/app-icon.png","status":"M","additions":0,"deletions":0,"binary":true},{"path":"scripts/deploy.sh","status":"M","additions":0,"deletions":0},{"path":"dist/bundle.min.js","status":"M","additions":4,"deletions":1},{"path":"src/broken_patch.odin","status":"M","additions":8,"deletions":2}]}}`)
+		vr_seed_patch(view, "src/renamed_target.odin",
+			"diff --git a/src/legacy_name.odin b/src/renamed_target.odin\nsimilarity index 92%\nrename from src/legacy_name.odin\nrename to src/renamed_target.odin\n--- a/src/legacy_name.odin\n+++ b/src/renamed_target.odin\n@@ -1,3 +1,3 @@\n package demo\n-old_entry()\n+new_entry()\n\\ No newline at end of file\n")
+		vr_seed_patch(view, "scripts/deploy.sh",
+			"diff --git a/scripts/deploy.sh b/scripts/deploy.sh\nold mode 100644\nnew mode 100755\n")
+		large_blob := strings.repeat("x", 280 * 1024, context.temp_allocator)
+		vr_seed_patch(view, "dist/bundle.min.js",
+			fmt.tprintf("diff --git a/dist/bundle.min.js b/dist/bundle.min.js\n--- a/dist/bundle.min.js\n+++ b/dist/bundle.min.js\n@@ -1,1 +1,1 @@\n+%s\n", large_blob))
+		vr_seed_patch(view, "src/broken_patch.odin", "", fail_msg = "git diff exited with status 128")
+
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 94.05 + f64(step) * 0.02)
+		}
+		// Scroll slightly past the summary list so all 5 special sections sit prominently in view!
+		if sb, ok := view.shell.ui.box_cache[view.shell.changes.last_diff_scroll_key]; ok && sb != nil {
+			sb.scroll.y = 140.0
+			sb.scroll_target.y = 140.0
+		}
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 94.15 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "93-s7b-changes-edge-sections-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 94.30)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && len(view.store.git_changed_files) == 5 &&
+			view.shell.changes.patches["src/broken_patch.odin"].status == .Failed &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 93/94] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 94. 94-s7b-changes-many-files-dark (B15: Dark, >100 files with one file picked & shown on right)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.34
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		ui.changes_clear_session(&view.shell.changes)
+		ui.shell_set_git_scope(&view.shell, &view.store, .Uncommitted)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 95.00)
+
+		mb := strings.builder_make(0, 8192, context.temp_allocator)
+		strings.write_string(&mb, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"session":"ses_deploy","rev":1,"scope":"uncommitted","machine":"mach_local","root":"/work/pi-roam-odin","range":{"from":"HEAD","to":"working"},"branch":"feat/bulk-refactor","baseBranch":"main","changedFiles":[`)
+		for fi := 0; fi < 105; fi += 1 {
+			if fi > 0 do strings.write_byte(&mb, ',')
+			folder := fi < 40 ? "odin/src/ui" : (fi < 80 ? "odin/src/proto" : "plugin/lib")
+			fmt.sbprintf(&mb, `{{"path":"%s/module_%03d.odin","status":"M","additions":%d,"deletions":%d}}`, folder, fi, (fi % 9) + 1, fi % 4)
+		}
+		strings.write_string(&mb, `]}}`)
+		send_sub_snap(view, .Git_Status, strings.to_string(mb))
+		picked_path := "odin/src/proto/module_043.odin"
+		vr_seed_patch(view, picked_path,
+			"diff --git a/odin/src/proto/module_043.odin b/odin/src/proto/module_043.odin\n--- a/odin/src/proto/module_043.odin\n+++ b/odin/src/proto/module_043.odin\n@@ -18,4 +18,7 @@ handle_module_update\n \tif state == nil do return\n-\tstate.version += 1\n+\t// Monotonic counter survives resubscribe\n+\tstate.read_seq += 1\n+\tstate.dirty = true\n \tsync_layout(state)\n")
+		ui.changes_jump_to_file(&view.shell, &view.store, picked_path)
+		view.dirty = true
+		for step in 1 ..= 3 {
+			_ = pi.pi_odin_view_frame(view, 95.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "94-s7b-changes-many-files-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 95.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && len(view.store.git_changed_files) == 105 &&
+			view.shell.changes.many_files_picked == picked_path &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 94/94] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

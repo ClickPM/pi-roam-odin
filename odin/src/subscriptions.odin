@@ -15,7 +15,6 @@ ENABLED_TOPICS :: proto.Topic_Set{
 	.Transcript_Entries,
 	.Files_Tree,
 	.Git_Status,
-	.Git_Diff,
 	.Terminals_List,
 	.Session_Info,
 	.Home_Overview,
@@ -31,7 +30,6 @@ ALL_TOPICS :: proto.Topic_Set{
 	.Transcript_Entries,
 	.Files_Tree,
 	.Git_Status,
-	.Git_Diff,
 	.Terminals_List,
 	.Session_Info,
 	.Home_Overview,
@@ -43,11 +41,11 @@ ALL_TOPICS :: proto.Topic_Set{
 
 Topic_Params :: struct {
 	workspace:    string,          // sessions.list
-	session:      string,          // transcript.entries, files.tree, git.status, git.diff, terminals.list, session.info
+	session:      string,          // transcript.entries, files.tree, git.status, terminals.list, session.info
 	conversation: string,          // transcript.entries (optional; newly learned main_conversation does not resubscribe)
-	path:         string,          // files.tree, git.diff
-	commit:       string,          // git.diff
-	scope:        proto.Git_Scope, // git.status, git.diff (defaults to .Uncommitted)
+	path:         string,          // files.tree
+	commit:       string,          // git.status (S7-B §2.8)
+	scope:        proto.Git_Scope, // git.status (defaults to .Auto)
 	hidden:       bool,            // files.tree (S7-A)
 }
 
@@ -197,17 +195,7 @@ derive_desired_subscriptions :: proc(
 				params = Topic_Params{
 					session = active_session,
 					scope   = sh.git_scope,
-				},
-			}
-		}
-		if (.Changes in vp.mask) && (.Git_Diff in enabled) {
-			desired[.Git_Diff] = Desired_Topic{
-				wanted = true,
-				params = Topic_Params{
-					session = active_session,
-					path    = sh.git_diff_path,
-					commit  = sh.git_diff_commit,
-					scope   = sh.git_scope,
+					commit  = sh.git_commit,
 				},
 			}
 		}
@@ -276,11 +264,9 @@ topic_params_changed :: proc(tk: proto.Topic_Kind, prev, next: Topic_Params) -> 
 	case .Files_Tree:
 		return prev.session != next.session || prev.path != next.path || prev.hidden != next.hidden
 	case .Git_Status:
-		return prev.session != next.session || prev.scope != next.scope
+		return prev.session != next.session || prev.scope != next.scope || prev.commit != next.commit
 	case .Terminals_List, .Session_Info, .Models_List, .Session_Dock:
 		return prev.session != next.session
-	case .Git_Diff:
-		return prev.session != next.session || prev.path != next.path || prev.commit != next.commit || prev.scope != next.scope
 	}
 	return false
 }
@@ -348,14 +334,20 @@ sub_manager_reconcile :: proc(
 		}
 		m.retry_needed -= {tk}
 
-		// E8 + S7-A A5: clear stale topic data only when parameters actually changed.
-		// For `files.tree`, toggling `hidden` on the same `(session, path)` keeps old content on screen
-		// until the fresh snapshot arrives.
+		// E8 + S7-A A5 + S7-B B8: clear stale topic data only when parameters actually changed.
+		// - For `files.tree`, toggling `hidden` on the same `(session, path)` keeps old content on screen.
+		// - For `git.status`, dropping a stale commit that the server already ignored keeps the branch data on screen.
 		if params_changed_from_last {
 			keep_files_on_hidden_toggle := tk == .Files_Tree &&
 				m.last_params[tk].session == d.params.session &&
 				m.last_params[tk].path == d.params.path
-			if !keep_files_on_hidden_toggle {
+			keep_git_on_stale_commit_drop := tk == .Git_Status &&
+				m.last_params[tk].session == d.params.session &&
+				len(m.last_params[tk].commit) > 0 &&
+				len(d.params.commit) == 0 &&
+				len(store.git_actual_commit) == 0 &&
+				store.git_actual_scope == .Branch
+			if !keep_files_on_hidden_toggle && !keep_git_on_stale_commit_drop {
 				proto.store_clear_topic_data(store, tk)
 			}
 		}
@@ -384,9 +376,7 @@ build_sub_for_topic :: proc(store: ^proto.Stream_Store, tk: proto.Topic_Kind, p:
 	case .Files_Tree:
 		return proto.build_sub_files_tree(store, p.session, p.path, p.hidden)
 	case .Git_Status:
-		return proto.build_sub_git_status(store, p.session, p.scope)
-	case .Git_Diff:
-		return proto.build_sub_git_diff(store, p.session, p.path, p.commit, p.scope)
+		return proto.build_sub_git_status(store, p.session, p.scope, p.commit)
 	case .Terminals_List:
 		return proto.build_sub_terminals_list(store, p.session)
 	case .Session_Info:
@@ -423,7 +413,7 @@ free_topic_params :: proc(p: ^Topic_Params) {
 	replace_owned_str(&p.conversation, "")
 	replace_owned_str(&p.path, "")
 	replace_owned_str(&p.commit, "")
-	p.scope = .Uncommitted
+	p.scope = .Auto
 	p.hidden = false
 }
 

@@ -52,6 +52,8 @@ I18n_Key :: enum u16 {
 	Common_Submit,
 	Common_Decline,
 	Common_Share,
+	Common_Collapse,
+	Common_Expand,
 	Common_Select,
 	Common_Global,
 	Common_Coding,
@@ -78,6 +80,11 @@ I18n_Key :: enum u16 {
 	Common_Unavailable,
 	Common_Count_Items_One,
 	Common_Count_Items_Other,
+	Common_Time_Just_Now,
+	Common_Time_Yesterday,
+	Common_Time_Minutes_Ago,
+	Common_Time_Hours_Ago,
+	Common_Time_Days_Ago,
 	Common_Time_Ms,
 	Common_Time_Seconds,
 
@@ -274,6 +281,7 @@ I18n_Key :: enum u16 {
 	// changes.*
 	Changes_Title,
 	Changes_Scope_Uncommitted,
+	Changes_Scope_All_Changes,
 	Changes_Layout_Unified,
 	Changes_Layout_Split,
 	Changes_Files_Changed_One,
@@ -282,11 +290,20 @@ I18n_Key :: enum u16 {
 	Changes_Files_Count_Other,
 	Changes_Commits_Count_One,
 	Changes_Commits_Count_Other,
+	Changes_Show_All_Commits_One,
+	Changes_Show_All_Commits_Other,
+	Changes_Commits_And_Files,
+	Changes_Detached,
+	Changes_No_Base,
+	Changes_Viewed,
 	Changes_No_Changes,
 	Changes_Nowhere,
 	Changes_No_Repository,
 	Changes_Binary,
+	Changes_Large_Diff,
+	Changes_Show_Diff,
 	Changes_Patch_Cut,
+	Changes_Renamed_From,
 	Changes_No_Text_Change,
 	Changes_Status_Added,
 	Changes_Status_Modified,
@@ -298,6 +315,10 @@ I18n_Key :: enum u16 {
 	Changes_Diff_Load_Failed,
 	Changes_New_Folder,
 	Changes_List_Cut,
+	Changes_Stack_Cut,
+	Changes_Many_Files,
+	Changes_All_Files,
+	Changes_No_Newline,
 
 	// files.*
 	Files_Title,
@@ -504,6 +525,8 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Common_Submit               = "common.submit",
 	.Common_Decline              = "common.decline",
 	.Common_Share                = "common.share",
+	.Common_Collapse             = "common.collapse",
+	.Common_Expand               = "common.expand",
 	.Common_Select               = "common.select",
 	.Common_Global               = "common.global",
 	.Common_Coding               = "common.coding",
@@ -530,6 +553,11 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Common_Unavailable          = "common.unavailable",
 	.Common_Count_Items_One      = "common.count_items.one",
 	.Common_Count_Items_Other    = "common.count_items.other",
+	.Common_Time_Just_Now        = "common.time.just_now",
+	.Common_Time_Yesterday       = "common.time.yesterday",
+	.Common_Time_Minutes_Ago     = "common.time.minutes_ago",
+	.Common_Time_Hours_Ago       = "common.time.hours_ago",
+	.Common_Time_Days_Ago        = "common.time.days_ago",
 	.Common_Time_Ms              = "common.time.ms",
 	.Common_Time_Seconds         = "common.time.seconds",
 
@@ -713,32 +741,46 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Transcript_Scroll_To_Bottom = "transcript.scroll_to_bottom",
 	.Transcript_Mention_Unread   = "transcript.mention_unread",
 
-	.Changes_Title               = "changes.title",
-	.Changes_Scope_Uncommitted   = "changes.scope.uncommitted",
-	.Changes_Layout_Unified      = "changes.layout.unified",
-	.Changes_Layout_Split        = "changes.layout.split",
-	.Changes_Files_Changed_One   = "changes.files_changed.one",
-	.Changes_Files_Changed_Other = "changes.files_changed.other",
-	.Changes_Files_Count_One     = "changes.files_count.one",
-	.Changes_Files_Count_Other   = "changes.files_count.other",
-	.Changes_Commits_Count_One   = "changes.commits_count.one",
-	.Changes_Commits_Count_Other = "changes.commits_count.other",
-	.Changes_No_Changes          = "changes.no_changes",
-	.Changes_Nowhere             = "changes.nowhere",
-	.Changes_No_Repository       = "changes.no_repository",
-	.Changes_Binary              = "changes.binary",
-	.Changes_Patch_Cut           = "changes.patch_cut",
-	.Changes_No_Text_Change      = "changes.no_text_change",
-	.Changes_Status_Added        = "changes.status.added",
-	.Changes_Status_Modified     = "changes.status.modified",
-	.Changes_Status_Deleted      = "changes.status.deleted",
-	.Changes_Status_Renamed      = "changes.status.renamed",
-	.Changes_Status_Copied       = "changes.status.copied",
-	.Changes_Status_Typechange   = "changes.status.typechange",
-	.Changes_Load_Failed         = "changes.load_failed",
-	.Changes_Diff_Load_Failed    = "changes.diff_load_failed",
-	.Changes_New_Folder          = "changes.new_folder",
-	.Changes_List_Cut            = "changes.list_cut",
+	.Changes_Title                  = "changes.title",
+	.Changes_Scope_Uncommitted      = "changes.scope.uncommitted",
+	.Changes_Scope_All_Changes      = "changes.scope.all_changes",
+	.Changes_Layout_Unified         = "changes.layout.unified",
+	.Changes_Layout_Split           = "changes.layout.split",
+	.Changes_Files_Changed_One      = "changes.files_changed.one",
+	.Changes_Files_Changed_Other    = "changes.files_changed.other",
+	.Changes_Files_Count_One        = "changes.files_count.one",
+	.Changes_Files_Count_Other      = "changes.files_count.other",
+	.Changes_Commits_Count_One      = "changes.commits_count.one",
+	.Changes_Commits_Count_Other    = "changes.commits_count.other",
+	.Changes_Show_All_Commits_One   = "changes.show_all_commits.one",
+	.Changes_Show_All_Commits_Other = "changes.show_all_commits.other",
+	.Changes_Commits_And_Files      = "changes.commits_and_files",
+	.Changes_Detached               = "changes.detached",
+	.Changes_No_Base                = "changes.no_base",
+	.Changes_Viewed                 = "changes.viewed",
+	.Changes_No_Changes             = "changes.no_changes",
+	.Changes_Nowhere                = "changes.nowhere",
+	.Changes_No_Repository          = "changes.no_repository",
+	.Changes_Binary                 = "changes.binary",
+	.Changes_Large_Diff             = "changes.large_diff",
+	.Changes_Show_Diff              = "changes.show_diff",
+	.Changes_Patch_Cut              = "changes.patch_cut",
+	.Changes_Renamed_From           = "changes.renamed_from",
+	.Changes_No_Text_Change         = "changes.no_text_change",
+	.Changes_Status_Added           = "changes.status.added",
+	.Changes_Status_Modified        = "changes.status.modified",
+	.Changes_Status_Deleted         = "changes.status.deleted",
+	.Changes_Status_Renamed         = "changes.status.renamed",
+	.Changes_Status_Copied          = "changes.status.copied",
+	.Changes_Status_Typechange      = "changes.status.typechange",
+	.Changes_Load_Failed            = "changes.load_failed",
+	.Changes_Diff_Load_Failed       = "changes.diff_load_failed",
+	.Changes_New_Folder             = "changes.new_folder",
+	.Changes_List_Cut               = "changes.list_cut",
+	.Changes_Stack_Cut              = "changes.stack_cut",
+	.Changes_Many_Files             = "changes.many_files",
+	.Changes_All_Files              = "changes.all_files",
+	.Changes_No_Newline             = "changes.no_newline",
 
 	.Files_Title                 = "files.title",
 	.Files_Parent_Folders        = "files.parent_folders",
@@ -1159,4 +1201,31 @@ format_timestamp_ms :: proc(ts_ms: i64, now_utc: time.Time, tz: ^datetime.TZ_Reg
 		return fmt.aprintf("%02d:%02d", ts_local.time.hour, ts_local.time.minute, allocator = allocator)
 	}
 	return fmt.aprintf("%02d-%02d", ts_local.date.month, ts_local.date.day, allocator = allocator)
+}
+
+// Formats a relative timestamp from `now_utc` without scheduling any refresh timers (zero idle frames).
+format_relative_time_ms :: proc(s: ^I18n_State, ts_ms: i64, now_utc: time.Time, tz: ^datetime.TZ_Region, allocator := context.temp_allocator) -> string {
+	if ts_ms <= 0 do return ""
+	now_ms := time.to_unix_nanoseconds(now_utc) / 1_000_000
+	diff_s := (now_ms - ts_ms) / 1000
+	if diff_s < 0 do diff_s = 0
+	if diff_s < 60 {
+		return strings.clone(i18n_tr(s, .Common_Time_Just_Now), allocator)
+	}
+	if diff_s < 3600 {
+		mins := fmt.tprintf("%d", diff_s / 60)
+		return i18n_tr_fmt(s, .Common_Time_Minutes_Ago, {{key = "count", value = mins}}, allocator)
+	}
+	if diff_s < 86400 {
+		hrs := fmt.tprintf("%d", diff_s / 3600)
+		return i18n_tr_fmt(s, .Common_Time_Hours_Ago, {{key = "count", value = hrs}}, allocator)
+	}
+	if diff_s < 2 * 86400 {
+		return strings.clone(i18n_tr(s, .Common_Time_Yesterday), allocator)
+	}
+	if diff_s < 30 * 86400 {
+		days := fmt.tprintf("%d", diff_s / 86400)
+		return i18n_tr_fmt(s, .Common_Time_Days_Ago, {{key = "count", value = days}}, allocator)
+	}
+	return format_timestamp_ms(ts_ms, now_utc, tz, allocator)
 }

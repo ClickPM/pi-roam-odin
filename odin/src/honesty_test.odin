@@ -174,7 +174,6 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 	add(out, proto.store_topic_error(store, .Inbox_List))
 	add(out, proto.store_topic_error(store, .Files_Tree))
 	add(out, proto.store_topic_error(store, .Git_Status))
-	add(out, proto.store_topic_error(store, .Git_Diff))
 	add(out, proto.store_topic_error(store, .Terminals_List))
 	add(out, proto.store_topic_error(store, .Session_Info))
 	add(out, proto.store_topic_error(store, .Home_Overview))
@@ -226,7 +225,6 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 	add(out, store.files_root_path)
 	add(out, store.files_error)
 	add(out, store.git_status_error)
-	add(out, store.git_diff_error)
 	add(out, store.pref_language)
 	for gt in store.home_things {
 		add(out, gt.id)
@@ -278,22 +276,24 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 		add(out, store.git_base_branch)
 		add(out, fmt.tprintf("→ %s", store.git_base_branch))
 	}
-	add(out, store.git_diff_path)
 	for f in store.files_entries {
 		add(out, f.name)
 		add(out, f.path)
 	}
 	for cf in store.git_changed_files {
 		add(out, cf.path)
+		if len(cf.previous) > 0 {
+			add(out, cf.previous)
+		}
 	}
 	for fl in store.git_changed_folders {
 		add(out, fl.path)
 	}
-	for h in store.git_hunks {
-		add(out, h.header)
-		for l in h.lines {
-			add(out, l.text)
-		}
+	for cm in store.git_commits {
+		add(out, cm.id)
+		add(out, cm.short)
+		add(out, cm.title)
+		add(out, cm.author)
 	}
 	for tm in store.terminals {
 		add(out, tm.id)
@@ -772,15 +772,12 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	// K8: Honesty & pseudo-locale check across Changes, Files, Terminals (populated, empty, loading, failed, unavailable, noRepository, binary, truncated)
 	sub_gs := proto.build_sub_git_status(&pop_store, "ses_alpha_1", .Uncommitted)
 	delete(sub_gs)
-	sub_gd := proto.build_sub_git_diff(&pop_store, "ses_alpha_1", "", "", .Uncommitted)
-	delete(sub_gd)
 	sub_ft := proto.build_sub_files_tree(&pop_store, "ses_alpha_1", "")
 	delete(sub_ft)
 	sub_tm := proto.build_sub_terminals_list(&pop_store, "ses_alpha_1")
 	delete(sub_tm)
 
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_GIT_STATUS, true)
-	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_GIT_DIFF, true)
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_FILES_TREE, true)
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_TERMINALS_LIST, true)
 	fr_call := proto.build_call_files_read(&pop_store, "ses_alpha_1", "/repo/README.md")

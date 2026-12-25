@@ -836,16 +836,18 @@ test_s5d_d6_d8_d11_file_diff_selection_tabs_offscreen_and_draw_order :: proc(t: 
 	v.shell.panes.groups[0].active_tab = .Changes
 	_ = view_render_frame(v, 1.9) // triggers git.status subscription
 	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status), context.temp_allocator)
-	gs_msg := strings.concatenate({`{"kind":"snap","subId":"`, gs_sub, `","topic":"git.status","data":{"branch":"main","changedFiles":[{"path":"src/a.odin","status":"M","additions":1,"deletions":1}]}}`}, context.temp_allocator)
+	gs_msg := strings.concatenate({`{"kind":"snap","subId":"`, gs_sub, `","topic":"git.status","data":{"session":"ses_1","scope":"uncommitted","machine":"m1","root":"/repo","range":{"from":"HEAD","to":"working"},"branch":"main","changedFiles":[{"path":"src/a.odin","status":"M","additions":1,"deletions":1}]}}`}, context.temp_allocator)
 	view_handle_transport_frame(v, transmute([]u8)gs_msg, true)
 	v.dirty = true
-	_ = view_render_frame(v, 1.95) // triggers git.diff subscription for src/a.odin
-	gd_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Diff), context.temp_allocator)
-	gd_msg := strings.concatenate({`{"kind":"snap","subId":"`, gd_sub, `","topic":"git.diff","data":{"path":"src/a.odin","hunks":[{"header":"@@ -1,3 +1,3 @@","lines":[{"kind":"del","oldLine":1,"newLine":0,"text":"\told_call()"},{"kind":"add","oldLine":0,"newLine":1,"text":"\tnew_call()"}]}]}}`}, context.temp_allocator)
-	view_handle_transport_frame(v, transmute([]u8)gd_msg, true)
+	_ = view_render_frame(v, 1.95)
+	_ = view_render_frame(v, 2.15) // 150ms dwell dispatches git.patch
+	gp_cid := strings.clone(proto.last_pending_call_id(&v.store), context.temp_allocator)
+	testing.expect(t, len(gp_cid) > 0)
+	gp_msg := strings.concatenate({`{"kind":"result","callId":"`, gp_cid, `","data":{"text":"diff --git a/src/a.odin b/src/a.odin\n--- a/src/a.odin\n+++ b/src/a.odin\n@@ -1,3 +1,3 @@\n-\told_call()\n+\tnew_call()\n","cut":false}}`}, context.temp_allocator)
+	view_handle_transport_frame(v, transmute([]u8)gp_msg, true)
 	v.dirty = true
-	_ = view_render_frame(v, 2.0)
-	_ = view_render_frame(v, 2.05)
+	_ = view_render_frame(v, 2.20)
+	_ = view_render_frame(v, 2.25)
 
 	diff_tgt: ui.Sel_Target
 	found_d := false
@@ -859,20 +861,20 @@ test_s5d_d6_d8_d11_file_diff_selection_tabs_offscreen_and_draw_order :: proc(t: 
 	testing.expect(t, found_d)
 	if found_d {
 		// Press on hunk header (row 0) MUST NOT start drag!
-		dc := diff_tgt.diff_cache
-		code_x0 := diff_tgt.content_box.rect.x0 + 84.5
+		wc := diff_tgt.diff_wrap
+		code_x0 := diff_tgt.content_box.rect.x0 + ui.CHANGES_GUTTER_TOTAL_W_DP + 4.0
 		hunk_y := diff_tgt.content_box.rect.y0 + 10.0
-		_ = s5d_pointer_ex(v, 1, 1, code_x0 + 10.0, hunk_y, 2.10)
-		_ = s5d_pointer_ex(v, 0, 0, code_x0 + 120.0, hunk_y + 30.0, 2.12)
-		_ = s5d_pointer_ex(v, 2, 1, code_x0 + 120.0, hunk_y + 30.0, 2.14)
+		_ = s5d_pointer_ex(v, 1, 1, code_x0 + 10.0, hunk_y, 2.30)
+		_ = s5d_pointer_ex(v, 0, 0, code_x0 + 120.0, hunk_y + 30.0, 2.32)
+		_ = s5d_pointer_ex(v, 2, 1, code_x0 + 120.0, hunk_y + 30.0, 2.34)
 		testing.expect(t, !v.shell.selection.active, "D6/D7: pressing on Diff hunk header must not start selection")
 
 		// Drag across del line (row 1) and add line (row 2)
-		del_y := diff_tgt.content_box.rect.y0 + (dc.y_offsets[1] + dc.y_offsets[2]) * 0.5
-		add_y := diff_tgt.content_box.rect.y0 + (dc.y_offsets[2] + dc.y_offsets[3]) * 0.5
-		_ = s5d_pointer_ex(v, 1, 1, code_x0, del_y, 2.20)
-		_ = s5d_pointer_ex(v, 0, 0, code_x0 + 240.0, add_y, 2.22)
-		_ = s5d_pointer_ex(v, 2, 1, code_x0 + 240.0, add_y, 2.24)
+		del_y := diff_tgt.content_box.rect.y0 + (wc.y_offsets[1] + wc.y_offsets[2]) * 0.5
+		add_y := diff_tgt.content_box.rect.y0 + (wc.y_offsets[2] + wc.y_offsets[3]) * 0.5
+		_ = s5d_pointer_ex(v, 1, 1, code_x0, del_y, 2.40)
+		_ = s5d_pointer_ex(v, 0, 0, code_x0 + 240.0, add_y, 2.42)
+		_ = s5d_pointer_ex(v, 2, 1, code_x0 + 240.0, add_y, 2.44)
 		testing.expect(t, v.shell.selection.active && v.shell.selection.region == .Diff)
 		dcopied := ui.shell_extract_selection_text(&v.shell, &v.store, false, context.temp_allocator)
 		testing.expect_value(t, dcopied, "\told_call()\n\tnew_call()")
@@ -880,7 +882,7 @@ test_s5d_d6_d8_d11_file_diff_selection_tabs_offscreen_and_draw_order :: proc(t: 
 		// D11 Draw order check: selection highlight quad (accent_color) MUST come AFTER del/add bg
 		// and BEFORE the code text command, and text color must remain theme.foreground!
 		v.dirty = true
-		_ = view_render_frame(v, 2.26)
+		_ = view_render_frame(v, 2.46)
 		del_bg_idx := -1
 		sel_quad_idx := -1
 		code_txt_idx := -1
@@ -904,11 +906,13 @@ test_s5d_d6_d8_d11_file_diff_selection_tabs_offscreen_and_draw_order :: proc(t: 
 		testing.expectf(t, abs(txt_col.r - v.shell.theme.foreground.r) < 0.01 && abs(txt_col.g - v.shell.theme.foreground.g) < 0.01,
 			"D11: selected text color must stay unchanged (foreground)")
 
-		// Diff rev update clears Diff selection!
-		v.store.git_diff_rev = 2
+		// Changed patch content rev clears Diff selection!
+		if pe, ok := &v.shell.changes.patches["src/a.odin"]; ok {
+			pe.content_rev += 1
+		}
 		v.dirty = true
-		_ = view_render_frame(v, 2.30)
-		testing.expect(t, !v.shell.selection.active, "D6: diff update must clear Diff selection")
+		_ = view_render_frame(v, 2.50)
+		testing.expect(t, !v.shell.selection.active, "D6: diff content update must clear Diff selection")
 	}
 }
 

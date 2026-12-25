@@ -48,9 +48,8 @@ Selection_Pos :: struct {
 	// File coordinates (1-based source line number + line-relative `byte_offset`)
 	file_line:   u32,
 
-	// Diff coordinates (hunk index + line index within hunk + line-relative `byte_offset`)
-	diff_hunk:   u32,
-	diff_line:   u32,
+	// Diff coordinates (row index in `Parsed_Patch.rows` + line-relative `byte_offset`)
+	diff_row:    u32,
 }
 
 Sel_Target_Kind :: enum u8 {
@@ -73,10 +72,14 @@ Sel_Target :: struct {
 	md_fd:       ^Md_Body_Frame_Data,
 	plain_fd:    ^Plain_Wrap_Frame_Data,
 	// File / Diff metadata
-	pane_idx:    int,
-	file_cache:  ^Virtual_File_Cache,
-	diff_cache:  ^Virtual_Diff_Cache,
-	code_font:   UI_Font_Spec,
+	pane_idx:         int,
+	file_cache:       ^Virtual_File_Cache,
+	diff_file_path:   string, // frame-arena string
+	diff_patch:       ^proto.Parsed_Patch,
+	diff_wrap:        ^Section_Wrap_Cache,
+	diff_content_rev: u64,
+	diff_range_key:   string, // frame-arena string
+	code_font:        UI_Font_Spec,
 }
 
 Content_Selection :: struct {
@@ -104,13 +107,15 @@ Content_Selection :: struct {
 	autoscroll_active:  bool,
 	autoscroll_last_s:  f64,
 
-	// Scope & invalidation stamps (D6)
+	// Scope & invalidation stamps (D6 / S7-B B14)
 	session_id:         string,
 	file_path:          string,
 	file_rev:           u64,
-	diff_path:          string,
-	diff_rev:           u64,
-	diff_scope:         proto.Git_Scope,
+	diff_path:          string, // owned
+	diff_content_rev:   u64,
+	diff_range_key:     string, // owned
+	press_diff_path:    string, // owned
+	caret_diff_path:    string, // owned
 	selected_hash:      u64,
 	selected_len:       int,
 	validated_sig:      u64,
@@ -120,11 +125,12 @@ Code_Line_Draw_Data :: struct {
 	sh:             ^Shell,
 	is_diff:        bool,
 	file_line:      u32,
-	diff_hunk:      u32,
-	diff_line:      u32,
+	diff_file_path: string, // frame-arena string
+	diff_row:       u32,
 	line_rel_start: u32, // byte offset of this visual segment within its source line
 	line_rel_end:   u32,
 	full_line_len:  int,
+	no_newline_end: bool,
 }
 
 @(private)
@@ -161,7 +167,22 @@ content_selection_destroy :: proc(sel: ^Content_Selection) {
 	if len(sel.session_id) > 0 do delete(sel.session_id)
 	if len(sel.file_path) > 0 do delete(sel.file_path)
 	if len(sel.diff_path) > 0 do delete(sel.diff_path)
+	if len(sel.diff_range_key) > 0 do delete(sel.diff_range_key)
+	if len(sel.press_diff_path) > 0 do delete(sel.press_diff_path)
+	if len(sel.caret_diff_path) > 0 do delete(sel.caret_diff_path)
 	sel^ = {}
+}
+
+@(private)
+sel_set_owned_str :: proc(dst: ^string, src: string) {
+	if dst^ == src do return
+	if len(dst^) > 0 {
+		delete(dst^)
+		dst^ = ""
+	}
+	if len(src) > 0 {
+		dst^ = strings.clone(src)
+	}
 }
 
 shell_set_selection_range :: proc(
@@ -170,11 +191,15 @@ shell_set_selection_range :: proc(
 	region: Selection_Region,
 	anchor: Selection_Pos,
 	focus: Selection_Pos,
+	diff_file_path: string = "",
 ) {
 	shell_clear_selection(sh)
 	if region == .None || store == nil do return
 	sel := &sh.selection
 	sel.region = region
+	if region == .Diff && len(diff_file_path) > 0 {
+		sel_set_owned_str(&sel.diff_path, diff_file_path)
+	}
 	selection_pos_assign(&sel.anchor, anchor)
 	selection_pos_assign(&sel.focus, focus)
 	sel.active = selection_pos_compare(sel.anchor, sel.focus, region, store) != 0
@@ -203,25 +228,19 @@ shell_clear_selection :: proc(sh: ^Shell, keep_caret: bool = false) {
 	selection_pos_destroy(&sel.press_content_pos)
 	selection_pos_destroy(&sel.anchor_lo)
 	selection_pos_destroy(&sel.anchor_hi)
+	sel_set_owned_str(&sel.press_diff_path, "")
 	if !keep_caret {
 		sel.has_caret_anchor = false
 		sel.caret_region = .None
 		selection_pos_destroy(&sel.caret_anchor)
+		sel_set_owned_str(&sel.caret_diff_path, "")
 	}
-	if len(sel.session_id) > 0 {
-		delete(sel.session_id)
-		sel.session_id = ""
-	}
-	if len(sel.file_path) > 0 {
-		delete(sel.file_path)
-		sel.file_path = ""
-	}
-	if len(sel.diff_path) > 0 {
-		delete(sel.diff_path)
-		sel.diff_path = ""
-	}
+	sel_set_owned_str(&sel.session_id, "")
+	sel_set_owned_str(&sel.file_path, "")
+	sel_set_owned_str(&sel.diff_path, "")
+	sel_set_owned_str(&sel.diff_range_key, "")
 	sel.file_rev = 0
-	sel.diff_rev = 0
+	sel.diff_content_rev = 0
 	sel.selected_hash = 0
 	sel.selected_len = 0
 	sel.validated_sig = 0
@@ -326,8 +345,7 @@ selection_pos_compare :: proc(a, b: Selection_Pos, region: Selection_Region, sto
 		if a.byte_offset != b.byte_offset do return a.byte_offset < b.byte_offset ? -1 : 1
 		return 0
 	case .Diff:
-		if a.diff_hunk != b.diff_hunk do return a.diff_hunk < b.diff_hunk ? -1 : 1
-		if a.diff_line != b.diff_line do return a.diff_line < b.diff_line ? -1 : 1
+		if a.diff_row != b.diff_row do return a.diff_row < b.diff_row ? -1 : 1
 		if a.byte_offset != b.byte_offset do return a.byte_offset < b.byte_offset ? -1 : 1
 		return 0
 	}
@@ -493,10 +511,12 @@ sel_record_stamp :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		sel.file_path = len(store.open_file_path) > 0 ? strings.clone(store.open_file_path) : ""
 		sel.file_rev = store.open_file_rev
 	case .Diff:
-		if len(sel.diff_path) > 0 do delete(sel.diff_path)
-		sel.diff_path = len(store.git_diff_path) > 0 ? strings.clone(store.git_diff_path) : ""
-		sel.diff_rev = store.git_diff_rev
-		sel.diff_scope = sh.git_scope
+		if pe, ok := sh.changes.patches[sel.diff_path]; ok && pe.has_loaded {
+			sel.diff_content_rev = pe.content_rev
+		} else {
+			sel.diff_content_rev = 0
+		}
+		sel_set_owned_str(&sel.diff_range_key, sh.changes.range_key)
 	}
 }
 
@@ -504,6 +524,7 @@ sel_record_stamp :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 shell_selection_region_displayed :: proc(sh: ^Shell, region: Selection_Region) -> bool {
 	for tgt in sh.sel_targets {
 		if tgt.region != region do continue
+		if region == .Diff && len(sh.selection.diff_path) > 0 && tgt.diff_file_path != sh.selection.diff_path do continue
 		if tgt.content_box == nil || (.Hidden in tgt.content_box.flags) do continue
 		if tgt.scroll_box != nil && ((.Hidden in tgt.scroll_box.flags) || rect_is_empty(tgt.scroll_box.rect)) do continue
 		return true
@@ -580,14 +601,65 @@ shell_validate_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		}
 
 	case .Diff:
-		if len(store.git_hunks) == 0 ||
-		   store.git_diff_rev != sel.diff_rev ||
-		   store.git_diff_path != sel.diff_path ||
-		   sh.git_scope != sel.diff_scope {
+		// S7-B B14: Preserve selection when reread leaves patch raw text unchanged; clear if range/content changed or file gone.
+		if len(sel.diff_path) == 0 ||
+		   store.git_status_state != .Normal ||
+		   sh.changes.range_key != sel.diff_range_key {
+			shell_clear_selection(sh)
+			return
+		}
+		pe, ok := sh.changes.patches[sel.diff_path]
+		if !ok || !pe.has_loaded || pe.content_rev != sel.diff_content_rev || len(pe.parsed.rows) == 0 {
 			shell_clear_selection(sh)
 			return
 		}
 	}
+}
+
+// S7-B B14: Select all selectable code lines inside the active/focused Diff file section.
+shell_select_all_in_diff_section :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
+	if sh == nil || store == nil || store.route_kind != .Coding_Session do return false
+	vp := panes_visible(&sh.panes, sh.win_w)
+	if !(.Changes in vp.mask) do return false
+
+	target_path := ""
+	if sh.selection.active && sh.selection.region == .Diff && len(sh.selection.diff_path) > 0 {
+		target_path = sh.selection.diff_path
+	} else if sh.selection.has_caret_anchor && sh.selection.caret_region == .Diff && len(sh.selection.caret_diff_path) > 0 {
+		target_path = sh.selection.caret_diff_path
+	} else {
+		// Fall back to the first visible Diff_Viewer target if pointer/focus is in Changes.
+		for tgt in sh.sel_targets {
+			if tgt.kind == .Diff_Viewer && len(tgt.diff_file_path) > 0 {
+				target_path = tgt.diff_file_path
+				break
+			}
+		}
+	}
+	if len(target_path) == 0 do return false
+	path_copy := strings.clone(target_path, context.temp_allocator)
+	pe, ok := &sh.changes.patches[path_copy]
+	if !ok || !pe.has_loaded || len(pe.parsed.rows) == 0 do return false
+
+	first_row := -1
+	last_row := -1
+	last_len := 0
+	for r, ri in pe.parsed.rows {
+		if r.kind != .Line do continue
+		if first_row < 0 do first_row = ri
+		last_row = ri
+		last_len = len(changes_strip_cr(proto.patch_row_text(&pe.parsed, r)))
+	}
+	if first_row < 0 || last_row < 0 do return false
+
+	anchor := Selection_Pos{diff_row = u32(first_row), byte_offset = 0}
+	focus := Selection_Pos{diff_row = u32(last_row), byte_offset = last_len}
+	shell_set_selection_range(sh, store, .Diff, anchor, focus, diff_file_path = path_copy)
+	sh.selection.has_caret_anchor = true
+	sh.selection.caret_region = .Diff
+	selection_pos_assign(&sh.selection.caret_anchor, anchor)
+	sel_set_owned_str(&sh.selection.caret_diff_path, path_copy)
+	return sh.selection.active
 }
 
 // ============================================================================
@@ -888,26 +960,24 @@ shell_extract_selection_text :: proc(
 		return strings.to_string(out)
 
 	case .Diff:
-		if len(store.git_hunks) == 0 do return ""
+		pe, ok := &sh.changes.patches[sel.diff_path]
+		if !ok || !pe.has_loaded || len(pe.parsed.rows) == 0 do return ""
 		emitted := false
-		h_end := min(int(hi.diff_hunk), len(store.git_hunks) - 1)
-		for hi_idx := int(lo.diff_hunk); hi_idx <= h_end; hi_idx += 1 {
-			hunk := store.git_hunks[hi_idx]
-			if len(hunk.lines) == 0 do continue
-			l_start := hi_idx == int(lo.diff_hunk) ? clamp(int(lo.diff_line), 0, len(hunk.lines) - 1) : 0
-			l_end := hi_idx == int(hi.diff_hunk) ? clamp(int(hi.diff_line), 0, len(hunk.lines) - 1) : len(hunk.lines) - 1
-			for li_idx := l_start; li_idx <= l_end; li_idx += 1 {
-				txt := hunk.lines[li_idx].text
-				s0 := (hi_idx == int(lo.diff_hunk) && li_idx == int(lo.diff_line)) ? clamp(lo.byte_offset, 0, len(txt)) : 0
-				s1 := (hi_idx == int(hi.diff_hunk) && li_idx == int(hi.diff_line)) ? clamp(hi.byte_offset, s0, len(txt)) : len(txt)
-				if emitted {
-					strings.write_byte(&out, '\n')
-				}
-				if s1 > s0 {
-					strings.write_string(&out, txt[s0:s1])
-				}
-				emitted = true
+		r_start := clamp(int(lo.diff_row), 0, len(pe.parsed.rows) - 1)
+		r_end := clamp(int(hi.diff_row), r_start, len(pe.parsed.rows) - 1)
+		for ri := r_start; ri <= r_end; ri += 1 {
+			r := pe.parsed.rows[ri]
+			if r.kind != .Line do continue
+			txt := changes_strip_cr(proto.patch_row_text(&pe.parsed, r))
+			s0 := ri == int(lo.diff_row) ? clamp(lo.byte_offset, 0, len(txt)) : 0
+			s1 := ri == int(hi.diff_row) ? clamp(hi.byte_offset, s0, len(txt)) : len(txt)
+			if emitted {
+				strings.write_byte(&out, '\n')
 			}
+			if s1 > s0 {
+				strings.write_string(&out, txt[s0:s1])
+			}
+			emitted = true
 		}
 		return strings.to_string(out)
 
@@ -1049,10 +1119,11 @@ sel_unit_text_for_pos :: proc(sh: ^Shell, store: ^proto.Stream_Store, region: Se
 		}
 		return ""
 	case .Diff:
-		if int(pos.diff_hunk) < len(store.git_hunks) {
-			h := store.git_hunks[pos.diff_hunk]
-			if int(pos.diff_line) < len(h.lines) {
-				return h.lines[pos.diff_line].text
+		dpath := len(sh.selection.diff_path) > 0 ? sh.selection.diff_path : sh.selection.press_diff_path
+		if pe, ok := &sh.changes.patches[dpath]; ok && pe.has_loaded && int(pos.diff_row) < len(pe.parsed.rows) {
+			r := pe.parsed.rows[pos.diff_row]
+			if r.kind == .Line {
+				return changes_strip_cr(proto.patch_row_text(&pe.parsed, r))
 			}
 		}
 		return ""
@@ -1392,37 +1463,38 @@ sel_hit_test_target :: proc(
 		}, true
 
 	case .Diff_Viewer:
-		dc := tgt.diff_cache
-		if dc == nil || len(dc.rows) == 0 || len(dc.y_offsets) != len(dc.rows) + 1 do return {}, false
-		// Gutter: stripe (2.5) + old_line (32) + new_line (32) + +/- (14) = 80.5; cd padding-left = 4.0
-		gutter_x1 := box.rect.x0 + 80.5
+		wc := tgt.diff_wrap
+		pp := tgt.diff_patch
+		if wc == nil || pp == nil || len(wc.rows) == 0 || len(wc.y_offsets) != len(wc.rows) + 1 do return {}, false
+		// Gutter: old_line (38) + new_line (38) + +/- (14) = 90dp; code box has 4dp left padding.
+		gutter_x1 := box.rect.x0 + CHANGES_GUTTER_TOTAL_W_DP
 		code_x0 := gutter_x1 + 4.0
 		if !clamp_to_bounds && mouse.x < gutter_x1 do return {}, false // Line numbers & +/- are not selectable
 		rel_y := mouse.y - box.rect.y0
-		total_h := dc.y_offsets[len(dc.rows)]
+		total_h := wc.y_offsets[len(wc.rows)]
 		if !clamp_to_bounds && (rel_y < 0 || rel_y > total_h) do return {}, false
 		cy := clamp(rel_y, 0.0, max(0.0, total_h - 0.1))
 		lo := 0
-		hi := len(dc.rows) - 1
+		hi := len(wc.rows) - 1
 		for lo < hi {
 			mid := lo + (hi - lo) / 2
-			if dc.y_offsets[mid + 1] <= cy {
+			if wc.y_offsets[mid + 1] <= cy {
 				lo = mid + 1
 			} else {
 				hi = mid
 			}
 		}
-		vr := dc.rows[lo]
-		if vr.kind != .Diff_Line {
+		vr := wc.rows[lo]
+		if vr.kind != .Line {
 			if !clamp_to_bounds do return {}, false // Hunk header is not selectable on press/hover
-			// During drag, skip hunk header to nearest diff line!
+			// During drag, snap to nearest selectable code line within THIS file section!
 			found := false
 			best_idx := -1
 			best_d: f32 = 1e9
-			for r_i in 0 ..< len(dc.rows) {
-				if dc.rows[r_i].kind != .Diff_Line do continue
-				ry0 := dc.y_offsets[r_i]
-				ry1 := dc.y_offsets[r_i + 1]
+			for r_i in 0 ..< len(wc.rows) {
+				if wc.rows[r_i].kind != .Line do continue
+				ry0 := wc.y_offsets[r_i]
+				ry1 := wc.y_offsets[r_i + 1]
 				d := cy < ry0 ? (ry0 - cy) : (cy > ry1 ? (cy - ry1) : 0.0)
 				if d < best_d {
 					best_d = d
@@ -1431,17 +1503,15 @@ sel_hit_test_target :: proc(
 				}
 			}
 			if !found do return {}, false
-			vr = dc.rows[best_idx]
+			vr = wc.rows[best_idx]
 		}
-		if int(vr.hunk_idx) >= len(store.git_hunks) do return {}, false
-		hunk := store.git_hunks[vr.hunk_idx]
-		if int(vr.line_idx) >= len(hunk.lines) do return {}, false
-		txt := hunk.lines[vr.line_idx].text
+		if int(vr.patch_row_idx) >= len(pp.rows) do return {}, false
+		pr := pp.rows[vr.patch_row_idx]
+		txt := changes_strip_cr(proto.patch_row_text(pp, pr))
 		seg := (vr.seg_end > vr.seg_start && int(vr.seg_end) <= len(txt)) ? txt[vr.seg_start:vr.seg_end] : ""
 		rel := sel_hit_test_x_in_text(&sh.ui, seg, tgt.code_font, code_x0, mouse.x, for_word)
 		return Selection_Pos{
-			diff_hunk   = vr.hunk_idx,
-			diff_line   = vr.line_idx,
+			diff_row    = vr.patch_row_idx,
 			byte_offset = int(vr.seg_start) + rel,
 		}, true
 	}
@@ -1456,10 +1526,12 @@ sel_hit_test_region :: proc(
 	mouse: Vec2,
 	clamp_to_bounds: bool,
 	for_word: bool = false,
-) -> (pos: Selection_Pos, hit_region: Selection_Region, ok: bool) {
+	restrict_diff_path: string = "",
+) -> (pos: Selection_Pos, hit_region: Selection_Region, hit_diff_path: string, ok: bool) {
 	// 1. Exact hit first: reject by visible geometry before querying occlusion (E1).
 	for tgt in sh.sel_targets {
 		if region != .None && tgt.region != region do continue
+		if region == .Diff && len(restrict_diff_path) > 0 && tgt.diff_file_path != restrict_diff_path do continue
 		box := tgt.content_box
 		if box == nil || rect_is_empty(box.rect) do continue
 		clip := rect_intersect(box.rect, box.scissor_rect)
@@ -1468,16 +1540,17 @@ sel_hit_test_region :: proc(
 			continue
 		}
 		if p, hit := sel_hit_test_target(sh, store, tgt, mouse, clamp_to_bounds = false, for_word = for_word); hit {
-			return p, tgt.region, true
+			return p, tgt.region, tgt.diff_file_path, true
 		}
 	}
-	if !clamp_to_bounds || region == .None do return {}, .None, false
+	if !clamp_to_bounds || region == .None do return {}, .None, "", false
 
-	// 2. Clamped drag hit: find nearest target vertically in `region` (skips buttons, headers, timestamps, gaps).
+	// 2. Clamped drag hit: find nearest target vertically in `region` (for .Diff, strictly restricted to the SAME file section per B14!).
 	best_idx := -1
 	best_dist: f32 = 1e9
 	for tgt, ti in sh.sel_targets {
 		if tgt.region != region || tgt.content_box == nil || rect_is_empty(tgt.content_box.rect) do continue
+		if region == .Diff && len(restrict_diff_path) > 0 && tgt.diff_file_path != restrict_diff_path do continue
 		r := tgt.content_box.rect
 		dy: f32 = mouse.y < r.y0 ? (r.y0 - mouse.y) : (mouse.y > r.y1 ? (mouse.y - r.y1) : 0.0)
 		if dy < best_dist {
@@ -1485,7 +1558,7 @@ sel_hit_test_region :: proc(
 			best_idx = ti
 		}
 	}
-	if best_idx < 0 do return {}, .None, false
+	if best_idx < 0 do return {}, .None, "", false
 	tgt := sh.sel_targets[best_idx]
 	// Clamp probe point into the target's vertical range and snap X when mouse is strictly above/below target.
 	probe := mouse
@@ -1496,9 +1569,9 @@ sel_hit_test_region :: proc(
 		probe = {r.x1 + 1000.0, r.y1 - 1.0}
 	}
 	if p, hit := sel_hit_test_target(sh, store, tgt, probe, clamp_to_bounds = true, for_word = for_word); hit {
-		return p, tgt.region, true
+		return p, tgt.region, tgt.diff_file_path, true
 	}
-	return {}, .None, false
+	return {}, .None, "", false
 }
 
 // Returns true when `mouse` is over a non-link interactive control (button, collapse header, tab,
@@ -1572,12 +1645,16 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 			if sel.active {
 				shell_clear_selection(sh)
 			}
-		} else if hit_pos, hit_reg, ok := sel_hit_test_region(sh, store, .None, mouse, clamp_to_bounds = false, for_word = (sh.ui.mouse_click_count == 2)); ok {
+		} else if hit_pos, hit_reg, hit_dpath, ok := sel_hit_test_region(sh, store, .None, mouse, clamp_to_bounds = false, for_word = (sh.ui.mouse_click_count == 2)); ok {
 			shift_held := (sh.ui.mouse_modifiers & 1) != 0
 			cc := sh.ui.mouse_click_count
 
 			if cc >= 3 {
 				// Triple-click (and macOS click_count >= 3): select paragraph or code line.
+				if hit_reg == .Diff {
+					sel_set_owned_str(&sel.diff_path, hit_dpath)
+					sel_set_owned_str(&sel.caret_diff_path, hit_dpath)
+				}
 				lo, hi := sel_expand_by_granularity(sh, store, hit_reg, hit_pos, .Paragraph_Or_Line)
 				sel.region = hit_reg
 				sel.granularity = .Paragraph_Or_Line
@@ -1602,6 +1679,10 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				sh.effects.dirty = true
 			} else if cc == 2 {
 				// Double-click: select word and extend by word on continued drag.
+				if hit_reg == .Diff {
+					sel_set_owned_str(&sel.diff_path, hit_dpath)
+					sel_set_owned_str(&sel.caret_diff_path, hit_dpath)
+				}
 				lo, hi := sel_expand_by_granularity(sh, store, hit_reg, hit_pos, .Word)
 				sel.region = hit_reg
 				sel.granularity = .Word
@@ -1624,10 +1705,13 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				}
 				md_pressed_link_clear(&sh.md_pressed_link)
 				sh.effects.dirty = true
-			} else if shift_held && ((sel.active && sel.region == hit_reg) || (sel.has_caret_anchor && sel.caret_region == hit_reg)) {
-				// Shift + Click: move focus to clicked position while keeping anchor.
+			} else if shift_held && ((sel.active && sel.region == hit_reg && (hit_reg != .Diff || sel.diff_path == hit_dpath)) || (sel.has_caret_anchor && sel.caret_region == hit_reg && (hit_reg != .Diff || sel.caret_diff_path == hit_dpath))) {
+				// Shift + Click: move focus to clicked position while keeping anchor (same file section for .Diff).
 				if !sel.active {
 					sel.region = hit_reg
+					if hit_reg == .Diff {
+						sel_set_owned_str(&sel.diff_path, hit_dpath)
+					}
 					selection_pos_assign(&sel.anchor, sel.caret_anchor)
 				}
 				sel.granularity = .Char
@@ -1647,7 +1731,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 			} else {
 				// Single press on selectable text: wait for > 3dp movement before starting drag.
 				in_existing := false
-				if sel.active && sel.region == hit_reg {
+				if sel.active && sel.region == hit_reg && (hit_reg != .Diff || sel.diff_path == hit_dpath) {
 					lo, hi := selection_ordered(sel, store)
 					in_existing = selection_pos_compare(hit_pos, lo, hit_reg, store) >= 0 &&
 					              selection_pos_compare(hit_pos, hi, hit_reg, store) <= 0
@@ -1659,9 +1743,11 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				sel.press_in_selection = in_existing
 				sel.press_pos = mouse
 				sel.press_region = hit_reg
+				sel_set_owned_str(&sel.press_diff_path, hit_reg == .Diff ? hit_dpath : "")
 				selection_pos_assign(&sel.press_content_pos, hit_pos)
 				selection_pos_assign(&sel.caret_anchor, hit_pos)
 				sel.caret_region = hit_reg
+				sel_set_owned_str(&sel.caret_diff_path, hit_reg == .Diff ? hit_dpath : "")
 				sel.has_caret_anchor = true
 				sel.dragging = false
 				sel.granularity = .Char
@@ -1684,6 +1770,9 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 			sel.pending_press = false
 			sel.dragging = true
 			sel.region = sel.press_region
+			if sel.press_region == .Diff {
+				sel_set_owned_str(&sel.diff_path, sel.press_diff_path)
+			}
 			sel.granularity = .Char
 			sel.autoscroll_active = false
 			sel.autoscroll_last_s = 0
@@ -1750,7 +1839,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 		}
 
 		// Update `focus` to current pointer position (with word / paragraph granularity when applicable)
-		if cur_pos, _, ok := sel_hit_test_region(sh, store, sel.region, mouse, clamp_to_bounds = true, for_word = (sel.granularity == .Word)); ok {
+		if cur_pos, _, _, ok := sel_hit_test_region(sh, store, sel.region, mouse, clamp_to_bounds = true, for_word = (sel.granularity == .Word), restrict_diff_path = sel.diff_path); ok {
 			if sel.granularity == .Char {
 				if selection_pos_compare(cur_pos, sel.focus, sel.region, store) != 0 {
 					selection_pos_assign(&sel.focus, cur_pos)
@@ -1819,7 +1908,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 	if !occluded && sh.ui.desired_cursor == .Default && !sel_point_over_blocking_control(sh, mouse) {
 		if sel.dragging {
 			sh.ui.desired_cursor = .IBeam
-		} else if _, _, ok := sel_hit_test_region(sh, store, .None, mouse, clamp_to_bounds = false); ok {
+		} else if _, _, _, ok := sel_hit_test_region(sh, store, .None, mouse, clamp_to_bounds = false); ok {
 			sh.ui.desired_cursor = .IBeam
 		}
 	}
@@ -1995,14 +2084,13 @@ code_line_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 
 	// 1. Selection highlight rect (below text, above parent Diff add/del background)
 	sel := &d.sh.selection
-	if sel.active && ((d.is_diff && sel.region == .Diff) || (!d.is_diff && sel.region == .File)) {
-		// Order endpoints directly by line/hunk coordinates (no store lookup needed at draw time).
+	if sel.active && ((d.is_diff && sel.region == .Diff && d.diff_file_path == sel.diff_path) || (!d.is_diff && sel.region == .File)) {
+		// Order endpoints directly by line/row coordinates (no store lookup needed at draw time).
 		a := sel.anchor
 		b := sel.focus
 		a_le_b: bool
 		if d.is_diff {
-			if a.diff_hunk != b.diff_hunk do a_le_b = a.diff_hunk < b.diff_hunk
-			else if a.diff_line != b.diff_line do a_le_b = a.diff_line < b.diff_line
+			if a.diff_row != b.diff_row do a_le_b = a.diff_row < b.diff_row
 			else do a_le_b = a.byte_offset <= b.byte_offset
 		} else {
 			if a.file_line != b.file_line do a_le_b = a.file_line < b.file_line
@@ -2015,11 +2103,9 @@ code_line_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 		is_lo_line := false
 		is_hi_line := false
 		if d.is_diff {
-			after_lo := d.diff_hunk > lo.diff_hunk || (d.diff_hunk == lo.diff_hunk && d.diff_line >= lo.diff_line)
-			before_hi := d.diff_hunk < hi.diff_hunk || (d.diff_hunk == hi.diff_hunk && d.diff_line <= hi.diff_line)
-			in_range = after_lo && before_hi
-			is_lo_line = d.diff_hunk == lo.diff_hunk && d.diff_line == lo.diff_line
-			is_hi_line = d.diff_hunk == hi.diff_hunk && d.diff_line == hi.diff_line
+			in_range = d.diff_row >= lo.diff_row && d.diff_row <= hi.diff_row
+			is_lo_line = d.diff_row == lo.diff_row
+			is_hi_line = d.diff_row == hi.diff_row
 		} else {
 			in_range = d.file_line >= lo.file_line && d.file_line <= hi.file_line
 			is_lo_line = d.file_line == lo.file_line
@@ -2052,9 +2138,16 @@ code_line_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	}
 
 	// 2. Code text (exact same baseline & color as `.Draw_Text`)
+	ty := r.y0 + (rect_h(r) - font.size_dp) * 0.5 - 0.25
 	if len(box.text) > 0 {
 		tc := color_with_alpha(box.style.text_color, box.style.text_color.a * eff_op)
-		ty := r.y0 + (rect_h(r) - font.size_dp) * 0.5 - 0.25
 		dl_push_text(dl, tx, ty, box.text, font.size_dp, tc, font.is_mono, clip, font.weight >= 600, font.is_italic)
+	}
+	// 3. Subtle muted no-newline indicator (not selectable, never copied)
+	if d.no_newline_end {
+		text_w := len(box.text) > 0 ? ui_measure_text(ctx, box.text, font) : 0.0
+		marker := shell_tr(d.sh, .Changes_No_Newline)
+		mc := color_with_alpha(d.sh.theme.text_muted_color, d.sh.theme.text_muted_color.a * eff_op * 0.75)
+		dl_push_text(dl, tx + text_w + 8.0, ty + 0.5, marker, max(9.5, font.size_dp - 1.5), mc, false, clip, false, true)
 	}
 }

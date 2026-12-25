@@ -2,9 +2,8 @@ package pi_odin_ui
 
 import "core:math"
 import "core:strings"
-import proto "../proto"
 
-// K7 + L1: Virtualized Visible-Line Layout Cache for large Files, Diffs, and Session Info Prompts
+// K7 + L1: Virtualized Visible-Line Layout Cache for large Files and Session Info Prompts
 // (up to 512 KiB / 10,000+ lines, including single-line 512 KiB files).
 // - Virtualizes by *wrapped visual row* rather than source line so even a 512 KiB single-line file
 //   or diff creates only O(visible visual rows) UI_Boxes per frame.
@@ -39,42 +38,16 @@ Virtual_File_Cache :: struct {
 	lines:         [dynamic]Virtual_File_Line,
 	y_offsets:     [dynamic]f32, // len == len(lines) + 1; y_offsets[len(lines)] == total_height
 	prev_scroll_y: f32,
-}
-
-Virtual_Diff_Row_Kind :: enum u8 {
-	Hunk_Header = 0,
-	Diff_Line,
-}
-
-Virtual_Diff_Row :: struct {
-	kind:      Virtual_Diff_Row_Kind,
-	hunk_idx:  u32,
-	line_idx:  u32,
-	seg_start: u32,  // byte offset into `hunks[hunk_idx].lines[line_idx].text`
-	seg_end:   u32,  // byte offset into `hunks[hunk_idx].lines[line_idx].text`
-	is_first:  bool, // true for the first wrapped visual row of a diff line
-}
-
-Virtual_Diff_Cache :: struct {
-	valid:         bool,
-	rev:           u64,
-	avail_w:       f32,
-	font_size:     f32,
-	dpi_scale:     f32,
-	layout_sig:    Virtual_Layout_Sig,
-	rows:          [dynamic]Virtual_Diff_Row,
-	y_offsets:     [dynamic]f32, // len == len(rows) + 1; y_offsets[len(rows)] == total_height
-	prev_scroll_y: f32,
+	last_path:     string, // owned; scroll resets only when open file path changes (S7-B B5)
 }
 
 virtual_file_cache_destroy :: proc(c: ^Virtual_File_Cache) {
 	delete(c.lines)
 	delete(c.y_offsets)
-}
-
-virtual_diff_cache_destroy :: proc(c: ^Virtual_Diff_Cache) {
-	delete(c.rows)
-	delete(c.y_offsets)
+	if len(c.last_path) > 0 {
+		delete(c.last_path)
+		c.last_path = ""
+	}
 }
 
 // Checks whether a pure-ASCII line (including tabs) fits on a single visual row using `cache`.
@@ -196,91 +169,6 @@ virtual_file_cache_sync :: proc(
 			break
 		}
 		pos = end + 1
-	}
-}
-
-virtual_diff_cache_sync :: proc(
-	c: ^Virtual_Diff_Cache,
-	ctx: ^UI_Context,
-	hunks: []proto.Git_Diff_Hunk,
-	rev: u64,
-	avail_w: f32,
-	font: UI_Font_Spec,
-) {
-	clamped_w := math.round(max(avail_w, 48.0))
-	if c.valid &&
-	   c.rev == rev &&
-	   abs(c.avail_w - clamped_w) < 0.5 &&
-	   abs(c.font_size - font.size_dp) < 0.01 &&
-	   abs(c.dpi_scale - ctx.dpi_scale) < 0.01 &&
-	   len(c.y_offsets) == len(c.rows) + 1 {
-		return
-	}
-
-	clear(&c.rows)
-	clear(&c.y_offsets)
-	c.valid = true
-	c.rev = rev
-	c.avail_w = clamped_w
-	c.font_size = font.size_dp
-	c.dpi_scale = ctx.dpi_scale
-
-	append(&c.y_offsets, 0.0)
-	if len(hunks) == 0 {
-		return
-	}
-
-	row_h := max(20.0, max(font.size_dp * 1.52, 16.0))
-	cache: UI_Rune_Width_Cache
-	ui_rune_width_cache_init(&cache, font, context.temp_allocator)
-	spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
-
-	y: f32 = 0.0
-	for hunk, hi in hunks {
-		if len(hunk.header) > 0 {
-			append(&c.rows, Virtual_Diff_Row{kind = .Hunk_Header, hunk_idx = u32(hi), is_first = true})
-			y += 22.0
-			append(&c.y_offsets, y)
-		}
-		for dl_item, ri in hunk.lines {
-			txt := dl_item.text
-			if len(txt) == 0 {
-				append(&c.rows, Virtual_Diff_Row{
-					kind     = .Diff_Line,
-					hunk_idx = u32(hi),
-					line_idx = u32(ri),
-					is_first = true,
-				})
-				y += row_h
-				append(&c.y_offsets, y)
-			} else if fits, is_ascii := ascii_line_fits_cached(ctx, txt, clamped_w, &cache); is_ascii && fits {
-				append(&c.rows, Virtual_Diff_Row{
-					kind      = .Diff_Line,
-					hunk_idx  = u32(hi),
-					line_idx  = u32(ri),
-					seg_start = 0,
-					seg_end   = u32(len(txt)),
-					is_first  = true,
-				})
-				y += row_h
-				append(&c.y_offsets, y)
-			} else {
-				clear(&spans)
-				ui_wrap_para_spans(ctx, txt, clamped_w, font, &cache, &spans)
-				for sp, si in spans {
-					append(&c.rows, Virtual_Diff_Row{
-						kind      = .Diff_Line,
-						hunk_idx  = u32(hi),
-						line_idx  = u32(ri),
-						seg_start = sp.start,
-						seg_end   = sp.end,
-						is_first  = si == 0,
-					})
-					y += row_h
-					append(&c.y_offsets, y)
-				}
-			}
-		}
 	}
 }
 

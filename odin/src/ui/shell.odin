@@ -199,7 +199,7 @@ Key_Input :: struct {
 Key_Id :: enum u8 {
 	K, N, B, J, A, C, E, Q, V, X, Y, Z, Comma,
 	Enter, Numpad_Enter, Tab, Escape, Backspace, Delete, Space,
-	Left, Right, Up, Down, Home, End, F5,
+	Left, Right, Up, Down, Page_Up, Page_Down, Home, End, F5,
 }
 
 // Hosts report native codes: `VK_*` on Windows, `kVK_*` on macOS. The two sets overlap (13 is Return on
@@ -232,6 +232,8 @@ key_code_for :: proc(platform: proto.Platform_Kind, id: Key_Id) -> u32 {
 		.Right        = {0x27, 124},
 		.Up           = {0x26, 126},
 		.Down         = {0x28, 125},
+		.Page_Up      = {0x21, 116},
+		.Page_Down    = {0x22, 121},
 		.Home         = {0x24, 115},
 		.End          = {0x23, 119},
 		.F5           = {0x74, 96},
@@ -291,7 +293,6 @@ Shell :: struct {
 	thinking_fold_overrides: map[string]bool,
 	tool_fold_overrides:     map[string]bool,
 	virtual_file:            [2]Virtual_File_Cache,
-	virtual_diff:            [2]Virtual_Diff_Cache,
 	virtual_prompt:          [2]Virtual_File_Cache,
 	session_info_tab:        Session_Info_Tab,
 	selected_file_name:      string,
@@ -299,8 +300,8 @@ Shell :: struct {
 	files_show_hidden:       bool,
 	files_tree:              Files_Tree_State,
 	git_scope:               proto.Git_Scope,
-	git_diff_path:           string,
-	git_diff_commit:         string,
+	git_commit:              string,
+	changes:                 Changes_State,
 
 	// Composer & Dropdown state
 	send_mode:           proto.Send_Mode,
@@ -478,6 +479,7 @@ shell_init :: proc(sh: ^Shell, w, h, scale: f32) {
 
 	panes_init(&sh.panes)
 	sh.selected_file_name = ""
+	sh.git_scope = .Auto
 	sh.send_mode = .Steer
 	sh.settings_section = .Appearance
 	sh.account_section = .Shortcuts
@@ -544,7 +546,6 @@ shell_destroy :: proc(sh: ^Shell) {
 	delete(sh.thinking_fold_overrides)
 	delete(sh.tool_fold_overrides)
 	for &vc in sh.virtual_file do virtual_file_cache_destroy(&vc)
-	for &dc in sh.virtual_diff do virtual_diff_cache_destroy(&dc)
 	for &pc in sh.virtual_prompt do virtual_file_cache_destroy(&pc)
 	shell_clear_transcript_caches(sh)
 	shell_clear_transcript_anchors(sh)
@@ -571,8 +572,8 @@ shell_destroy :: proc(sh: ^Shell) {
 	if len(sh.selected_file_name) > 0 do delete(sh.selected_file_name)
 	if len(sh.files_browse_path) > 0 do delete(sh.files_browse_path)
 	files_tree_destroy(&sh.files_tree)
-	if len(sh.git_diff_path) > 0 do delete(sh.git_diff_path)
-	if len(sh.git_diff_commit) > 0 do delete(sh.git_diff_commit)
+	if len(sh.git_commit) > 0 do delete(sh.git_commit)
+	changes_destroy(&sh.changes)
 	if len(sh.inbox_selected_id) > 0 do delete(sh.inbox_selected_id)
 	shell_clear_request_drafts(sh)
 	delete(sh.request_drafts)
@@ -695,6 +696,10 @@ shell_format_time :: proc(sh: ^Shell, ts_ms: i64) -> string {
 		return "" // never present UTC as if it were local time
 	}
 	return format_timestamp_ms(ts_ms, sh.wall_now_utc, sh.local_tz, context.temp_allocator)
+}
+
+shell_format_relative_time :: proc(sh: ^Shell, ts_ms: i64) -> string {
+	return format_relative_time_ms(&sh.i18n, ts_ms, sh.wall_now_utc, sh.local_tz_known ? sh.local_tz : nil, context.temp_allocator)
 }
 
 @(private)
@@ -2379,9 +2384,9 @@ shell_set_tool_expanded :: proc(sh: ^Shell, entry_id: string, expanded: bool) {
 }
 
 shell_set_git_scope :: proc(sh: ^Shell, store: ^proto.Stream_Store, scope: proto.Git_Scope) {
-	changed := sh.git_scope != scope
+	changed := sh.git_scope != scope || len(sh.git_commit) > 0
 	sh.git_scope = scope
-	if len(store.active_session_id) > 0 {
+	if len(store.active_session_id) > 0 && scope != .Auto {
 		if _, exists := sh.session_git_scopes[store.active_session_id]; exists {
 			sh.session_git_scopes[store.active_session_id] = scope
 		} else {
@@ -2389,41 +2394,64 @@ shell_set_git_scope :: proc(sh: ^Shell, store: ^proto.Stream_Store, scope: proto
 		}
 	}
 	if changed {
-		if len(sh.git_diff_path) > 0 {
-			delete(sh.git_diff_path)
-			sh.git_diff_path = ""
+		if len(sh.git_commit) > 0 {
+			delete(sh.git_commit)
+			sh.git_commit = ""
 		}
-		if len(sh.git_diff_commit) > 0 {
-			delete(sh.git_diff_commit)
-			sh.git_diff_commit = ""
-		}
+		changes_clear_jump(&sh.changes)
+		changes_clear_anchor(&sh.changes)
 		proto.store_clear_topic_data(store, .Git_Status)
-		proto.store_clear_topic_data(store, .Git_Diff)
 		if store.connected && store.hello_valid {
 			store.topics[.Git_Status].status = .Loading
-			store.topics[.Git_Diff].status = .Loading
 		}
 		sh.effects.dirty = true
 	}
 }
 
-shell_select_git_diff_path :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) {
-	if sh.git_diff_path == path do return
-	if len(sh.git_diff_path) > 0 {
-		delete(sh.git_diff_path)
-		sh.git_diff_path = ""
+shell_set_git_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, commit: string) {
+	if sh.git_commit == commit && (len(commit) == 0 || sh.git_scope == .Branch) do return
+	if len(sh.git_commit) > 0 {
+		delete(sh.git_commit)
+		sh.git_commit = ""
 	}
-	if len(path) > 0 {
-		sh.git_diff_path = strings.clone(path)
+	if len(commit) > 0 {
+		sh.git_commit = strings.clone(commit)
+		sh.git_scope = .Branch
+		if len(store.active_session_id) > 0 {
+			if _, exists := sh.session_git_scopes[store.active_session_id]; exists {
+				sh.session_git_scopes[store.active_session_id] = .Branch
+			} else {
+				sh.session_git_scopes[strings.clone(store.active_session_id)] = .Branch
+			}
+		}
 	}
-	proto.store_clear_topic_data(store, .Git_Diff)
-	if store.connected && store.hello_valid {
-		store.topics[.Git_Diff].status = .Loading
-	}
+	changes_clear_jump(&sh.changes)
+	changes_clear_anchor(&sh.changes)
 	sh.effects.dirty = true
 }
 
+shell_on_git_status_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	changes_on_git_status_updated(sh, store)
+}
+
+shell_tick_changes_dwell :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) -> int {
+	sent := changes_tick_dwell_wakeup(sh, store, now_s)
+	shell_sync_wakeup(sh, now_s)
+	return sent
+}
+
+shell_has_non_changes_wakeup_due :: proc(sh: ^Shell, now_s: f64) -> bool {
+	if sh.menu.open && sh.menu.scheduled_wakeup_at_s > 0 && now_s >= sh.menu.scheduled_wakeup_at_s do return true
+	if sh.decline.state == .Pending && !sh.decline.needs_arm && sh.decline.deadline_s > 0 && now_s >= sh.decline.deadline_s do return true
+	if sh.decline.state == .Not_Sent && sh.decline.toast_visible && !sh.decline.toast_needs_arm && sh.decline.toast_start_s > 0 && now_s >= sh.decline.toast_start_s + INBOX_NOT_SENT_TOAST_DURATION_S do return true
+	if !decline_banner_visible(sh) && sh.toast_active && !sh.toast_needs_arm && sh.toast_duration_s > 0 && now_s >= sh.toast_start_s + sh.toast_duration_s do return true
+	if sh.dock_pulse_active && sh.dock_pulse_next_wakeup_s > 0 && now_s >= sh.dock_pulse_next_wakeup_s do return true
+	return false
+}
+
 shell_set_files_browse_path :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) {
+	// S7-B B3: Changing root cancels any in-flight or failed symlink lookup.
+	files_tree_clear_link(&sh.files_tree)
 	if sh.files_browse_path == path do return
 	if len(sh.files_browse_path) > 0 {
 		delete(sh.files_browse_path)
@@ -2457,6 +2485,10 @@ shell_request_file_read :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: st
 		return false
 	}
 	if len(store.active_session_id) == 0 || len(path) == 0 do return false
+	// S7-B B3: Opening another file cancels any in-flight or failed symlink lookup.
+	if !preserve_existing {
+		files_tree_clear_link(&sh.files_tree)
+	}
 	emit_transport_msg(sh, proto.build_call_files_read(store, store.active_session_id, path, preserve_existing))
 	sh.effects.dirty = true
 	return true
@@ -2491,7 +2523,11 @@ shell_refresh_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if store == nil do return
 	shell_request_topic_retry(sh, .Files_Tree)
 	if store.connected && store.hello_valid && len(store.active_session_id) > 0 {
-		if store.open_file_status == .Ready && len(store.open_file_path) > 0 && store.open_file_session == store.active_session_id {
+		if sh.files_tree.link_failed && len(sh.files_tree.link_path) > 0 {
+			// S7-B B3: Refresh retries a failed symlink lookup.
+			retry_path := strings.clone(sh.files_tree.link_path, context.temp_allocator)
+			_ = shell_request_file_info(sh, store, retry_path)
+		} else if store.open_file_status == .Ready && len(store.open_file_path) > 0 && store.open_file_session == store.active_session_id {
 			_ = shell_request_file_read(sh, store, store.open_file_path, preserve_existing = true)
 		} else if store.open_file_status == .Failed && len(store.open_file_req_path) > 0 {
 			_ = shell_request_file_read(sh, store, store.open_file_req_path, preserve_existing = false)
@@ -2511,26 +2547,28 @@ shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 	cur := store.active_session_id
 	if len(cur) == 0 || cur == sh.last_coding_session_id do return
 
-	// Save outgoing session's git scope before switching.
+	// Save outgoing session's explicit git scope before switching (only if user chose one).
 	if len(sh.last_coding_session_id) > 0 {
-		if _, exists := sh.session_git_scopes[sh.last_coding_session_id]; exists {
-			sh.session_git_scopes[sh.last_coding_session_id] = sh.git_scope
-		} else {
-			sh.session_git_scopes[strings.clone(sh.last_coding_session_id)] = sh.git_scope
+		if sh.git_scope != .Auto {
+			if _, exists := sh.session_git_scopes[sh.last_coding_session_id]; exists {
+				sh.session_git_scopes[sh.last_coding_session_id] = sh.git_scope
+			} else {
+				sh.session_git_scopes[strings.clone(sh.last_coding_session_id)] = sh.git_scope
+			}
 		}
 		delete(sh.last_coding_session_id)
 		sh.last_coding_session_id = ""
 	}
 	sh.last_coding_session_id = strings.clone(cur)
 
-	// Restore incoming session's git scope (defaulting to .Uncommitted).
+	// Restore incoming session's remembered explicit scope (defaulting to .Auto per B8).
 	if saved, ok := sh.session_git_scopes[cur]; ok {
 		sh.git_scope = saved
 	} else {
-		sh.git_scope = .Uncommitted
+		sh.git_scope = .Auto
 	}
 
-	// Reset per-session browse/diff selection, files tree state, and entry fold overrides.
+	// Reset per-session browse/changes state, files tree state, and entry fold overrides.
 	if len(sh.files_browse_path) > 0 {
 		delete(sh.files_browse_path)
 		sh.files_browse_path = ""
@@ -2543,14 +2581,11 @@ shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 	if sh.dropdown.open && sh.dropdown.kind == .Files_Path {
 		dropdown_close(&sh.dropdown)
 	}
-	if len(sh.git_diff_path) > 0 {
-		delete(sh.git_diff_path)
-		sh.git_diff_path = ""
+	if len(sh.git_commit) > 0 {
+		delete(sh.git_commit)
+		sh.git_commit = ""
 	}
-	if len(sh.git_diff_commit) > 0 {
-		delete(sh.git_diff_commit)
-		sh.git_diff_commit = ""
-	}
+	changes_clear_session(&sh.changes)
 	shell_clear_entry_folds(sh)
 	shell_clear_selection(sh)
 	shell_reset_transcript_scroll(sh)
@@ -2879,6 +2914,7 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		sh.effects.dirty = true
 	}
 	files_tree_on_disconnect(sh)
+	changes_on_disconnect(sh)
 	if sh.decline.state == .Sending {
 		sh.decline.disconnected_while_sending = true
 		if len(sh.decline.call_id) > 0 {
@@ -3234,6 +3270,8 @@ shell_handle_call_result :: proc(
 	call_info_path: string = "",
 	call_info_kind: string = "",
 	call_info_size: int = 0,
+	call_patch_text: string = "",
+	call_patch_cut: bool = false,
 ) {
 	if call_kind == .Files_Search {
 		shell_handle_files_search_result(sh, store, call_id, call_target_id, call_search_files, call_search_partial)
@@ -3247,6 +3285,10 @@ shell_handle_call_result :: proc(
 	if call_kind == .Files_Info {
 		_ = call_info_size
 		files_tree_handle_info_result(sh, store, call_id, call_target_id, call_info_path, call_info_kind)
+		return
+	}
+	if call_kind == .Git_Patch {
+		changes_handle_patch_result(sh, store, call_id, call_target_id, call_file_path, call_patch_text, call_patch_cut)
 		return
 	}
 	// B3: Only match reject results as decline success; approve results must never trigger "Declined".
@@ -3422,6 +3464,10 @@ shell_handle_call_error :: proc(
 		files_tree_handle_info_error(sh, store, call_id, call_target_id, error_msg)
 		return true
 	}
+	if call_kind == .Git_Patch {
+		changes_handle_patch_error(sh, store, call_id, call_target_id, call_file_path, error_msg)
+		return true
+	}
 	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
 	matched_active := sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && is_reject))
 	if matched_active {
@@ -3555,6 +3601,9 @@ shell_next_wakeup_deadline :: proc(sh: ^Shell) -> f64 {
 	}
 	if sh.dock_pulse_active && sh.dock_pulse_next_wakeup_s > 0 {
 		consider(&best, sh.dock_pulse_next_wakeup_s)
+	}
+	if sh.changes.dwell_deadline_s > 0 {
+		consider(&best, sh.changes.dwell_deadline_s)
 	}
 	return best
 }
@@ -4215,13 +4264,14 @@ build_pane_group_column :: proc(
 		   proto.store_topic_status(store, .Git_Status) == .Ready &&
 		   len(store.active_session_id) > 0 &&
 		   store.git_status_session == store.active_session_id &&
-		   store.git_status_state == .Normal &&
-		   len(store.git_changed_files) > 0 {
-			em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", tab_g, ti)
-			em.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", len(store.git_changed_files)))
-			em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
-			em.style.font = {size_dp = 9.5}
-			em.style.text_color = sh.theme.accent_color
+		   store.git_status_state == .Normal {
+			if ch_total := changes_total_file_count(store); ch_total > 0 {
+				em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", tab_g, ti)
+				em.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", ch_total))
+				em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
+				em.style.font = {size_dp = 9.5}
+				em.style.text_color = sh.theme.accent_color
+			}
 		}
 		if tk != .Chat && on {
 			xbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ptabx_%d_%d", tab_g, ti)
@@ -5049,6 +5099,13 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 		}
 	}
 
+	// B12: Wheel or touchpad scroll over the Changes diff viewport immediately ends jump-to-file top hold.
+	if ev.phase == 4 && sh.changes.jump_active && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001) {
+		if !rect_is_empty(sh.changes.last_diff_scroll_rect) && rect_contains(sh.changes.last_diff_scroll_rect, p) && !ui_point_occluded(&sh.ui, p, LAYER_MAIN) {
+			changes_clear_jump(&sh.changes)
+		}
+	}
+
 	if ev.phase == 1 && ev.button == 1 && sh.mention_popup.open {
 		in_popup := !rect_is_empty(sh.mention_popup.rect) && rect_contains(sh.mention_popup.rect, p)
 		in_comp := !rect_is_empty(sh.composer_card_rect) && rect_contains(sh.composer_card_rect, p)
@@ -5163,6 +5220,9 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 	if sh.pending_jump.active && sh.transcript_scroll_box != nil && ui_key_eq(sh.ui.scrollbar_drag_key, sh.transcript_scroll_box.key) {
 		shell_clear_transcript_jump(sh)
 	}
+	if sh.changes.jump_active && sh.changes.last_diff_scroll_key.u64 != 0 && ui_key_eq(sh.ui.scrollbar_drag_key, sh.changes.last_diff_scroll_key) {
+		changes_clear_jump(&sh.changes)
+	}
 	if !ui_key_eq(prev_hover, sh.ui.hover_key) || ev.phase != 0 {
 		sh.effects.dirty = true
 	}
@@ -5186,8 +5246,10 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	is_b := key_is(platform, ev.key_code, .B)
 	is_j := key_is(platform, ev.key_code, .J)
 	is_c := key_is(platform, ev.key_code, .C)
+	is_a := key_is(platform, ev.key_code, .A)
 	is_q := key_is(platform, ev.key_code, .Q)
 	exact_copy := (is_mac && ev.modifiers == 8 && is_c) || (!is_mac && ev.modifiers == 2 && is_c)
+	exact_select_all := (is_mac && ev.modifiers == 8 && is_a) || (!is_mac && ev.modifiers == 2 && is_a)
 	exact_quote := (is_mac && ev.modifiers == (4 | 8) && is_q) || (!is_mac && ev.modifiers == (2 | 4) && is_q)
 	is_comma := key_is(platform, ev.key_code, .Comma)
 	is_enter := key_is(platform, ev.key_code, .Enter) || key_is(platform, ev.key_code, .Numpad_Enter)
@@ -5198,6 +5260,8 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	is_right := key_is(platform, ev.key_code, .Right)
 	is_up := key_is(platform, ev.key_code, .Up)
 	is_down := key_is(platform, ev.key_code, .Down)
+	is_pgup := key_is(platform, ev.key_code, .Page_Up)
+	is_pgdn := key_is(platform, ev.key_code, .Page_Down)
 	is_home := key_is(platform, ev.key_code, .Home)
 	is_end := key_is(platform, ev.key_code, .End)
 	is_f5 := key_is(platform, ev.key_code, .F5)
@@ -5603,6 +5667,23 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		}
 	}
 
+	// S7-B B14: Select All inside the active/focused Diff file section (`⌘A` / `Ctrl+A`).
+	if exact_select_all && !shell_has_blocking_overlay(sh, store) {
+		if shell_select_all_in_diff_section(sh, store) {
+			return true
+		}
+	}
+
+	// S7-B B12: Keyboard scrolling in Changes pane immediately cancels jump hold.
+	if (ev.modifiers & 0xF) == 0 && !shell_has_blocking_overlay(sh, store) {
+		if is_pgup && changes_handle_scroll_key(sh, store, .Page_Up) do return true
+		if is_pgdn && changes_handle_scroll_key(sh, store, .Page_Down) do return true
+		if is_up && changes_handle_scroll_key(sh, store, .Up) do return true
+		if is_down && changes_handle_scroll_key(sh, store, .Down) do return true
+		if is_home && changes_handle_scroll_key(sh, store, .Home) do return true
+		if is_end && changes_handle_scroll_key(sh, store, .End) do return true
+	}
+
 	return false
 }
 
@@ -5633,6 +5714,8 @@ shell_handle_editor_press :: proc(
 		shell_blur_inbox_answer(sh)
 		sh.composer_focused = true
 		sh.composer_restore_focus = false
+		sh.selection.has_caret_anchor = false
+		sh.selection.caret_region = .None
 	} else {
 		shell_focus_inbox_answer(sh, answer_req_id)
 	}
@@ -5885,6 +5968,14 @@ handle_text_buffer_edit_key :: proc(
 
 	// 1. Select All: ⌘A (macOS) / Ctrl+A (Windows). Note: ⌃A on macOS is Line Start!
 	if mods == pri_mod && key_is(platform, ev.key_code, .A) {
+		// S7-B B14: In split view, if the user's active selection or caret is in a Diff section,
+		// Select All selects that file's diff section instead of hijacking into the Composer.
+		if buf == &sh.composer && !ime.text_buffer_has_selection(buf) &&
+		   ((sh.selection.active && sh.selection.region == .Diff) || (sh.selection.has_caret_anchor && sh.selection.caret_region == .Diff)) {
+			if shell_select_all_in_diff_section(sh, store) {
+				return true
+			}
+		}
 		ime.text_buffer_select_all(buf)
 		if ed != nil {
 			ed.affinity = .Downstream

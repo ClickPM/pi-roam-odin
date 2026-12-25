@@ -284,13 +284,17 @@ test_s7a_a4_paths_table :: proc(t: ^testing.T) {
 	testing.expect(t, has_floor, "path outside non-empty reach is restricted to itself as floor")
 	testing.expect_value(t, floor_top, "/etc/nginx")
 
-	// `files_can_go_up` / `files_parent_path` without boundary reaches filesystem root
-	testing.expect(t, ui.files_can_go_up("/repo", ""), "can go up from /repo to / when unbounded")
-	testing.expect_value(t, ui.files_parent_path("/repo", ""), "/")
-	testing.expect(t, !ui.files_can_go_up("/", ""), "cannot go up above /")
-	testing.expect(t, ui.files_can_go_up(`C:\work`, ""), `can go up from C:\work to C:\`)
-	testing.expect_value(t, ui.files_parent_path(`C:\work`, ""), `C:\`)
-	testing.expect(t, !ui.files_can_go_up(`C:\`, ""), `cannot go up above C:\`)
+	// `path_ancestors` without boundary reaches filesystem root
+	anc_posix := proto.path_ancestors("/repo", "", context.temp_allocator)
+	testing.expect_value(t, len(anc_posix), 2)
+	testing.expect_value(t, anc_posix[1].path, "/")
+	anc_root := proto.path_ancestors("/", "", context.temp_allocator)
+	testing.expect_value(t, len(anc_root), 1)
+	anc_win := proto.path_ancestors(`C:\work`, "", context.temp_allocator)
+	testing.expect_value(t, len(anc_win), 2)
+	testing.expect_value(t, anc_win[1].path, `C:\`)
+	anc_win_root := proto.path_ancestors(`C:\`, "", context.temp_allocator)
+	testing.expect_value(t, len(anc_win_root), 1)
 }
 
 // ============================================================================
@@ -306,7 +310,8 @@ test_s7a_a5_tree_lifecycle_both_platforms :: proc(t: ^testing.T) {
 		defer s7a_teardown(eng, v, hs)
 		t_now: f64 = 2.0
 
-		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","home":"/Users/dev","total":3,"entries":[{"name":"a","path":"/repo/a","kind":"dir"},{"name":"b","path":"/repo/b","kind":"dir"},{"name":"readme.md","path":"/repo/readme.md","kind":"file","size":40}]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","total":3,"entries":[{"name":"a","path":"/repo/a","kind":"dir"},{"name":"b","path":"/repo/b","kind":"dir"},{"name":"readme.md","path":"/repo/readme.md","kind":"file","size":40}]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"ops","subId":"$SUB","ops":[{"op":"replace_tree","path":"/repo","home":"/Users/dev","access":"use","total":3,"entries":[{"name":"a","path":"/repo/a","kind":"dir"},{"name":"b","path":"/repo/b","kind":"dir"},{"name":"readme.md","path":"/repo/readme.md","kind":"file","size":40}]}]}`)
 		_ = view_render_frame(v, t_now); t_now += 0.1
 
 		// 1. Expand `a` -> Loading row shown -> reply with nested dir `sub` and file `f1.odin`
@@ -356,7 +361,7 @@ test_s7a_a5_tree_lifecycle_both_platforms :: proc(t: ^testing.T) {
 		ui.shell_refresh_files_pane(&v.shell, &v.store)
 		_ = view_render_frame(v, t_now); t_now += 0.1
 		// Root snap arrives -> triggers unified reread of visible expanded dir `/repo/a`
-		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","home":"/Users/dev","total":3,"entries":[{"name":"a","path":"/repo/a","kind":"dir"},{"name":"b","path":"/repo/b","kind":"dir"},{"name":"readme.md","path":"/repo/readme.md","kind":"file","size":40}]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","total":3,"entries":[{"name":"a","path":"/repo/a","kind":"dir"},{"name":"b","path":"/repo/b","kind":"dir"},{"name":"readme.md","path":"/repo/readme.md","kind":"file","size":40}]}}`)
 		_ = view_render_frame(v, t_now); t_now += 0.1
 		cid_new, idx_new := s7a_find_call_id(hs, "files.list", "/repo/a", idx_old + 1)
 		testing.expect(t, idx_new > idx_old, "root snap refresh must re-request expanded /repo/a")
@@ -412,7 +417,7 @@ test_s7a_a5_tree_lifecycle_both_platforms :: proc(t: ^testing.T) {
 		testing.expect(t, found_hidden_sub, "toggling hidden must resubscribe files.tree with hidden:true")
 
 		// New snap arrives -> re-requests `/repo/a` and `/repo/b` with hidden:true
-		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","home":"/Users/dev","total":4,"entries":[{"name":".env","path":"/repo/.env","kind":"file"},{"name":"a","path":"/repo/a","kind":"dir"},{"name":"b","path":"/repo/b","kind":"dir"},{"name":"readme.md","path":"/repo/readme.md","kind":"file"}]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","total":4,"entries":[{"name":".env","path":"/repo/.env","kind":"file"},{"name":"a","path":"/repo/a","kind":"dir"},{"name":"b","path":"/repo/b","kind":"dir"},{"name":"readme.md","path":"/repo/readme.md","kind":"file"}]}}`)
 		_ = view_render_frame(v, t_now); t_now += 0.1
 		testing.expect(t, s7a_has_text(v, ".env"), "hidden file .env must appear in root snap")
 		cid_a_hid, idx_a_hid := s7a_find_call_id(hs, "files.list", `"hidden":true`, send_cnt_before_hidden)
@@ -430,7 +435,7 @@ test_s7a_a5_tree_lifecycle_both_platforms :: proc(t: ^testing.T) {
 		hello := `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Demo","rootWorkspace":"ws_root","userName":"Ann"}`
 		view_handle_transport_frame(v, transmute([]u8)hello, true)
 		_ = view_render_frame(v, t_now); t_now += 0.1
-		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","home":"/Users/dev","entries":[{"name":"a","path":"/repo/a","kind":"dir"}]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","entries":[{"name":"a","path":"/repo/a","kind":"dir"}]}}`)
 		_ = view_render_frame(v, t_now); t_now += 0.1
 		cid_rec, idx_rec := s7a_find_call_id(hs, "files.list", "/repo/a", send_before_rec)
 		testing.expect(t, idx_rec >= send_before_rec && len(cid_rec) > 0, "reconnect root snap must auto-reread visible expanded dir")
@@ -460,8 +465,9 @@ test_s7a_a6_breadcrumbs_and_path_menu_both_platforms :: proc(t: ^testing.T) {
 		defer s7a_teardown(eng, v, hs)
 		t_now: f64 = 2.0
 
-		// 1. With `reach`: breadcrumbs and PathMenu stop at outermost reach `/Users/dev/Projects`
-		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/Users/dev/Projects/pi-roam-odin","home":"/Users/dev","reach":["/Users/dev/Projects","/Users/dev/Projects/pi-roam-odin"],"entries":[{"name":"odin","path":"/Users/dev/Projects/pi-roam-odin/odin","kind":"dir"}]}}`)
+		// 1. With `reach`: snap without home/access/reach, then replace_tree delivers home + access:"read" + reach
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/Users/dev/Projects/pi-roam-odin","entries":[{"name":"odin","path":"/Users/dev/Projects/pi-roam-odin/odin","kind":"dir"}]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"ops","subId":"$SUB","ops":[{"op":"replace_tree","path":"/Users/dev/Projects/pi-roam-odin","home":"/Users/dev","access":"read","reach":["/Users/dev/Projects","/Users/dev/Projects/pi-roam-odin"],"entries":[{"name":"odin","path":"/Users/dev/Projects/pi-roam-odin/odin","kind":"dir"}]}]}`)
 		_ = view_render_frame(v, t_now); t_now += 0.1
 
 		// Open PathMenu by clicking Parent folders button
@@ -497,8 +503,9 @@ test_s7a_a6_breadcrumbs_and_path_menu_both_platforms :: proc(t: ^testing.T) {
 		testing.expect(t, !v.shell.dropdown.open, "PathMenu must close after Enter")
 		testing.expect_value(t, v.shell.files_browse_path, "/Users/dev/Projects")
 
-		// Deliver snap for `/Users/dev/Projects` WITHOUT `reach` -> now full ancestors up to `/` appear & Working folder is enabled!
-		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/Users/dev/Projects","home":"/Users/dev","entries":[{"name":"pi-roam-odin","path":"/Users/dev/Projects/pi-roam-odin","kind":"dir"}]}}`)
+		// Deliver snap for `/Users/dev/Projects`, then replace_tree with `access: "use"` -> full ancestors up to `/` appear & Working folder is enabled!
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/Users/dev/Projects","entries":[{"name":"pi-roam-odin","path":"/Users/dev/Projects/pi-roam-odin","kind":"dir"}]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"ops","subId":"$SUB","ops":[{"op":"replace_tree","path":"/Users/dev/Projects","home":"/Users/dev","access":"use","entries":[{"name":"pi-roam-odin","path":"/Users/dev/Projects/pi-roam-odin","kind":"dir"}]}]}`)
 		_ = view_render_frame(v, t_now); t_now += 0.1
 
 		pmr2, _ := s7a_find_box_by_aria(v, "Parent folders")
@@ -555,7 +562,8 @@ test_s7a_a6_breadcrumbs_and_path_menu_both_platforms :: proc(t: ^testing.T) {
 		v.shell.panes.split_count = 1
 		v.shell.panes.groups[0].active_tab = .Files
 		v.shell.panes.active_group = 0
-		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/Users/dev/very-long-workspace-folder/alpha-subsystem/beta-module/gamma-components/final-target-dir","home":"/Users/dev","entries":[]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/Users/dev/very-long-workspace-folder/alpha-subsystem/beta-module/gamma-components/final-target-dir","entries":[]}}`)
+		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"ops","subId":"$SUB","ops":[{"op":"replace_tree","path":"/Users/dev/very-long-workspace-folder/alpha-subsystem/beta-module/gamma-components/final-target-dir","home":"/Users/dev","access":"use","entries":[]}]}`)
 		_ = view_render_frame(v, t_now); t_now += 0.1
 		_ = view_render_frame(v, t_now); t_now += 0.1 // 2nd frame uses measured bc_nav.rect
 		testing.expect(t, s7a_has_text(v, "…"), "narrow pane with deep breadcrumbs must show left-side ellipsis `…`")
@@ -574,7 +582,8 @@ test_s7a_a7_links_refresh_and_viewer_header :: proc(t: ^testing.T) {
 	defer s7a_teardown(eng, v, hs)
 	t_now: f64 = 2.0
 
-	s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","home":"/Users/dev","entries":[{"name":"to-dir","path":"/repo/to-dir","kind":"file","link":true},{"name":"to-file","path":"/repo/to-file","kind":"file","link":true},{"name":"broken-link","path":"/repo/broken-link","kind":"file","link":true},{"name":"app.odin","path":"/repo/app.odin","kind":"file","size":120}]}}`)
+	s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/repo","entries":[{"name":"to-dir","path":"/repo/to-dir","kind":"file","link":true},{"name":"to-file","path":"/repo/to-file","kind":"file","link":true},{"name":"broken-link","path":"/repo/broken-link","kind":"file","link":true},{"name":"app.odin","path":"/repo/app.odin","kind":"file","size":120}]}}`)
+	s7a_send_sub_snap(v, .Files_Tree, `{"kind":"ops","subId":"$SUB","ops":[{"op":"replace_tree","path":"/repo","home":"/Users/dev","access":"use","entries":[{"name":"to-dir","path":"/repo/to-dir","kind":"file","link":true},{"name":"to-file","path":"/repo/to-file","kind":"file","link":true},{"name":"broken-link","path":"/repo/broken-link","kind":"file","link":true},{"name":"app.odin","path":"/repo/app.odin","kind":"file","size":120}]}]}`)
 	_ = view_render_frame(v, t_now); t_now += 0.1
 
 	// 1. Symlink rows must use `.Link` icon

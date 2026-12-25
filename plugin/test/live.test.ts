@@ -1039,19 +1039,23 @@ describe("the data plane on a real Pi", () => {
 				const parentRes = await ann.call("files.list", { session, path: parentFolder });
 				assert.ok(parentRes.entries.length > 0);
 
-				// 6. Owner files.tree receives async `home` via replace_tree (and no `reach` since owner has Use).
+				// 6. Owner files.tree receives async `home` and `access: "use"` via replace_tree (no `reach`).
 				const ownerTree = await ann.sub("files.tree", { session });
-				const ownerMeta = await ownerTree.op("replace_tree", (op) => op.home !== undefined);
+				const ownerMeta = await ownerTree.op(
+					"replace_tree",
+					(op) => op.home !== undefined && op.access !== undefined,
+				);
 				assert.ok(ownerMeta.home && ownerMeta.home.length > 0);
+				assert.equal(ownerMeta.access, "use");
 				assert.equal(ownerMeta.reach, undefined);
 				ownerTree.close();
 
-				// 7. Read-only member (`viewer`) receives `reach` and gets upstream's error reading outside `reach`.
+				// 7. Read-only member (`viewer`) receives `access: "read"` + `reach` and gets upstream's error reading outside `reach`.
 				const vic = await joinPi("Vic", "viewer");
 				const vicTree = await vic.sub("files.tree", { session });
 				const vicMeta = await vicTree.op(
 					"replace_tree",
-					(op) => op.reach !== undefined && op.reach.length > 0 && op.home !== undefined,
+					(op) => op.access === "read" && op.reach !== undefined && op.reach.length > 0 && op.home !== undefined,
 				);
 				assert.ok(vicMeta.reach!.includes(folder));
 

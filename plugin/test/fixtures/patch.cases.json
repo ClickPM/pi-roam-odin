@@ -1,0 +1,677 @@
+{
+	"cases": [
+		{
+			"name": "normal_modify",
+			"patch": "diff --git a/src/app.odin b/src/app.odin\nindex 1111111..2222222 100644\n--- a/src/app.odin\n+++ b/src/app.odin\n@@ -10,4 +10,5 @@ main :: proc() {\n \ta := 1\n-\tb := 2\n+\tb := 3\n+\tc := a + b\n \treturn\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 10,
+					"newStart": 10,
+					"section": "main :: proc() {"
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 10,
+					"new": 10,
+					"text": "\ta := 1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 11,
+					"text": "\tb := 2",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 11,
+					"text": "\tb := 3",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 12,
+					"text": "\tc := a + b",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 12,
+					"new": 13,
+					"text": "\treturn",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "multi_hunk",
+			"patch": "diff --git a/src/ui/menu.odin b/src/ui/menu.odin\nindex aaaaaaa..bbbbbbb 100644\n--- a/src/ui/menu.odin\n+++ b/src/ui/menu.odin\n@@ -1,3 +1,4 @@\n package ui\n+// header comment\n \n Foo :: struct {}\n@@ -42,4 +43,2 @@ helper :: proc()\n \tx := 1\n-\ty := 2\n-\tz := 3\n \treturn x\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "package ui",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 2,
+					"text": "// header comment",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 2,
+					"new": 3,
+					"text": "",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 3,
+					"new": 4,
+					"text": "Foo :: struct {}",
+					"noNewline": false
+				},
+				{
+					"kind": "hunk",
+					"oldStart": 42,
+					"newStart": 43,
+					"section": "helper :: proc()"
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 42,
+					"new": 43,
+					"text": "\tx := 1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 43,
+					"text": "\ty := 2",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 44,
+					"text": "\tz := 3",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 45,
+					"new": 44,
+					"text": "\treturn x",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "added_file",
+			"patch": "diff --git a/new_file.txt b/new_file.txt\nnew file mode 100644\nindex 0000000..e69de29\n--- /dev/null\n+++ b/new_file.txt\n@@ -0,0 +1,3 @@\n+first line\n+\n+third line\n",
+			"notes": [
+				{
+					"kind": "new",
+					"mode": "100644"
+				}
+			],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 0,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 1,
+					"text": "first line",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 2,
+					"text": "",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 3,
+					"text": "third line",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "deleted_file",
+			"patch": "diff --git a/old_file.txt b/old_file.txt\ndeleted file mode 100644\nindex 1234567..0000000\n--- a/old_file.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-gone 1\n-gone 2\n",
+			"notes": [
+				{
+					"kind": "deleted",
+					"mode": "100644"
+				}
+			],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 0,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 1,
+					"text": "gone 1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 2,
+					"text": "gone 2",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "rename_with_edit",
+			"patch": "diff --git a/old_name.odin b/new_name.odin\nsimilarity index 88%\nrename from old_name.odin\nrename to new_name.odin\nindex 1111111..2222222 100644\n--- a/old_name.odin\n+++ b/new_name.odin\n@@ -1,3 +1,3 @@\n line 1\n-old line 2\n+new line 2\n line 3\n",
+			"notes": [
+				{
+					"kind": "renamed",
+					"from": "old_name.odin"
+				}
+			],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "line 1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 2,
+					"text": "old line 2",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 2,
+					"text": "new line 2",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 3,
+					"new": 3,
+					"text": "line 3",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "rename_only",
+			"patch": "diff --git a/a.txt b/b.txt\nsimilarity index 100%\nrename from a.txt\nrename to b.txt\n",
+			"notes": [
+				{
+					"kind": "renamed",
+					"from": "a.txt"
+				}
+			],
+			"rows": []
+		},
+		{
+			"name": "copy_only",
+			"patch": "diff --git a/orig.txt b/copied.txt\nsimilarity index 100%\ncopy from orig.txt\ncopy to copied.txt\n",
+			"notes": [
+				{
+					"kind": "copied",
+					"from": "orig.txt"
+				}
+			],
+			"rows": []
+		},
+		{
+			"name": "mode_only",
+			"patch": "diff --git a/scripts/run.sh b/scripts/run.sh\nold mode 100644\nnew mode 100755\n",
+			"notes": [
+				{
+					"kind": "mode",
+					"from": "100644",
+					"to": "100755"
+				}
+			],
+			"rows": []
+		},
+		{
+			"name": "binary_files_line",
+			"patch": "diff --git a/icon.png b/icon.png\nindex 1111111..2222222 100644\nBinary files a/icon.png and b/icon.png differ\n",
+			"notes": [
+				{
+					"kind": "binary"
+				}
+			],
+			"rows": []
+		},
+		{
+			"name": "git_binary_patch",
+			"patch": "diff --git a/data.bin b/data.bin\nnew file mode 100644\nindex 0000000..abcdef0\nGIT binary patch\nliteral 4\nLcmZQzU|<0R002M$\n",
+			"notes": [
+				{
+					"kind": "new",
+					"mode": "100644"
+				},
+				{
+					"kind": "binary"
+				}
+			],
+			"rows": []
+		},
+		{
+			"name": "no_newline_old_only",
+			"patch": "diff --git a/eof.txt b/eof.txt\n--- a/eof.txt\n+++ b/eof.txt\n@@ -1,2 +1,2 @@\n keep\n-without eof\n\\ No newline at end of file\n+with eof\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "keep",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 2,
+					"text": "without eof",
+					"noNewline": true
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 2,
+					"text": "with eof",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "no_newline_new_only",
+			"patch": "diff --git a/eof.txt b/eof.txt\n--- a/eof.txt\n+++ b/eof.txt\n@@ -1,2 +1,2 @@\n keep\n-with eof\n+without eof\n\\ No newline at end of file\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "keep",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 2,
+					"text": "with eof",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 2,
+					"text": "without eof",
+					"noNewline": true
+				}
+			]
+		},
+		{
+			"name": "no_newline_both_sides",
+			"patch": "diff --git a/eof.txt b/eof.txt\n--- a/eof.txt\n+++ b/eof.txt\n@@ -1 +1 @@\n-old no eof\n\\ No newline at end of file\n+new no eof\n\\ No newline at end of file\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 1,
+					"text": "old no eof",
+					"noNewline": true
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 1,
+					"text": "new no eof",
+					"noNewline": true
+				}
+			]
+		},
+		{
+			"name": "spaces_and_cjk_filenames",
+			"patch": "diff --git \"a/dir with space/\\344\\270\\255\\346\\226\\207.txt\" \"b/dir with space/\\344\\270\\255\\346\\226\\207.txt\"\nrename from dir with space/旧名 文件.txt\nrename to dir with space/中文 文件.txt\n--- a/dir with space/旧名 文件.txt\n+++ b/dir with space/中文 文件.txt\n@@ -1 +1 @@\n-旧内容\n+新内容：包含中文与 emoji 🚀\n",
+			"notes": [
+				{
+					"kind": "renamed",
+					"from": "dir with space/旧名 文件.txt"
+				}
+			],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 1,
+					"text": "旧内容",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 1,
+					"text": "新内容：包含中文与 emoji 🚀",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "tricky_content_prefixes",
+			"patch": "diff --git a/tricky.md b/tricky.md\n--- a/tricky.md\n+++ b/tricky.md\n@@ -1,5 +1,6 @@ tricky section\n +++ context triple plus\n --- context triple minus\n @@ -1,2 +1,2 @@ context hunk-like\n diff --git a/x b/x context\n---- removed triple minus\n++++ added triple plus\n+@@ -99 +99 @@ added hunk-like\n+diff --git a/fake b/fake\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": "tricky section"
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "+++ context triple plus",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 2,
+					"new": 2,
+					"text": "--- context triple minus",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 3,
+					"new": 3,
+					"text": "@@ -1,2 +1,2 @@ context hunk-like",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 4,
+					"new": 4,
+					"text": "diff --git a/x b/x context",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 5,
+					"text": "--- removed triple minus",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 5,
+					"text": "+++ added triple plus",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 6,
+					"text": "@@ -99 +99 @@ added hunk-like",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 7,
+					"text": "diff --git a/fake b/fake",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "truncated_mid_hunk",
+			"patch": "diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n@@ -1,100 +1,100 @@\n line 1\n-line 2\n+line 2 changed\n line 3",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "line 1",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 2,
+					"text": "line 2",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 2,
+					"text": "line 2 changed",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 3,
+					"new": 3,
+					"text": "line 3",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "crlf_content_lines",
+			"patch": "diff --git a/win.txt b/win.txt\n--- a/win.txt\n+++ b/win.txt\n@@ -1,3 +1,3 @@\n ctx\r\n-old\r\n+new\r\n end\r\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "ctx\r",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 2,
+					"text": "old\r",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 2,
+					"text": "new\r",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 3,
+					"new": 3,
+					"text": "end\r",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "crlf_every_line",
+			"patch": "diff --git a/win2.txt b/win2.txt\r\n--- a/win2.txt\r\n+++ b/win2.txt\r\n@@ -1,2 +1,2 @@\r\n-a\r\n+b\r\n c\r\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 0,
+					"text": "a\r",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 0,
+					"text": "b\r",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "c\r",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "empty_context_line_and_second_file_stopped",
+			"patch": "diff --git a/first.txt b/first.txt\n--- a/first.txt\n+++ b/first.txt\n@@ -1,3 +1,3 @@\n a\n\n-b\n+c\ndiff --git a/second.txt b/second.txt\n--- a/second.txt\n+++ b/second.txt\n@@ -1 +1 @@\n-ignored\n+ignored\n",
+			"notes": [],
+			"rows": [
+				{
+					"kind": "hunk",
+					"oldStart": 1,
+					"newStart": 1,
+					"section": ""
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 1,
+					"new": 1,
+					"text": "a",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "same",
+					"old": 2,
+					"new": 2,
+					"text": "",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "remove",
+					"old": 3,
+					"text": "b",
+					"noNewline": false
+				},
+				{
+					"kind": "line",
+					"change": "add",
+					"new": 3,
+					"text": "c",
+					"noNewline": false
+				}
+			]
+		},
+		{
+			"name": "empty_patch",
+			"patch": "",
+			"notes": [],
+			"rows": []
+		}
+	]
+}

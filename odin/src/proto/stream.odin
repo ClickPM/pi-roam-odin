@@ -63,7 +63,6 @@ Topic_Kind :: enum u8 {
 	Transcript_Entries,
 	Files_Tree,
 	Git_Status,
-	Git_Diff,
 	Terminals_List,
 	Session_Info,
 	Home_Overview,
@@ -97,7 +96,6 @@ topic_name :: proc(tk: Topic_Kind) -> string {
 	case .Transcript_Entries: return "transcript.entries"
 	case .Files_Tree:         return "files.tree"
 	case .Git_Status:         return "git.status"
-	case .Git_Diff:           return "git.diff"
 	case .Terminals_List:     return "terminals.list"
 	case .Session_Info:       return "session.info"
 	case .Home_Overview:      return "home.overview"
@@ -116,7 +114,6 @@ topic_kind_from_name :: proc(name: string) -> (tk: Topic_Kind, ok: bool) {
 	case "transcript.entries": return .Transcript_Entries, true
 	case "files.tree":         return .Files_Tree, true
 	case "git.status":         return .Git_Status, true
-	case "git.diff":           return .Git_Diff, true
 	case "terminals.list":     return .Terminals_List, true
 	case "session.info":       return .Session_Info, true
 	case "home.overview":      return .Home_Overview, true
@@ -294,6 +291,20 @@ parse_files_read_state :: proc(s: string) -> Files_Read_State {
 	return .Normal
 }
 
+Files_Access_Kind :: enum u8 {
+	Unknown = 0,
+	Use,
+	Read,
+}
+
+parse_files_access_kind :: proc(s: string) -> Files_Access_Kind {
+	switch s {
+	case "use":  return .Use
+	case "read": return .Read
+	}
+	return .Unknown
+}
+
 Terminals_Read_State :: enum u8 {
 	Normal = 0,
 	Unavailable,
@@ -305,16 +316,26 @@ parse_terminals_read_state :: proc(s: string) -> Terminals_Read_State {
 }
 
 Git_Scope :: enum u8 {
-	Uncommitted = 0,
+	Auto = 0,
+	Uncommitted,
 	Branch,
 }
 
 git_scope_to_protocol :: proc(scope: Git_Scope) -> string {
 	switch scope {
+	case .Auto:        return "auto"
 	case .Uncommitted: return "uncommitted"
 	case .Branch:      return "branch"
 	}
-	return "uncommitted"
+	return "auto"
+}
+
+parse_git_scope :: proc(s: string) -> Git_Scope {
+	switch s {
+	case "uncommitted": return .Uncommitted
+	case "branch":      return .Branch
+	}
+	return .Auto
 }
 
 Git_Read_State :: enum u8 {
@@ -363,6 +384,7 @@ parse_home_things_state :: proc(s: string) -> Home_Things_State {
 
 Git_Changed_File :: struct {
 	path:      string,
+	previous:  string,
 	status:    string,
 	additions: int,
 	deletions: int,
@@ -375,23 +397,11 @@ Git_Changed_Folder :: struct {
 }
 
 Git_Commit :: struct {
-	hash:   string,
+	id:     string,
+	short:  string,
 	title:  string,
 	author: string,
-	at:     string,
 	at_ms:  i64,
-}
-
-Git_Diff_Line :: struct {
-	kind:     string, // "ctx" | "add" | "del"
-	old_line: int,
-	new_line: int,
-	text:     string,
-}
-
-Git_Diff_Hunk :: struct {
-	header: string,
-	lines:  [dynamic]Git_Diff_Line,
 }
 
 Terminal_Row :: struct {
@@ -533,6 +543,7 @@ Pending_Call_Kind :: enum {
 	Files_List,
 	Files_Info,
 	Files_Search,
+	Git_Patch,
 	Terminals_Create,
 	Terminals_Close,
 	Settings_Toggle_Plugin,
@@ -634,6 +645,8 @@ Stream_Event :: struct {
 	call_info_path:       string,             // resolved path for .Files_Info result
 	call_info_kind:       string,             // "file" | "dir" for .Files_Info result
 	call_info_size:       int,                // size for .Files_Info result
+	call_patch_text:      string,             // unified diff text for .Git_Patch result
+	call_patch_cut:       bool,               // cut: true for .Git_Patch result
 	created_id:           string,
 	created_route:        string,
 	error_code:           string,
@@ -700,6 +713,8 @@ Stream_Store :: struct {
 	files_root_session:   string, // session owning `files_root_path` (L5)
 	files_sub_has_path:   bool,   // true when current `files.tree` subscription requested an explicit `path` (L5)
 	files_home:           string, // machine home directory from `files.tree` (`HomeRead.kind === "found"`)
+	files_access:         Files_Access_Kind, // machine access (`use` | `read`) from `Files.access` (S7-B B2)
+	files_meta_session:   string, // session owning `files_home` / `files_access` / `files_reach` (S7-B B2)
 	files_reach:          [dynamic]string, // readable folders when caller has Read (not Use) on machine
 	files_snap_rev:       u64,    // monotonic counter bumped on every `files.tree` snap / replace_tree
 	files_entries:        [dynamic]File_Entry,
@@ -721,20 +736,23 @@ Stream_Store :: struct {
 	git_status_state:     Git_Read_State,
 	git_status_reason:    Git_Unavailable_Reason,
 	git_status_error:     string,
+	git_read_seq:         u64,       // Odin-owned monotonic read counter (+1 on every snap & replace_git)
+	git_server_rev:       int,       // wire `rev` (restarts at 1 on resubscribe)
+	git_actual_scope:     Git_Scope, // server's actual resolved scope (.Uncommitted or .Branch)
+	git_has_actual_scope: bool,
+	git_actual_commit:    string,    // server's actual active commit id (empty if none / stale)
+	git_machine:          string,
+	git_root:             string,
+	git_has_range:        bool,
+	git_range_from:       string,
+	git_range_to:         string,
 	git_branch:           string,
 	git_base_branch:      string,
+	git_commits:          [dynamic]Git_Commit,
+	git_commits_cut:      bool,
 	git_changed_files:    [dynamic]Git_Changed_File,
 	git_changed_folders:  [dynamic]Git_Changed_Folder,
 	git_status_cut:       bool,
-	git_diff_session:     string,
-	git_diff_state:       Git_Read_State,
-	git_diff_reason:      Git_Unavailable_Reason,
-	git_diff_error:       string,
-	git_diff_path:        string,
-	git_diff_truncated:   bool,
-	git_commits:          [dynamic]Git_Commit,
-	git_hunks:            [dynamic]Git_Diff_Hunk,
-	git_diff_rev:         u64,
 
 	terminals_session:    string,
 	terminals_state:      Terminals_Read_State,
@@ -813,6 +831,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.files_root_path)
 	free_str(&s.files_root_session)
 	free_str(&s.files_home)
+	free_str(&s.files_meta_session)
 	free_str(&s.open_file_session)
 	free_str(&s.open_file_path)
 	free_str(&s.open_file_content)
@@ -822,11 +841,13 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.open_file_req_path)
 	free_str(&s.git_status_session)
 	free_str(&s.git_status_error)
+	free_str(&s.git_actual_commit)
+	free_str(&s.git_machine)
+	free_str(&s.git_root)
+	free_str(&s.git_range_from)
+	free_str(&s.git_range_to)
 	free_str(&s.git_branch)
 	free_str(&s.git_base_branch)
-	free_str(&s.git_diff_session)
-	free_str(&s.git_diff_error)
-	free_str(&s.git_diff_path)
 	free_str(&s.terminals_session)
 	free_str(&s.home_pi_name)
 	free_str(&s.pref_language)
@@ -851,9 +872,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	clear_git_changed(s)
 	delete(s.git_changed_files)
 	delete(s.git_changed_folders)
-	clear_git_diff(s)
 	delete(s.git_commits)
-	delete(s.git_hunks)
 	clear_terminals(s)
 	delete(s.terminals)
 	clear_session_info(s)
@@ -947,14 +966,16 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		free_str(&s.transcript_session)
 		free_str(&s.transcript_conv)
 	case .Files_Tree:
-		clear_files(s)
+		clear_files_entries(s)
 		s.files_state = .Normal
 		s.files_total = 0
 		s.files_has_total = false
 		free_str(&s.files_error)
 		free_str(&s.files_session)
 		free_str(&s.files_path)
-		free_str(&s.files_home)
+		if len(s.files_meta_session) > 0 && s.files_meta_session != s.active_session_id {
+			clear_files_meta(s)
+		}
 		s.files_snap_rev += 1
 		if len(s.open_file_session) > 0 && s.open_file_session != s.active_session_id {
 			store_clear_open_file(s)
@@ -965,18 +986,19 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		s.git_status_state = .Normal
 		s.git_status_reason = .None
 		free_str(&s.git_status_error)
+		s.git_server_rev = 0
+		s.git_actual_scope = .Auto
+		s.git_has_actual_scope = false
+		free_str(&s.git_actual_commit)
+		free_str(&s.git_machine)
+		free_str(&s.git_root)
+		s.git_has_range = false
+		free_str(&s.git_range_from)
+		free_str(&s.git_range_to)
+		s.git_commits_cut = false
 		s.git_status_cut = false
 		free_str(&s.git_branch)
 		free_str(&s.git_base_branch)
-	case .Git_Diff:
-		clear_git_diff(s)
-		free_str(&s.git_diff_session)
-		s.git_diff_state = .Normal
-		s.git_diff_reason = .None
-		free_str(&s.git_diff_error)
-		s.git_diff_truncated = false
-		free_str(&s.git_diff_path)
-		s.git_diff_rev += 1
 	case .Terminals_List:
 		clear_terminals(s)
 		free_str(&s.terminals_session)
@@ -1937,9 +1959,6 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		case .Git_Status:
 			apply_git_status_snap(s, data_obj)
 			ev.kind = .Git_Updated
-		case .Git_Diff:
-			apply_git_diff_snap(s, data_obj)
-			ev.kind = .Git_Updated
 		case .Terminals_List:
 			apply_terminals_snap(s, data_obj)
 			ev.kind = .Terminals_Updated
@@ -2071,6 +2090,9 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 					ev.call_info_path = strings.clone(get_str(data_obj, "path"), context.temp_allocator)
 					ev.call_info_kind = strings.clone(get_str(data_obj, "kind"), context.temp_allocator)
 					ev.call_info_size = get_int(data_obj, "size")
+				case .Git_Patch:
+					ev.call_patch_text = strings.clone(get_str(data_obj, "text"), context.temp_allocator)
+					ev.call_patch_cut = get_bool(data_obj, "cut")
 				case .Settings_Toggle_Plugin:
 					if _, has_pa := data_obj["pendingApply"]; has_pa {
 						s.settings_pending_apply = get_int(data_obj, "pendingApply")
@@ -2324,9 +2346,17 @@ apply_inbox_snap :: proc(s: ^Stream_Store, data: json.Object) {
 
 @(private)
 apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
-	clear_files(s)
-	if sess := get_str(data, "session"); len(sess) > 0 {
+	clear_files_entries(s)
+	sess := get_str(data, "session")
+	if len(sess) > 0 {
 		replace_str(&s.files_session, sess)
+	}
+	meta_sess := len(sess) > 0 ? sess : (len(s.files_session) > 0 ? s.files_session : s.active_session_id)
+	if len(meta_sess) > 0 && len(s.files_meta_session) > 0 && s.files_meta_session != meta_sess {
+		clear_files_meta(s)
+	}
+	if len(meta_sess) > 0 {
+		replace_str(&s.files_meta_session, meta_sess)
 	}
 	path := get_str(data, "path")
 	replace_str(&s.files_path, path)
@@ -2345,12 +2375,31 @@ apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
 		s.files_has_total = false
 		s.files_total = 0
 	}
+	// S7-B B2: Missing `home` or `access` means not yet read; retain previous values for the same session.
 	if hv := get_str(data, "home"); len(hv) > 0 {
 		replace_str(&s.files_home, hv)
-	} else {
-		free_str(&s.files_home)
 	}
-	if rv, has_r := data["reach"]; has_r {
+	if acc_str := get_str(data, "access"); len(acc_str) > 0 {
+		acc := parse_files_access_kind(acc_str)
+		if acc != .Unknown {
+			s.files_access = acc
+			clear_files_reach(s)
+			if acc == .Read {
+				if rv, has_r := data["reach"]; has_r {
+					if arr, is_arr := rv.(json.Array); is_arr {
+						for item in arr {
+							if sv, is_s := item.(json.String); is_s && len(sv) > 0 {
+								append(&s.files_reach, strings.clone(string(sv)))
+							}
+						}
+					}
+				}
+			}
+		}
+	} else if rv, has_r := data["reach"]; has_r {
+		// Backward compatibility: older server sending `reach` without `access`.
+		s.files_access = .Read
+		clear_files_reach(s)
 		if arr, is_arr := rv.(json.Array); is_arr {
 			for item in arr {
 				if sv, is_s := item.(json.String); is_s && len(sv) > 0 {
@@ -2380,21 +2429,65 @@ apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
 @(private)
 apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_git_changed(s)
+	// S7-B B8: Strictly monotonic Odin read counter (server `rev` resets on resubscribe).
+	s.git_read_seq += 1
+	s.git_server_rev = get_int(data, "rev")
 	if sess := get_str(data, "session"); len(sess) > 0 {
 		replace_str(&s.git_status_session, sess)
 	}
 	s.git_status_state = parse_git_read_state(get_str(data, "state"))
 	s.git_status_reason = parse_git_unavailable_reason(get_str(data, "reason"))
 	replace_str(&s.git_status_error, get_str(data, "error"))
+	if sc := get_str(data, "scope"); len(sc) > 0 {
+		s.git_actual_scope = parse_git_scope(sc)
+		s.git_has_actual_scope = s.git_actual_scope != .Auto
+	} else {
+		s.git_actual_scope = .Auto
+		s.git_has_actual_scope = false
+	}
+	replace_str(&s.git_actual_commit, get_str(data, "commit"))
+	replace_str(&s.git_machine, get_str(data, "machine"))
+	replace_str(&s.git_root, get_str(data, "root"))
+	s.git_has_range = false
+	free_str(&s.git_range_from)
+	free_str(&s.git_range_to)
+	if rv, has_r := data["range"]; has_r {
+		if ro, is_o := rv.(json.Object); is_o {
+			rf := get_str(ro, "from")
+			rt := get_str(ro, "to")
+			if len(rf) > 0 && len(rt) > 0 {
+				s.git_has_range = true
+				replace_str(&s.git_range_from, rf)
+				replace_str(&s.git_range_to, rt)
+			}
+		}
+	}
+	s.git_commits_cut = get_bool(data, "commitsCut")
 	s.git_status_cut = get_bool(data, "cut")
 	replace_str(&s.git_branch, get_str(data, "branch"))
 	replace_str(&s.git_base_branch, get_str(data, "baseBranch"))
+	if cv, has_c := data["commits"]; has_c {
+		if arr, is_arr := cv.(json.Array); is_arr {
+			for item in arr {
+				if co, is_o := item.(json.Object); is_o {
+					append(&s.git_commits, Git_Commit{
+						id     = strings.clone(get_str(co, "id")),
+						short  = strings.clone(get_str(co, "short")),
+						title  = strings.clone(get_str(co, "title")),
+						author = strings.clone(get_str(co, "author")),
+						at_ms  = get_i64(co, "at"),
+					})
+				}
+			}
+		}
+	}
 	if fv, has_f := data["changedFiles"]; has_f {
 		if arr, is_arr := fv.(json.Array); is_arr {
 			for item in arr {
 				if fo, is_o := item.(json.Object); is_o {
 					append(&s.git_changed_files, Git_Changed_File{
 						path      = strings.clone(get_str(fo, "path")),
+						previous  = strings.clone(get_str(fo, "previous")),
 						status    = strings.clone(get_str(fo, "status")),
 						additions = get_int(fo, "additions"),
 						deletions = get_int(fo, "deletions"),
@@ -2412,62 +2505,6 @@ apply_git_status_snap :: proc(s: ^Stream_Store, data: json.Object) {
 						path  = strings.clone(get_str(flo, "path")),
 						files = get_int(flo, "files"),
 					})
-				}
-			}
-		}
-	}
-}
-
-@(private)
-apply_git_diff_snap :: proc(s: ^Stream_Store, data: json.Object) {
-	clear_git_diff(s)
-	if sess := get_str(data, "session"); len(sess) > 0 {
-		replace_str(&s.git_diff_session, sess)
-	}
-	s.git_diff_state = parse_git_read_state(get_str(data, "state"))
-	s.git_diff_reason = parse_git_unavailable_reason(get_str(data, "reason"))
-	replace_str(&s.git_diff_error, get_str(data, "error"))
-	s.git_diff_truncated = get_bool(data, "truncated")
-	s.git_diff_rev += 1
-	if b := get_str(data, "branch"); len(b) > 0 do replace_str(&s.git_branch, b)
-	if bb := get_str(data, "baseBranch"); len(bb) > 0 do replace_str(&s.git_base_branch, bb)
-	replace_str(&s.git_diff_path, get_str(data, "path"))
-
-	if cv, has_c := data["commits"]; has_c {
-		if arr, is_arr := cv.(json.Array); is_arr {
-			for item in arr {
-				if co, is_o := item.(json.Object); is_o {
-					append(&s.git_commits, Git_Commit{
-						hash   = strings.clone(get_str(co, "hash")),
-						title  = strings.clone(get_str(co, "title")),
-						author = strings.clone(get_str(co, "author")),
-						at     = strings.clone(get_str(co, "at")),
-						at_ms  = get_i64(co, "at"),
-					})
-				}
-			}
-		}
-	}
-	if hv, has_h := data["hunks"]; has_h {
-		if arr, is_arr := hv.(json.Array); is_arr {
-			for item in arr {
-				if ho, is_o := item.(json.Object); is_o {
-					hunk := Git_Diff_Hunk{header = strings.clone(get_str(ho, "header"))}
-					if lv, has_l := ho["lines"]; has_l {
-						if larr, is_larr := lv.(json.Array); is_larr {
-							for litem in larr {
-								if lo, is_lo := litem.(json.Object); is_lo {
-									append(&hunk.lines, Git_Diff_Line{
-										kind     = strings.clone(get_str(lo, "kind")),
-										old_line = get_int(lo, "oldLine"),
-										new_line = get_int(lo, "newLine"),
-										text     = strings.clone(get_str(lo, "text")),
-									})
-								}
-							}
-						}
-					}
-					append(&s.git_hunks, hunk)
 				}
 			}
 		}
@@ -2921,11 +2958,6 @@ apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stre
 			apply_git_status_snap(s, unwrap_data_obj(op_obj))
 			result = .Git_Updated
 
-		case "replace_diff":
-			if tk != .Git_Diff do continue
-			apply_git_diff_snap(s, unwrap_data_obj(op_obj))
-			result = .Git_Updated
-
 		case "replace_terminals":
 			if tk != .Terminals_List do continue
 			apply_terminals_snap(s, unwrap_data_obj(op_obj))
@@ -3069,7 +3101,7 @@ build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string 
 	return strings.to_string(b)
 }
 
-build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, scope: Git_Scope = .Uncommitted, allocator := context.allocator) -> string {
+build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, scope: Git_Scope = .Auto, commit: string = "", allocator := context.allocator) -> string {
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Git_Status, sub_id)
 	replace_str(&s.git_status_session, session_id)
@@ -3082,31 +3114,43 @@ build_sub_git_status :: proc(s: ^Stream_Store, session_id: string, scope: Git_Sc
 	write_json_string(&b, session_id)
 	strings.write_string(&b, `,"scope":`)
 	write_json_string(&b, git_scope_to_protocol(scope))
-	strings.write_string(&b, `}}`)
-	return strings.to_string(b)
-}
-
-build_sub_git_diff :: proc(s: ^Stream_Store, session_id: string, path: string = "", commit: string = "", scope: Git_Scope = .Uncommitted, allocator := context.allocator) -> string {
-	sub_id := next_sub_id(s, context.temp_allocator)
-	store_begin_topic_sub(s, .Git_Diff, sub_id)
-	replace_str(&s.git_diff_session, session_id)
-
-	b: strings.Builder
-	strings.builder_init(&b, allocator)
-	strings.write_string(&b, `{"kind":"sub","subId":`)
-	write_json_string(&b, sub_id)
-	strings.write_string(&b, `,"topic":"git.diff","params":{"session":`)
-	write_json_string(&b, session_id)
-	if len(path) > 0 {
-		strings.write_string(&b, `,"path":`)
-		write_json_string(&b, path)
-	}
 	if len(commit) > 0 {
 		strings.write_string(&b, `,"commit":`)
 		write_json_string(&b, commit)
 	}
-	strings.write_string(&b, `,"scope":`)
-	write_json_string(&b, git_scope_to_protocol(scope))
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_git_patch :: proc(
+	s: ^Stream_Store,
+	session_id, machine, root, from, to, path: string,
+	previous: string = "",
+	allocator := context.allocator,
+) -> string {
+	call_id := next_call_id(s, .Git_Patch, target_id = session_id, file_path = path)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"git.patch","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"machine":`)
+	write_json_string(&b, machine)
+	strings.write_string(&b, `,"root":`)
+	write_json_string(&b, root)
+	strings.write_string(&b, `,"from":`)
+	write_json_string(&b, from)
+	strings.write_string(&b, `,"to":`)
+	write_json_string(&b, to)
+	strings.write_string(&b, `,"path":`)
+	write_json_string(&b, path)
+	if len(previous) > 0 {
+		strings.write_string(&b, `,"previous":`)
+		write_json_string(&b, previous)
+	}
 	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
 }
@@ -4159,13 +4203,17 @@ clear_inbox_history :: proc(s: ^Stream_Store) {
 }
 
 @(private)
-clear_files :: proc(s: ^Stream_Store) {
+clear_files_entries :: proc(s: ^Stream_Store) {
 	for &f in s.files_entries {
 		free_str(&f.name)
 		free_str(&f.path)
 		free_str(&f.kind)
 	}
 	clear(&s.files_entries)
+}
+
+@(private)
+clear_files_reach :: proc(s: ^Stream_Store) {
 	for &r in s.files_reach {
 		free_str(&r)
 	}
@@ -4173,9 +4221,47 @@ clear_files :: proc(s: ^Stream_Store) {
 }
 
 @(private)
+clear_files_meta :: proc(s: ^Stream_Store) {
+	free_str(&s.files_home)
+	free_str(&s.files_meta_session)
+	s.files_access = .Unknown
+	clear_files_reach(s)
+}
+
+@(private)
+clear_files :: proc(s: ^Stream_Store) {
+	clear_files_entries(s)
+	clear_files_meta(s)
+}
+
+store_files_home_for_session :: proc(s: ^Stream_Store) -> string {
+	if s == nil do return ""
+	if len(s.files_meta_session) > 0 && len(s.active_session_id) > 0 && s.files_meta_session != s.active_session_id {
+		return ""
+	}
+	return s.files_home
+}
+
+store_files_top_boundary :: proc(s: ^Stream_Store, cur_path: string) -> string {
+	if s == nil || len(cur_path) == 0 do return ""
+	if len(s.files_meta_session) > 0 && len(s.active_session_id) > 0 && s.files_meta_session != s.active_session_id {
+		return ""
+	}
+	if s.files_access == .Read {
+		if len(s.files_reach) == 0 {
+			return cur_path
+		}
+		top, _ := path_outermost_reach(s.files_reach[:], cur_path)
+		return top
+	}
+	return ""
+}
+
+@(private)
 clear_git_changed :: proc(s: ^Stream_Store) {
 	for &f in s.git_changed_files {
 		free_str(&f.path)
+		free_str(&f.previous)
 		free_str(&f.status)
 	}
 	clear(&s.git_changed_files)
@@ -4183,26 +4269,13 @@ clear_git_changed :: proc(s: ^Stream_Store) {
 		free_str(&fl.path)
 	}
 	clear(&s.git_changed_folders)
-}
-
-@(private)
-clear_git_diff :: proc(s: ^Stream_Store) {
 	for &c in s.git_commits {
-		free_str(&c.hash)
+		free_str(&c.id)
+		free_str(&c.short)
 		free_str(&c.title)
 		free_str(&c.author)
-		free_str(&c.at)
 	}
 	clear(&s.git_commits)
-	for &h in s.git_hunks {
-		free_str(&h.header)
-		for &l in h.lines {
-			free_str(&l.kind)
-			free_str(&l.text)
-		}
-		delete(h.lines)
-	}
-	clear(&s.git_hunks)
 }
 
 @(private)

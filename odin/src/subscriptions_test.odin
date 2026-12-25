@@ -89,10 +89,9 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			win_w           = 1440,
 			left_tab        = .Chat,
 			right_tab       = .Changes,
-			diff_path       = "src/main.odin",
 			diff_commit     = "abc123",
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Preferences, .Models_List, .Session_Dock},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 			expected_conv   = "conv_1",
 		},
@@ -247,7 +246,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Settings_Overview, .Preferences, .Models_List, .Session_Dock},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Settings_Overview, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 12: Plugins_Page -> settings.overview
@@ -336,8 +335,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			sh.panes.groups[1].active_tab = tc.right_tab
 		}
 		if len(tc.files_path) > 0 do sh.files_browse_path = strings.clone(tc.files_path)
-		if len(tc.diff_path) > 0 do sh.git_diff_path = strings.clone(tc.diff_path)
-		if len(tc.diff_commit) > 0 do sh.git_diff_commit = strings.clone(tc.diff_commit)
+		if len(tc.diff_commit) > 0 do sh.git_commit = strings.clone(tc.diff_commit)
 
 		got := derive_desired_subscriptions(&store, &sh, tc.enabled)
 		got_set: proto.Topic_Set
@@ -357,10 +355,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			testing.expectf(t, got[.Files_Tree].params.session == tc.active_session && got[.Files_Tree].params.path == tc.files_path, "case %s: files.tree params mismatch", tc.name)
 		}
 		if .Git_Status in tc.expected_topics {
-			testing.expectf(t, got[.Git_Status].params.session == tc.active_session && got[.Git_Status].params.scope == .Uncommitted, "case %s: git.status default scope must be Uncommitted", tc.name)
-		}
-		if .Git_Diff in tc.expected_topics {
-			testing.expectf(t, got[.Git_Diff].params.session == tc.active_session && got[.Git_Diff].params.path == tc.diff_path && got[.Git_Diff].params.commit == tc.diff_commit && got[.Git_Diff].params.scope == .Uncommitted, "case %s: git.diff params mismatch", tc.name)
+			testing.expectf(t, got[.Git_Status].params.session == tc.active_session && got[.Git_Status].params.scope == .Auto && got[.Git_Status].params.commit == tc.diff_commit, "case %s: git.status default scope must be Auto with commit", tc.name)
 		}
 		if .Models_List in tc.expected_topics {
 			testing.expectf(t, got[.Models_List].params.session == tc.active_session, "case %s: models.list session mismatch", tc.name)
@@ -474,7 +469,7 @@ sim_server_apply_frames :: proc(t: ^testing.T, srv: ^Sim_Server, frames: []strin
 					if v, ok := po["path"].(json.String); ok do p.path = strings.clone(string(v))
 					if v, ok := po["commit"].(json.String); ok do p.commit = strings.clone(string(v))
 					if v, ok := po["scope"].(json.String); ok {
-						p.scope = string(v) == "branch" ? .Branch : .Uncommitted
+						p.scope = proto.parse_git_scope(string(v))
 					}
 				}
 			}
@@ -608,11 +603,11 @@ test_e7_e10_e11_sim_server_full_lifecycle_and_idempotency :: proc(t: ^testing.T)
 	_ = drain_to_server(t, &mock, &srv)
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, ALL_TOPICS), "back_wide_coding")
 
-	// 4b. P1/P5: Changing git_scope from .Uncommitted -> .Branch resubscribes git.status & git.diff (unsub before sub).
+	// 4b. P1/P5/S7-B: Changing git_scope from .Auto -> .Branch resubscribes git.status (unsub before sub).
 	view.shell.git_scope = .Branch
 	sync_subscriptions(view)
 	n_scope_frames := drain_to_server(t, &mock, &srv)
-	testing.expect_value(t, n_scope_frames, 4) // 2 unsubs + 2 subs
+	testing.expect_value(t, n_scope_frames, 2) // 1 unsub + 1 sub
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, ALL_TOPICS), "git_scope_branch")
 
 	// 5. Error + retry on transcript.entries: emitError does not kill server sub, so client sends unsub immediately, then retry sends fresh sub.
@@ -695,7 +690,6 @@ test_e8_all_topics_strict_subid_and_param_change_clearing :: proc(t: ^testing.T)
 	testing.expect_value(t, len(store.transcript_entries), 0)
 	testing.expect_value(t, len(store.files_entries), 0)
 	testing.expect_value(t, len(store.git_changed_files), 0)
-	testing.expect_value(t, len(store.git_hunks), 0)
 	testing.expect_value(t, len(store.terminals), 0)
 	testing.expect_value(t, store.session_info.overview.tokens_used, 0)
 	testing.expect_value(t, len(store.home_apps), 0)

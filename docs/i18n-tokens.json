@@ -441,6 +441,18 @@
       "en": "Just now",
       "zh-Hans": "刚刚"
     },
+    "common.time.minutes_ago": {
+      "en": "{count}m ago",
+      "zh-Hans": "{count} 分钟前"
+    },
+    "common.time.hours_ago": {
+      "en": "{count}h ago",
+      "zh-Hans": "{count} 小时前"
+    },
+    "common.time.days_ago": {
+      "en": "{count}d ago",
+      "zh-Hans": "{count} 天前"
+    },
     "common.time.since": {
       "en": "Since {time}",
       "zh-Hans": "自 {time} 起"
@@ -2978,8 +2990,24 @@
       "zh-Hans": "新建文件夹"
     },
     "changes.list_cut": {
-      "en": "File list is truncated because there are too many changes.",
-      "zh-Hans": "更改过多，文件列表已截断。"
+      "en": "More files changed than are listed.",
+      "zh-Hans": "还有更多已更改的文件未列出。"
+    },
+    "changes.stack_cut": {
+      "en": "Older commits aren't listed.",
+      "zh-Hans": "更早的提交未列出。"
+    },
+    "changes.many_files": {
+      "en": "Many files changed: pick one in the file list to see its diff.",
+      "zh-Hans": "更改的文件很多：在文件列表中选择一个以查看其差异。"
+    },
+    "changes.all_files": {
+      "en": "All files",
+      "zh-Hans": "所有文件"
+    },
+    "changes.no_newline": {
+      "en": "No newline at end of file",
+      "zh-Hans": "文件末尾没有换行符"
     },
     "files.load_failed": {
       "en": "Could not load folder.",
@@ -2994,11 +3022,11 @@
       "zh-Hans": "文件过大，已截断至 512 KB。"
     },
     "files.more_hidden.one": {
-      "en": "{count} more item not shown",
+      "en": "{count} more not shown",
       "zh-Hans": "还有 {count} 项未显示"
     },
     "files.more_hidden.other": {
-      "en": "{count} more items not shown",
+      "en": "{count} more not shown",
       "zh-Hans": "还有 {count} 项未显示"
     },
     "files.failed_retry": {

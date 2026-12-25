@@ -38,6 +38,11 @@ ui_key_eq :: #force_inline proc(a, b: UI_Key) -> bool {
 	return a.u64 == b.u64
 }
 
+ui_hash_str64 :: #force_inline proc(s: string) -> u64 {
+	h := hash.fnv64a(transmute([]u8)s)
+	return h == 0 ? 1 : h
+}
+
 ui_key_from_string :: proc(seed: UI_Key, s: string) -> UI_Key {
 	if len(s) == 0 do return ui_key_null()
 	// Support `###` (hash only suffix ignoring seed) and `##` (hash full string, display prefix)

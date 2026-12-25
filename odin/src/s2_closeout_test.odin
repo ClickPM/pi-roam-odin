@@ -214,8 +214,7 @@ test_n2_overlays_keep_the_page_they_cover :: proc(t: ^testing.T) {
 	v.shell.panes.split_count = 2
 	v.shell.panes.groups[1].active_tab = .Changes
 	sync_subscriptions(v)
-	so_snap(v, .Git_Status, "git.status", `{"session":"ses_a","branch":"main","changedFiles":[{"path":"kept_row.txt","status":"modified","additions":1,"deletions":0}]}`)
-	so_snap(v, .Git_Diff, "git.diff", `{"session":"ses_a","commits":[],"hunks":[]}`)
+	so_snap(v, .Git_Status, "git.status", `{"session":"ses_a","scope":"uncommitted","machine":"m1","root":"/repo","range":{"from":"HEAD","to":"working"},"branch":"main","changedFiles":[{"path":"kept_row.txt","status":"modified","additions":1,"deletions":0}]}`)
 	so_frame(v, 1.0)
 	testing.expect(t, so_has_text(v, "kept_row.txt"), "Changes must list the file")
 	so_clear_sends(&mock)

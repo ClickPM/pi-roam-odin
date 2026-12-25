@@ -714,14 +714,6 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 
 	{
 		context = view.ctx
-		proto.store_begin_topic_sub(&view.store, .Git_Diff, "s5b")
-	}
-	snap_git_df := `{"kind":"snap","subId":"s5b","topic":"git.diff","data":{"branch":"feat/p3-odin-7boards","baseBranch":"main","path":"odin/src/gpu/font.odin","hunks":[{"header":"@@ -1,4 +1,5 @@","lines":[{"kind":"add","oldLine":0,"newLine":42,"text":"oversample = 2"}]}]}}`
-	pi_odin_view_transport_recv(view, raw_data(snap_git_df), c.size_t(len(snap_git_df)), true)
-	testing.expect_value(t, len(view.store.git_hunks), 1)
-
-	{
-		context = view.ctx
 		proto.store_begin_topic_sub(&view.store, .Terminals_List, "s6")
 	}
 	snap_terms := `{"kind":"snap","subId":"s6","topic":"terminals.list","data":{"rows":[{"id":"t1","title":"pwsh — odin test","running":true}]}}`
@@ -5992,7 +5984,6 @@ test_h6_draft_merge_settings_ime_and_new_project_id :: proc(t: ^testing.T) {
 // ============================================================================
 
 SHARED_FIXTURE_GIT_STATUS        :: #load("../../plugin/test/fixtures/git.status.json")
-SHARED_FIXTURE_GIT_DIFF          :: #load("../../plugin/test/fixtures/git.diff.json")
 SHARED_FIXTURE_SETTINGS_OVERVIEW :: #load("../../plugin/test/fixtures/settings.overview.json")
 SHARED_FIXTURE_PREFERENCES       :: #load("../../plugin/test/fixtures/preferences.json")
 
@@ -6016,16 +6007,6 @@ test_p5_shared_fixtures_request_builders_and_backward_compat :: proc(t: ^testing
 	testing.expect_value(t, store.git_changed_folders[0].files, 142)
 	testing.expect(t, store.git_status_cut, "git.status fixture cut=true must be parsed")
 
-	proto.store_begin_topic_sub(&store, .Git_Diff, "s5")
-	ev_gd := proto.parse_stream_frame(&store, SHARED_FIXTURE_GIT_DIFF, true)
-	testing.expect_value(t, ev_gd.kind, proto.Stream_Event_Kind.Git_Updated)
-	testing.expect_value(t, store.git_diff_state, proto.Git_Read_State.Normal)
-	testing.expect_value(t, store.git_diff_path, "plugin/stream.ts")
-	testing.expect_value(t, len(store.git_commits), 2)
-	testing.expect_value(t, store.git_commits[0].at_ms, i64(1766563200000))
-	testing.expect_value(t, len(store.git_hunks), 1)
-	testing.expect(t, store.git_diff_truncated, "git.diff fixture truncated=true must be parsed")
-
 	proto.store_begin_topic_sub(&store, .Settings_Overview, "s6")
 	ev_set := proto.parse_stream_frame(&store, SHARED_FIXTURE_SETTINGS_OVERVIEW, true)
 	testing.expect_value(t, ev_set.kind, proto.Stream_Event_Kind.Settings_Updated)
@@ -6043,17 +6024,12 @@ test_p5_shared_fixtures_request_builders_and_backward_compat :: proc(t: ^testing
 	testing.expect(t, store.pref_language_known, "preferences fixture must mark pref_language_known")
 	testing.expect_value(t, store.pref_language, "zh-Hans")
 
-	// 2. replace_git / replace_diff state transitions (noRepository, unavailable) & old-plugin omission compatibility.
+	// 2. replace_git state transitions (noRepository, unavailable) & old-plugin omission compatibility.
 	ops_norepo := `{"kind":"ops","subId":"s4","ops":[{"op":"replace_git","state":"noRepository","changedFiles":[]}]}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)ops_norepo, true)
 	testing.expect_value(t, store.git_status_state, proto.Git_Read_State.No_Repository)
 	testing.expect_value(t, len(store.git_changed_folders), 0)
 	testing.expect(t, !store.git_status_cut, "cleared cut must reset to false")
-
-	ops_unavail := `{"kind":"ops","subId":"s5","ops":[{"op":"replace_diff","state":"unavailable","commits":[],"hunks":[]}]}`
-	_ = proto.parse_stream_frame(&store, transmute([]u8)ops_unavail, true)
-	testing.expect_value(t, store.git_diff_state, proto.Git_Read_State.Unavailable)
-	testing.expect(t, !store.git_diff_truncated, "cleared truncated must reset to false")
 
 	// Legacy plugin payload omitting all S2-B optional fields preserves existing behavior.
 	legacy_set := `{"kind":"snap","subId":"s6","topic":"settings.overview","data":{"things":[],"providers":[{"id":"p_old","name":"Old","connected":true}]}}`
@@ -6062,18 +6038,18 @@ test_p5_shared_fixtures_request_builders_and_backward_compat :: proc(t: ^testing
 	testing.expect_value(t, store.settings_providers[0].connected, true)
 	testing.expect_value(t, store.settings_providers[0].status, proto.Provider_Sign_In_Status.Unknown)
 
-	// 3. Request builders emit exact wire JSON for git scope, preferences sub, and preferences.set_language.
-	sub_gs_unc := proto.build_sub_git_status(&store, "ses_1")
-	defer delete(sub_gs_unc)
-	testing.expect(t, strings.contains(sub_gs_unc, `"topic":"git.status"`) && strings.contains(sub_gs_unc, `"scope":"uncommitted"`), "default git.status sub must include scope=uncommitted")
+	// 3. Request builders emit exact wire JSON for git scope/commit, git.patch, preferences sub, and preferences.set_language.
+	sub_gs_auto := proto.build_sub_git_status(&store, "ses_1")
+	defer delete(sub_gs_auto)
+	testing.expect(t, strings.contains(sub_gs_auto, `"topic":"git.status"`) && strings.contains(sub_gs_auto, `"scope":"auto"`), "default git.status sub must include scope=auto")
 
-	sub_gs_br := proto.build_sub_git_status(&store, "ses_1", .Branch)
+	sub_gs_br := proto.build_sub_git_status(&store, "ses_1", .Branch, "abc123")
 	defer delete(sub_gs_br)
-	testing.expect(t, strings.contains(sub_gs_br, `"scope":"branch"`), "git.status Branch sub must include scope=branch")
+	testing.expect(t, strings.contains(sub_gs_br, `"scope":"branch"`) && strings.contains(sub_gs_br, `"commit":"abc123"`), "git.status Branch sub must include scope=branch and commit")
 
-	sub_gd := proto.build_sub_git_diff(&store, "ses_1", "a.ts", "abc", .Branch)
-	defer delete(sub_gd)
-	testing.expect(t, strings.contains(sub_gd, `"topic":"git.diff"`) && strings.contains(sub_gd, `"path":"a.ts"`) && strings.contains(sub_gd, `"commit":"abc"`) && strings.contains(sub_gd, `"scope":"branch"`), "git.diff sub must encode path, commit, and scope")
+	call_gp := proto.build_call_git_patch(&store, "ses_1", "m1", "/repo", "base", "head", "b.ts", "a.ts")
+	defer delete(call_gp)
+	testing.expect(t, strings.contains(call_gp, `"method":"git.patch"`) && strings.contains(call_gp, `"previous":"a.ts"`), "git.patch call must encode machine, root, from, to, path, previous")
 
 	sub_pref := proto.build_sub_preferences(&store)
 	defer delete(sub_pref)
@@ -6860,14 +6836,14 @@ test_k2_coding_pane_subscription_lifecycle_and_stale_subid :: proc(t: ^testing.T
 	v.shell.panes.groups[0].active_tab = .Chat
 	v.shell.panes.groups[1].active_tab = .Changes
 
-	// Open ses_1 with Changes visible -> sessions.list + inbox.list + preferences + transcript + models.list + session.dock + git.status + git.diff = 8
+	// Open ses_1 with Changes visible -> sessions.list + inbox.list + preferences + transcript + models.list + session.dock + git.status = 7 (S7-B removed git.diff)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`))
 	apply_server_frames(&mock, &processed, &server_subs)
-	testing.expect_value(t, len(server_subs), 8)
+	testing.expect_value(t, len(server_subs), 7)
 	testing.expect_value(t, count_topic(&server_subs, "models.list"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "session.dock"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "git.status"), 1)
-	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 1)
+	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 0)
 
 	old_gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
 	defer delete(old_gs_sub)
@@ -6904,12 +6880,12 @@ test_k2_coding_pane_subscription_lifecycle_and_stale_subid :: proc(t: ^testing.T
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`))
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_3?app=pi.coding.app"}`))
 	apply_server_frames(&mock, &processed, &server_subs)
-	testing.expect_value(t, len(server_subs), 8)
+	testing.expect_value(t, len(server_subs), 7)
 	testing.expect_value(t, count_topic(&server_subs, "models.list"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "session.dock"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "transcript.entries"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "git.status"), 1)
-	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 1)
+	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 0)
 
 	// Late snap with old ses_1 subId must be completely discarded!
 	stale_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"stale-branch","baseBranch":"main","changedFiles":[{"path":"stale.odin","status":"M","additions":9,"deletions":0}]}}`, old_gs_sub)
@@ -6975,57 +6951,49 @@ test_k3_changes_scope_persistence_hunks_statuses_and_edge_cases :: proc(t: ^test
 	// Before git.status ready, Changes tab must NOT display a badge count; no Unified/Split controls.
 	testing.expect(t, !has_text(v, "Unified"), "Changes must not show dead Unified control")
 	testing.expect(t, !has_text(v, "Split"), "Changes must not show dead Split control")
-	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Uncommitted)
+	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Auto)
 
-	// Feed git.status with all 6 status kinds + folders + cut + binary file, and multi-hunk truncated diff
-	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/k3","baseBranch":"main","cut":true,"folders":[{"path":"assets/generated","files":140}],"changedFiles":[{"path":"a.odin","status":"A","additions":10,"deletions":0},{"path":"m.odin","status":"M","additions":4,"deletions":2},{"path":"d.odin","status":"D","additions":0,"deletions":5},{"path":"r.odin","status":"R","additions":1,"deletions":1},{"path":"c.odin","status":"C","additions":2,"deletions":0},{"path":"t.odin","status":"T","additions":0,"deletions":0},{"path":"icon.png","status":"M","additions":0,"deletions":0,"binary":true},{"path":"mode.sh","status":"M","additions":0,"deletions":0}]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
+	// Feed git.status with statuses + folders + cut + binary file + mode-only file (S7-B data plane)
+	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"session":"ses_a","scope":"uncommitted","machine":"m1","root":"/repo","range":{"from":"HEAD","to":"working"},"branch":"feat/k3","baseBranch":"main","cut":true,"folders":[{"path":"assets/generated","files":140}],"changedFiles":[{"path":"a.odin","status":"A","additions":10,"deletions":0},{"path":"m.odin","status":"M","additions":4,"deletions":2},{"path":"d.odin","status":"D","additions":0,"deletions":5},{"path":"r.odin","status":"R","previous":"old_r.odin","additions":1,"deletions":1},{"path":"c.odin","status":"C","additions":2,"deletions":0},{"path":"t.odin","status":"T","additions":0,"deletions":0},{"path":"icon.png","status":"M","additions":0,"deletions":0,"binary":true},{"path":"mode.sh","status":"M","additions":0,"deletions":0}]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
 	pi_odin_view_transport_recv(v, raw_data(gs_snap), c.size_t(len(gs_snap)), true)
-	gd_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.diff","data":{"branch":"feat/k3","baseBranch":"main","path":"a.odin","truncated":true,"hunks":[{"header":"@@ -1,2 +1,3 @@","lines":[{"kind":"ctx","oldLine":1,"newLine":1,"text":"package demo"},{"kind":"add","oldLine":0,"newLine":2,"text":"x := 1"}]},{"header":"@@ -20,2 +21,2 @@","lines":[{"kind":"del","oldLine":20,"newLine":0,"text":"old_fn()"},{"kind":"add","oldLine":0,"newLine":21,"text":"new_fn()"}]}]}}`, proto.store_topic_sub_id(&v.store, .Git_Diff))
-	pi_odin_view_transport_recv(v, raw_data(gd_snap), c.size_t(len(gd_snap)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.2
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1 // 150ms dwell dispatches git.patch calls
+
+	// Reply to git.patch for a.odin (multi-hunk truncated) and mode.sh (no text change)
+	for msg in mock.transport_sends {
+		if !strings.contains(msg, `"method":"git.patch"`) do continue
+		pval, perr := json.parse_string(msg)
+		if perr != .None do continue
+		defer json.destroy_value(pval)
+		obj, ok := pval.(json.Object)
+		if !ok do continue
+		cid, _ := obj["callId"].(json.String)
+		params, _ := obj["params"].(json.Object)
+		path, _ := params["path"].(json.String)
+		if path == "a.odin" {
+			res := tjson_id(`{"kind":"result","callId":"%s","data":{"text":"diff --git a/a.odin b/a.odin\n--- /dev/null\n+++ b/a.odin\n@@ -1,2 +1,3 @@\n package demo\n+x := 1\n@@ -20,2 +21,2 @@\n-old_fn()\n+new_fn()\n","cut":true}}`, cid)
+			pi_odin_view_transport_recv(v, raw_data(res), c.size_t(len(res)), true)
+		} else if path == "mode.sh" {
+			res := tjson_id(`{"kind":"result","callId":"%s","data":{"text":"diff --git a/mode.sh b/mode.sh\nold mode 100644\nnew mode 100755\n","cut":false}}`, cid)
+			pi_odin_view_transport_recv(v, raw_data(res), c.size_t(len(res)), true)
+		}
+	}
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 
-	// Verify tab badge shows 8, statuses, folders, cut, multi-hunks, truncated notice
-	testing.expect(t, has_text(v, "8"), "Changes tab badge should show 8 changed files when ready for current session")
+	// Verify statuses (Modified has NO pill per B11), folders, cut, multi-hunks, truncated notice, binary & no-text notes
 	testing.expect(t, has_text(v, "Added"), "Added status badge")
-	testing.expect(t, has_text(v, "Modified"), "Modified status badge")
+	testing.expect(t, !has_text(v, "Modified"), "B11: Modified files must NOT show status badge")
 	testing.expect(t, has_text(v, "Deleted"), "Deleted status badge")
 	testing.expect(t, has_text(v, "Renamed"), "Renamed status badge")
 	testing.expect(t, has_text(v, "Copied"), "Copied status badge")
 	testing.expect(t, has_text(v, "Type changed"), "Typechange status badge")
 	testing.expect(t, has_text(v, "assets/generated"), "Collapsed folder path")
 	testing.expect(t, has_text(v, "140 files"), "Collapsed folder count")
-	testing.expect(t, has_text(v, "File list is truncated"), "Cut banner")
-	testing.expect(t, has_text(v, "@@ -1,2 +1,3 @@"), "First hunk header")
-	testing.expect(t, has_text(v, "@@ -20,2 +21,2 @@"), "Second hunk header")
+	testing.expect(t, has_text(v, "More files changed than are listed."), "Cut banner")
+	testing.expect(t, has_text(v, "@@ -1 +1 @@"), "First hunk header")
+	testing.expect(t, has_text(v, "@@ -20 +21 @@"), "Second hunk header")
 	testing.expect(t, has_text(v, "This diff is too large"), "Truncated diff banner")
-
-	// Click binary file `icon.png` -> resubscribes git.diff with path=icon.png; empty hunks shows binary copy
-	if br, ok := find_box(v, "icon.png"); ok {
-		click_at(v, (br.x0 + br.x1) * 0.5, (br.y0 + br.y1) * 0.5, t_now); t_now += 0.1
-	} else {
-		testing.fail_now(t, "icon.png row not found")
-	}
-	testing.expect_value(t, v.shell.git_diff_path, "icon.png")
-	gd_bin := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.diff","data":{"branch":"feat/k3","baseBranch":"main","path":"icon.png","hunks":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Diff))
-	pi_odin_view_transport_recv(v, raw_data(gd_bin), c.size_t(len(gd_bin)), true)
-	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 	testing.expect(t, has_text(v, "Binary file"), "Binary diff must show binary explanation")
-
-	// Click non-binary file with no text changes `mode.sh` -> shows no-text-change copy
-	if mr, ok := find_box(v, "mode.sh"); ok {
-		click_at(v, (mr.x0 + mr.x1) * 0.5, (mr.y0 + mr.y1) * 0.5, t_now); t_now += 0.1
-	} else {
-		testing.fail_now(t, "mode.sh row not found")
-	}
-	gd_notext := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.diff","data":{"branch":"feat/k3","baseBranch":"main","path":"mode.sh","hunks":[]}}`, proto.store_topic_sub_id(&v.store, .Git_Diff))
-	pi_odin_view_transport_recv(v, raw_data(gd_notext), c.size_t(len(gd_notext)), true)
-	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
-	testing.expect(t, has_text(v, "No text changed"), "Non-binary empty diff must show no-text-change explanation")
-
-	// Disappearing selected file (`mode.sh` removed from git.status) falls back to auto-select ("")
-	gs_less := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/k3","baseBranch":"main","changedFiles":[{"path":"a.odin","status":"A","additions":10,"deletions":0}]}}`, proto.store_topic_sub_id(&v.store, .Git_Status))
-	pi_odin_view_transport_recv(v, raw_data(gs_less), c.size_t(len(gs_less)), true)
-	testing.expect_value(t, v.shell.git_diff_path, "")
 
 	// Switch scope to Branch -> clears old content immediately, enters Loading, resubscribes with scope="branch"
 	old_gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
@@ -7052,9 +7020,9 @@ test_k3_changes_scope_persistence_hunks_statuses_and_edge_cases :: proc(t: ^test
 	pi_odin_view_transport_recv(v, raw_data(late_uncomm), c.size_t(len(late_uncomm)), true)
 	testing.expect_value(t, len(v.store.git_changed_files), 0)
 
-	// Switch to ses_b -> defaults to Uncommitted; switch back to ses_a -> remembers Branch!
+	// Switch to ses_b -> defaults to Auto (B8); switch back to ses_a -> remembers Branch!
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_b?app=pi.coding.app"}`))
-	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Uncommitted)
+	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Auto)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_a?app=pi.coding.app"}`))
 	testing.expect_value(t, v.shell.git_scope, proto.Git_Scope.Branch)
 }
@@ -7110,12 +7078,17 @@ test_k4_files_navigation_bounds_and_read_states :: proc(t: ^testing.T) {
 		return ""
 	}
 
-	// Unit boundary check on files_can_go_up / files_parent_path
-	testing.expect(t, !ui.files_can_go_up("/repo", "/repo"), "cannot go up at root")
-	testing.expect(t, !ui.files_can_go_up("/repo2", "/repo"), "prefix sibling is not a child")
-	testing.expect(t, ui.files_can_go_up("/repo/src", "/repo"), "can go up from child")
-	testing.expect_value(t, ui.files_parent_path("/repo/src", "/repo"), "")
-	testing.expect_value(t, ui.files_parent_path("/repo/src/ui", "/repo"), "/repo/src")
+	// Unit boundary check on actual path helpers (`path_is_below` / `path_parent`)
+	d_eq, ok_eq := proto.path_is_below("/repo", "/repo")
+	testing.expect(t, ok_eq && d_eq == 0, "at root has depth 0")
+	_, ok_sib := proto.path_is_below("/repo", "/repo2")
+	testing.expect(t, !ok_sib, "prefix sibling is not a child")
+	d_ch, ok_ch := proto.path_is_below("/repo", "/repo/src")
+	testing.expect(t, ok_ch && d_ch == 1, "child is below root")
+	par1, _ := proto.path_parent("/repo/src", context.temp_allocator)
+	testing.expect_value(t, par1, "/repo")
+	par2, _ := proto.path_parent("/repo/src/ui", context.temp_allocator)
+	testing.expect_value(t, par2, "/repo/src")
 
 	pi_odin_view_transport_open(v)
 	hello := `{"kind":"hello","v":1,"p4":"1.11.0","rootWorkspace":"ws_root"}`
@@ -7138,7 +7111,7 @@ test_k4_files_navigation_bounds_and_read_states :: proc(t: ^testing.T) {
 	// S7-A A5/A6: At working folder root: old "Parent folder" button is gone, replaced by "Parent folders" PathMenu trigger; hidden count notice shown (205 - 3 = 202)
 	_, has_up := find_btn(v, "Parent folder")
 	testing.expect(t, !has_up, "Old Parent folder button must NOT appear")
-	testing.expect(t, has_text(v, "202 more items not shown"), "Hidden items count notice must appear when total > len(entries)")
+	testing.expect(t, has_text(v, "202 more not shown"), "Hidden items count notice must appear when total > len(entries)")
 
 	// S7-A A5: Clicking directory `src` expands it in-place via files.list instead of changing root
 	if dr, ok := find_btn(v, "src"); ok {
@@ -7510,37 +7483,53 @@ test_k7_virtualized_10000_lines_file_and_diff :: proc(t: ^testing.T) {
 	testing.expect(t, !pi_odin_view_frame(v, t_now + 0.016), "Settled 10,000-line file must not render idle frames")
 	testing.expect_value(t, mock.request_frame_count, rf_before)
 
-	// ---- Part B: 10,000-line Multi-Hunk Diff ----
+	// ---- Part B: 10,000-line Multi-Hunk Diff (S7-B git.patch) ----
 	v.shell.panes.groups[1].active_tab = .Changes
 	sync_subscriptions(v)
 	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
 	defer delete(gs_sub)
-	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/big","baseBranch":"main","changedFiles":[{"path":"big.odin","status":"M","additions":10000,"deletions":0}]}}`, gs_sub)
+	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"session":"ses_alpha_1","scope":"uncommitted","machine":"m1","root":"/repo","range":{"from":"HEAD","to":"working"},"branch":"feat/big","baseBranch":"main","changedFiles":[{"path":"big.odin","status":"M","additions":10000,"deletions":0}]}}`, gs_sub)
 	pi_odin_view_transport_recv(v, raw_data(gs_snap), c.size_t(len(gs_snap)), true)
+	// >2000 lines defaults to collapsed; explicitly open and allow >256KB display to test 10,000-line virtualization.
+	ui.changes_set_opened(&v.shell, "big.odin", true)
+	v.shell.changes.large_shown[strings.clone("big.odin")] = true
 
-	// Populate 10 hunks x 1,000 lines = 10,000 diff lines directly in store (matches parsed Git_Diff_Hunk layout)
-	proto.store_clear_topic_data(&v.store, .Git_Diff)
-	v.store.topics[.Git_Diff].status = .Ready
-	v.store.git_diff_session = strings.clone("ses_alpha_1")
-	v.store.git_diff_path = strings.clone("big.odin")
+	// Build unified patch with 10 hunks x 1,000 lines = 10,000 diff lines
+	pb: strings.Builder
+	strings.builder_init(&pb)
+	defer strings.builder_destroy(&pb)
+	strings.write_string(&pb, "diff --git a/big.odin b/big.odin\n--- a/big.odin\n+++ b/big.odin\n")
 	for hi in 0 ..< 10 {
-		h: proto.Git_Diff_Hunk
-		h.header = fmt.aprintf("@@ -%d,1 +%d,1000 @@", hi * 1000 + 1, hi * 1000 + 1)
+		fmt.sbprintf(&pb, "@@ -%d,1 +%d,1000 @@\n", hi * 1000 + 1, hi * 1000 + 1)
 		for li in 0 ..< 1000 {
 			num := hi * 1000 + li + 1
-			dl: proto.Git_Diff_Line
-			dl.kind = strings.clone("add")
-			dl.new_line = num
 			if num % 100 == 0 {
-				dl.text = fmt.aprintf("diff_line_%d very long wrapped code expression alpha_beta_gamma delta_epsilon_zeta eta_theta_iota kappa_lambda_mu nu_xi_omicron", num)
+				fmt.sbprintf(&pb, "+diff_line_%d very long wrapped code expression alpha_beta_gamma delta_epsilon_zeta eta_theta_iota kappa_lambda_mu nu_xi_omicron\n", num)
 			} else {
-				dl.text = fmt.aprintf("diff_line_%d", num)
+				fmt.sbprintf(&pb, "+diff_line_%d\n", num)
 			}
-			append(&h.lines, dl)
 		}
-		append(&v.store.git_hunks, h)
 	}
-	v.store.git_diff_rev += 1
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+	t_now += 0.2
+	_ = pi_odin_view_frame(v, t_now)
+	gp_cid := ""
+	for i := len(mock.transport_sends) - 1; i >= 0; i -= 1 {
+		if strings.contains(mock.transport_sends[i], `"method":"git.patch"`) {
+			if pval, perr := json.parse_string(mock.transport_sends[i]); perr == .None {
+				defer json.destroy_value(pval)
+				if obj, ok := pval.(json.Object); ok {
+					if cid, cok := obj["callId"].(json.String); cok {
+						gp_cid = strings.clone(cid, context.temp_allocator)
+						break
+					}
+				}
+			}
+		}
+	}
+	testing.expect(t, len(gp_cid) > 0, "10k diff test must dispatch git.patch")
+	ui.changes_handle_patch_result(&v.shell, &v.store, gp_cid, "ses_alpha_1", "big.odin", strings.to_string(pb), false)
 
 	view_mark_dirty(v)
 	settle_frames(v, &t_now)
@@ -7910,26 +7899,40 @@ test_l1_virtualized_512kb_single_line_and_11k_tabs :: proc(t: ^testing.T) {
 	testing.expect(t, !pi_odin_view_frame(v, t_now + 0.016), "Settled 512 KB single-line file must not request idle frames")
 	testing.expect_value(t, mock.request_frame_count, rf_before)
 
-	// ---- Part B: 512 KiB single-line Diff ----
+	// ---- Part B: 512 KiB single-line Diff (S7-B git.patch + large-diff reveal) ----
 	v.shell.panes.groups[1].active_tab = .Changes
 	sync_subscriptions(v)
 	gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
 	defer delete(gs_sub)
-	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"branch":"feat/min","baseBranch":"main","changedFiles":[{"path":"bundle.min.js","status":"M","additions":1,"deletions":0}]}}`, gs_sub)
+	gs_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"git.status","data":{"session":"ses_alpha_1","scope":"uncommitted","machine":"m1","root":"/repo","range":{"from":"HEAD","to":"working"},"branch":"feat/min","baseBranch":"main","changedFiles":[{"path":"bundle.min.js","status":"M","additions":1,"deletions":0}]}}`, gs_sub)
 	pi_odin_view_transport_recv(v, raw_data(gs_snap), c.size_t(len(gs_snap)), true)
+	v.shell.changes.large_shown[strings.clone("bundle.min.js")] = true
 
 	s_diff_512k := make_single_line_payload(512 * 1024, "START_OF_512KB_DIFF ", " END_OF_512KB_DIFF")
 	defer delete(s_diff_512k)
+	patch_512k := strings.concatenate({"diff --git a/bundle.min.js b/bundle.min.js\n--- /dev/null\n+++ b/bundle.min.js\n@@ -0,0 +42,1 @@\n+", s_diff_512k, "\n"})
+	defer delete(patch_512k)
 
-	proto.store_clear_topic_data(&v.store, .Git_Diff)
-	v.store.topics[.Git_Diff].status = .Ready
-	v.store.git_diff_session = strings.clone("ses_alpha_1")
-	v.store.git_diff_path = strings.clone("bundle.min.js")
-	h: proto.Git_Diff_Hunk
-	h.header = strings.clone("@@ -0,0 +42,1 @@")
-	append(&h.lines, proto.Git_Diff_Line{kind = strings.clone("add"), new_line = 42, text = strings.clone(s_diff_512k)})
-	append(&v.store.git_hunks, h)
-	v.store.git_diff_rev += 1
+	view_mark_dirty(v)
+	settle_frames(v, &t_now)
+	t_now += 0.2
+	_ = pi_odin_view_frame(v, t_now)
+	gp_cid := ""
+	for i := len(mock.transport_sends) - 1; i >= 0; i -= 1 {
+		if strings.contains(mock.transport_sends[i], `"method":"git.patch"`) {
+			if pval, perr := json.parse_string(mock.transport_sends[i]); perr == .None {
+				defer json.destroy_value(pval)
+				if obj, ok := pval.(json.Object); ok {
+					if cid, cok := obj["callId"].(json.String); cok {
+						gp_cid = strings.clone(cid, context.temp_allocator)
+						break
+					}
+				}
+			}
+		}
+	}
+	testing.expect(t, len(gp_cid) > 0, "512 KB diff test must dispatch git.patch")
+	ui.changes_handle_patch_result(&v.shell, &v.store, gp_cid, "ses_alpha_1", "bundle.min.js", patch_512k, false)
 
 	stats = {}
 	view_mark_dirty(v)
@@ -8111,7 +8114,8 @@ test_l5_files_root_preserved_across_project_roundtrip_and_reconnect :: proc(t: ^
 	ret_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo/src","entries":[{"name":"main.odin","path":"/repo/src/main.odin","kind":"file"}]}}`, ft_sub_ret)
 	pi_odin_view_transport_recv(v, raw_data(ret_snap), c.size_t(len(ret_snap)), true)
 	testing.expect_value(t, v.store.files_root_path, "/repo")
-	testing.expect(t, ui.files_can_go_up(v.store.files_path, v.store.files_root_path), "L5: Must still be able to go up after returning from Project route")
+	d_ret, ok_ret := proto.path_is_below(v.store.files_root_path, v.store.files_path)
+	testing.expect(t, ok_ret && d_ret > 0, "L5: Must still be below root after returning from Project route")
 
 	// Case 2: Disconnect & reconnect while in `/repo/src` must never overwrite working folder with `/repo/src`
 	pi_odin_view_transport_closed(v, 1006)
@@ -8121,7 +8125,8 @@ test_l5_files_root_preserved_across_project_roundtrip_and_reconnect :: proc(t: ^
 	rec_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_alpha_1","path":"/repo/src","entries":[{"name":"main.odin","path":"/repo/src/main.odin","kind":"file"}]}}`, ft_sub_rec)
 	pi_odin_view_transport_recv(v, raw_data(rec_snap), c.size_t(len(rec_snap)), true)
 	testing.expect_value(t, v.store.files_root_path, "/repo")
-	testing.expect(t, ui.files_can_go_up(v.store.files_path, v.store.files_root_path), "L5: Must still be able to go up after reconnect in subdirectory")
+	d_rec, ok_rec := proto.path_is_below(v.store.files_root_path, v.store.files_path)
+	testing.expect(t, ok_rec && d_rec > 0, "L5: Must still be below root after reconnect in subdirectory")
 }
 
 @(test)

@@ -248,25 +248,6 @@ path_below :: proc(folder, path: string, allocator := context.temp_allocator) ->
 	return out, true
 }
 
-// Formats full path `path` relative to `home` (`~` or `~/...` / `~\...`).
-// Returns ("", false) if `path` is outside `home` or if `home` itself is a root (`/` or `C:\`).
-path_from_home :: proc(path, home: string, allocator := context.temp_allocator) -> (string, bool) {
-	home_parts, ok_h := path_parts(home, "", context.temp_allocator)
-	if !ok_h || len(home_parts.names) == 0 do return "", false
-	below, ok_b := path_below(home, path, context.temp_allocator)
-	if !ok_b do return "", false
-	if len(below) == 0 do return strings.clone("~", allocator), true
-
-	sep := path_sep_string(home_parts.system)
-	b := strings.builder_make(0, 1 + len(below) * 12, allocator)
-	strings.write_byte(&b, '~')
-	for name in below {
-		strings.write_string(&b, sep)
-		strings.write_string(&b, name)
-	}
-	return strings.to_string(b), true
-}
-
 // Returns the outermost folder in `reach` that holds `path` (maximum depth below it).
 // When `len(reach) == 0`, returns ("", false) meaning no reach restriction (up to filesystem root).
 // When `len(reach) > 0` and none holds `path`, returns (`path`, true) as the floor (matching upstream `topOf`).

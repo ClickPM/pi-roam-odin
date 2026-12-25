@@ -152,6 +152,8 @@ export type FileTreeEntry = {
 
 export type FilesReadState = "unavailable";
 
+export type FilesAccessKind = "use" | "read";
+
 export type FilesTreeSnap = {
 	readonly session: string;
 	readonly path: string;
@@ -159,6 +161,7 @@ export type FilesTreeSnap = {
 	readonly error?: string;
 	readonly total?: number;
 	readonly home?: string;
+	readonly access?: FilesAccessKind;
 	readonly reach?: readonly string[];
 	readonly entries: readonly FileTreeEntry[];
 };
@@ -512,6 +515,7 @@ export type FilesTreeOp = {
 	readonly error?: string;
 	readonly total?: number;
 	readonly home?: string;
+	readonly access?: FilesAccessKind;
 	readonly reach?: readonly string[];
 	readonly entries: readonly FileTreeEntry[];
 };

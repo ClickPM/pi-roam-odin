@@ -126,6 +126,7 @@ import {
 	FILES_LIST_MAX_JSON_BYTES,
 	FILES_SEARCH_RESULTS_MAX,
 	type FileSearchItem,
+	type FilesAccessKind,
 	type FilesTreeSnap,
 	type FileTreeEntry,
 	GIT_PATCH_MAX_JSON_BYTES,
@@ -2458,6 +2459,7 @@ function filesTreeEnvelopeBytes(
 	path: string,
 	proj: FilesTreeStatusProjection,
 	home?: string,
+	access?: FilesAccessKind,
 	reach?: readonly string[],
 ): number {
 	const emptySnap: FilesTreeSnap = {
@@ -2467,6 +2469,7 @@ function filesTreeEnvelopeBytes(
 		...(proj.error !== undefined ? { error: proj.error } : {}),
 		...(proj.total !== undefined ? { total: proj.total } : {}),
 		...(home !== undefined ? { home } : {}),
+		...(access !== undefined ? { access } : {}),
 		...(reach !== undefined ? { reach } : {}),
 		entries: [],
 	};
@@ -2492,9 +2495,10 @@ function buildFilesTreeSnap(
 	rawEntries: readonly FileTreeEntry[],
 	proj: FilesTreeStatusProjection,
 	home?: string,
+	access?: FilesAccessKind,
 	reach?: readonly string[],
 ): FilesTreeSnap {
-	const overhead = filesTreeEnvelopeBytes(subId, session, path, proj, home, reach);
+	const overhead = filesTreeEnvelopeBytes(subId, session, path, proj, home, access, reach);
 	const { entries } = capFileEntriesToFrameBudget(rawEntries, overhead);
 	return {
 		session,
@@ -2503,6 +2507,7 @@ function buildFilesTreeSnap(
 		...(proj.error !== undefined ? { error: proj.error } : {}),
 		...(proj.total !== undefined ? { total: proj.total } : {}),
 		...(home !== undefined ? { home } : {}),
+		...(access !== undefined ? { access } : {}),
 		...(reach !== undefined ? { reach } : {}),
 		entries,
 	};
@@ -2520,6 +2525,7 @@ function sameFilesTreeSnap(a: FilesTreeSnap, b: FilesTreeSnap): boolean {
 		a.error === b.error &&
 		a.total === b.total &&
 		a.home === b.home &&
+		a.access === b.access &&
 		sameOptionalStrings(a.reach, b.reach) &&
 		sameFileEntries(a.entries, b.entries)
 	);
@@ -2789,8 +2795,13 @@ function projectHomeRead(home: HomeRead | undefined): string | undefined {
 	return home !== undefined && home.kind === "found" ? home.home : undefined;
 }
 
-function projectFilesReach(reach: FilesReach | undefined): readonly string[] | undefined {
-	return reach !== undefined && reach.kind === "read" ? [...reach.folders] : undefined;
+function projectFilesAccess(reach: FilesReach | undefined): {
+	readonly access?: FilesAccessKind;
+	readonly reach?: readonly string[];
+} {
+	if (reach === undefined) return {};
+	if (reach.kind === "use") return { access: "use" };
+	return { access: "read", reach: [...reach.folders] };
 }
 
 async function subscribeFilesTree(
@@ -2823,6 +2834,7 @@ async function subscribeFilesTree(
 		const hidden = params.hidden === true;
 
 		let currentHome: string | undefined;
+		let currentAccess: FilesAccessKind | undefined;
 		let currentReach: readonly string[] | undefined;
 		let initialEmitted = false;
 		let lastEmittedSnap: FilesTreeSnap | undefined;
@@ -2837,6 +2849,7 @@ async function subscribeFilesTree(
 				handle.getEntries(),
 				handle.getStatus(),
 				currentHome,
+				currentAccess,
 				currentReach,
 			);
 			if (lastEmittedSnap !== undefined && sameFilesTreeSnap(lastEmittedSnap, nextSnap)) return;
@@ -2849,6 +2862,7 @@ async function subscribeFilesTree(
 					...(nextSnap.error !== undefined ? { error: nextSnap.error } : {}),
 					...(nextSnap.total !== undefined ? { total: nextSnap.total } : {}),
 					...(nextSnap.home !== undefined ? { home: nextSnap.home } : {}),
+					...(nextSnap.access !== undefined ? { access: nextSnap.access } : {}),
 					...(nextSnap.reach !== undefined ? { reach: nextSnap.reach } : {}),
 					entries: nextSnap.entries,
 				},
@@ -2856,7 +2870,7 @@ async function subscribeFilesTree(
 		};
 
 		const getOverhead = (proj: FilesTreeStatusProjection): number =>
-			filesTreeEnvelopeBytes(subId, session, targetPath, proj, currentHome, currentReach);
+			filesTreeEnvelopeBytes(subId, session, targetPath, proj, currentHome, currentAccess, currentReach);
 
 		try {
 			handle = await openFolderListing(ctx, subCtx, {
@@ -2906,13 +2920,14 @@ async function subscribeFilesTree(
 			settled.entries,
 			settled.status,
 			currentHome,
+			currentAccess,
 			currentReach,
 		);
 		lastEmittedSnap = initialSnap;
 		initialEmitted = true;
 		emitter.emitSnap(initialSnap);
 
-		// Read `home` and `reach` asynchronously after the initial snap so they never delay or fail the listing.
+		// Read `home` and `access`/`reach` asynchronously after the initial snap so they never delay or fail the listing.
 		queueMicrotask(() => {
 			if (bag.closed || subCtx.abortSignal?.aborted) return;
 			void (async () => {
@@ -2952,14 +2967,18 @@ async function subscribeFilesTree(
 								return;
 							}
 							bag.addWatch(accessWatch);
-							currentReach = projectFilesReach(accessWatch.value);
+							const projected = projectFilesAccess(accessWatch.value);
+							currentAccess = projected.access;
+							currentReach = projected.reach;
 							accessWatch.start(async (call) => {
 								if (bag.closed) return;
-								currentReach = call.kind === "value" ? projectFilesReach(call.value) : undefined;
+								const next = call.kind === "value" ? projectFilesAccess(call.value) : {};
+								currentAccess = next.access;
+								currentReach = next.reach;
 								publishIfChanged();
 							});
 						} catch {
-							// `reach` is optional; omit on failure.
+							// `access`/`reach` is optional; omit on failure.
 						}
 					}
 
@@ -3305,21 +3324,20 @@ async function subscribeGitStatus(
 			}
 		};
 
-		let rev = 1;
-		const initialSnap = await readGitStatus(rev);
-		if (bag.closed || subCtx.abortSignal?.aborted) {
-			bag.dispose();
-			return bag.dispose;
-		}
-		emitter.emitSnap(initialSnap);
-
 		// Refresh git status whenever the session's workspace activity advances (a turn or tool round settles).
-		// Multiple activities during an in-flight reread coalesce into one reread after it completes.
+		// Start watching activity BEFORE the initial read so a turn ending mid-read is never missed (B6);
+		// multiple activities during an in-flight read coalesce into one follow-up reread after it completes.
 		// Every completed reread pushes `replace_git` with `rev + 1` even if file counts look unchanged.
+		let rev = 1;
+		let initialEmitted = false;
 		let rereading = false;
 		let dirty = false;
 		const triggerReread = async (): Promise<void> => {
 			if (bag.closed || subCtx.abortSignal?.aborted) return;
+			if (!initialEmitted) {
+				dirty = true;
+				return;
+			}
 			if (rereading) {
 				dirty = true;
 				return;
@@ -3360,6 +3378,17 @@ async function subscribeGitStatus(
 			}
 		} catch (error) {
 			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		const initialSnap = await readGitStatus(rev);
+		if (bag.closed || subCtx.abortSignal?.aborted) {
+			bag.dispose();
+			return bag.dispose;
+		}
+		initialEmitted = true;
+		emitter.emitSnap(initialSnap);
+		if (dirty) {
+			void triggerReread();
 		}
 
 		return bag.dispose;
