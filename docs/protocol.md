@@ -292,7 +292,7 @@
 | 位置 | 新增 |
 | :--- | :--- |
 | `files.tree` 参数 | `hidden?: boolean` |
-| `files.tree` 的快照与 `replace_tree` | `home?: string`、`reach?: string[]`；条目增加 `link?: true` |
+| `files.tree` 的快照与 `replace_tree` | `home?: string`、`access?: "use"\|"read"`、`reach?: string[]`；条目增加 `link?: true` |
 | 方法 `files.list` | `{ session: string, path: string, hidden?: boolean }` -> `{ path, total?: number, entries }`，`entries` 与 `files.tree` 相同 |
 | 方法 `files.info` | `{ session: string, path: string }` -> `{ path: string, kind: "file"\|"dir", size?: number }` |
 | `git.status` 参数 | `scope` 增加取值 `"auto"`；`commit?: string` |
@@ -307,10 +307,11 @@
   - 上游每页 200 项。插件用 `more` 继续取，最多 2000 项，整帧 JSON 不超过 `768 KiB`；`total` 仍是目录里的总数，界面用它说明还有多少项没显示。
   - `link: true`：上游 `kind` 为 `symlink` 的条目，`kind` 仍是 `"file"`。它指向什么由 `files.info` 回答。
   - `files.list` 读不到目录时返回 `error`，`message` 是上游 `ReadFailure.details` 或拒绝的原文。首次读取还没完成时等它完成，不返回空列表。
-- **`home` 与 `reach`**（上游 `Files.home` 与 `Files.access`）：
+- **`home`、`access` 与 `reach`**（上游 `Files.home` 与 `Files.access`）：
   - `home` 是那台机器的主目录（`HomeRead.kind === "found"`），用来把路径写成 `~`。读不到时省略。
   - `reach` 只在当前用户对机器只有读权限（`FilesReach.kind === "read"`）时带上，内容是能到达的目录；有使用权限时省略，表示整台机器都能到达。
-  - 两项都不能推迟首个 `snap`，也不能让它失败：来不及就先发列表，读到后用 `replace_tree` 补上。
+  - `access` 是当前用户对那台机器的权限，读到 `Files.access` 之后才带上。带上时 `reach` 以这一帧为准：`"use"` 没有边界，`"read"` 的边界就是 `reach`（可以是空数组）。
+  - 三项都不能推迟首个 `snap`，也不能让它失败：来不及就先发列表，读到后用 `replace_tree` 补上。所以**没有 `home` 或 `access` 只表示还没读到**，客户端沿用同一个会话里上一次的值，不能当成已经清空。
 - **`files.info`**（上游 `Files.info`）：`path` 是解析链接之后的完整路径。链接失效、没有权限时返回上游的 `error` 原文。
 - **`git.status` 的 `scope: "auto"` 与 `commit`**（上游 `Stack.revisions`）：
   - `"auto"`：有未提交的更改时等于 `"uncommitted"`，否则等于 `"branch"`，与上游界面默认的选择相同。结果里的 `scope` 是实际使用的范围，每次重读都重新判断。
