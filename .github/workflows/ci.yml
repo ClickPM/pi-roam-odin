@@ -137,6 +137,13 @@ jobs:
         run: |
           odin version
           dotnet --version
+      - name: List installed Segoe UI faces
+        # The Windows glyph path depends on which faces GDI can resolve, so keep them visible in the log.
+        shell: pwsh
+        run: |
+          Get-ChildItem C:\Windows\Fonts -Filter "seg*" | Select-Object Name, Length | Format-Table -AutoSize
+          Add-Type -AssemblyName System.Drawing
+          (New-Object System.Drawing.Text.InstalledFontCollection).Families.Name | Where-Object { $_ -match 'Segoe UI|YaHei|Cascadia' }
       - name: Check Odin sources
         shell: pwsh
         run: odin check odin/src -no-entry-point
