@@ -266,3 +266,23 @@
   - `running` 从大于 0 变为 0 时，等 1.5 秒再推送，期间又有子 Agent 运行就不推送。上游界面也这样做，避免主 Agent 接着派活时闪烁。`total` 变为 0 时立即推送。
   - `elevations` 是这个会话的 Agent 当前持有管理员权限的位置数。
   - 两项各自独立：读不到哪一项就省略哪一项，不报错，也不用 `0` 代替。
+
+### 2.7 S6 扩展：引用文件 (`v1` 向后兼容扩展)
+
+| 位置 | 新增 |
+| :--- | :--- |
+| 方法 `files.search` | `{ session: string, query: string }` -> `{ files: Array<{ label, machine, path, kind: "file"\|"directory" }>, partial?: true }` |
+| 方法 `transcript.send` | 参数增加 `mentions?: Array<{ at: number, label: string, machine: string, path: string }>` |
+| `transcript.entries` 的条目 | `user` 条目增加 `unreadMentions?: string[]` |
+
+- **`files.search`**（上游 `@earendil-works/pi-roam/v1/files` 的 `Files.search`）：
+  - 在会话的工作目录里搜索，机器与目录用 `files.tree` 的同一个过程得出。`query` 最多 200 个 UTF-16 单元，可以为空。结果保持上游的顺序，最多 20 项。
+  - `label` 是相对工作目录的路径，文件夹以 `/` 结尾；`path` 是那台机器写法的完整路径（POSIX `/…`、Windows `C:\…`），用上游的 `appendedPath` 拼接；`machine` 是机器 id。
+  - `partial` 表示目录太大，结果可能有遗漏。会话没有可用的机器或目录时返回空的 `files`，不报错；其他失败照常返回 `error`。
+  - 同一条连接上，新的 `files.search` 会取消还没完成的上一个，被取消的回 `error`，`code` 为 `cancelled`。客户端只认最近一次的 `callId`。
+- **`transcript.send` 的 `mentions`**（上游 `AgentConversation.submit` 的 `parts` 与 `MentionPart`）：
+  - `at` 是 `@` 在 `text` 里的 UTF-16 位置。每一项都要满足 `text` 从 `at` 起正好是 `@` 加 `label`，按 `at` 递增、互不重叠，最多 100 项，否则回 `invalid_params`，不发送。
+  - 插件按这些位置把 `text` 切成 `parts`：普通文字原样，引用换成 `{ kind: "mention", type: "pi.files.file", subject: { machine, path }, label }`。空字符串不放进 `parts`，切出来超过 1000 段时同样回 `invalid_params`。没有 `mentions` 时与以前完全相同。
+  - 类型名 `pi.files.file` 没有公开导出，直接写字符串，由 `live.test.ts` 对真实 Pi 验证；升级上游时要核对。
+  - 文件内容由上游在运行时读取，插件不读。
+- **`unreadMentions`**（上游 `inputMentions`，`@earendil-works/pi-roam/v1/harness`）：Agent 没能读到的引用的 `label`，即 `outcome` 为 `unavailable` 或 `failed` 的项，按出现顺序，去重。没有时省略。
