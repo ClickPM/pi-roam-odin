@@ -62,8 +62,9 @@ Mention_Trigger :: struct {
 }
 
 Mention_Sync_Reason :: enum u8 {
-	Auto,          // generic state change (cursor move, drag, click, delete, undo, paste, put-back, draft switch, layout)
-	Typing_Commit, // user typed text or committed IME text (may open popup inside/after a recognized mention per D3)
+	Sync_Only = 0, // programmatic / per-frame sync (layout, put-back, draft switch, pre-key, IME compose); only updates or closes an open popup
+	User_Edit,     // user cursor move, click, paste, delete, cut, undo/redo, Shift+Enter; may open popup (subject to D3 & E2)
+	Typing_Commit, // user typed text or committed IME text; may open popup inside/after recognized mention (subject to E2)
 	Force_Open,    // `@` button (clears dismissed trigger and opens popup)
 }
 
@@ -719,28 +720,38 @@ mention_popup_record_sync :: proc(
 	}
 }
 
-// D3: Reuses `mention_find_matches` via `composer_mention_cache` (single source of truth)
-// to test whether `cursor` sits inside or immediately after an already-recognized mention.
+// D3 & E2: Reuses `mention_find_matches` via `composer_mention_cache` (single source of truth)
+// to classify how `cursor` relates to an already-recognized mention:
+// - `in_or_at_end`: cursor is inside or immediately at the end of a recognized mention (D3)
+// - `past_end`: this `@` (`trigger_start`) is already a recognized mention and cursor is past its end (E2)
 @(private)
-mention_cursor_in_recognized_match :: proc(
+mention_trigger_match_relation :: proc(
 	sh: ^Shell,
 	store: ^proto.Stream_Store,
 	src: string,
+	trigger_start: int,
 	cursor: int,
-) -> bool {
-	if sh == nil || store == nil || len(store.active_session_id) == 0 do return false
+) -> (in_or_at_end: bool, past_end: bool) {
+	if sh == nil || store == nil || len(store.active_session_id) == 0 do return false, false
 	sm := shell_get_session_mentions(sh, store.active_session_id)
-	if sm == nil || len(sm.items) == 0 do return false
+	if sm == nil || len(sm.items) == 0 do return false, false
 	mention_highlight_cache_sync(&sh.composer_mention_cache, src, sh.composer.version, store.active_session_id, sm)
 	for m in sh.composer_mention_cache.matches {
-		if cursor > m.byte_start && cursor <= m.byte_end {
-			return true
+		if m.byte_start == trigger_start {
+			if cursor > m.byte_start && cursor <= m.byte_end {
+				return true, false
+			}
+			if cursor > m.byte_end {
+				return false, true
+			}
+		} else if cursor > m.byte_start && cursor <= m.byte_end {
+			return true, false
 		}
 	}
-	return false
+	return false, false
 }
 
-shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, reason: Mention_Sync_Reason = .Auto) {
+shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, reason: Mention_Sync_Reason = .Sync_Only) {
 	if sh == nil do return
 	p := &sh.mention_popup
 	eligible := store != nil &&
@@ -756,6 +767,8 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, reaso
 
 	// D1: Single-place guard on (content version, cursor, anchor, eligibility, session, IME).
 	// On idle frames nothing changed -> O(1) return, zero recomputation, zero dirty frames.
+	// E1: Only `.Sync_Only` short-circuits on `!changed`, so a subsequent user action (e.g., click
+	// at the current caret or `@` button) after a per-frame/pre-key sync can still open the popup.
 	changed := !p.sync_valid ||
 		p.synced_buf_version != sh.composer.version ||
 		p.synced_cursor != sh.composer.cursor ||
@@ -763,7 +776,7 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, reaso
 		p.synced_eligible != eligible ||
 		p.synced_composing != composing ||
 		p.synced_session_id != cur_sid
-	if reason == .Auto && !changed {
+	if reason == .Sync_Only && !changed {
 		return
 	}
 	mention_popup_record_sync(p, sh, cur_sid, eligible, composing)
@@ -799,6 +812,13 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, reaso
 		return
 	}
 
+	// E1: Close any popup belonging to a previous session before deciding whether this sync may open one.
+	if p.open && p.session_id != store.active_session_id {
+		mention_popup_close(p, dismiss_trigger = false)
+		p.has_dismissed_trigger = false
+		sh.effects.dirty = true
+	}
+
 	src := ime.text_buffer_string(&sh.composer)
 	trig := mention_find_active_trigger(src, sh.composer.cursor)
 	if !trig.active {
@@ -820,10 +840,24 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, reaso
 		p.has_dismissed_trigger = false
 	}
 
-	// D3: Only restrict *opening* the popup when cursor is inside or immediately after a recognized mention.
-	// Typing, IME commit, `@` button, unrecognized `@query`, and an already-open popup behave as before.
-	if !p.open && reason == .Auto && mention_cursor_in_recognized_match(sh, store, src, sh.composer.cursor) {
+	// E1: Programmatic / per-frame sync may only update or close an already-open popup, never open one.
+	if !p.open && reason == .Sync_Only {
 		return
+	}
+
+	// D3 & E2: Only restrict *opening* the popup (already-open popups and `.Force_Open` behave as before).
+	// - E2: If this `@` is already a recognized mention and cursor is past its end (e.g., `@src/a.md.`),
+	//       do not open the popup even on typing; once further edits invalidate the mention (e.g., `@src/main.o`),
+	//       `mention_find_matches` no longer matches it and the popup opens normally.
+	// - D3: Cursor inside or immediately after a recognized mention only opens on typing / IME commit.
+	if !p.open && reason != .Force_Open {
+		in_or_at_end, past_end := mention_trigger_match_relation(sh, store, src, trig.trigger_start, sh.composer.cursor)
+		if past_end {
+			return
+		}
+		if reason == .User_Edit && in_or_at_end {
+			return
+		}
 	}
 
 	was_open := p.open

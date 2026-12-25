@@ -1483,3 +1483,388 @@ test_s6c_d8_random_5000_steps_pick_invariants :: proc(t: ^testing.T) {
 	testing.expect(t, valid_picks >= 50, "D8: random test must exercise many valid mention picks")
 	testing.expect(t, stale_picks >= 5, "D8: random test must also exercise stale/mismatched picks")
 }
+
+// ============================================================================
+// S6 第二次收尾 Verification Suite (E1–E3):
+// - E1: Programmatic / per-frame sync (put-back, session switch, reconnect, overlay close,
+//       window focus regain, layout) never opens the mention popup on its own; only explicit
+//       user actions in Composer can open it (still honoring D3 & E2), even right after a
+//       per-frame / pre-key sync recorded the same `(version, cursor, anchor)`.
+// - E2: Typing punctuation like `.` right after a recognized mention (`@src/a.md.`) keeps the
+//       popup closed so Enter sends immediately; continuing with a letter that invalidates the
+//       mention (`@src/main.o`) opens the popup normally; already-open popups are unaffected.
+// ============================================================================
+
+@(test)
+test_s6c_e1_no_spontaneous_popup_open :: proc(t: ^testing.T) {
+	platforms := [?]proto.Platform_Kind{.MacOS, .Windows}
+	for plat in platforms {
+		eng, v, hs, _, _ := s6c_setup_coding_view(plat, .En)
+		defer s6c_teardown(eng, v, hs)
+		pri: u32 = plat == .MacOS ? 8 : 2
+
+		// E1a: Send `mail @bob` -> fails -> text put back -> popup stays CLOSED, 0 searches, Enter resends `mail @bob`!
+		view_insert_text(v, "mail @bob")
+		testing.expect(t, v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Escape)
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		send_before := s6c_count_transport_method(hs, "transcript.send")
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, s6c_count_transport_method(hs, "transcript.send"), send_before + 1)
+		send_cid := strings.clone(proto.last_pending_call_id(&v.store), context.temp_allocator)
+		searches_before := s6c_count_transport_method(hs, "files.search")
+
+		err_frame := tjson_id(`{"kind":"error","callId":"%s","code":"unavailable","message":"temporary"}`, send_cid)
+		view_handle_transport_frame(v, transmute([]u8)err_frame, true)
+		v.dirty = true
+		_ = view_render_frame(v, 2.0)
+
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "mail @bob")
+		testing.expect(t, !v.shell.mention_popup.open, "E1: failed send put-back must NOT auto-open mention popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// Pressing Enter immediately resends `mail @bob` without replacing `@bob`!
+		send_before = s6c_count_transport_method(hs, "transcript.send")
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, s6c_count_transport_method(hs, "transcript.send"), send_before + 1)
+		resend_frame, ok_resend := s6c_last_transport_method(hs, "transcript.send")
+		testing.expect(t, ok_resend && strings.contains(resend_frame, `"text":"mail @bob"`), "E1: Enter after put-back must resend original text")
+		testing.expect(t, !v.shell.mention_popup.open)
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// Taken-back put-back onto empty composer also must NOT auto-open popup!
+		ui.shell_record_taken_back_draft(&v.shell, &v.store, "ses_1", "mail @bob", focus_composer = true)
+		flush_shell_effects(v)
+		v.dirty = true
+		_ = view_render_frame(v, 2.1)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "mail @bob")
+		testing.expect(t, !v.shell.mention_popup.open, "E1: taken-back put-back must NOT auto-open mention popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// E1b: Esc-dismissed `mail @bob` -> switch to ses_2 and back to ses_1 -> must NOT auto-open or search!
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "mail @bob")
+		testing.expect(t, v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Escape)
+		testing.expect(t, !v.shell.mention_popup.open)
+		searches_before = s6c_count_transport_method(hs, "files.search")
+
+		view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_2"}`)
+		v.dirty = true
+		_ = view_render_frame(v, 2.2)
+		// Also give ses_2 a draft ending with `@alice`, dismiss it, then return to ses_1.
+		view_insert_text(v, "hi @alice")
+		_ = s6c_press_key(v, plat, .Escape)
+		searches_before = s6c_count_transport_method(hs, "files.search")
+
+		view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1"}`)
+		v.dirty = true
+		_ = view_render_frame(v, 2.3)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "mail @bob")
+		testing.expect(t, !v.shell.mention_popup.open, "E1: returning to session with @bob must NOT auto-open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// Switching directly from ses_1 (with popup OPEN) to ses_2 (whose draft ends with `@alice`) closes ses_1 popup and must NOT open ses_2 popup!
+		ui.shell_trigger_mention_button(&v.shell, &v.store)
+		flush_shell_effects(v)
+		testing.expect(t, v.shell.mention_popup.open)
+		searches_before = s6c_count_transport_method(hs, "files.search")
+		view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_2"}`)
+		v.dirty = true
+		_ = view_render_frame(v, 2.4)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "hi @alice")
+		testing.expect(t, !v.shell.mention_popup.open, "E1: switching into session with @alice draft must NOT auto-open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// Back to ses_1 (`mail @bob` — Wait: popup closed on switch, clean up to `mail @bob`).
+		view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1"}`)
+		v.dirty = true
+		_ = view_render_frame(v, 2.5)
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "mail @bob")
+		_ = s6c_press_key(v, plat, .Escape)
+
+		// E1c: Open Command Palette and close it -> must NOT auto-open popup (both after Esc and after open popup)!
+		searches_before = s6c_count_transport_method(hs, "files.search")
+		_ = s6c_press_key(v, plat, .K, pri)
+		v.dirty = true
+		_ = view_render_frame(v, 2.6)
+		testing.expect(t, v.shell.palette.open)
+		_ = s6c_press_key(v, plat, .Escape)
+		v.dirty = true
+		_ = view_render_frame(v, 2.7)
+		testing.expect(t, !v.shell.palette.open)
+		testing.expect(t, !v.shell.mention_popup.open, "E1: closing palette after Esc must NOT auto-open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// Same when popup was open before opening palette:
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "mail @bob")
+		testing.expect(t, v.shell.mention_popup.open)
+		searches_before = s6c_count_transport_method(hs, "files.search")
+		_ = s6c_press_key(v, plat, .K, pri)
+		v.dirty = true
+		_ = view_render_frame(v, 2.8)
+		testing.expect(t, !v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Escape)
+		v.dirty = true
+		_ = view_render_frame(v, 2.9)
+		testing.expect(t, !v.shell.mention_popup.open, "E1: closing palette must NOT reopen previously open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// E1d: Window loses focus and regains focus -> must NOT auto-open popup or search!
+		view_set_focus(v, false)
+		v.dirty = true
+		_ = view_render_frame(v, 3.0)
+		view_set_focus(v, true)
+		v.dirty = true
+		_ = view_render_frame(v, 3.1)
+		testing.expect(t, !v.shell.mention_popup.open, "E1: regaining window focus must NOT auto-open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// Same when popup was open when window lost focus:
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "mail @bob")
+		testing.expect(t, v.shell.mention_popup.open)
+		searches_before = s6c_count_transport_method(hs, "files.search")
+		view_set_focus(v, false)
+		v.dirty = true
+		_ = view_render_frame(v, 3.2)
+		testing.expect(t, !v.shell.mention_popup.open)
+		view_set_focus(v, true)
+		v.dirty = true
+		_ = view_render_frame(v, 3.3)
+		testing.expect(t, !v.shell.mention_popup.open, "E1: regaining window focus must NOT reopen popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// E1e: Disconnect and reconnect -> must NOT auto-open popup or search!
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "mail @bob")
+		testing.expect(t, v.shell.mention_popup.open)
+		view_handle_transport_closed(v, 1006)
+		v.dirty = true
+		_ = view_render_frame(v, 3.4)
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		searches_before = s6c_count_transport_method(hs, "files.search")
+		view_handle_transport_open(v)
+		hello := `{"kind":"hello","v":1,"p4":"1.11.x","piName":"Demo","rootWorkspace":"ws_root","userName":"Ann"}`
+		view_handle_transport_frame(v, transmute([]u8)hello, true)
+		v.dirty = true
+		_ = view_render_frame(v, 3.5)
+		testing.expect(t, !v.shell.mention_popup.open, "E1: reconnecting must NOT auto-open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// E1f: Explicit user actions in Composer STILL open popup even after per-frame `.Sync_Only`
+		// already recorded `(version, cursor, anchor)`!
+		// First: Copy (`⌘C` / `Ctrl+C`) is NOT an edit/cursor move -> must NOT open popup!
+		_ = s6c_press_key(v, plat, .C, pri)
+		testing.expect(t, !v.shell.mention_popup.open, "E1: Copy with no selection must NOT open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// Click at the exact end of `mail @bob` (same cursor byte 9 as already synced by frame!) -> OPENS popup!
+		ed_r := v.shell.composer_text_rect
+		testing.expect(t, ui.rect_w(ed_r) > 60.0)
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 1, x = ed_r.x1 - 8.0, y = ed_r.y0 + 10.0, click_count = 1, timestamp_sec = 3.6})
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = ed_r.x1 - 8.0, y = ed_r.y0 + 10.0, click_count = 1, timestamp_sec = 3.62})
+		testing.expect_value(t, v.shell.composer.cursor, len("mail @bob"))
+		testing.expect(t, v.shell.mention_popup.open, "E1: clicking in Composer at current caret must open popup even after frame sync")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before + 1)
+
+		// Close popup via palette (so `has_dismissed_trigger` is false), then verify Left, Backspace, Undo, Paste, Cut open popup!
+		_ = s6c_press_key(v, plat, .K, pri)
+		v.dirty = true
+		_ = view_render_frame(v, 3.7)
+		_ = s6c_press_key(v, plat, .Escape)
+		v.dirty = true
+		_ = view_render_frame(v, 3.8)
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		// Cursor move (`←`) opens popup:
+		_ = s6c_press_key(v, plat, .Left)
+		testing.expect(t, v.shell.mention_popup.open, "E1: Left arrow inside @bob must open popup")
+
+		// Backspace opens popup:
+		_ = s6c_press_key(v, plat, .K, pri)
+		v.dirty = true
+		_ = view_render_frame(v, 3.9)
+		_ = s6c_press_key(v, plat, .Escape)
+		v.dirty = true
+		_ = view_render_frame(v, 4.0)
+		testing.expect(t, !v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Backspace)
+		testing.expect(t, v.shell.mention_popup.open, "E1: Backspace inside @bob must open popup")
+
+		// Undo (`⌘Z` / `Ctrl+Z`) opens popup:
+		_ = s6c_press_key(v, plat, .K, pri)
+		v.dirty = true
+		_ = view_render_frame(v, 4.1)
+		_ = s6c_press_key(v, plat, .Escape)
+		v.dirty = true
+		_ = view_render_frame(v, 4.2)
+		testing.expect(t, !v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Z, pri)
+		testing.expect(t, v.shell.mention_popup.open, "E1: Undo restoring @bob must open popup")
+
+		// Paste of unrecognized `@paste` opens popup:
+		ime.text_buffer_clear(&v.shell.composer)
+		v.dirty = true
+		_ = view_render_frame(v, 4.3)
+		testing.expect(t, !v.shell.mention_popup.open)
+		if len(hs.clipboard) > 0 do delete(hs.clipboard)
+		hs.clipboard = strings.clone("@paste")
+		_ = s6c_press_key(v, plat, .V, pri)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@paste")
+		testing.expect(t, v.shell.mention_popup.open, "E1: pasting unrecognized @paste must open popup")
+
+		// Cut (`⌘X` / `Ctrl+X`) exposing `@bob` opens popup:
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "@bob xyz")
+		testing.expect(t, !v.shell.mention_popup.open)
+		ime.text_buffer_set_selection(&v.shell.composer, 4, 8) // select " xyz"
+		v.dirty = true
+		_ = view_render_frame(v, 4.4)
+		_ = s6c_press_key(v, plat, .X, pri)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@bob")
+		testing.expect(t, v.shell.mention_popup.open, "E1: Cut leaving caret at @bob must open popup")
+
+		// E1g: Idle 0 frames after settling.
+		_ = s6c_press_key(v, plat, .Escape)
+		v.dirty = true
+		_ = view_render_frame(v, 5.0)
+		_ = view_render_frame(v, 5.15)
+		frames_before := v.frames_rendered
+		for k in 1 ..= 5 {
+			more := view_render_frame(v, 5.15 + f64(k) * 0.1)
+			testing.expect(t, !more, "E1: settled idle frames must request 0 frames")
+		}
+		testing.expect_value(t, v.frames_rendered, frames_before)
+	}
+}
+
+@(test)
+test_s6c_e2_period_after_recognized_mention :: proc(t: ^testing.T) {
+	platforms := [?]proto.Platform_Kind{.MacOS, .Windows}
+	for plat in platforms {
+		eng, v, hs, _, _ := s6c_setup_coding_view(plat, .En)
+		defer s6c_teardown(eng, v, hs)
+
+		// E2a: Pick `@src/a.md`, delete trailing space, type `.` -> popup stays CLOSED, 0 searches,
+		//      single Enter sends `@src/a.md.` with the mention payload!
+		view_insert_text(v, "@s")
+		cid1 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid1, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/a.md ")
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		searches_before := s6c_count_transport_method(hs, "files.search")
+		_ = s6c_press_key(v, plat, .Backspace)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/a.md")
+		testing.expect(t, !v.shell.mention_popup.open)
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		view_insert_text(v, ".")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/a.md.")
+		testing.expect(t, !v.shell.mention_popup.open, "E2: typing '.' after recognized @src/a.md must NOT open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// Idle check: settled Composer on `@src/a.md.` requests 0 frames and 0 recomputes!
+		v.dirty = true
+		_ = view_render_frame(v, 2.0)
+		_ = view_render_frame(v, 2.15)
+		frames_before := v.frames_rendered
+		recomp_before := v.shell.composer_mention_cache.recompute_count
+		for k in 1 ..= 5 {
+			more := view_render_frame(v, 2.15 + f64(k) * 0.1)
+			testing.expect(t, !more, "E2: idle frames after @src/a.md. must return false")
+		}
+		testing.expect_value(t, v.frames_rendered, frames_before)
+		testing.expect_value(t, v.shell.composer_mention_cache.recompute_count, recomp_before)
+
+		// Pressing Enter ONCE sends `@src/a.md.` with the `src/a.md` mention!
+		send_before := s6c_count_transport_method(hs, "transcript.send")
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, s6c_count_transport_method(hs, "transcript.send"), send_before + 1)
+		send_frame, ok_send := s6c_last_transport_method(hs, "transcript.send")
+		testing.expect(t, ok_send)
+		if ok_send {
+			parsed, err := json.parse_string(send_frame, parse_integers = true)
+			defer json.destroy_value(parsed)
+			testing.expect(t, err == .None)
+			if err == .None {
+				params := parsed.(json.Object)["params"].(json.Object)
+				testing.expect_value(t, string(params["text"].(json.String)), "@src/a.md.")
+				ms := params["mentions"].(json.Array)
+				testing.expect_value(t, len(ms), 1)
+				if len(ms) == 1 {
+					m0 := ms[0].(json.Object)
+					testing.expect_value(t, int(m0["at"].(json.Integer)), 0)
+					testing.expect_value(t, string(m0["label"].(json.String)), "src/a.md")
+				}
+			}
+		}
+
+		// E2b: Pick `@src/main`, delete space, type `.` (still recognized -> closed, 0 searches),
+		//      then type `o` (`@src/main.o` -> no longer recognized -> OPENS popup & searches `src/main.o`)!
+		view_insert_text(v, "@m")
+		cid2 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid2, `[{"label":"src/main","machine":"m1","path":"/w/src/main","kind":"file"}]`)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/main ")
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		_ = s6c_press_key(v, plat, .Backspace)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/main")
+		searches_before = s6c_count_transport_method(hs, "files.search")
+
+		view_insert_text(v, ".")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/main.")
+		testing.expect(t, !v.shell.mention_popup.open, "E2: typing '.' after recognized @src/main must NOT open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		view_insert_text(v, "o")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/main.o")
+		testing.expect(t, v.shell.mention_popup.open, "E2: typing 'o' breaking @src/main into @src/main.o MUST open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before + 1)
+		testing.expect_value(t, v.shell.mention_popup.last_query, "src/main.o")
+
+		// Also verify IME commit of `.` after recognized `@src/main` stays closed, then IME commit `o` opens!
+		_ = s6c_press_key(v, plat, .Escape)
+		ime.text_buffer_clear(&v.shell.composer)
+		ui.shell_insert_text(&v.shell, &v.store, "@src/main", .Paste)
+		flush_shell_effects(v)
+		testing.expect(t, !v.shell.mention_popup.open)
+		searches_before = s6c_count_transport_method(hs, "files.search")
+		view_commit_ime_text(v, ".")
+		testing.expect(t, !v.shell.mention_popup.open, "E2: IME committing '.' after recognized mention must NOT open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+		view_commit_ime_text(v, "o")
+		testing.expect(t, v.shell.mention_popup.open, "E2: IME committing 'o' invalidating mention MUST open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before + 1)
+
+		// E2c: Already-open popup is NOT affected when typing `.` after remembered `src/main`!
+		_ = s6c_press_key(v, plat, .Escape)
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "@src/main")
+		testing.expect(t, v.shell.mention_popup.open)
+		searches_before = s6c_count_transport_method(hs, "files.search")
+		view_insert_text(v, ".")
+		testing.expect(t, v.shell.mention_popup.open, "E2: already-open popup must stay open when typing '.'")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before + 1)
+		testing.expect_value(t, v.shell.mention_popup.last_query, "src/main.")
+
+		// E2d: A recognized mention earlier in the text does NOT suppress a separate `@other` later!
+		_ = s6c_press_key(v, plat, .Escape)
+		ime.text_buffer_clear(&v.shell.composer)
+		ui.shell_insert_text(&v.shell, &v.store, "@src/a.md ", .Paste)
+		flush_shell_effects(v)
+		testing.expect(t, !v.shell.mention_popup.open)
+		searches_before = s6c_count_transport_method(hs, "files.search")
+		view_insert_text(v, "@other")
+		testing.expect(t, v.shell.mention_popup.open, "E2: separate @other after recognized @src/a.md must open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before + 1)
+		testing.expect_value(t, v.shell.mention_popup.last_query, "other")
+	}
+}

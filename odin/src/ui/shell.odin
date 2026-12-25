@@ -5476,7 +5476,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 				sh.composer_editor.affinity = .Downstream
 				sh.composer_editor.has_goal_x = false
 				sh.composer_editor.reveal_caret_pending = true
-				shell_sync_mention_trigger(sh, store)
+				shell_sync_mention_trigger(sh, store, .User_Edit)
 				sh.effects.dirty = true
 				return true
 			}
@@ -5494,8 +5494,13 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			}
 			return false
 		}
+		prev_ver := sh.composer.version
+		prev_cur := sh.composer.cursor
+		prev_anc := sh.composer.anchor
 		if handle_text_buffer_edit_key(sh, store, &sh.composer, &sh.composer_editor, platform, ev, now_s) {
-			shell_sync_mention_trigger(sh, store)
+			if sh.composer.version != prev_ver || sh.composer.cursor != prev_cur || sh.composer.anchor != prev_anc {
+				shell_sync_mention_trigger(sh, store, .User_Edit)
+			}
 			return true
 		}
 	}
@@ -5601,7 +5606,7 @@ shell_handle_editor_press :: proc(
 	ed.reveal_caret_pending = true
 	shell_clear_selection(sh)
 	if is_composer {
-		shell_sync_mention_trigger(sh, store)
+		shell_sync_mention_trigger(sh, store, .User_Edit)
 	}
 	sh.effects.dirty = true
 }
@@ -6260,7 +6265,16 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 			sh.composer_editor.affinity = .Downstream
 			sh.composer_editor.has_goal_x = false
 			sh.composer_editor.reveal_caret_pending = true
-			shell_sync_mention_trigger(sh, store, source == .Typing ? .Typing_Commit : .Auto)
+			sync_reason: Mention_Sync_Reason = .Sync_Only
+			switch source {
+			case .Typing, .Ime_Commit:
+				sync_reason = .Typing_Commit
+			case .Quote:
+				sync_reason = .Sync_Only
+			case .Paste, .Backspace, .Delete_Forward, .Cut, .Atomic:
+				sync_reason = .User_Edit
+			}
+			shell_sync_mention_trigger(sh, store, sync_reason)
 			sh.effects.dirty = true
 		}
 	case .None:
@@ -6332,7 +6346,7 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 		sh.composer_editor.affinity = .Downstream
 		sh.composer_editor.has_goal_x = false
 		sh.composer_editor.reveal_caret_pending = true
-		shell_sync_mention_trigger(sh, store, len(clean) > 0 ? .Typing_Commit : .Auto)
+		shell_sync_mention_trigger(sh, store, len(clean) > 0 ? .Typing_Commit : .Sync_Only)
 		sh.effects.dirty = true
 	case .None:
 		ime.composition_destroy(&sh.ime_comp)
@@ -6699,7 +6713,7 @@ shell_execute_editor_context_action :: proc(
 		#partial switch kind {
 		case .Edit_Cut:
 			if shell_editor_cut_selection(sh, &sh.composer, &sh.composer_editor) {
-				shell_sync_mention_trigger(sh, store)
+				shell_sync_mention_trigger(sh, store, .User_Edit)
 			}
 		case .Edit_Copy:
 			_ = shell_editor_copy_selection(sh, &sh.composer)
