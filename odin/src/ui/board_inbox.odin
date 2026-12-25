@@ -225,15 +225,29 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 
 	total_cnt := sh.inbox_history_tab ? len(store.inbox_history) : len(store.inbox_waiting)
 	sel_idx := sh.inbox_history_tab ? shell_find_inbox_history_idx(store, sh.inbox_selected_id) : shell_find_inbox_waiting_idx(store, sh.inbox_selected_id)
+	settled_hist_idx := (!sh.inbox_history_tab && sel_idx < 0) ? shell_find_inbox_history_idx(store, sh.inbox_selected_id) : -1
 
 	selected_session_id := ""
+	selected_has_anchor := false
+	selected_anchor: proto.Inbox_Anchor
 	if !sh.inbox_history_tab && sel_idx >= 0 && sel_idx < len(store.inbox_waiting) {
-		selected_session_id = store.inbox_waiting[sel_idx].session_id
+		w := store.inbox_waiting[sel_idx]
+		selected_session_id = w.session_id
+		selected_has_anchor = w.has_anchor
+		selected_anchor = w.anchor
+	} else if !sh.inbox_history_tab && settled_hist_idx >= 0 && settled_hist_idx < len(store.inbox_history) {
+		h := store.inbox_history[settled_hist_idx]
+		selected_session_id = h.session_id
+		selected_has_anchor = h.has_anchor
+		selected_anchor = h.anchor
 	} else if sh.inbox_history_tab && sel_idx >= 0 && sel_idx < len(store.inbox_history) {
-		selected_session_id = store.inbox_history[sel_idx].session_id
+		h := store.inbox_history[sel_idx]
+		selected_session_id = h.session_id
+		selected_has_anchor = h.has_anchor
+		selected_anchor = h.anchor
 	}
 
-	// Detail Top Navigation Header (`42dp`): Prev / Next + Counter + Open conversation
+	// Detail Top Navigation Header (`42dp`): Prev / Next + Counter + Open in session
 	dhdr := ui_make_box_s(&sh.ui, "##inbox_dhdr", {})
 	dhdr.style.size = {ui_pct(1.0, 0.0), ui_px(42.0, 1.0)}
 	dhdr.style.direction = .X
@@ -275,11 +289,11 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	sp := ui_make_box_s(&sh.ui, "##inb_dh_sp", {.No_Touchy})
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-	if len(selected_session_id) > 0 {
-		oc_sig := ui_button(&sh.ui, &sh.theme, "##inb_open_conv", shell_tr(sh, .Inbox_Open_Conversation), .Message_Square, .Ghost, .Default)
+	can_open_session := len(selected_session_id) > 0 || (selected_has_anchor && len(selected_anchor.session) > 0)
+	if can_open_session {
+		oc_sig := ui_button(&sh.ui, &sh.theme, "##inb_open_conv", shell_tr(sh, .Inbox_Open_In_Session), .Message_Square, .Ghost, .Default)
 		if oc_sig.clicked {
-			select_session_by_id(sh, store, selected_session_id)
-			sh.effects.dirty = true
+			shell_open_inbox_item_in_session(sh, store, selected_session_id, selected_has_anchor, selected_anchor)
 		}
 	}
 	ui_pop_parent(&sh.ui) // dhdr
@@ -297,7 +311,9 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	ui_push_parent(&sh.ui, doc)
 
 	if !sh.inbox_history_tab && sel_idx >= 0 && sel_idx < len(store.inbox_waiting) {
-		build_inbox_waiting_detail(sh, store, store.inbox_waiting[sel_idx])
+		build_inbox_waiting_detail(sh, store, store.inbox_waiting[sel_idx], now_s)
+	} else if !sh.inbox_history_tab && settled_hist_idx >= 0 && settled_hist_idx < len(store.inbox_history) {
+		build_inbox_history_detail(sh, store, store.inbox_history[settled_hist_idx])
 	} else if sh.inbox_history_tab && sel_idx >= 0 && sel_idx < len(store.inbox_history) {
 		build_inbox_history_detail(sh, store, store.inbox_history[sel_idx])
 	} else {
@@ -316,124 +332,15 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 }
 
 @(private)
-build_inbox_waiting_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_Item) {
-	kind_lbl, _, is_question := inbox_kind_info(sh, item.kind)
-	dec_state := shell_inbox_decline_state(sh, item.id)
-	item_reject_a11y := shell_a11y_id_for_inbox_reject(sh, item.id)
-
-	// Pill Status Row
-	prow := ui_make_box_s(&sh.ui, "##inb_pills", {})
-	prow.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
-	prow.style.direction = .X
-	prow.style.align = {.Start, .Center}
-	prow.style.gap = 8.0
-	ui_push_parent(&sh.ui, prow)
-	_ = ui_pill_badge(&sh.ui, &sh.theme, "##inb_pkind", kind_lbl, .Neutral)
-	switch dec_state {
-	case .None:
-		_ = ui_pill_badge(
-			&sh.ui,
-			&sh.theme,
-			"##inb_pstat",
-			is_question ? shell_tr(sh, .Inbox_Status_Waiting_Answer) : shell_tr(sh, .Inbox_Status_Waiting_Approval),
-			.Yellow,
-		)
-	case .Pending:
-		_ = ui_pill_badge(&sh.ui, &sh.theme, "##inb_pstat", shell_tr(sh, .Inbox_Decline_Pending), .Accent)
-	case .Sending:
-		_ = ui_pill_badge(&sh.ui, &sh.theme, "##inb_pstat", shell_tr(sh, .Inbox_Declining), .Accent)
-	case .Not_Sent:
-		_ = ui_pill_badge(&sh.ui, &sh.theme, "##inb_pstat", shell_tr(sh, .Inbox_Not_Sent), .Red)
-	}
-	ui_pop_parent(&sh.ui)
-
-	// Title (`19dp` bold)
-	if len(item.title) > 0 {
-		ttl := ui_make_box_s(&sh.ui, "##inb_det_title", {.Draw_Text, .Text_Wrap, .No_Touchy})
-		ttl.text = ui_frame_string(&sh.ui, item.title)
-		ttl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-		ttl.style.font = {size_dp = 19.0, weight = 600}
-		ttl.style.text_color = sh.theme.text_color
-	}
-
-	// Session & Timestamp metadata (only fields present from backend)
-	det_ts := shell_format_time(sh, item.created_at_ms)
-	if len(item.session_title) > 0 || len(det_ts) > 0 {
-		arow := ui_make_box_s(&sh.ui, "##inb_det_meta", {})
-		arow.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
-		arow.style.direction = .X
-		arow.style.align = {.Start, .Center}
-		arow.style.gap = 8.0
-		ui_push_parent(&sh.ui, arow)
-		if len(item.session_title) > 0 {
-			sm := ui_make_box_s(&sh.ui, "##inb_det_sess", {.Draw_Text, .Text_Truncate, .No_Touchy})
-			sm.text = ui_frame_string(&sh.ui, item.session_title)
-			sm.style.size = {ui_text_sz(0, 0.0), ui_px(20.0)}
-			sm.style.font = {size_dp = 10.5, weight = 600}
-			sm.style.text_color = sh.theme.text_muted_color
-		}
-		if len(det_ts) > 0 {
-			tm := ui_make_box_s(&sh.ui, "##inb_det_ts", {.Draw_Text, .No_Touchy})
-			tm.text = ui_frame_string(&sh.ui, det_ts)
-			tm.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
-			tm.style.font = {size_dp = 10.5}
-			tm.style.text_color = sh.theme.text_muted_color
-		}
-		ui_pop_parent(&sh.ui)
-	}
-
-	// Real summary body (only when provided)
-	if len(item.summary) > 0 {
-		bd := ui_make_box_s(&sh.ui, "##inb_det_body", {.Draw_Text, .Text_Wrap, .No_Touchy})
-		bd.text = ui_frame_string(&sh.ui, item.summary)
-		bd.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-		bd.style.font = {size_dp = 12.5}
-		bd.style.text_color = sh.theme.foreground
-	}
-
-	_ = ui_divider(&sh.ui, &sh.theme, "##inb_act_div", true, true)
-
-	// Honest Action Row: Decline (or Undo / Retry based on decline state) + Handle in Classic
-	acts := ui_make_box_s(&sh.ui, "##inb_acts", {})
-	acts.style.size = {ui_pct(1.0, 0.0), ui_px(36.0)}
-	acts.style.direction = .X
-	acts.style.align = {.End, .Center}
-	acts.style.gap = 8.0
-	ui_push_parent(&sh.ui, acts)
-
-	switch dec_state {
-	case .None:
-		dsig := ui_button(&sh.ui, &sh.theme, "##inb_decline", shell_tr(sh, .Common_Decline), .X, .Danger, .Large, false, {}, item_reject_a11y)
-		if dsig.clicked {
-			shell_start_inbox_decline(sh, store, item.id)
-		}
-	case .Pending:
-		usig := ui_button(&sh.ui, &sh.theme, "##inb_det_undo", shell_tr(sh, .Common_Undo), .Undo, .Secondary, .Large)
-		if usig.clicked {
-			shell_undo_inbox_decline(sh)
-		}
-	case .Sending:
-		_ = ui_pill_badge(&sh.ui, &sh.theme, "##inb_det_sending", shell_tr(sh, .Inbox_Declining), .Accent)
-	case .Not_Sent:
-		rsig := ui_button(&sh.ui, &sh.theme, "##inb_det_retry", shell_tr(sh, .Common_Retry), .Rotate_CCW, .Danger, .Large, false, {}, item_reject_a11y)
-		if rsig.clicked {
-			shell_retry_inbox_decline(sh, store)
-		}
-	}
-
-	csig := ui_button(&sh.ui, &sh.theme, "##inb_handle_classic", shell_tr(sh, .Classic_Handle), .Globe, .Primary, .Large)
-	if csig.clicked {
-		open_in_classic(sh, store, proto.route_inbox_request(item.id))
-		sh.effects.dirty = true
-	}
-	ui_pop_parent(&sh.ui)
+build_inbox_waiting_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_Item, now_s: f64) {
+	build_request_card(sh, store, item, .Inbox_Detail, now_s)
 
 	// Real Session Attribution link card (only when session_id & session_title exist)
 	if len(item.session_id) > 0 && len(item.session_title) > 0 {
 		_ = ui_section_heading(&sh.ui, &sh.theme, "##inb_ctx_h", shell_tr(sh, .Inbox_Context_Source))
-		cbtn := ui_make_box_s(&sh.ui, "##inb_ctx_row", {.Clickable, .Hoverable, .Draw_Background, .Draw_Border})
+		cbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Border}, "##inb_ctx_row_%s", item.id)
 		cbtn.role = .Button
-		cbtn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Open_Conversation))
+		cbtn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Open_In_Session))
 		cbtn.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		cbtn.style.direction = .X
 		cbtn.style.align = {.Start, .Center}
@@ -445,8 +352,7 @@ build_inbox_waiting_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 		cs := ui_signal_from_box(&sh.ui, cbtn)
 		cbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, cs.hovered ? 0.08 : 0.03)
 		if cs.clicked {
-			select_session_by_id(sh, store, item.session_id)
-			sh.effects.dirty = true
+			shell_open_inbox_item_in_session(sh, store, item.session_id, item.has_anchor, item.anchor)
 		}
 		ui_push_parent(&sh.ui, cbtn)
 		cic := ui_make_box_s(&sh.ui, "##inb_ctx_ic", {.No_Touchy})
@@ -504,24 +410,25 @@ inbox_closed_why_label :: proc(sh: ^Shell, closed_why: string) -> string {
 build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_History_Item) {
 	kind_lbl, _, is_question := inbox_kind_info(sh, item.kind)
 	status_lbl, status_tone := inbox_history_status_info(sh, item, is_question)
+	outcome_line := inbox_history_outcome_line(sh, item, is_question)
 
 	// Pill Status Row
-	prow := ui_make_box_s(&sh.ui, "##inb_hpills", {})
+	prow := ui_make_box_f(&sh.ui, {}, "##inb_hpills_%s", item.id)
 	prow.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
 	prow.style.direction = .X
 	prow.style.align = {.Start, .Center}
 	prow.style.gap = 8.0
 	ui_push_parent(&sh.ui, prow)
-	_ = ui_pill_badge(&sh.ui, &sh.theme, "##inb_hpkind", kind_lbl, .Neutral)
+	_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_hpkind_%s", item.id), kind_lbl, .Neutral)
 	if len(status_lbl) > 0 {
-		stat_pill := ui_pill_badge(&sh.ui, &sh.theme, "##inb_hpstat", status_lbl, status_tone)
+		stat_pill := ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_hpstat_%s", item.id), status_lbl, status_tone)
 		stat_pill.role = .Status
 		stat_pill.aria.label = ui_frame_string(&sh.ui, status_lbl)
 	}
 	ui_pop_parent(&sh.ui)
 
 	if len(item.title) > 0 {
-		ttl := ui_make_box_s(&sh.ui, "##inb_hdet_title", {.Draw_Text, .Text_Wrap, .No_Touchy})
+		ttl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##inb_hdet_title_%s", item.id)
 		ttl.text = ui_frame_string(&sh.ui, item.title)
 		ttl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		ttl.style.font = {size_dp = 19.0, weight = 600}
@@ -529,22 +436,29 @@ build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 	}
 
 	det_ts := shell_format_time(sh, item.resolved_at_ms)
-	if len(item.session_title) > 0 || len(det_ts) > 0 {
-		arow := ui_make_box_s(&sh.ui, "##inb_hdet_meta", {})
+	if len(item.asker) > 0 || len(item.session_title) > 0 || len(det_ts) > 0 {
+		arow := ui_make_box_f(&sh.ui, {}, "##inb_hdet_meta_%s", item.id)
 		arow.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
 		arow.style.direction = .X
 		arow.style.align = {.Start, .Center}
 		arow.style.gap = 8.0
 		ui_push_parent(&sh.ui, arow)
-		if len(item.session_title) > 0 {
-			sm := ui_make_box_s(&sh.ui, "##inb_hdet_sess", {.Draw_Text, .Text_Truncate, .No_Touchy})
+		if len(item.asker) > 0 {
+			ak := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##inb_hdet_asker_%s", item.id)
+			ak.text = ui_frame_string(&sh.ui, item.asker)
+			ak.style.size = {ui_text_sz(0, 0.0), ui_px(20.0)}
+			ak.style.font = {size_dp = 10.5, weight = 600}
+			ak.style.text_color = sh.theme.text_color
+		}
+		if len(item.session_title) > 0 && item.session_title != item.asker {
+			sm := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##inb_hdet_sess_%s", item.id)
 			sm.text = ui_frame_string(&sh.ui, item.session_title)
 			sm.style.size = {ui_text_sz(0, 0.0), ui_px(20.0)}
 			sm.style.font = {size_dp = 10.5, weight = 600}
 			sm.style.text_color = sh.theme.text_muted_color
 		}
 		if len(det_ts) > 0 {
-			tm := ui_make_box_s(&sh.ui, "##inb_hdet_ts", {.Draw_Text, .No_Touchy})
+			tm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##inb_hdet_ts_%s", item.id)
 			ts_lbl := shell_tr_fmt(sh, .Inbox_Closed_At, {{key = "time", value = det_ts}})
 			tm.text = ui_frame_string(&sh.ui, ts_lbl)
 			tm.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
@@ -554,23 +468,39 @@ build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 		ui_pop_parent(&sh.ui)
 	}
 
-	if item.outcome == "closed" {
-		if why_lbl := inbox_closed_why_label(sh, item.closed_why); len(why_lbl) > 0 {
-			wl := ui_make_box_s(&sh.ui, "##inb_hdet_why", {.Draw_Text, .Text_Wrap, .No_Touchy})
-			wl.role = .Status
-			wl.text = ui_frame_string(&sh.ui, why_lbl)
-			wl.aria.label = ui_frame_string(&sh.ui, why_lbl)
-			wl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-			wl.style.font = {size_dp = 12.0}
-			wl.style.text_color = sh.theme.text_muted_color
-		}
+	if len(item.why) > 0 && item.why != item.title {
+		wbd := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##inb_hdet_body_%s", item.id)
+		wbd.text = ui_frame_string(&sh.ui, item.why)
+		wbd.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		wbd.style.font = {size_dp = 12.5}
+		wbd.style.text_color = sh.theme.foreground
+	}
+
+	if len(outcome_line) > 0 {
+		out_card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##inb_hdet_out_%s", item.id)
+		out_card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		out_card.style.padding = {12.0, 9.0, 12.0, 9.0}
+		out_card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		out_card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.03)
+		out_card.style.border_color = sh.theme.hairline_color
+		out_card.style.border_width = 1.0
+		ui_push_parent(&sh.ui, out_card)
+
+		ol := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##inb_hdet_why_%s", item.id)
+		ol.role = .Status
+		ol.text = ui_frame_string(&sh.ui, outcome_line)
+		ol.aria.label = ui_frame_string(&sh.ui, outcome_line)
+		ol.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		ol.style.font = {size_dp = 12.0}
+		ol.style.text_color = sh.theme.text_color
+		ui_pop_parent(&sh.ui)
 	}
 
 	if len(item.session_id) > 0 && len(item.session_title) > 0 {
 		_ = ui_section_heading(&sh.ui, &sh.theme, "##inb_hctx_h", shell_tr(sh, .Inbox_Context_Source))
-		cbtn := ui_make_box_s(&sh.ui, "##inb_hctx_row", {.Clickable, .Hoverable, .Draw_Background, .Draw_Border})
+		cbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Border}, "##inb_hctx_row_%s", item.id)
 		cbtn.role = .Button
-		cbtn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Open_Conversation))
+		cbtn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Open_In_Session))
 		cbtn.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		cbtn.style.direction = .X
 		cbtn.style.align = {.Start, .Center}
@@ -582,8 +512,7 @@ build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 		cs := ui_signal_from_box(&sh.ui, cbtn)
 		cbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, cs.hovered ? 0.08 : 0.03)
 		if cs.clicked {
-			select_session_by_id(sh, store, item.session_id)
-			sh.effects.dirty = true
+			shell_open_inbox_item_in_session(sh, store, item.session_id, item.has_anchor, item.anchor)
 		}
 		ui_push_parent(&sh.ui, cbtn)
 		cic := ui_make_box_s(&sh.ui, "##inb_hctx_ic", {.No_Touchy})
@@ -610,6 +539,7 @@ build_inbox_tab_btn :: proc(sh: ^Shell, id, label: string, count: int, active: b
 	b.style.cursor = .Pointer
 	sig := ui_signal_from_box(&sh.ui, b)
 	if sig.clicked {
+		shell_blur_inbox_answer(sh)
 		sh.inbox_history_tab = is_history
 		if len(sh.inbox_selected_id) > 0 {
 			delete(sh.inbox_selected_id)
@@ -673,6 +603,9 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 
 	kind_lbl, kind_ic, is_question := inbox_kind_info(sh, item.kind)
 	dec_state := shell_inbox_decline_state(sh, item.id)
+	can_answer := inbox_item_can_answer(item)
+	draft := shell_get_request_draft(sh, item.id)
+	sub_state := draft != nil ? draft.submit_state : .Idle
 
 	// Top meta line: kind icon, kind label, session title, timestamp or hover Decline button
 	m := ui_make_box_f(&sh.ui, {}, "##inb_wm_%d", idx)
@@ -695,7 +628,7 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	kl.style.text_color = sh.theme.text_muted_color
 
 	ss := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##inb_wss_%d", idx)
-	ss.text = ui_frame_string(&sh.ui, item.session_title)
+	ss.text = ui_frame_string(&sh.ui, len(item.session_title) > 0 ? item.session_title : item.asker)
 	ss.style.size = {ui_grow(1.0, 0.0), ui_px(16.0)}
 	ss.style.font = {size_dp = 9.5}
 	ss.style.text_color = sh.theme.text_muted_color
@@ -708,9 +641,13 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	}
 	card_has_pointer := !blocked_by_overlay && !rect_is_empty(card.rect) && rect_contains(card.rect, sh.ui.mouse)
 	qrej_active := ui_key_eq(sh.ui.active_key, qrej_key)
-	show_inline_decline := sig.hovered || card_has_pointer || qrej_active || ui_key_eq(sh.ui.hover_key, qrej_key)
+	show_inline_decline := can_answer && (sig.hovered || card_has_pointer || qrej_active || ui_key_eq(sh.ui.hover_key, qrej_key))
 
-	if dec_state == .Pending {
+	if sub_state == .Sending || sub_state == .Accepted {
+		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Question_Submitting), .Accent)
+	} else if sub_state == .Disconnected {
+		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Not_Sent), .Yellow)
+	} else if dec_state == .Pending {
 		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Decline_Pending), .Accent)
 	} else if dec_state == .Sending {
 		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Declining), .Accent)
@@ -733,19 +670,21 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	}
 	ui_pop_parent(&sh.ui)
 
-	// Title
-	if len(item.title) > 0 {
+	// Title / Question
+	q_text := (inbox_item_is_question(item) && len(item.question) > 0) ? item.question : item.title
+	if len(q_text) > 0 {
 		ttl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##inb_wttl_%d", idx)
-		ttl.text = ui_frame_string(&sh.ui, item.title)
+		ttl.text = ui_frame_string(&sh.ui, q_text)
 		ttl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		ttl.style.font = {size_dp = 11.5, weight = 600}
 		ttl.style.text_color = sh.theme.text_color
 	}
 
-	// Summary
-	if len(item.summary) > 0 {
+	// Reason / Summary (omitted if identical to title/question)
+	why_text := len(item.why) > 0 ? item.why : item.summary
+	if len(why_text) > 0 && why_text != q_text {
 		sum := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##inb_wsum_%d", idx)
-		sum.text = ui_frame_string(&sh.ui, item.summary)
+		sum.text = ui_frame_string(&sh.ui, why_text)
 		sum.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		sum.style.font = {size_dp = 10.5}
 		sum.style.text_color = sh.theme.text_muted_color
@@ -830,6 +769,13 @@ build_inbox_history_row :: proc(sh: ^Shell, item: proto.Inbox_History_Item, idx:
 
 	if len(status_lbl) > 0 {
 		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_hp_%d", idx), status_lbl, status_tone)
+	}
+	if outcome_line := inbox_history_outcome_line(sh, item, is_question); len(outcome_line) > 0 {
+		ol := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##inb_hout_%d", idx)
+		ol.text = ui_frame_string(&sh.ui, outcome_line)
+		ol.style.size = {ui_pct(1.0, 0.0), ui_px(16.0)}
+		ol.style.font = {size_dp = 10.0}
+		ol.style.text_color = sh.theme.text_muted_color
 	}
 	ui_pop_parent(&sh.ui)
 }

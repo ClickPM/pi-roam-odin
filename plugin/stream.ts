@@ -1813,10 +1813,58 @@ function requestAnchor(row: RequestView): InboxAnchor | undefined {
 	return { session: at.session, conversation: at.key, ...(entryId !== undefined ? { entryId } : {}) };
 }
 
+const HISTORY_TEXT_MAX_UTF16 = 1000;
+
+/** Truncates a string exceeding `maxUnits` UTF-16 code units with `…` without splitting a surrogate pair. */
+function truncateHistoryText(text: string, maxUnits = HISTORY_TEXT_MAX_UTF16): string {
+	if (text.length <= maxUnits) return text;
+	let cut = maxUnits - 1;
+	if (cut > 0) {
+		const prev = text.charCodeAt(cut - 1);
+		const next = text.charCodeAt(cut);
+		if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+			cut -= 1;
+		}
+	}
+	return `${text.slice(0, cut)}…`;
+}
+
+/** Extracts a Question answer's `text` verbatim; returns `undefined` for non-question kinds or other shapes. */
+function questionAnswerText(kind: string, value: unknown): string | undefined {
+	if (kind !== Question.name) return undefined;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+	const record = value as Record<string, unknown>;
+	const keys = Object.keys(record);
+	if (keys.length !== 1 || keys[0] !== "text") return undefined;
+	return typeof record.text === "string" ? record.text : undefined;
+}
+
+/** Extracts `by` and `answer` from a settled RequestView, matching upstream `settledOf` (`src/things/use-request.ts`). */
+function historySettlementOf(row: RequestView): Pick<InboxHistoryItem, "by" | "answer"> {
+	const outcome = row.outcome;
+	if (outcome === null || outcome === undefined) return {};
+	if (outcome.kind === "declined") {
+		return typeof outcome.name === "string" && outcome.name !== "" ? { by: outcome.name } : {};
+	}
+	if (outcome.kind !== "resolved") return {};
+	const rawAnswers = outcome.answers ?? row.answers ?? [];
+	const answered = rawAnswers.filter((entry) => entry.answer !== null);
+	if (answered.length === 1 && typeof answered[0]?.name === "string" && answered[0].name !== "") {
+		const text = questionAnswerText(row.type, answered[0].answer);
+		return {
+			by: answered[0].name,
+			...(text !== undefined ? { answer: truncateHistoryText(text) } : {}),
+		};
+	}
+	const text = questionAnswerText(row.type, outcome.result);
+	return text !== undefined ? { answer: truncateHistoryText(text) } : {};
+}
+
 function mapRequestViewToInboxHistoryItem(row: RequestView): InboxHistoryItem | undefined {
 	if (row.outcome === null || row.outcome === undefined) return undefined;
 	const outcome = row.outcome;
 	const title = typeof row.title === "string" && row.title !== "" ? row.title : row.description || row.type;
+	const anchor = requestAnchor(row);
 	return {
 		id: row.request,
 		sessionId: row.conversation?.session ?? row.workspace,
@@ -1830,6 +1878,10 @@ function mapRequestViewToInboxHistoryItem(row: RequestView): InboxHistoryItem | 
 				: {}),
 		outcome: outcome.kind,
 		...(outcome.kind === "closed" ? { closedWhy: outcome.why } : {}),
+		...(typeof row.why === "string" && row.why !== "" ? { why: truncateHistoryText(row.why) } : {}),
+		...(typeof row.asker === "string" && row.asker !== "" ? { asker: row.asker } : {}),
+		...historySettlementOf(row),
+		...(anchor !== undefined ? { anchor } : {}),
 		resolvedAt: outcome.at,
 	};
 }

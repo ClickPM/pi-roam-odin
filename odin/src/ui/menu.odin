@@ -1694,8 +1694,18 @@ dropdown_refresh_locale :: proc(dd: ^Dropdown_State, store: ^proto.Stream_Store,
 
 // Updates an open Model or Thinking_Level dropdown in-place on live `replace_models` pushes
 // without closing or losing the currently highlighted item (A3).
+// Closes the dropdown if permissions, availability, or reasoning support are lost (V5).
 dropdown_refresh_models :: proc(dd: ^Dropdown_State, store: ^proto.Stream_Store, i18n: ^I18n_State) {
 	if !dd.open || (dd.kind != .Model && dd.kind != .Thinking_Level) do return
+	if store == nil ||
+	   store.models_session != dd.session_id ||
+	   store.models_state == .Unavailable ||
+	   proto.store_topic_status(store, .Models_List) == .Failed ||
+	   !store.models_can_set ||
+	   (dd.kind == .Thinking_Level && !models_thinking_levels_shown(store)) {
+		dropdown_close(dd)
+		return
+	}
 	prev_key := (dd.highlighted_idx >= 0 && dd.highlighted_idx < len(dd.options)) ? strings.clone(dd.options[dd.highlighted_idx].identity_key, context.temp_allocator) : ""
 	dropdown_populate_options(dd, store, i18n)
 	dropdown_compute_rect(dd)
@@ -1921,11 +1931,11 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 		row.style.border_radius = {4.0, 4.0, 4.0, 4.0}
 		row.style.cursor = .Pointer
 		sig := ui_signal_from_box(ctx, row)
-		if sig.hovered && i != dd.highlighted_idx {
+		if sig.hovered && ctx.mouse_moved_this_frame && i != dd.highlighted_idx {
 			dd.highlighted_idx = i
 			is_hi = true
 		}
-		row.style.background_color = color_with_alpha(theme.overlay_tint_color, is_hi ? 0.12 : 0.12 * row.hot_t)
+		row.style.background_color = is_hi ? color_with_alpha(theme.overlay_tint_color, 0.12) : Color{}
 		if sig.clicked {
 			chosen = true
 			act = menu_action_clone(opt.action, context.temp_allocator)
@@ -2059,9 +2069,11 @@ Command_Palette :: struct {
 	panel_rect:         Rect,
 	input_rect:         Rect,
 	entries:            [dynamic]Palette_Entry,
-	target_session_id:  string,
-	rename_orig_title:  string,
-	saved_theme_id:     string,
+	target_session_id:    string,
+	rename_orig_title:    string,
+	rename_independent:   bool,
+	model_switch_pending: bool,
+	saved_theme_id:       string,
 	previewing_theme:   bool,
 	built_locale:       Locale,
 	built_pseudo:       bool,
@@ -2125,6 +2137,7 @@ palette_open :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, 
 	p.open_time_s = now_s
 	clear(&p.page_stack)
 	palette_clear_session_target(p)
+	p.rename_independent = false
 	ime.text_buffer_clear(&p.query)
 	p.query_scroll_x = 0
 	p.selected_idx = 0
@@ -2141,6 +2154,7 @@ palette_open :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, 
 
 palette_open_rename :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, session_id: string, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
 	palette_open(p, now_s, current_theme_id, store, catalog, i18n, .Rename_Session, session_id)
+	p.rename_independent = store == nil || session_id != store.active_session_id
 }
 
 palette_push_page :: proc(p: ^Command_Palette, pg: Palette_Page, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State, session_id: string = "") {
@@ -2159,6 +2173,7 @@ palette_pop_page :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalo
 	pop(&p.page_stack)
 	if len(p.page_stack) == 0 {
 		palette_clear_session_target(p)
+		p.rename_independent = false
 	}
 	ime.text_buffer_clear(&p.query)
 	p.query_scroll_x = 0
@@ -2172,6 +2187,7 @@ palette_close :: proc(p: ^Command_Palette) -> (restore_theme_id: string) {
 	p.open = false
 	clear(&p.page_stack)
 	palette_clear_session_target(p)
+	p.rename_independent = false
 	ime.text_buffer_clear(&p.query)
 	p.query_scroll_x = 0
 	p.scroll_to_selected = false
@@ -2217,10 +2233,21 @@ palette_refresh_locale :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, 
 	palette_rebuild_entries(p, store, catalog, i18n)
 }
 
-palette_refresh_models :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
-	if !p.open do return
+palette_refresh_models :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) -> (closed: bool) {
+	if !p.open do return false
 	pg := palette_current_page(p)
-	if pg != .Root && pg != .Change_Model && pg != .Thinking_Level do return
+	if pg != .Root && pg != .Change_Model && pg != .Thinking_Level do return false
+	if pg == .Change_Model || pg == .Thinking_Level {
+		if store == nil ||
+		   store.models_session != p.target_session_id ||
+		   store.models_state == .Unavailable ||
+		   proto.store_topic_status(store, .Models_List) == .Failed ||
+		   !store.models_can_set ||
+		   (pg == .Thinking_Level && !models_thinking_levels_shown(store)) {
+			_ = palette_close(p)
+			return true
+		}
+	}
 	prev_key := (p.selected_idx >= 0 && p.selected_idx < len(p.entries)) ? strings.clone(p.entries[p.selected_idx].identity_key, context.temp_allocator) : ""
 	palette_rebuild_entries(p, store, catalog, i18n)
 	if len(prev_key) > 0 {
@@ -2231,6 +2258,7 @@ palette_refresh_models :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, 
 			}
 		}
 	}
+	return false
 }
 
 palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
@@ -2326,6 +2354,7 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 						subtitle     = ctx_str,
 						icon         = .Cpu,
 						is_checked   = is_cur,
+						disabled     = p.model_switch_pending,
 						identity_key = fmt.tprintf("m:%s\x1f%s", pr.provider, m.model),
 						action       = {kind = .Set_Model, arg_str = p.target_session_id, arg_str2 = pr.provider, arg_str3 = m.model},
 					}, extra_search = search_extra)
@@ -2383,6 +2412,7 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 					title        = cur,
 					icon         = .Brain,
 					is_checked   = true,
+					disabled     = p.model_switch_pending,
 					identity_key = fmt.tprintf("t:%s", cur),
 					action       = {kind = .Set_Thinking_Level, arg_str = p.target_session_id, arg_str2 = cur},
 				})
@@ -2393,6 +2423,7 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 					title        = thinking_level_label(i18n, lvl),
 					icon         = .Brain,
 					is_checked   = cur == lvl,
+					disabled     = p.model_switch_pending,
 					identity_key = fmt.tprintf("t:%s", lvl),
 					action       = {kind = .Set_Thinking_Level, arg_str = p.target_session_id, arg_str2 = lvl},
 				}, extra_search = lvl)
@@ -2465,9 +2496,9 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 				store.models_state == .Normal &&
 				store.models_can_set
 			if can_change_model {
-				add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Change_Model), icon = .Cpu, identity_key = "cmd:change_model", subpage = .Change_Model})
+				add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Change_Model), icon = .Cpu, disabled = p.model_switch_pending, identity_key = "cmd:change_model", subpage = .Change_Model})
 				if models_thinking_levels_shown(store) {
-					add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Thinking_Level), icon = .Brain, identity_key = "cmd:thinking_level", subpage = .Thinking_Level})
+					add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Thinking_Level), icon = .Brain, disabled = p.model_switch_pending, identity_key = "cmd:thinking_level", subpage = .Thinking_Level})
 				}
 			}
 			add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Compact_Context), icon = .Layers, identity_key = "cmd:compact", subpage = .Compact_Context})
@@ -2804,12 +2835,12 @@ palette_build_ui :: proc(
 
 			if !ent.disabled {
 				sig := ui_signal_from_box(ctx, row)
-				if sig.hovered && i != p.selected_idx {
+				if sig.hovered && ctx.mouse_moved_this_frame && i != p.selected_idx {
 					p.selected_idx = i
 					is_sel = true
 					hovered_changed = true
 				}
-				row.style.background_color = color_with_alpha(theme.overlay_tint_color, is_sel ? 0.12 : 0.10 * row.hot_t)
+				row.style.background_color = is_sel ? color_with_alpha(theme.overlay_tint_color, 0.12) : Color{}
 				if sig.clicked {
 					p.selected_idx = i
 					closed, chosen_act := palette_activate_selected(p, store, catalog, i18n)

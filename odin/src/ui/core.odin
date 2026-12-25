@@ -350,19 +350,21 @@ UI_Context :: struct {
 	animations_disabled: bool,
 
 	// Live pointer / interaction state (retained across frames)
-	mouse:              Vec2,
-	mouse_prev:         Vec2,
-	mouse_down:         [6]bool,
-	mouse_pressed:      [6]bool,
-	mouse_released:     [6]bool,
-	mouse_click_count:  u32,
-	wheel_delta:        Vec2,
+	mouse:                  Vec2,
+	mouse_prev:             Vec2,
+	mouse_moved_this_frame: bool,
+	mouse_down:             [6]bool,
+	mouse_pressed:          [6]bool,
+	mouse_released:         [6]bool,
+	mouse_click_count:      u32,
+	wheel_delta:            Vec2,
 
-	hover_key:          UI_Key,
-	active_key:         UI_Key,
-	right_active_key:   UI_Key,
-	focus_key:          UI_Key,
-	scrollbar_drag_key: UI_Key,
+	hover_key:              UI_Key,
+	active_key:             UI_Key,
+	right_active_key:       UI_Key,
+	focus_key:              UI_Key,
+	pending_a11y_click_key: UI_Key,
+	scrollbar_drag_key:     UI_Key,
 	scrollbar_drag_off: f32,
 	drag_start_mouse:   Vec2,
 	desired_cursor:     Ui_Cursor_Kind,
@@ -480,13 +482,15 @@ ui_end_frame :: proc(ctx: ^UI_Context) {
 		}
 	}
 
-	// Clear one-shot edge triggers (mouse_pressed / mouse_released / wheel_delta)
+	// Clear one-shot edge triggers (mouse_pressed / mouse_released / wheel_delta / a11y click)
 	for i in 0 ..< len(ctx.mouse_pressed) {
 		ctx.mouse_pressed[i] = false
 		ctx.mouse_released[i] = false
 	}
 	ctx.wheel_delta = {0, 0}
 	ctx.mouse_prev = ctx.mouse
+	ctx.mouse_moved_this_frame = false
+	ctx.pending_a11y_click_key = ui_key_null()
 	ctx.disable_animations_this_frame = false
 }
 
@@ -672,6 +676,18 @@ ui_signal_from_box :: proc(ctx: ^UI_Context, box: ^UI_Box) -> UI_Signal {
 
 	// Primary button interaction
 	if (.Clickable in box.flags) || (.Draggable in box.flags) {
+		if box.key.u64 != 0 && ui_key_eq(ctx.pending_a11y_click_key, box.key) {
+			ctx.pending_a11y_click_key = ui_key_null()
+			sig.clicked = true
+			if .Text_Input in box.flags {
+				sig.pressed = true
+			}
+			if .Focusable in box.flags {
+				ctx.focus_key = box.key
+				sig.focused = true
+			}
+		}
+
 		if is_hovered && ctx.mouse_pressed[1] {
 			ctx.active_key = box.key
 			ctx.drag_start_mouse = ctx.mouse
@@ -809,6 +825,9 @@ ui_anim_toward :: proc(ctx: ^UI_Context, box: ^UI_Box, target_in: f32, duration_
 
 // Feed raw pointer event into `UI_Context`.
 ui_feed_pointer :: proc(ctx: ^UI_Context, ev: Pointer_Input) {
+	if abs(ev.x - ctx.mouse.x) > 0.01 || abs(ev.y - ctx.mouse.y) > 0.01 {
+		ctx.mouse_moved_this_frame = true
+	}
 	ctx.mouse = {ev.x, ev.y}
 	switch ev.phase {
 	case 0: // move

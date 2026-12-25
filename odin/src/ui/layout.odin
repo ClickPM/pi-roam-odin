@@ -912,6 +912,12 @@ ui_collect_titlebar_rects :: proc(ctx: ^UI_Context, out: ^[dynamic]Rect, suppres
 	walk(ctx.root, out, suppress_main_layer)
 }
 
+// Deterministic 53-bit safe auto-assigned accessibility ID derived from a box's retained `UI_Key`.
+ui_auto_a11y_id :: #force_inline proc(key: UI_Key) -> u64 {
+	if key.u64 == 0 do return 0
+	return (key.u64 & 0x000FFFFFFFFFFFFF) | 0x0010000000000000
+}
+
 // Automatically builds the semantic `a11y.Tree` directly from the live `UI_Box` hierarchy!
 ui_export_a11y_tree :: proc(ctx: ^UI_Context, tree: ^a11y.Tree) -> (changed: bool) {
 	if ctx.root == nil || tree == nil do return false
@@ -934,7 +940,7 @@ ui_export_a11y_tree :: proc(ctx: ^UI_Context, tree: ^a11y.Tree) -> (changed: boo
 			if nid == 0 {
 				if box.key.u64 != 0 {
 					// Keep auto-assigned IDs within IEEE-754 53-bit safe integer range for JSON bridges.
-					nid = (box.key.u64 & 0x000FFFFFFFFFFFFF) | 0x0010000000000000
+					nid = ui_auto_a11y_id(box.key)
 				} else {
 					nid = next_auto_id^
 					next_auto_id^ += 1

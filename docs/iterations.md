@@ -782,27 +782,27 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 #### 先修 S4-A（审查 `c467f6d`，V1–V7 均已复现）
 
-- [ ] **V1 命令面板的会话子页在换会话后没有关闭** — `shell_on_route_or_session_changed`
+- [x] **V1 命令面板的会话子页在换会话后没有关闭** — `shell_on_route_or_session_changed`
   - 复现：在 A 打开"更换模型"，会话换成 B，列表变成 B 的模型，选中后却发给 A：`session.set_model { session: A, provider: <B 的>, … }`。
   - 会话或路由变化时，四个会话子页像下拉框一样关闭。从右键菜单给另一个会话改名时，该会话还在列表里就保持打开。执行时再核对一次：模型列表所属的会话与目标会话不同就不发送。
-- [ ] **V2 鼠标停在某一行上时，方向键不起作用** — `dropdown_build_ui`、`palette_build_ui`
+- [x] **V2 鼠标停在某一行上时，方向键不起作用** — `dropdown_build_ui`、`palette_build_ui`
   - 每帧都把高亮改回鼠标所在的行。只有鼠标真的移动了，悬停才能改变高亮。列表自己滚动、内容更新都不算移动。命令面板原来就有这个问题，一起修。
-- [ ] **V3 其他会话的操作失败时没有任何提示** — `shell_handle_call_error`
+- [x] **V3 其他会话的操作失败时没有任何提示** — `shell_handle_call_error`
   - 在 A 切换模型或压缩，换到 B 后失败，用户在 B 和回到 A 都看不到。这是 S4-A 的任务定义写错了，不是实现问题。
   - 改为提示时带上会话名：`{会话标题}：{后端原因}`。B 的状态仍然不变。断言"不提示"的测试跟着改。
-- [ ] **V4 断线后底栏消失** — `build_composer_widget`
+- [x] **V4 断线后底栏消失** — `build_composer_widget`
   - 断线到重连后的第一份 `snap` 之间，底栏变成空白。已有数据时继续显示，不可点（`store_topic_showable`）。
-- [ ] **V5 下拉框打开时权限或模型变了，仍能选并发出请求** — `dropdown_refresh_models`
+- [x] **V5 下拉框打开时权限或模型变了，仍能选并发出请求** — `dropdown_refresh_models`
   - `canSet` 变为 `false`、列表变为 `unavailable`，或当前模型不再支持思考时，关闭对应的下拉框与命令面板子页。
-- [ ] **V6 切换未完成时，从命令面板再选一次会静默失败** — `execute_menu_action`
+- [x] **V6 切换未完成时，从命令面板再选一次会静默失败** — `execute_menu_action`
   - 面板关闭，没有请求，也没有提示。等待期间，面板里的"更换模型"与"思考级别"显示为不可用，子页里的行也不能选。
-- [ ] **V7 粘贴多行文字到重命名框，换行会进入标题** — `shell_insert_text`、`shell_ime_commit`
+- [x] **V7 粘贴多行文字到重命名框，换行会进入标题** — `shell_insert_text`、`shell_ime_commit`
   - 单行输入框（命令面板、菜单搜索、B2 的答复框）把 `\r\n`、`\n`、`\r` 各换成一个空格。Composer 不变。
-- [ ] **V8 无障碍"按下"对大部分按钮无效**（读代码发现）— `shell_handle_a11y_action`、`ui_export_a11y_tree`
+- [x] **V8 无障碍"按下"对大部分按钮无效**（读代码发现）— `shell_handle_a11y_action`、`ui_export_a11y_tree`
   - 只认识固定编号，自动编号的节点（模型触发器、下拉框的行，以及本轮所有新按钮）按下后什么都不发生。
   - 自动编号由 `box.key` 得出，是稳定的。按下时找到对应的 box，在下一帧产生一次与鼠标点击相同的 `clicked`，不另写一套动作。box 已不存在、不可用，或被弹层、对话框挡住时忽略。固定编号的行为不变。
   - 模型与思考级别触发器的名称改为"模型：…"与"思考级别：…"，用现有的 `status.model_changed`、`status.thinking_changed`。
-- [ ] **V9 小问题**：`composer.models_unavailable` 的中文改为"模型列表不可用"；删掉 `shell_handle_call_result` 里没有用到的 `active_session_id` 参数。
+- [x] **V9 小问题**：`composer.models_unavailable` 的中文改为"模型列表不可用"；删掉 `shell_handle_call_result` 里没有用到的 `active_session_id` 参数。
 
 #### Inbox 作答
 
@@ -812,10 +812,10 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 - 答复框本轮是单行，随 S6 一起改成多行。
 - 术语用"答复"，与上游一致：`inbox.question.placeholder` 改为"你的答复"，`inbox.answered_by`、`inbox.declined_by` 改为"{name} 已答复"、"{name} 已拒绝"。
 
-- [ ] **B1 历史记录说明谁怎么处理的** — `plugin/protocol.ts`、`plugin/stream.ts`、`proto/stream.odin`
+- [x] **B1 历史记录说明谁怎么处理的** — `plugin/protocol.ts`、`plugin/stream.ts`、`proto/stream.odin`
   - `history[]` 增加 `why?`、`asker?`、`by?`、`answer?`、`anchor?`，规则见 `protocol.md` §2.5，与上游 `settledOf`（`src/things/use-request.ts`）一致。`sameInboxHistoryItem` 一起比较这些字段。
   - 两份 `inbox.list*.json` fixture 都带上新字段，其中 `inbox.list.closed.json` 由真实 Pi 生成。
-- [ ] **B2 请求卡片与答复** — 新文件 `ui/request_card.odin`，对照 `RequestCard`
+- [x] **B2 请求卡片与答复** — 新文件 `ui/request_card.odin`，对照 `RequestCard`
   - 一个过程画出请求内容与操作，Inbox 详情与对话共用。答复的草稿、选中项、发送状态按请求 id 保存在 `Shell` 里，两处看到的是同一份；换请求、换页面再回来仍在，请求结束后释放。
   - 内容：提问者 `asker`、问题、理由 `why`（与标题相同就不重复显示）。
   - `question` 有 `choices` 时单选，去掉重复项。记的是选中的文字，不是序号；`choices` 更新后没有这一项就取消选中。没有 `choices` 时是答复框，支持中文输入法、选择、复制、粘贴。
@@ -823,26 +823,26 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
   - "提交"在没有选、只有空白、超过 4000 个字符（JavaScript 的 `length`）时不能点；超长时说明原因。文字原样发送，不去首尾空白。
   - 其他类型不解析 `input`，只有"拒绝"与"在经典模式中处理"。
   - `canAnswer` 为 `false` 时只有内容，没有提交、拒绝和经典模式按钮，列表行上的快捷拒绝也不出现。
-- [ ] **B3 提交** — `shell.odin`
+- [x] **B3 提交** — `shell.odin`
   - 用现有的 `build_call_inbox_respond(…, "approve", 文字)`，自己记录 `call_id → 请求 id`。不同的请求可以同时提交，同一个请求只能有一个在途。
   - 等结果期间显示"正在提交…"，选项、答复框与"拒绝"都不能操作。收到结果后保持这个样子，直到请求离开等待列表，或收到它自己的更新，或重连后的第一份 `snap`。
   - 出错时恢复可编辑，保留草稿，在卡片里显示后端的原因。请求已经被别人处理时，以随后的列表为准。
   - 等待期间断线：显示"未确认是否送达"，不能说成功或失败。重连后的 `snap` 里请求还在，就恢复可编辑并保留草稿；不在了就按已处理显示。
   - 与延迟拒绝不冲突：5 秒内的拒绝未发出时只显示"撤销"；提交在途时不能拒绝。`shell_handle_call_result` 目前把"`decline.call_id` 为空时的任何 `Inbox_Respond` 结果"当作拒绝成功，要改为只认 `decision` 为 `reject` 的，否则答复成功会提示"已拒绝"。
-- [ ] **B4 输入焦点**
+- [x] **B4 输入焦点**
   - `Active_Text_Target` 增加答复框。点击答复框得到焦点，点击 Composer、按 `Esc`、换请求、换页面或请求结束时失去焦点，同时结束未完成的输入法组字。新请求到达时不能抢走 Composer 的焦点。
   - 答复框有焦点时 `J`、`K` 是文字，没有焦点时仍然切换请求。
   - `Enter` 等于点击"提交"，不能提交时什么都不做。输入法候选框跟随光标。静止时不请求帧。
-- [ ] **B5 五种状态** — `board_inbox.odin`，对照 `InboxHistory`、`SettledRequest`
+- [x] **B5 五种状态** — `board_inbox.odin`，对照 `InboxHistory`、`SettledRequest`
   - 等待、已答复（其他类型为"已批准"）、已拒绝、已过期、已关闭。下面一行说明经过：有 `by` 与 `answer` 时"{name} 答复：{answer}"，只有 `by` 时"{name} 已答复"或"{name} 已拒绝"，只有 `answer` 时显示答复本身，关闭时显示原因。没有数据就不显示这一行，不猜是谁。其他类型有 `by` 时不能写"已答复"，只显示状态与名字。
   - 正在看的请求被处理后（自己答的，或在别处处理的），详情就地变成处理后的样子，不跳到下一条，也不变成"请选择"。
-- [ ] **B6 对话里的卡片** — `build_chat_pane`，对照 `Main`、`SettledRequest`
+- [x] **B6 对话里的卡片** — `build_chat_pane`，对照 `Main`、`SettledRequest`
   - `anchor.session` 是当前会话的请求，紧跟在 `entryId` 对应的条目之后。`anchor.conversation` 与 `transcript_conv` 不同（子 Agent 的提问），或找不到条目时，放在对话末尾。只比较 `entryId` 不够，不同对话的条目编号会重复。
   - 等待中的用 B2 的卡片，可以直接答复。已处理的用 `SettledRequest` 的两行样式；它找不到条目时不显示。
   - 会话有等待中的请求但还没有任何条目时，卡片也要显示。
-- [ ] **B7 在会话中打开** — `board_inbox.odin`、`shell.odin`
+- [x] **B7 在会话中打开** — `board_inbox.odin`、`shell.odin`
   - Inbox 详情与历史都有。打开 `anchor.session` 后滚动到该条目，条目在可见范围的上部。对话还没读到时先记住目标，读到后滚动一次；找不到条目就滚到末尾。用户先滚动了，或又换了会话，就放弃。没有 `anchor` 时与现在一样，只打开会话。
-- [ ] **B8 测试与截图**
+- [x] **B8 测试与截图**
   - V1–V8 各有回归测试，先确认在修复前会失败。
   - B2–B7 的每条规则都有测试，尤其是：两个请求同时提交且结果乱序；提交期间断线，重连后请求还在与不在两种情况；别人先答了；5 秒内拒绝与提交互斥；组字期间按 `Enter`；4000 与 4001 个字符，包括 emoji；答复里有引号、反斜杠与首尾空格；子 Agent 的提问；`canAnswer` 变为 `false`。
   - 真实 Pi 测试：带选项与不带选项各答一次，从 Agent 下一次请求里核对收到的文字与提交的完全一致，不带选项的答复要含中文、emoji 与首尾空格。

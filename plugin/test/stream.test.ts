@@ -936,4 +936,46 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 		assert.equal(cut, "😀");
 		assert.equal(Buffer.byteLength(cut, "utf8"), 4);
 	});
+
+	it("B1: diffInboxSnapshot detects changes in history why, asker, by, answer, and anchor", () => {
+		const base = {
+			waiting: [],
+			unreadCount: 0,
+			history: [
+				{
+					id: "h1",
+					sessionId: "ses_1",
+					sessionTitle: "S1",
+					kind: "pi.things.question",
+					title: "Q1",
+					decision: "approved" as const,
+					outcome: "resolved" as const,
+					why: "reason 1",
+					asker: "Agent",
+					by: "Ann",
+					answer: "yes",
+					anchor: { session: "ses_1", conversation: "1", entryId: "tool_1" },
+					resolvedAt: 1000,
+				},
+			],
+		};
+		assert.deepEqual(diffInboxSnapshot(base, base), []);
+		const changedFields = [
+			{ why: "reason 2" },
+			{ asker: "Subagent" },
+			{ by: "Vic" },
+			{ answer: "no" },
+			{ anchor: { session: "ses_1", conversation: "1", entryId: "tool_2" } },
+			{ anchor: undefined },
+		] as const;
+		for (const patch of changedFields) {
+			const next = {
+				...base,
+				history: [{ ...base.history[0]!, ...patch }],
+			};
+			const ops = diffInboxSnapshot(base, next);
+			assert.equal(ops.length, 1);
+			assert.equal(ops[0]?.op, "upsert_history");
+		}
+	});
 });

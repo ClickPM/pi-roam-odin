@@ -14,6 +14,7 @@
 				"title": "Which name?",
 				"outcome": "closed",
 				"closedWhy": "asker-gone",
+				"asker": "Agent",
 				"resolvedAt": 1766559000000
 			},
 			{
@@ -24,6 +25,10 @@
 				"title": "Which colour?",
 				"decision": "approved",
 				"outcome": "resolved",
+				"why": "I need a colour.",
+				"asker": "Agent",
+				"by": "Ann",
+				"answer": "red",
 				"resolvedAt": 1766559000000
 			}
 		]

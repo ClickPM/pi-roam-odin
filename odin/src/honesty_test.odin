@@ -306,11 +306,21 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 		add(out, w.id)
 		add(out, w.title)
 		add(out, w.summary)
+		add(out, w.why)
+		add(out, w.asker)
+		add(out, w.question)
+		for ch in w.choices {
+			add(out, ch)
+		}
 		add(out, w.session_title)
 	}
 	for h in store.inbox_history {
 		add(out, h.id)
 		add(out, h.title)
+		add(out, h.why)
+		add(out, h.asker)
+		add(out, h.by)
+		add(out, h.answer)
 		add(out, h.session_title)
 	}
 }
@@ -579,13 +589,35 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	sh.inbox_history_tab = true
 	run_screen(t, &sh, &store, &tree, "Inbox/Empty_History", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 
-	// 8. Inbox with real request kinds: `pi.things.question` and `pi.things.elevation`
+	// 8. Inbox with real request kinds: `pi.things.question` (free-text, choices, read-only), `pi.things.elevation`, history, and Chat inline cards
 	sh.inbox_history_tab = false
 	proto.store_begin_topic_sub(&store, .Inbox_List, "s2")
-	q_snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"__test_id_q__","sessionId":"__test_sid_q__","sessionTitle":"__test_sess_q__","kind":"pi.things.question","title":"__test_req_q__","summary":"__test_sum_q__","createdAt":0}]}}`
+	q_snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":3,"waiting":[{"id":"__test_id_q__","sessionId":"__test_sid_q__","sessionTitle":"__test_sess_q__","kind":"pi.things.question","title":"__test_req_q__","question":"__test_req_q__","why":"__test_why_q__","asker":"__test_asker_q__","canAnswer":true,"anchor":{"session":"__test_sid_q__","conversation":"__test_c__","entryId":"__test_e__"},"createdAt":0},{"id":"__test_id_qch__","sessionId":"__test_sid_q__","sessionTitle":"__test_sess_q__","kind":"pi.things.question","title":"__test_req_qch__","question":"__test_req_qch__","choices":["__test_opt1__","__test_opt2__"],"canAnswer":true,"createdAt":0},{"id":"__test_id_qro__","sessionId":"__test_sid_q__","sessionTitle":"__test_sess_q__","kind":"pi.things.question","title":"__test_req_qro__","question":"__test_req_qro__","canAnswer":false,"createdAt":0}],"history":[{"id":"__test_id_hq__","sessionId":"__test_sid_q__","sessionTitle":"__test_sess_q__","kind":"pi.things.question","title":"__test_hist_q__","outcome":"resolved","by":"__test_by__","answer":"__test_ans__","asker":"__test_asker_q__","why":"__test_hwhy__","anchor":{"session":"__test_sid_q__","conversation":"__test_c__","entryId":"__test_e__"},"resolvedAt":0},{"id":"__test_id_he__","sessionId":"__test_sid_q__","sessionTitle":"__test_sess_q__","kind":"pi.things.elevation","title":"__test_hist_e__","outcome":"resolved","by":"__test_by__","resolvedAt":0}]}}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)q_snap, true)
 	ui.shell_set_inbox_selected_id(&sh, "__test_id_q__")
 	run_screen(t, &sh, &store, &tree, "Inbox/Question", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	ui.shell_set_inbox_selected_id(&sh, "__test_id_qch__")
+	run_screen(t, &sh, &store, &tree, "Inbox/QuestionChoices", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	ui.shell_set_inbox_selected_id(&sh, "__test_id_qro__")
+	run_screen(t, &sh, &store, &tree, "Inbox/QuestionReadOnly", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	sh.inbox_history_tab = true
+	ui.shell_set_inbox_selected_id(&sh, "__test_id_hq__")
+	run_screen(t, &sh, &store, &tree, "Inbox/HistoryQuestion", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	ui.shell_set_inbox_selected_id(&sh, "__test_id_he__")
+	run_screen(t, &sh, &store, &tree, "Inbox/HistoryElevation", "board_inbox", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+
+	// Chat inline waiting + settled request cards under pseudo-locale
+	sh.inbox_history_tab = false
+	store.route_kind = .Coding_Session
+	proto.store_set_active_session(&store, "__test_sid_q__")
+	proto.store_begin_topic_sub(&store, .Transcript_Entries, "s3")
+	tr_snap := `{"kind":"snap","subId":"s3","topic":"transcript.entries","data":{"session":"__test_sid_q__","conversation":"__test_c__","run":"idle","entries":[{"id":"__test_e__","role":"assistant","text":"__test_msg__"}]}}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)tr_snap, true)
+	clear(&sh.panes.groups[0].tabs)
+	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
+	sh.panes.groups[0].active_tab = .Chat
+	run_screen(t, &sh, &store, &tree, "Coding/ChatInlineRequests", "board_coding", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
+	store.route_kind = .Inbox
 
 	e_snap := `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"__test_id_e__","sessionId":"__test_sid_e__","sessionTitle":"__test_sess_e__","kind":"pi.things.elevation","title":"__test_req_e__","summary":"__test_sum_e__","createdAt":0}]}}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)e_snap, true)

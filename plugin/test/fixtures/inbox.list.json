@@ -48,6 +48,15 @@
 				"title": "Run integration tests?",
 				"decision": "approved",
 				"outcome": "resolved",
+				"why": "Confirmed test suite target.",
+				"asker": "Refactor build pipeline's agent",
+				"by": "Ann",
+				"answer": "Yes, run all",
+				"anchor": {
+					"session": "ses_alpha_1",
+					"conversation": "1",
+					"entryId": "tool_tc_tests"
+				},
 				"resolvedAt": 1766559000000
 			},
 			{
@@ -58,6 +67,9 @@
 				"title": "Grant Admin access to workspace",
 				"decision": "rejected",
 				"outcome": "declined",
+				"why": "Declined temporary privilege request.",
+				"asker": "Release notes check's agent",
+				"by": "Ann",
 				"resolvedAt": 1766558000000
 			},
 			{
@@ -67,6 +79,7 @@
 				"kind": "pi.things.question",
 				"title": "Which release branch?",
 				"outcome": "expired",
+				"asker": "Release notes check's agent",
 				"resolvedAt": 1766557000000
 			},
 			{
@@ -77,6 +90,7 @@
 				"title": "Skip the changelog?",
 				"outcome": "closed",
 				"closedWhy": "withdrawn",
+				"asker": "Release notes check's agent",
 				"resolvedAt": 1766556000000
 			}
 		]

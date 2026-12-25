@@ -224,6 +224,12 @@ Inbox_History_Item :: struct {
 	decision:       string, // "approved" | "rejected" | "" (omitted for expired/closed)
 	outcome:        string, // "resolved" | "declined" | "expired" | "closed" (preserved verbatim)
 	closed_why:     string, // "withdrawn" | "asker-gone" | "place-gone" (preserved verbatim)
+	why:            string,
+	asker:          string,
+	by:             string,
+	answer:         string,
+	has_anchor:     bool,
+	anchor:         Inbox_Anchor,
 	resolved_at_ms: i64,
 }
 
@@ -3367,6 +3373,20 @@ apply_run_error_field :: proc(s: ^Stream_Store, o: json.Object) {
 }
 
 @(private)
+parse_inbox_anchor :: proc(o: json.Object) -> (anchor: Inbox_Anchor, has_anchor: bool) {
+	if av, has_a := o["anchor"]; has_a {
+		if ao, is_ao := av.(json.Object); is_ao {
+			return Inbox_Anchor{
+				session      = strings.clone(get_str(ao, "session")),
+				conversation = strings.clone(get_str(ao, "conversation")),
+				entry_id     = strings.clone(get_str(ao, "entryId")),
+			}, true
+		}
+	}
+	return {}, false
+}
+
+@(private)
 parse_inbox_obj :: proc(o: json.Object) -> Inbox_Item {
 	has_choices := false
 	choices: [dynamic]string
@@ -3403,18 +3423,7 @@ parse_inbox_obj :: proc(o: json.Object) -> Inbox_Item {
 		}
 	}
 
-	has_anchor := false
-	anchor: Inbox_Anchor
-	if av, has_a := o["anchor"]; has_a {
-		if ao, is_ao := av.(json.Object); is_ao {
-			has_anchor = true
-			anchor = Inbox_Anchor{
-				session      = strings.clone(get_str(ao, "session")),
-				conversation = strings.clone(get_str(ao, "conversation")),
-				entry_id     = strings.clone(get_str(ao, "entryId")),
-			}
-		}
-	}
+	anchor, has_anchor := parse_inbox_anchor(o)
 
 	return Inbox_Item{
 		id             = strings.clone(get_str(o, "id")),
@@ -3440,6 +3449,7 @@ parse_inbox_obj :: proc(o: json.Object) -> Inbox_Item {
 
 @(private)
 parse_inbox_history_obj :: proc(o: json.Object) -> Inbox_History_Item {
+	anchor, has_anchor := parse_inbox_anchor(o)
 	return Inbox_History_Item{
 		id             = strings.clone(get_str(o, "id")),
 		session_id     = strings.clone(get_str(o, "sessionId")),
@@ -3449,6 +3459,12 @@ parse_inbox_history_obj :: proc(o: json.Object) -> Inbox_History_Item {
 		decision       = strings.clone(get_str(o, "decision")),
 		outcome        = strings.clone(get_str(o, "outcome")),
 		closed_why     = strings.clone(get_str(o, "closedWhy")),
+		why            = strings.clone(get_str(o, "why")),
+		asker          = strings.clone(get_str(o, "asker")),
+		by             = strings.clone(get_str(o, "by")),
+		answer         = strings.clone(get_str(o, "answer")),
+		has_anchor     = has_anchor,
+		anchor         = anchor,
 		resolved_at_ms = get_i64(o, "resolvedAt"),
 	}
 }
@@ -3903,6 +3919,13 @@ free_inbox_history_item :: proc(it: ^Inbox_History_Item) {
 	free_str(&it.decision)
 	free_str(&it.outcome)
 	free_str(&it.closed_why)
+	free_str(&it.why)
+	free_str(&it.asker)
+	free_str(&it.by)
+	free_str(&it.answer)
+	free_str(&it.anchor.session)
+	free_str(&it.anchor.conversation)
+	free_str(&it.anchor.entry_id)
 }
 
 @(private)

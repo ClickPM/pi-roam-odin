@@ -45,6 +45,13 @@ Inbox_Decline_Tracker :: struct {
 	toast_needs_arm:            bool,
 }
 
+Pending_Transcript_Jump :: struct {
+	active:       bool,
+	session_id:   string,
+	conversation: string,
+	entry_id:     string,
+}
+
 Restored_Send :: struct {
 	send_seq: u64,
 	text:     string,
@@ -226,9 +233,15 @@ Shell :: struct {
 	compact_calls:       map[string]string,
 
 	// Board 4 Inbox state
-	inbox_history_tab:       bool,
-	inbox_selected_id:       string,
-	inbox_selection_cleared: bool,
+	inbox_history_tab:         bool,
+	inbox_selected_id:         string,
+	inbox_selection_cleared:   bool,
+	request_drafts:            map[string]^Request_Draft,
+	inbox_answer_calls:        map[string]string, // call_id -> request_id
+	focused_answer_request_id: string,
+	pending_jump:              Pending_Transcript_Jump,
+	transcript_scroll_box:     ^UI_Box,
+	pending_jump_target_box:   ^UI_Box,
 
 	// Stable ID-keyed accessibility node maps (C0.7 + D11 recycling without same-frame reuse)
 	a11y_session_ids:              map[string]u64,
@@ -386,6 +399,15 @@ shell_destroy :: proc(sh: ^Shell) {
 	if len(sh.git_diff_path) > 0 do delete(sh.git_diff_path)
 	if len(sh.git_diff_commit) > 0 do delete(sh.git_diff_commit)
 	if len(sh.inbox_selected_id) > 0 do delete(sh.inbox_selected_id)
+	shell_clear_request_drafts(sh)
+	delete(sh.request_drafts)
+	for k, v in sh.inbox_answer_calls {
+		delete(k)
+		delete(v)
+	}
+	delete(sh.inbox_answer_calls)
+	if len(sh.focused_answer_request_id) > 0 do delete(sh.focused_answer_request_id)
+	shell_clear_transcript_jump(sh)
 	for k in sh.a11y_session_ids do delete(k)
 	delete(sh.a11y_session_ids)
 	for _, v in sh.a11y_session_by_node do delete(v)
@@ -575,6 +597,15 @@ inbox_item_in_waiting :: proc(store: ^proto.Stream_Store, item_id: string) -> bo
 	return false
 }
 
+@(private)
+shell_find_inbox_waiting_item :: proc(store: ^proto.Stream_Store, item_id: string) -> (proto.Inbox_Item, bool) {
+	if store == nil || len(item_id) == 0 do return {}, false
+	for item in store.inbox_waiting {
+		if item.id == item_id do return item, true
+	}
+	return {}, false
+}
+
 // Query API for C1 (`board_inbox.odin`) to render pending/sending/not-sent status per request id.
 shell_inbox_decline_state :: proc(sh: ^Shell, item_id: string) -> Inbox_Decline_State {
 	if len(item_id) == 0 || sh.decline.item_id != item_id do return .None
@@ -584,7 +615,13 @@ shell_inbox_decline_state :: proc(sh: ^Shell, item_id: string) -> Inbox_Decline_
 // Single entry point shared by pointer click and a11y action to decline an Inbox request with 5s undo.
 // Does NOT anchor the deadline to stale `sh.last_now_s`; the deadline is armed on the next frame.
 shell_start_inbox_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store, item_id: string) {
-	if len(item_id) == 0 || !inbox_item_in_waiting(store, item_id) do return
+	item, found := shell_find_inbox_waiting_item(store, item_id)
+	if !found || !inbox_item_can_answer(item) do return
+
+	// Mutual exclusion: cannot decline while an answer submission for this request is in flight or unconfirmed.
+	if draft := shell_get_request_draft(sh, item_id); draft != nil && draft.submit_state != .Idle {
+		return
+	}
 
 	// Repeated click on the same pending/sending item is a no-op.
 	if sh.decline.item_id == item_id && (sh.decline.state == .Pending || sh.decline.state == .Sending) {
@@ -594,6 +631,10 @@ shell_start_inbox_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store, item_i
 	// Declining a different item within the 5s window flushes the previous pending decline immediately.
 	if sh.decline.state == .Pending && sh.decline.item_id != item_id {
 		shell_flush_pending_decline(sh, store)
+	}
+
+	if sh.focused_answer_request_id == item_id {
+		shell_blur_inbox_answer(sh)
 	}
 
 	shell_clear_decline(sh)
@@ -607,6 +648,35 @@ shell_start_inbox_decline :: proc(sh: ^Shell, store: ^proto.Stream_Store, item_i
 	sh.toast_active = false
 	sh.toast_needs_arm = false
 	sh.effects.dirty = true
+}
+
+shell_submit_inbox_answer :: proc(sh: ^Shell, store: ^proto.Stream_Store, item_id: string) -> bool {
+	item, found := shell_find_inbox_waiting_item(store, item_id)
+	if !found || !inbox_item_is_question(item) || !inbox_item_can_answer(item) do return false
+	if !store.connected || !store.hello_valid do return false
+
+	// Mutual exclusion with delayed decline on the same request.
+	dec := shell_inbox_decline_state(sh, item_id)
+	if dec == .Pending || dec == .Sending do return false
+
+	draft := shell_get_request_draft(sh, item_id)
+	if draft == nil || draft.submit_state != .Idle do return false
+
+	raw, can_submit, _ := request_draft_effective_answer(item, draft)
+	if !can_submit do return false
+
+	request_draft_set_error(draft, "")
+	emit_transport_msg(sh, proto.build_call_inbox_respond(store, item_id, "approve", raw))
+	call_id := proto.last_pending_call_id(store)
+	if len(call_id) > 0 {
+		sh.inbox_answer_calls[strings.clone(call_id)] = strings.clone(item_id)
+	}
+	draft.submit_state = .Sending
+	if sh.focused_answer_request_id == item_id {
+		shell_blur_inbox_answer(sh)
+	}
+	sh.effects.dirty = true
+	return true
 }
 
 shell_undo_inbox_decline :: proc(sh: ^Shell) {
@@ -954,7 +1024,84 @@ Active_Text_Target :: enum u8 {
 	None = 0,
 	Menu_Search,
 	Palette,
+	Inbox_Answer,
 	Composer,
+}
+
+shell_clear_transcript_jump :: proc(sh: ^Shell) {
+	sh.pending_jump.active = false
+	if len(sh.pending_jump.session_id) > 0 {
+		delete(sh.pending_jump.session_id)
+		sh.pending_jump.session_id = ""
+	}
+	if len(sh.pending_jump.conversation) > 0 {
+		delete(sh.pending_jump.conversation)
+		sh.pending_jump.conversation = ""
+	}
+	if len(sh.pending_jump.entry_id) > 0 {
+		delete(sh.pending_jump.entry_id)
+		sh.pending_jump.entry_id = ""
+	}
+}
+
+shell_focus_inbox_answer :: proc(sh: ^Shell, req_id: string) {
+	if len(req_id) == 0 do return
+	if sh.focused_answer_request_id != req_id {
+		ime.composition_destroy(&sh.ime_comp)
+		if len(sh.focused_answer_request_id) > 0 do delete(sh.focused_answer_request_id)
+		sh.focused_answer_request_id = strings.clone(req_id)
+	}
+	sh.composer_focused = false
+	sh.composer_restore_focus = false
+	sh.effects.dirty = true
+}
+
+shell_blur_inbox_answer :: proc(sh: ^Shell) {
+	if len(sh.focused_answer_request_id) == 0 do return
+	delete(sh.focused_answer_request_id)
+	sh.focused_answer_request_id = ""
+	ime.composition_destroy(&sh.ime_comp)
+	sh.effects.dirty = true
+}
+
+shell_focused_answer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> (^Request_Draft, bool) {
+	if store == nil || len(sh.focused_answer_request_id) == 0 do return nil, false
+	if sh.palette.open || (sh.menu.open && sh.menu.show_search) || sh.plugin_confirm_disable_self {
+		return nil, false
+	}
+	if store.route_kind == .Settings_Center || store.route_kind == .Account_Modal {
+		return nil, false
+	}
+	item, found := shell_find_inbox_waiting_item(store, sh.focused_answer_request_id)
+	if !found || !inbox_item_is_question(item) || !inbox_item_can_answer(item) || inbox_item_has_choices(item) {
+		return nil, false
+	}
+	visible := false
+	if store.route_kind == .Inbox {
+		visible = !sh.inbox_history_tab && sh.inbox_selected_id == item.id
+	} else if store.route_kind == .Coding_Session {
+		vp := panes_visible(&sh.panes, sh.win_w)
+		visible = (.Chat in vp.mask) && len(store.active_session_id) > 0 && item.has_anchor && item.anchor.session == store.active_session_id
+	}
+	if !visible do return nil, false
+	dec := shell_inbox_decline_state(sh, item.id)
+	if dec == .Pending || dec == .Sending do return nil, false
+	draft := shell_get_or_create_request_draft(sh, item.id)
+	if draft == nil || draft.submit_state != .Idle do return nil, false
+	return draft, true
+}
+
+shell_is_inbox_answer_focused :: proc(sh: ^Shell, store: ^proto.Stream_Store, req_id: string) -> bool {
+	if len(req_id) == 0 || sh.focused_answer_request_id != req_id do return false
+	_, ok := shell_focused_answer_draft(sh, store)
+	return ok
+}
+
+shell_sync_answer_focus :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if len(sh.focused_answer_request_id) == 0 do return
+	if _, ok := shell_focused_answer_draft(sh, store); !ok {
+		shell_blur_inbox_answer(sh)
+	}
 }
 
 shell_composer_visible :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
@@ -971,11 +1118,13 @@ shell_composer_visible :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
 shell_active_text_target :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> Active_Text_Target {
 	if sh.menu.open && sh.menu.show_search do return .Menu_Search
 	if sh.palette.open do return .Palette
+	if _, ok := shell_focused_answer_draft(sh, store); ok do return .Inbox_Answer
 	if shell_composer_visible(sh, store) do return .Composer
 	return .None
 }
 
 shell_sync_composer_visibility :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	shell_sync_answer_focus(sh, store)
 	vis := shell_composer_visible(sh, store)
 	if !vis {
 		if sh.composer_focused {
@@ -986,7 +1135,7 @@ shell_sync_composer_visibility :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 			ime.composition_destroy(&sh.ime_comp)
 		}
 	} else {
-		if sh.composer_restore_focus && sh.window_focused {
+		if sh.composer_restore_focus && sh.window_focused && len(sh.focused_answer_request_id) == 0 {
 			sh.composer_focused = true
 			sh.composer_restore_focus = false
 		}
@@ -1162,10 +1311,59 @@ shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 	shell_clear_entry_folds(sh)
 }
 
+@(private)
+shell_sync_palette_pending :: proc(sh: ^Shell, store: ^proto.Stream_Store, rebuild_if_open: bool = false) {
+	sid := ""
+	if sh.palette.open && len(sh.palette.target_session_id) > 0 {
+		sid = sh.palette.target_session_id
+	} else if store != nil {
+		sid = store.active_session_id
+	}
+	next_pending := shell_is_model_switch_pending(sh, sid)
+	changed := sh.palette.model_switch_pending != next_pending
+	sh.palette.model_switch_pending = next_pending
+	if rebuild_if_open && changed && sh.palette.open && store != nil {
+		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
+		sh.effects.dirty = true
+	}
+}
+
+@(private)
+shell_session_exists_in_list :: proc(store: ^proto.Stream_Store, session_id: string) -> bool {
+	if store == nil || len(session_id) == 0 do return false
+	for row in store.sessions {
+		if row.id == session_id && !row.archived do return true
+	}
+	return false
+}
+
+@(private)
+shell_close_palette :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if !sh.palette.open do return
+	ime.composition_destroy(&sh.ime_comp)
+	restore_id := palette_close(&sh.palette)
+	if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
+	shell_sync_composer_visibility(sh, store)
+	sh.effects.dirty = true
+}
+
+shell_on_sessions_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if sh.palette.open && palette_current_page(&sh.palette) == .Rename_Session && sh.palette.rename_independent {
+		if !shell_session_exists_in_list(store, sh.palette.target_session_id) {
+			shell_close_palette(sh, store)
+		}
+	}
+}
+
 shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	shell_sync_coding_session_state(sh, store)
 	shell_sync_composer_draft(sh, store)
 	shell_sync_composer_visibility(sh, store)
+	if sh.pending_jump.active {
+		if store.route_kind != .Coding_Session || store.active_session_id != sh.pending_jump.session_id {
+			shell_clear_transcript_jump(sh)
+		}
+	}
 	// Close session-scoped Composer dropdowns when leaving the session they were opened for.
 	if sh.dropdown.open && (sh.dropdown.kind == .Model || sh.dropdown.kind == .Thinking_Level) {
 		if store.route_kind != .Coding_Session || sh.dropdown.session_id != store.active_session_id {
@@ -1173,6 +1371,21 @@ shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store
 			sh.effects.dirty = true
 		}
 	}
+	// V1: Close session-scoped Command Palette subpages on route/session change.
+	// Right-click rename for another session stays open while that session remains in the list.
+	if sh.palette.open {
+		pg := palette_current_page(&sh.palette)
+		if pg == .Change_Model || pg == .Thinking_Level || pg == .Compact_Context || pg == .Rename_Session {
+			if pg == .Rename_Session && sh.palette.rename_independent {
+				if !shell_session_exists_in_list(store, sh.palette.target_session_id) {
+					shell_close_palette(sh, store)
+				}
+			} else if store.route_kind != .Coding_Session || sh.palette.target_session_id != store.active_session_id {
+				shell_close_palette(sh, store)
+			}
+		}
+	}
+	shell_sync_palette_pending(sh, store, rebuild_if_open = true)
 	// The disable-self confirmation belongs to the Plugins page; leaving the page dismisses it unanswered.
 	if sh.plugin_confirm_disable_self {
 		if _, page_kind := proto.overlay_page_route(store, context.temp_allocator); page_kind != .Plugins_Page {
@@ -1202,7 +1415,11 @@ shell_on_models_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		dropdown_refresh_models(&sh.dropdown, store, &sh.i18n)
 	}
 	if sh.palette.open {
-		palette_refresh_models(&sh.palette, store, &sh.catalog, &sh.i18n)
+		shell_sync_palette_pending(sh, store)
+		if palette_refresh_models(&sh.palette, store, &sh.catalog, &sh.i18n) {
+			ime.composition_destroy(&sh.ime_comp)
+			shell_sync_composer_visibility(sh, store)
+		}
 	}
 	sh.effects.dirty = true
 }
@@ -1303,6 +1520,9 @@ shell_inbox_id_for_a11y :: proc(sh: ^Shell, node_id: u64) -> string {
 }
 
 shell_set_inbox_selected_id :: proc(sh: ^Shell, id: string) {
+	if len(sh.focused_answer_request_id) > 0 && sh.focused_answer_request_id != id {
+		shell_blur_inbox_answer(sh)
+	}
 	if len(sh.inbox_selected_id) > 0 {
 		delete(sh.inbox_selected_id)
 		sh.inbox_selected_id = ""
@@ -1342,7 +1562,10 @@ shell_sync_inbox_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		}
 	} else {
 		if len(sh.inbox_selected_id) > 0 {
-			if shell_find_inbox_waiting_idx(store, sh.inbox_selected_id) < 0 {
+			// B5: If the currently viewed request settled and moved to history, keep it selected
+			// so the detail pane transitions in-place instead of jumping away.
+			if shell_find_inbox_waiting_idx(store, sh.inbox_selected_id) < 0 &&
+			   shell_find_inbox_history_idx(store, sh.inbox_selected_id) < 0 {
 				shell_set_inbox_selected_id(sh, "")
 			}
 		} else if !sh.inbox_selection_cleared && len(store.inbox_waiting) > 0 {
@@ -1358,6 +1581,19 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 			delete(sh.decline.call_id)
 			sh.decline.call_id = ""
 		}
+	}
+
+	// B3: Mark in-flight Inbox answer submissions as unconfirmed across disconnect; keep drafts intact.
+	if len(sh.inbox_answer_calls) > 0 {
+		for k, req_id in sh.inbox_answer_calls {
+			if draft := shell_get_request_draft(sh, req_id); draft != nil && draft.submit_state == .Sending {
+				draft.submit_state = .Disconnected
+			}
+			delete(k)
+			delete(req_id)
+		}
+		clear(&sh.inbox_answer_calls)
+		sh.effects.dirty = true
 	}
 
 	// M4/M5: Never leave toggle switches, Apply button, or Language selector stuck in-flight across disconnect.
@@ -1385,6 +1621,7 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 			delete(v)
 		}
 		clear(&sh.model_switch_calls)
+		shell_sync_palette_pending(sh, store, rebuild_if_open = true)
 		sh.effects.dirty = true
 	}
 	if len(sh.compact_calls) > 0 {
@@ -1448,8 +1685,63 @@ shell_on_inbox_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_snapsh
 			sh.effects.dirty = true
 		}
 	}
+
+	// B2/B3: Reconcile per-request drafts with the updated waiting list.
+	if len(sh.request_drafts) > 0 {
+		stale_ids := make([dynamic]string, context.temp_allocator)
+		for req_id, draft in sh.request_drafts {
+			item, still_waiting := shell_find_inbox_waiting_item(store, req_id)
+			if !still_waiting {
+				append(&stale_ids, req_id)
+				continue
+			}
+			if draft.submit_state == .Disconnected && is_snapshot {
+				draft.submit_state = .Idle
+				sh.effects.dirty = true
+			} else if draft.submit_state == .Accepted {
+				if is_snapshot || inbox_item_signature(item) != draft.accepted_sig {
+					draft.submit_state = .Idle
+					draft.accepted_sig = 0
+					sh.effects.dirty = true
+				}
+			}
+			if len(draft.selected_choice) > 0 && !inbox_item_has_choice_value(item, draft.selected_choice) {
+				request_draft_set_choice(draft, "")
+				sh.effects.dirty = true
+			}
+			if !inbox_item_can_answer(item) {
+				if sh.focused_answer_request_id == req_id {
+					shell_blur_inbox_answer(sh)
+				}
+				if sh.decline.item_id == req_id && sh.decline.state == .Pending {
+					shell_clear_decline(sh)
+				}
+			}
+		}
+		for req_id in stale_ids {
+			if sh.focused_answer_request_id == req_id {
+				shell_blur_inbox_answer(sh)
+			}
+			shell_remove_request_draft(sh, req_id)
+			sh.effects.dirty = true
+		}
+	}
+
+	// Also clean up pending decline or answer focus if a waiting item became read-only without an existing draft.
+	for item in store.inbox_waiting {
+		if !inbox_item_can_answer(item) {
+			if sh.focused_answer_request_id == item.id {
+				shell_blur_inbox_answer(sh)
+			}
+			if sh.decline.item_id == item.id && sh.decline.state == .Pending {
+				shell_clear_decline(sh)
+			}
+		}
+	}
+
 	shell_cancel_decline_if_gone(sh, store)
 	shell_sync_inbox_selection(sh, store)
+	shell_sync_answer_focus(sh, store)
 }
 
 // Immediately dispatches a pending delayed decline (called on 5s expiry, second decline, or view deactivation).
@@ -1586,16 +1878,32 @@ shell_set_language_preference :: proc(sh: ^Shell, store: ^proto.Stream_Store, la
 
 shell_handle_call_result :: proc(
 	sh: ^Shell,
+	store: ^proto.Stream_Store,
 	call_id: string,
 	call_kind: proto.Pending_Call_Kind,
+	call_decision: string = "",
 	call_target_id: string = "",
 	restart_needed: bool = false,
-	active_session_id: string = "",
 ) {
-	_ = active_session_id
-	if sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && call_kind == .Inbox_Respond)) {
+	// B3: Only match reject results as decline success; approve results must never trigger "Declined".
+	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
+	if sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && is_reject)) {
 		shell_clear_decline(sh)
 		shell_show_toast(sh, shell_tr(sh, .Inbox_Declined), 0)
+	}
+	if call_kind == .Inbox_Respond && !is_reject {
+		if k, req_id := delete_key(&sh.inbox_answer_calls, call_id); len(k) > 0 {
+			defer delete(k)
+			defer delete(req_id)
+			if draft := shell_get_request_draft(sh, req_id); draft != nil {
+				draft.submit_state = .Accepted
+				if item, ok := shell_find_inbox_waiting_item(store, req_id); ok {
+					draft.accepted_sig = inbox_item_signature(item)
+				}
+				request_draft_set_error(draft, "")
+			}
+			sh.effects.dirty = true
+		}
 	}
 	if call_kind == .Settings_Toggle_Plugin {
 		shell_clear_plugin_pending(sh, call_target_id)
@@ -1624,6 +1932,7 @@ shell_handle_call_result :: proc(
 			delete(k)
 			delete(v)
 		}
+		shell_sync_palette_pending(sh, store, rebuild_if_open = true)
 		sh.effects.dirty = true
 	} else if call_kind == .Session_Compact {
 		if k, v := delete_key(&sh.compact_calls, call_id); len(k) > 0 {
@@ -1634,14 +1943,38 @@ shell_handle_call_result :: proc(
 	}
 }
 
+@(private)
+shell_session_error_toast :: proc(sh: ^Shell, store: ^proto.Stream_Store, orig_sid, error_msg: string) {
+	raw := len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable)
+	active_sid := store != nil ? store.active_session_id : ""
+	if len(active_sid) > 0 && len(orig_sid) > 0 && orig_sid != active_sid {
+		sess_title := shell_tr(sh, .Common_Session)
+		if store != nil {
+			for row in store.sessions {
+				if row.id == orig_sid {
+					sess_title = session_display_title(row, &sh.i18n)
+					break
+				}
+			}
+		}
+		formatted := shell_tr_fmt(sh, .Status_Session_Operation_Failed, {
+			{key = "session", value = sess_title},
+			{key = "message", value = raw},
+		})
+		shell_show_toast(sh, formatted, 0)
+		return
+	}
+	shell_show_toast(sh, raw, 0)
+}
+
 shell_handle_call_error :: proc(
 	sh: ^Shell,
+	store: ^proto.Stream_Store,
 	call_id: string,
 	call_kind: proto.Pending_Call_Kind,
 	call_decision: string,
 	error_msg: string,
 	call_target_id: string = "",
-	active_session_id: string = "",
 ) -> bool {
 	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
 	matched_active := sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && is_reject))
@@ -1653,6 +1986,19 @@ shell_handle_call_error :: proc(
 		msg := len(error_msg) > 0 ? fmt.tprintf("%s %s", base, error_msg) : base
 		shell_show_toast(sh, msg, 0)
 		return true
+	}
+	if call_kind == .Inbox_Respond && !is_reject {
+		if k, req_id := delete_key(&sh.inbox_answer_calls, call_id); len(k) > 0 {
+			defer delete(k)
+			defer delete(req_id)
+			if draft := shell_get_request_draft(sh, req_id); draft != nil {
+				draft.submit_state = .Idle
+				draft.accepted_sig = 0
+				request_draft_set_error(draft, len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable))
+			}
+			sh.effects.dirty = true
+			return true
+		}
 	}
 	if call_kind == .Settings_Toggle_Plugin {
 		shell_clear_plugin_pending(sh, call_target_id)
@@ -1691,10 +2037,8 @@ shell_handle_call_error :: proc(
 			delete(k)
 			delete(v)
 		}
-		if len(active_session_id) == 0 || len(orig_sid) == 0 || orig_sid == active_session_id {
-			msg := len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable)
-			shell_show_toast(sh, msg, 0)
-		}
+		shell_sync_palette_pending(sh, store, rebuild_if_open = true)
+		shell_session_error_toast(sh, store, orig_sid, error_msg)
 		sh.effects.dirty = true
 		return true
 	}
@@ -1705,16 +2049,12 @@ shell_handle_call_error :: proc(
 			delete(k)
 			delete(v)
 		}
-		if len(active_session_id) == 0 || len(orig_sid) == 0 || orig_sid == active_session_id {
-			msg := len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable)
-			shell_show_toast(sh, msg, 0)
-		}
+		shell_session_error_toast(sh, store, orig_sid, error_msg)
 		sh.effects.dirty = true
 		return true
 	}
 	if call_kind == .Sessions_Rename {
-		msg := len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable)
-		shell_show_toast(sh, msg, 0)
+		shell_session_error_toast(sh, store, call_target_id, error_msg)
 		sh.effects.dirty = true
 		return true
 	}
@@ -1903,6 +2243,8 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 
 	ui_begin_frame(&sh.ui, sh.win_w, sh.win_h, sh.dpi_scale, now_s)
+	sh.transcript_scroll_box = nil
+	sh.pending_jump_target_box = nil
 	shell_reclaim_a11y_session_ids(sh, store)
 	sh.ui.root.aria.label = len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : ui_frame_string(&sh.ui, shell_tr(sh, .Window_App_Title))
 	// Reset live caret every frame so non-text routes (Inbox, Home) clear stale IME coordinates (`M-14`, `W-04`)!
@@ -2049,6 +2391,26 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 
 	// 4. 5-Pass Flex Layout Solver
 	ui_layout(&sh.ui)
+
+	// B7: Execute pending Open-in-Session jump once the target session's transcript is ready.
+	if sh.pending_jump.active &&
+	   sh.transcript_scroll_box != nil &&
+	   store.route_kind == .Coding_Session &&
+	   store.active_session_id == sh.pending_jump.session_id &&
+	   proto.store_topic_status(store, .Transcript_Entries) == .Ready &&
+	   store.transcript_session == sh.pending_jump.session_id {
+		sb := sh.transcript_scroll_box
+		max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
+		new_sy := max_sy
+		if sh.pending_jump_target_box != nil {
+			target_content_y := (sh.pending_jump_target_box.rect.y0 - sb.rect.y0) + sb.scroll.y
+			new_sy = clamp(target_content_y - 24.0, 0.0, max_sy)
+		}
+		sb.scroll.y = new_sy
+		sb.scroll_target.y = new_sy
+		shell_clear_transcript_jump(sh)
+		ui_layout(&sh.ui)
+	}
 
 	// 5. Reset Draw_List with L1 premultiplied translucent clear (`theme.background * 0.50`)
 	l1_alpha: f32 = sh.backdrop == .None ? 1.0 : sh.theme.background_opacity
@@ -3084,6 +3446,13 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 
 	ui_feed_pointer(&sh.ui, ev)
 
+	// B7: User wheel scroll on the transcript cancels any pending Open-in-Session jump.
+	if sh.pending_jump.active && ev.phase == 4 && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001) {
+		if sh.transcript_scroll_box != nil && !rect_is_empty(sh.transcript_scroll_box.rect) && rect_contains(sh.transcript_scroll_box.rect, p) {
+			shell_clear_transcript_jump(sh)
+		}
+	}
+
 	if sh.menu.open {
 		if ev.phase == 0 {
 			if menu_pointer_move(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n) {
@@ -3131,6 +3500,9 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 
 	prev_hover := sh.ui.hover_key
 	shell_layout_and_build(sh, store, a11y_tree, now_s, advance_clock = false)
+	if sh.pending_jump.active && sh.transcript_scroll_box != nil && ui_key_eq(sh.ui.scrollbar_drag_key, sh.transcript_scroll_box.key) {
+		shell_clear_transcript_jump(sh)
+	}
 	if !ui_key_eq(prev_hover, sh.ui.hover_key) || ev.phase != 0 {
 		sh.effects.dirty = true
 	}
@@ -3262,6 +3634,10 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		if store.route_kind == .Account_Modal {
 			close_account_modal(sh, store)
 			sh.effects.dirty = true
+			return true
+		}
+		if len(sh.focused_answer_request_id) > 0 {
+			shell_blur_inbox_answer(sh)
 			return true
 		}
 		if store.transcript_run == .Busy && len(store.active_session_id) > 0 {
@@ -3431,6 +3807,23 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		return false
 	}
 
+	// B2/B4: Focused request answer text input (shares editing keys with Composer; Enter submits; J/K type text).
+	shell_sync_answer_focus(sh, store)
+	if answer_draft, answer_focused := shell_focused_answer_draft(sh, store); answer_focused {
+		if is_enter {
+			if sh.ime_comp.active || len(sh.ime_comp.marked) > 0 {
+				return true
+			}
+			_ = shell_submit_inbox_answer(sh, store, sh.focused_answer_request_id)
+			return true
+		}
+		if handle_text_buffer_edit_key(sh, &answer_draft.text, platform, ev) {
+			request_draft_set_error(answer_draft, "")
+			return true
+		}
+		return false
+	}
+
 	// Inbox J / K navigation when not typing (operates by id on active Waiting / History list)
 	if store.route_kind == .Inbox && !primary_mod {
 		if sh.inbox_history_tab {
@@ -3466,24 +3859,6 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 
 	shell_sync_composer_visibility(sh, store)
 	if sh.composer_focused && shell_composer_visible(sh, store) {
-		if primary_mod && is_a {
-			ime.text_buffer_select_all(&sh.composer)
-			sh.effects.dirty = true
-			return true
-		}
-		if primary_mod && is_c {
-			sel := ime.text_buffer_selected_string(&sh.composer)
-			if len(sel) == 0 do sel = ime.text_buffer_string(&sh.composer)
-			if len(sel) > 0 {
-				if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
-				sh.effects.clipboard_set = strings.clone(sel)
-			}
-			return true
-		}
-		if primary_mod && is_v {
-			sh.effects.request_paste = true
-			return true
-		}
 		if is_enter {
 			if shift {
 				ime.text_buffer_insert(&sh.composer, "\n")
@@ -3493,34 +3868,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			sh.effects.dirty = true
 			return true
 		}
-		if is_bs {
-			ime.text_buffer_backspace(&sh.composer)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_del {
-			ime.text_buffer_delete_forward(&sh.composer)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_left {
-			ime.text_buffer_move_left(&sh.composer, shift)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_right {
-			ime.text_buffer_move_right(&sh.composer, shift)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_home {
-			ime.text_buffer_move_home(&sh.composer, shift)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_end {
-			ime.text_buffer_move_end(&sh.composer, shift)
-			sh.effects.dirty = true
+		if handle_text_buffer_edit_key(sh, &sh.composer, platform, ev) {
 			return true
 		}
 	}
@@ -3528,17 +3876,113 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	return false
 }
 
+// Shared text-editing key handler for Composer and Request Answer input (B2).
+@(private)
+handle_text_buffer_edit_key :: proc(sh: ^Shell, buf: ^ime.Text_Buffer, platform: proto.Platform_Kind, ev: Key_Input) -> bool {
+	shift := (ev.modifiers & 1) != 0
+	ctrl := (ev.modifiers & 2) != 0
+	meta := (ev.modifiers & 8) != 0
+	primary_mod := ctrl || meta
+
+	if primary_mod && key_is(platform, ev.key_code, .A) {
+		ime.text_buffer_select_all(buf)
+		sh.effects.dirty = true
+		return true
+	}
+	if primary_mod && key_is(platform, ev.key_code, .C) {
+		sel := ime.text_buffer_selected_string(buf)
+		if len(sel) == 0 do sel = ime.text_buffer_string(buf)
+		if len(sel) > 0 {
+			if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
+			sh.effects.clipboard_set = strings.clone(sel)
+		}
+		return true
+	}
+	if primary_mod && key_is(platform, ev.key_code, .V) {
+		sh.effects.request_paste = true
+		return true
+	}
+	if key_is(platform, ev.key_code, .Backspace) {
+		ime.text_buffer_backspace(buf)
+		sh.effects.dirty = true
+		return true
+	}
+	if key_is(platform, ev.key_code, .Delete) {
+		ime.text_buffer_delete_forward(buf)
+		sh.effects.dirty = true
+		return true
+	}
+	if key_is(platform, ev.key_code, .Left) {
+		ime.text_buffer_move_left(buf, shift)
+		sh.effects.dirty = true
+		return true
+	}
+	if key_is(platform, ev.key_code, .Right) {
+		ime.text_buffer_move_right(buf, shift)
+		sh.effects.dirty = true
+		return true
+	}
+	if key_is(platform, ev.key_code, .Home) {
+		ime.text_buffer_move_home(buf, shift)
+		sh.effects.dirty = true
+		return true
+	}
+	if key_is(platform, ev.key_code, .End) {
+		ime.text_buffer_move_end(buf, shift)
+		sh.effects.dirty = true
+		return true
+	}
+	return false
+}
+
+// V7: Single-line text inputs replace `\r\n`, `\n`, and `\r` with a single ASCII space each.
+sanitize_single_line_text :: proc(s: string, allocator := context.temp_allocator) -> string {
+	has_nl := false
+	for i := 0; i < len(s); i += 1 {
+		if s[i] == '\n' || s[i] == '\r' {
+			has_nl = true
+			break
+		}
+	}
+	if !has_nl do return s
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	for i := 0; i < len(s); i += 1 {
+		ch := s[i]
+		if ch == '\r' {
+			strings.write_byte(&b, ' ')
+			if i + 1 < len(s) && s[i + 1] == '\n' {
+				i += 1
+			}
+		} else if ch == '\n' {
+			strings.write_byte(&b, ' ')
+		} else {
+			strings.write_byte(&b, ch)
+		}
+	}
+	return strings.to_string(b)
+}
+
 shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: string) {
 	if len(utf8_text) == 0 do return
 	switch shell_active_text_target(sh, store) {
 	case .Menu_Search:
-		next_q := strings.concatenate({sh.menu.search_query, utf8_text}, context.temp_allocator)
+		clean := sanitize_single_line_text(utf8_text)
+		next_q := strings.concatenate({sh.menu.search_query, clean}, context.temp_allocator)
 		menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
 	case .Palette:
-		ime.text_buffer_insert(&sh.palette.query, utf8_text)
+		clean := sanitize_single_line_text(utf8_text)
+		ime.text_buffer_insert(&sh.palette.query, clean)
 		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
+	case .Inbox_Answer:
+		if draft, ok := shell_focused_answer_draft(sh, store); ok {
+			clean := sanitize_single_line_text(utf8_text)
+			ime.text_buffer_insert(&draft.text, clean)
+			request_draft_set_error(draft, "")
+			sh.effects.dirty = true
+		}
 	case .Composer:
 		shell_sync_composer_draft(sh, store)
 		sh.composer_focused = true
@@ -3563,14 +4007,25 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 	case .Menu_Search:
 		ime.composition_destroy(&sh.ime_comp)
 		if len(committed_utf8) > 0 {
-			next_q := strings.concatenate({sh.menu.search_query, committed_utf8}, context.temp_allocator)
+			clean := sanitize_single_line_text(committed_utf8)
+			next_q := strings.concatenate({sh.menu.search_query, clean}, context.temp_allocator)
 			menu_update_search_query(&sh.menu, next_q, sh.win_w, sh.win_h, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
 		}
 		sh.effects.dirty = true
 	case .Palette:
-		ime.composition_commit(&sh.ime_comp, &sh.palette.query, committed_utf8)
+		clean := sanitize_single_line_text(committed_utf8)
+		ime.composition_commit(&sh.ime_comp, &sh.palette.query, clean)
 		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
+	case .Inbox_Answer:
+		if draft, ok := shell_focused_answer_draft(sh, store); ok {
+			clean := sanitize_single_line_text(committed_utf8)
+			ime.composition_commit(&sh.ime_comp, &draft.text, clean)
+			request_draft_set_error(draft, "")
+			sh.effects.dirty = true
+		} else {
+			ime.composition_destroy(&sh.ime_comp)
+		}
 	case .Composer:
 		shell_sync_composer_draft(sh, store)
 		sh.composer_focused = true
@@ -3582,8 +4037,31 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 	}
 }
 
+@(private)
+shell_box_occluded_for_a11y :: proc(sh: ^Shell, target: ^UI_Box) -> bool {
+	if sh.menu.open && target.effective_layer < LAYER_CONTEXT_MENU {
+		return true
+	}
+	vis := rect_intersect(target.rect, target.scissor_rect)
+	if rect_w(vis) < 1.0 || rect_h(vis) < 1.0 do return true
+	center := Vec2{(vis.x0 + vis.x1) * 0.5, (vis.y0 + vis.y1) * 0.5}
+	for _, o in sh.ui.box_cache {
+		if o.last_frame_touched != sh.ui.frame_index do continue
+		if .Hidden in o.flags do continue
+		if o.effective_layer <= target.effective_layer do continue
+		if o.role == .Dialog {
+			return true
+		}
+		if (.Mouse_Sink in o.flags) || o.role == .Menu {
+			if rect_contains(o.rect, center) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id: u64, action: a11y.Action_Kind) {
-	_ = action
 	now_s := sh.last_now_s
 	switch node_id {
 	case a11y.NODE_BTN_CLASSIC:
@@ -3611,6 +4089,7 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 		cycle_backdrop(sh, store.host_ctx.platform, now_s)
 	case a11y.NODE_COMPOSER_INPUT:
 		if shell_composer_visible(sh, store) {
+			shell_blur_inbox_answer(sh)
 			sh.composer_focused = true
 			sh.composer_restore_focus = false
 		}
@@ -3638,6 +4117,22 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 			if len(req_id) > 0 {
 				shell_start_inbox_decline(sh, store, req_id)
 			}
+		} else if action == .Press && node_id != 0 {
+			// V8: Auto-assigned a11y IDs derived from retained `box.key` produce a normal `clicked`
+			// on the next frame, ignoring missing, disabled, hidden, or occluded boxes.
+			for _, b in sh.ui.box_cache {
+				if b.last_frame_touched != sh.ui.frame_index do continue
+				if b.a11y_id != 0 || ui_auto_a11y_id(b.key) != node_id do continue
+				if (.Hidden in b.flags) || (.Disabled in b.flags) || (.No_Touchy in b.flags) || b.aria.disabled {
+					return
+				}
+				if !(.Clickable in b.flags) do return
+				if shell_box_occluded_for_a11y(sh, b) do return
+				sh.ui.pending_a11y_click_key = b.key
+				sh.effects.dirty = true
+				return
+			}
+			return
 		}
 	}
 	sh.effects.dirty = true
@@ -3741,13 +4236,14 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		sid := len(act.arg_str) > 0 ? act.arg_str : store.active_session_id
 		if len(sid) == 0 || len(act.arg_str2) == 0 || len(act.arg_str3) == 0 do break
 		if shell_is_model_switch_pending(sh, sid) do break
-		if store.models_session == sid && store.models_has_current &&
+		if store.models_session != sid || store.models_state != .Normal || !store.models_can_set do break
+		if store.models_has_current &&
 		   store.models_current.provider == act.arg_str2 &&
 		   store.models_current.model == act.arg_str3 {
 			break
 		}
 		thinking := DEFAULT_THINKING_LEVEL
-		if store.models_session == sid && store.models_has_current && len(store.models_current.thinking) > 0 {
+		if store.models_has_current && len(store.models_current.thinking) > 0 {
 			thinking = store.models_current.thinking
 		}
 		_ = shell_send_write_call(sh, store, Write_Call{
@@ -3761,7 +4257,7 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		sid := len(act.arg_str) > 0 ? act.arg_str : store.active_session_id
 		if len(sid) == 0 || len(act.arg_str2) == 0 do break
 		if shell_is_model_switch_pending(sh, sid) do break
-		if store.models_session != sid || !store.models_has_current do break
+		if store.models_session != sid || store.models_state != .Normal || !store.models_can_set || !store.models_has_current || !models_thinking_levels_shown(store) do break
 		if store.models_current.thinking == act.arg_str2 do break
 		_ = shell_send_write_call(sh, store, Write_Call{
 			kind       = .Session_Set_Model,
@@ -3855,6 +4351,30 @@ select_session_by_id :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id:
 		shell_request_topic_retry(sh, .Transcript_Entries)
 	}
 	shell_on_route_or_session_changed(sh, store)
+}
+
+// B7: Opens the session containing an Inbox waiting/history item and schedules a one-shot
+// scroll to its anchored transcript entry (or bottom when the entry is absent / in a subagent conv).
+shell_open_inbox_item_in_session :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	session_id: string,
+	has_anchor: bool,
+	anchor: proto.Inbox_Anchor,
+) {
+	target_sid := (has_anchor && len(anchor.session) > 0) ? anchor.session : session_id
+	if len(target_sid) == 0 do return
+
+	panes_open_tab(&sh.panes, .Chat, 0)
+	select_session_by_id(sh, store, target_sid)
+	shell_clear_transcript_jump(sh)
+	if has_anchor && len(anchor.entry_id) > 0 {
+		sh.pending_jump.active = true
+		sh.pending_jump.session_id = strings.clone(target_sid)
+		sh.pending_jump.conversation = strings.clone(anchor.conversation)
+		sh.pending_jump.entry_id = strings.clone(anchor.entry_id)
+	}
+	sh.effects.dirty = true
 }
 
 navigate_to_route :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: string) {
@@ -3983,6 +4503,7 @@ shell_send_write_call :: proc(sh: ^Shell, store: ^proto.Stream_Store, call: Writ
 		cid := proto.last_pending_call_id(store)
 		if len(cid) > 0 && len(call.session_id) > 0 {
 			sh.model_switch_calls[strings.clone(cid)] = strings.clone(call.session_id)
+			shell_sync_palette_pending(sh, store, rebuild_if_open = true)
 		}
 	case .Session_Compact:
 		emit_transport_msg(sh, proto.build_call_session_compact(store, call.session_id, call.instructions))

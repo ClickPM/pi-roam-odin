@@ -158,6 +158,8 @@ export type LivePi = {
 	readonly pi: WorkspaceId;
 	/** The owner's client: signed in as "Ann", so no name of the machine's user gets into a frame. */
 	readonly ann: LiveClient;
+	/** The machine owner's stored display name in Pi's database (normalized to "Ann" in fixtures). */
+	readonly ownerName: string;
 	/** The model provider's thing id; `""` without one. */
 	readonly provider: string;
 	/** A client signed in as a new person with `role` at Pi's root. */
@@ -200,6 +202,7 @@ export async function livePi(script: readonly string[] | "no provider"): Promise
 			pi,
 			provider,
 			ann: await connect({ ...machineOwner, name: "Ann" }),
+			ownerName: machineOwner.name,
 			join: async (name, role) => connect(await person(server, { name, in: [pi], role }, context)),
 			close,
 		};

@@ -1811,10 +1811,23 @@ test_shared_plugin_fixtures :: proc(t: ^testing.T) {
 	testing.expect_value(t, store.inbox_history[0].id, "req_hist_approved")
 	testing.expect_value(t, store.inbox_history[0].decision, "approved")
 	testing.expect_value(t, store.inbox_history[0].outcome, "resolved")
+	testing.expect_value(t, store.inbox_history[0].why, "Confirmed test suite target.")
+	testing.expect_value(t, store.inbox_history[0].asker, "Refactor build pipeline's agent")
+	testing.expect_value(t, store.inbox_history[0].by, "Ann")
+	testing.expect_value(t, store.inbox_history[0].answer, "Yes, run all")
+	testing.expect(t, store.inbox_history[0].has_anchor, "history item must parse anchor")
+	testing.expect_value(t, store.inbox_history[0].anchor.session, "ses_alpha_1")
+	testing.expect_value(t, store.inbox_history[0].anchor.conversation, "1")
+	testing.expect_value(t, store.inbox_history[0].anchor.entry_id, "tool_tc_tests")
 	testing.expect_value(t, store.inbox_history[0].resolved_at_ms, i64(1766559000000))
 	testing.expect_value(t, store.inbox_history[1].id, "req_hist_rejected")
 	testing.expect_value(t, store.inbox_history[1].decision, "rejected")
 	testing.expect_value(t, store.inbox_history[1].outcome, "declined")
+	testing.expect_value(t, store.inbox_history[1].why, "Declined temporary privilege request.")
+	testing.expect_value(t, store.inbox_history[1].asker, "Release notes check's agent")
+	testing.expect_value(t, store.inbox_history[1].by, "Ann")
+	testing.expect_value(t, store.inbox_history[1].answer, "")
+	testing.expect(t, !store.inbox_history[1].has_anchor)
 	testing.expect_value(t, store.inbox_history[1].resolved_at_ms, i64(1766558000000))
 	testing.expect_value(t, store.inbox_history[2].id, "req_hist_expired")
 	testing.expect_value(t, store.inbox_history[2].decision, "")
@@ -3179,16 +3192,30 @@ test_c1_inbox_five_kinds_no_approve_and_history_navigation :: proc(t: ^testing.T
 		_ = pi_odin_view_frame(view, t_now); t_now += 0.1
 		testing.expectf(t, frame_has_text(view, kc.en_expected), "kind %s must render EN label %q", kc.wire_kind, kc.en_expected)
 		testing.expect(t, frame_has_text(view, "Decline"), "must show Decline button")
-		testing.expect(t, frame_has_text(view, "Handle in Classic"), "must show Handle in Classic button")
-
-		// Zero approve entry points in UI and A11y tree!
-		forbidden_approve := [?]string{"Approve", "Allow once", "Allow for this session", "Submit"}
-		for fb in forbidden_approve {
-			testing.expectf(t, !frame_has_text(view, fb), "kind %s UI must not contain approve entry %q", kc.wire_kind, fb)
-		}
-		for n in view.a11y_tree.nodes {
+		if kc.wire_kind == "pi.things.question" {
+			// S4-B: `pi.things.question` is answered natively via Submit (no Approve/Handle in Classic).
+			testing.expect(t, frame_has_text(view, "Submit"), "question kind must show Submit button")
+			testing.expect(t, !frame_has_text(view, "Handle in Classic"), "question kind must not show Handle in Classic")
+			forbidden_q := [?]string{"Approve", "Allow once", "Allow for this session"}
+			for fb in forbidden_q {
+				testing.expectf(t, !frame_has_text(view, fb), "kind %s UI must not contain approve entry %q", kc.wire_kind, fb)
+			}
+			for n in view.a11y_tree.nodes {
+				for fb in forbidden_q {
+					testing.expectf(t, n.name != fb, "kind %s a11y tree must not contain approve node %q", kc.wire_kind, fb)
+				}
+			}
+		} else {
+			testing.expect(t, frame_has_text(view, "Handle in Classic"), "must show Handle in Classic button")
+			// Zero approve entry points in UI and A11y tree for non-question kinds!
+			forbidden_approve := [?]string{"Approve", "Allow once", "Allow for this session", "Submit"}
 			for fb in forbidden_approve {
-				testing.expectf(t, n.name != fb, "kind %s a11y tree must not contain approve node %q", kc.wire_kind, fb)
+				testing.expectf(t, !frame_has_text(view, fb), "kind %s UI must not contain approve entry %q", kc.wire_kind, fb)
+			}
+			for n in view.a11y_tree.nodes {
+				for fb in forbidden_approve {
+					testing.expectf(t, n.name != fb, "kind %s a11y tree must not contain approve node %q", kc.wire_kind, fb)
+				}
 			}
 		}
 
@@ -3246,20 +3273,20 @@ test_c1_inbox_five_kinds_no_approve_and_history_navigation :: proc(t: ^testing.T
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
 	testing.expect(t, frame_has_text(view, "Grant Admin access to workspace"), "second history item detail must render")
 
-	// Click "Open conversation" -> must navigate to `ses_ungrouped` (NOT `ses_alpha_1`)!
+	// Click "Open in session" -> must navigate to `ses_ungrouped` (NOT `ses_alpha_1`)!
 	oc_rect: ui.Rect
 	for _, b in view.shell.ui.box_cache {
-		if b.last_frame_touched == view.shell.ui.frame_index && b.text == "Open conversation" {
+		if b.last_frame_touched == view.shell.ui.frame_index && b.text == "Open in session" {
 			oc_rect = b.rect
 			break
 		}
 	}
-	testing.expect(t, ui.rect_w(oc_rect) > 10.0, "Open conversation button must be visible for history item with session_id")
+	testing.expect(t, ui.rect_w(oc_rect) > 10.0, "Open in session button must be visible for history item with session_id")
 	for s in mock.page_sends do delete(s)
 	clear(&mock.page_sends)
 	click_at(view, (oc_rect.x0 + oc_rect.x1) * 0.5, (oc_rect.y0 + oc_rect.y1) * 0.5, t_now)
 	testing.expect_value(t, view.store.active_session_id, "ses_ungrouped")
-	testing.expect(t, strings.contains(view.store.route, "/at/w/ses_ungrouped"), "Open conversation must target that history item's own session")
+	testing.expect(t, strings.contains(view.store.route, "/at/w/ses_ungrouped"), "Open in session must target that history item's own session")
 
 	// K navigates back to first history item
 	pi_odin_view_page_message(view, string_to_str(route))
@@ -3881,33 +3908,24 @@ test_d4_inbox_inline_decline_via_pointer_events :: proc(t: ^testing.T) {
 	t_now: f64 = 1.0
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
 
-	// Locate the second waiting card (`req_elevation_1`) via box_cache.
+	// Locate the first waiting card (`req_question_1`, canAnswer: true) and second (`req_elevation_1`, canAnswer: false).
 	card_rect: ui.Rect
 	found_card := false
+	ro_card_rect: ui.Rect
+	found_ro_card := false
 	for _, b in view.shell.ui.box_cache {
 		if b.last_frame_touched != view.shell.ui.frame_index do continue
-		if b.text == "Grant Admin access to Alpha Service" {
-			// Parent of title is the waiting row card.
-			if b.parent != nil {
-				card_rect = b.parent.rect
-				found_card = true
-				break
-			}
+		if b.text == "Select target environment" && b.parent != nil && b.rect.x0 < 600.0 {
+			card_rect = b.parent.rect
+			found_card = true
+		} else if b.text == "Grant Admin access to Alpha Service" && b.parent != nil && b.rect.x0 < 600.0 {
+			ro_card_rect = b.parent.rect
+			found_ro_card = true
 		}
 	}
-	testing.expect(t, found_card, "must locate second inbox waiting card")
+	testing.expect(t, found_card, "must locate answerable inbox waiting card")
+	testing.expect(t, found_ro_card, "must locate read-only inbox waiting card")
 	if !found_card do return
-
-	// Step 1: Move pointer onto the card -> advance frame -> inline Decline button appears inside the card.
-	mv_card := Pointer_Event{
-		struct_size = size_of(Pointer_Event),
-		phase = 0, button = 0,
-		x = card_rect.x0 + 24.0,
-		y = card_rect.y0 + 18.0,
-		timestamp_sec = t_now,
-	}
-	_ = pi_odin_view_pointer(view, &mv_card)
-	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
 
 	find_inline_decline :: proc(v: ^View, card_r: ui.Rect) -> (r: ui.Rect, ok: bool) {
 		for _, b in v.shell.ui.box_cache {
@@ -3920,6 +3938,32 @@ test_d4_inbox_inline_decline_via_pointer_events :: proc(t: ^testing.T) {
 		}
 		return {}, false
 	}
+
+	// Hovering read-only (`canAnswer: false`) card must NOT reveal an inline Decline button (S4-B B2).
+	if found_ro_card {
+		mv_ro := Pointer_Event{
+			struct_size = size_of(Pointer_Event),
+			phase = 0, button = 0,
+			x = ro_card_rect.x0 + 24.0,
+			y = ro_card_rect.y0 + 18.0,
+			timestamp_sec = t_now,
+		}
+		_ = pi_odin_view_pointer(view, &mv_ro)
+		_ = pi_odin_view_frame(view, t_now); t_now += 0.05
+		_, ro_found_btn := find_inline_decline(view, ro_card_rect)
+		testing.expect(t, !ro_found_btn, "hovering canAnswer=false waiting card must NOT reveal inline Decline button")
+	}
+
+	// Step 1: Move pointer onto the answerable card -> advance frame -> inline Decline button appears inside the card.
+	mv_card := Pointer_Event{
+		struct_size = size_of(Pointer_Event),
+		phase = 0, button = 0,
+		x = card_rect.x0 + 24.0,
+		y = card_rect.y0 + 18.0,
+		timestamp_sec = t_now,
+	}
+	_ = pi_odin_view_pointer(view, &mv_card)
+	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
 
 	btn_r, found_btn := find_inline_decline(view, card_rect)
 	testing.expect(t, found_btn, "hovering waiting card must reveal inline Decline button")
@@ -3942,12 +3986,12 @@ test_d4_inbox_inline_decline_via_pointer_events :: proc(t: ^testing.T) {
 	_, still_there_down := find_inline_decline(view, card_rect)
 	testing.expect(t, still_there_down, "pressing inline Decline button must keep it alive")
 
-	// Step 4: Release primary mouse button -> advance frame -> triggers pending delayed decline for req_elevation_1!
+	// Step 4: Release primary mouse button -> advance frame -> triggers pending delayed decline for req_question_1!
 	up_btn := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = bx, y = by, timestamp_sec = t_now}
 	_ = pi_odin_view_pointer(view, &up_btn)
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
 
-	testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_elevation_1"), ui.Inbox_Decline_State.Pending)
+	testing.expect_value(t, ui.shell_inbox_decline_state(&view.shell, "req_question_1"), ui.Inbox_Decline_State.Pending)
 }
 
 // ============================================================================
@@ -9023,9 +9067,14 @@ test_q1_s3_shared_fixtures_and_semantics :: proc(t: ^testing.T) {
 	testing.expect_value(t, store.inbox_history[0].decision, "")
 	testing.expect_value(t, store.inbox_history[0].outcome, "closed")
 	testing.expect_value(t, store.inbox_history[0].closed_why, "asker-gone")
+	testing.expect_value(t, store.inbox_history[0].asker, "Agent")
 	testing.expect_value(t, store.inbox_history[1].id, "req_colour")
 	testing.expect_value(t, store.inbox_history[1].decision, "approved")
 	testing.expect_value(t, store.inbox_history[1].outcome, "resolved")
+	testing.expect_value(t, store.inbox_history[1].why, "I need a colour.")
+	testing.expect_value(t, store.inbox_history[1].asker, "Agent")
+	testing.expect_value(t, store.inbox_history[1].by, "Ann")
+	testing.expect_value(t, store.inbox_history[1].answer, "red")
 
 	inb_edge := `{"kind":"snap","subId":"s3","topic":"inbox.list","data":{"waiting":[{"id":"r_zero","sessionId":"s1","sessionTitle":"S","kind":"pi.things.question","title":"Q1","expiresAt":0,"canAnswer":false,"createdAt":100},{"id":"r_omit","sessionId":"s1","sessionTitle":"S","kind":"pi.things.question","title":"Q2","createdAt":200}],"unreadCount":2,"history":[{"id":"h_unk","sessionId":"s1","sessionTitle":"S","kind":"pi.things.question","title":"Q3","outcome":"future_outcome","closedWhy":"future_why","resolvedAt":300}]}}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)inb_edge, true)

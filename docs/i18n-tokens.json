@@ -1263,7 +1263,7 @@
     },
     "composer.models_unavailable": {
       "en": "Models unavailable",
-      "zh-Hans": "模型不可用"
+      "zh-Hans": "模型列表不可用"
     },
     "composer.billing_subscription": {
       "en": "(sub)",
@@ -1935,11 +1935,19 @@
     },
     "inbox.answered_by": {
       "en": "Answered by {name}",
-      "zh-Hans": "由 {name} 回答"
+      "zh-Hans": "{name} 已答复"
+    },
+    "inbox.answered_by_with_answer": {
+      "en": "{name} answered: {answer}",
+      "zh-Hans": "{name} 答复：{answer}"
+    },
+    "inbox.approved_by": {
+      "en": "Approved by {name}",
+      "zh-Hans": "{name} 已批准"
     },
     "inbox.declined_by": {
       "en": "Declined by {name}",
-      "zh-Hans": "由 {name} 拒绝"
+      "zh-Hans": "{name} 已拒绝"
     },
     "inbox.approved_by_until": {
       "en": "{name} approved Admin at {place} until {until}",
@@ -1963,7 +1971,19 @@
     },
     "inbox.question.placeholder": {
       "en": "Your answer",
-      "zh-Hans": "你的回答"
+      "zh-Hans": "你的答复"
+    },
+    "inbox.question.submitting": {
+      "en": "Submitting…",
+      "zh-Hans": "正在提交…"
+    },
+    "inbox.question.too_long": {
+      "en": "Answer must be 4,000 characters or fewer.",
+      "zh-Hans": "答复不能超过 4000 个字符。"
+    },
+    "inbox.question.unconfirmed": {
+      "en": "Connection lost. Not sure whether your answer was delivered.",
+      "zh-Hans": "连接已断开，未确认是否送达。"
     },
     "inbox.question.invalid_choice": {
       "en": "Please pick one of the listed options.",
@@ -2764,6 +2784,10 @@
     "status.operation_failed": {
       "en": "Operation failed: {message}",
       "zh-Hans": "操作失败：{message}"
+    },
+    "status.session_operation_failed": {
+      "en": "{session}: {message}",
+      "zh-Hans": "{session}：{message}"
     },
     "status.theme_changed": {
       "en": "Theme: {name}",

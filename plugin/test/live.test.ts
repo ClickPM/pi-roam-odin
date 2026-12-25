@@ -5,7 +5,10 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { BACKGROUND_CONTEXT, type SessionId } from "@earendil-works/pi-roam/v1";
+import { AgentConversation, ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
+import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
 import type { TranscriptEntry } from "../protocol.ts";
 import { type LiveClient, type LivePi, livePi, matchesFixture } from "./live-pi.ts";
 
@@ -308,7 +311,7 @@ describe("the data plane on a real Pi", () => {
 			ask({ question: "Which name?" }),
 			"Asked.",
 		];
-		await withPi(script, async ({ ann, join }) => {
+		await withPi(script, async ({ ann, ownerName, join }) => {
 			const inbox = await ann.sub("inbox.list");
 			const { id: session } = await ann.call("sessions.create", { text: "Ask me", title: "Paint" });
 			const colour = await inbox.op("upsert_inbox", ({ item }) => item.question === "Which colour?");
@@ -323,7 +326,14 @@ describe("the data plane on a real Pi", () => {
 			const vic = await join("Vic", "viewer");
 			await vic.refused("forbidden", "inbox.respond", { id: colour.item.id, decision: "approve", note: "red" });
 			await ann.call("inbox.respond", { id: colour.item.id, decision: "approve", note: "red" });
-			await inbox.op("upsert_history", ({ item }) => item.id === colour.item.id && item.outcome === "resolved");
+			const colourSettled = await inbox.op(
+				"upsert_history",
+				({ item }) => item.id === colour.item.id && item.outcome === "resolved",
+			);
+			assert.equal(colourSettled.item.why, "I need a colour.");
+			assert.equal(colourSettled.item.by, ownerName);
+			assert.equal(colourSettled.item.answer, "red");
+			assert.deepEqual(colourSettled.item.anchor, colour.item.anchor);
 			// The session goes away with its open question: nobody decided it.
 			await ann.call("sessions.archive", { session, archived: true });
 			await inbox.op("upsert_history", ({ item }) => item.id === name.item.id && item.outcome === "closed");
@@ -332,9 +342,121 @@ describe("the data plane on a real Pi", () => {
 			await matchesFixture(
 				"inbox.list.closed.json",
 				settled.frame,
-				{ [session]: "ses_live", [colour.item.id]: "req_colour", [name.item.id]: "req_name" },
+				{
+					[session]: "ses_live",
+					[colour.item.id]: "req_colour",
+					[name.item.id]: "req_name",
+					[ownerName]: "Ann",
+					...(colour.item.anchor?.entryId ? { [colour.item.anchor.entryId]: "tool_live_colour" } : {}),
+					...(name.item.anchor?.entryId ? { [name.item.anchor.entryId]: "tool_live_name" } : {}),
+				},
 				{ subId: "s3", resolvedAt: 1_766_559_000_000 },
 			);
+		});
+	});
+
+	it("delivers verbatim choice and free-text answers to the agent's next request", async () => {
+		const freeTextAnswer = "  发布说明 🚀 中文测试  ";
+		const script = [
+			ask({ question: "Choose release mode", choices: ["Canary", "Blue-Green"], why: "Select rollout strategy" }),
+			"Waiting for choice.",
+			ask({ question: "Enter release note" }),
+			"Waiting for note.",
+			"All done.",
+		];
+		await withPi(script, async ({ ann, ownerName, server }) => {
+			const inbox = await ann.sub("inbox.list");
+			const { id: session } = await ann.call("sessions.create", { text: "Ask both", title: "Release" });
+			const transcript = await ann.sub("transcript.entries", { session });
+
+			// 1. Choice question arrives; wait until agent finishes turn and waits for answer
+			const q1 = await inbox.op("upsert_inbox", ({ item }) => item.question === "Choose release mode");
+			assert.deepEqual(q1.item.choices, ["Canary", "Blue-Green"]);
+			assert.equal(q1.item.canAnswer, true);
+			await transcript.op(
+				"upsert_entry",
+				({ entry }) => entry.role === "assistant" && entry.text === "Waiting for choice.",
+			);
+
+			await ann.call("inbox.respond", { id: q1.item.id, decision: "approve", note: "Blue-Green" });
+			const h1 = await inbox.op(
+				"upsert_history",
+				({ item }) => item.id === q1.item.id && item.outcome === "resolved",
+			);
+			assert.equal(h1.item.by, ownerName);
+			assert.equal(h1.item.answer, "Blue-Green");
+
+			// Wait for the agent's next request (q2) triggered by q1's delivered reply
+			const q2 = await inbox.op("upsert_inbox", ({ item }) => item.question === "Enter release note");
+			assert.equal(q2.item.choices, undefined);
+			await transcript.op(
+				"upsert_entry",
+				({ entry }) => entry.role === "assistant" && entry.text === "Waiting for note.",
+			);
+
+			// 2. Answer free-text question with Chinese, emoji, and leading/trailing spaces verbatim
+			await ann.call("inbox.respond", { id: q2.item.id, decision: "approve", note: freeTextAnswer });
+			const h2 = await inbox.op(
+				"upsert_history",
+				({ item }) => item.id === q2.item.id && item.outcome === "resolved",
+			);
+			assert.equal(h2.item.by, ownerName);
+			assert.equal(h2.item.answer, freeTextAnswer);
+
+			// Wait for the agent's next request ("All done.") triggered by q2's delivered reply
+			await transcript.op("upsert_entry", ({ entry }) => entry.role === "assistant" && entry.text === "All done.");
+			if (transcript.snap.run === "busy") {
+				await transcript.op("set_run", ({ run }) => run !== "busy");
+			}
+
+			// Verify both delivered question replies in the conversation's model messages sent to the agent's next requests
+			const modelReplies: string[] = await server.host.root(async (ctx) => {
+				const conv = await ctx.get(AgentConversation, { session: session as SessionId, conversation: ROOT_MAIN });
+				try {
+					assert.ok(conv.view !== undefined, "conversation must expose view");
+					const watch = await conv.view.watch(ctx);
+					const viewVal = watch.value as ConversationView | null | undefined;
+					const entries = viewVal?.entries ?? [];
+					void watch.stop();
+					return entries
+						.filter((e) => e.kind === "pi.things.reply")
+						.map((e) => {
+							const first = e.model?.[0] as { readonly content?: unknown } | undefined;
+							const text =
+								typeof first?.content === "string"
+									? first.content
+									: Array.isArray(first?.content)
+										? first.content
+												.map((p: { readonly text?: unknown }) =>
+													typeof p?.text === "string" ? p.text : "",
+												)
+												.join("")
+										: "";
+							return text;
+						});
+				} finally {
+					conv.release();
+				}
+			}, BACKGROUND_CONTEXT);
+
+			const prefix = "Question status update (JSON): ";
+			const parsedReplies = modelReplies
+				.filter((text) => text.startsWith(prefix))
+				.map(
+					(text) =>
+						JSON.parse(text.slice(prefix.length)) as {
+							request: string;
+							status: string;
+							answer?: { text: string };
+						},
+				);
+			const reply1 = parsedReplies.find((r) => r.request === q1.item.id);
+			const reply2 = parsedReplies.find((r) => r.request === q2.item.id);
+			assert.deepEqual(reply1, { request: q1.item.id, status: "resolved", answer: { text: "Blue-Green" } });
+			assert.deepEqual(reply2, { request: q2.item.id, status: "resolved", answer: { text: freeTextAnswer } });
+
+			transcript.close();
+			inbox.close();
 		});
 	});
 

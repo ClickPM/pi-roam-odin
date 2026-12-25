@@ -395,6 +395,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			}
 		}
 		sync_subscriptions(v)
+		ui.shell_on_sessions_updated(&v.shell, &v.store)
 		if v.shell.palette.open {
 			ui.palette_rebuild_entries(&v.shell.palette, &v.store, &v.shell.catalog, &v.shell.i18n)
 		}
@@ -480,7 +481,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Call_Result:
-		ui.shell_handle_call_result(&v.shell, ev.call_id, ev.call_kind, ev.call_target_id, ev.call_restart_needed, v.store.active_session_id)
+		ui.shell_handle_call_result(&v.shell, &v.store, ev.call_id, ev.call_kind, ev.call_decision, ev.call_target_id, ev.call_restart_needed)
 		view_mark_dirty(v)
 
 	case .Sub_Error:
@@ -490,6 +491,9 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		for f in frames {
 			host_transport_send_text(v, f)
 			delete(f)
+		}
+		if ev.topic == .Models_List {
+			ui.shell_on_models_updated(&v.shell, &v.store)
 		}
 		view_mark_dirty(v)
 
@@ -503,7 +507,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			view_mark_dirty(v)
 			return
 		}
-		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id, v.store.active_session_id) {
+		if !ui.shell_handle_call_error(&v.shell, &v.store, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
 			ui.shell_show_toast(&v.shell, msg)
 		}

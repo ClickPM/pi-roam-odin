@@ -109,6 +109,11 @@ export type InboxHistoryItem = {
 	readonly decision?: "approved" | "rejected";
 	readonly outcome?: InboxOutcome;
 	readonly closedWhy?: InboxClosedWhy;
+	readonly why?: string;
+	readonly asker?: string;
+	readonly by?: string;
+	readonly answer?: string;
+	readonly anchor?: InboxAnchor;
 	readonly resolvedAt: number;
 };
 
@@ -1280,6 +1285,13 @@ function sameInboxHistoryItem(a: InboxHistoryItem, b: InboxHistoryItem): boolean
 		a.decision === b.decision &&
 		a.outcome === b.outcome &&
 		a.closedWhy === b.closedWhy &&
+		a.why === b.why &&
+		a.asker === b.asker &&
+		a.by === b.by &&
+		a.answer === b.answer &&
+		a.anchor?.session === b.anchor?.session &&
+		a.anchor?.conversation === b.anchor?.conversation &&
+		a.anchor?.entryId === b.anchor?.entryId &&
 		a.resolvedAt === b.resolvedAt
 	);
 }

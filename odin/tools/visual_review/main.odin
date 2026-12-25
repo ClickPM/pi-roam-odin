@@ -1584,7 +1584,7 @@ run_locale_suite :: proc(
 		_ = pi.pi_odin_view_frame(view, 43.05)
 		anchor := ui.Rect{468, 860, 588, 884}
 		for _, b in view.shell.ui.box_cache {
-			if b.last_frame_touched == view.shell.ui.frame_index && b.role == .Button && b.aria.label == "GPT-5.4 Codex" {
+			if b.last_frame_touched == view.shell.ui.frame_index && b.role == .Button && strings.contains(b.aria.label, "GPT-5.4 Codex") {
 				anchor = b.rect
 				break
 			}
@@ -1614,7 +1614,7 @@ run_locale_suite :: proc(
 		anchor := ui.Rect{596, 860, 676, 884}
 		t_lbl := ui.thinking_level_label(&view.shell.i18n, "high")
 		for _, b in view.shell.ui.box_cache {
-			if b.last_frame_touched == view.shell.ui.frame_index && b.role == .Button && b.aria.label == t_lbl {
+			if b.last_frame_touched == view.shell.ui.frame_index && b.role == .Button && strings.contains(b.aria.label, t_lbl) {
 				anchor = b.rect
 				break
 			}
@@ -1713,7 +1713,255 @@ run_locale_suite :: proc(
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		_ = ui.palette_close(&view.shell.palette)
-		fmt.printf("[%s 48/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 48/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// S4-B Visual Review Scenarios (49..59: Inbox radio unselected/selected,
+	// free-text, >4000 too long, submitting, submit failed, elevation, read-only,
+	// 5 states history, Chat inline waiting+settled dark, Windows Light spot-check)
+	// =========================================================================
+
+	s4b_inbox_json := lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":4,"waiting":[{"id":"req_s4b_radio","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.question","title":"迁移是否保留 7 天兼容索引？","question":"迁移是否保留 7 天兼容索引？","why":"部署流水线暂停在第 3/5 步，修改生产表前需要确认。","asker":"发布流水线的 Agent","choices":["保留 7 天兼容层","立即删除旧索引"],"canAnswer":true,"anchor":{"session":"ses_deploy","conversation":"conv_deploy","entryId":"m1"},"createdAt":1766536320000},{"id":"req_s4b_free","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.question","title":"本次发布的变更说明是什么？","question":"本次发布的变更说明是什么？","why":"将写入本次发布记录与通知。","asker":"发布流水线的 Agent","canAnswer":true,"anchor":{"session":"ses_deploy","conversation":"conv_subagent","entryId":"m1"},"createdAt":1766536380000},{"id":"req_s4b_elev","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.elevation","title":"申请发布环境的管理员权限","why":"需要更新运行器配置与发布密钥。","asker":"发布流水线的 Agent","canAnswer":true,"createdAt":1766536440000},{"id":"req_s4b_ro","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.question","title":"确认只读观察者看到的请求样式","question":"确认只读观察者看到的请求样式","why":"当前账号没有答复权限，仅显示内容。","asker":"发布流水线的 Agent","choices":["选项 A","选项 B"],"canAnswer":false,"createdAt":1766536500000}],"history":[{"id":"h_s4b_ans","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.question","title":"是否运行完整回归测试？","outcome":"resolved","by":"Ann","answer":"全部运行","why":"需要确认测试范围。","asker":"发布流水线的 Agent","anchor":{"session":"ses_deploy","conversation":"conv_deploy","entryId":"m1"},"resolvedAt":1766536100000},{"id":"h_s4b_app","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.elevation","title":"临时授予构建节点管理员权限","outcome":"resolved","by":"Ann","why":"更新构建缓存策略。","asker":"发布流水线的 Agent","resolvedAt":1766536000000},{"id":"h_s4b_dec","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.elevation","title":"修改生产数据库参数","outcome":"declined","by":"Vic","resolvedAt":1766535900000},{"id":"h_s4b_exp","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.question","title":"是否跳过预热阶段？","outcome":"expired","resolvedAt":1766535800000},{"id":"h_s4b_cls","sessionId":"ses_deploy","sessionTitle":"发布流水线","kind":"pi.things.question","title":"是否继续等待构建？","outcome":"closed","closedWhy":"withdrawn","resolvedAt":1766535700000}]}}` : `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":4,"waiting":[{"id":"req_s4b_radio","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.question","title":"Keep a 7-day compatibility shim for legacy indices?","question":"Keep a 7-day compatibility shim for legacy indices?","why":"Deploy pipeline is paused at step 3/5 waiting for confirmation before altering production tables.","asker":"Deploy pipeline's agent","choices":["Keep 7-day compatibility shim","Drop legacy indices immediately"],"canAnswer":true,"anchor":{"session":"ses_deploy","conversation":"conv_deploy","entryId":"m1"},"createdAt":1766536320000},{"id":"req_s4b_free","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.question","title":"What should the release note say?","question":"What should the release note say?","why":"Included in the rollout summary sent to the team.","asker":"Deploy pipeline's agent","canAnswer":true,"anchor":{"session":"ses_deploy","conversation":"conv_subagent","entryId":"m1"},"createdAt":1766536380000},{"id":"req_s4b_elev","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.elevation","title":"Request temporary Admin access for build runner","why":"Needs workspace admin access to rotate runner tokens.","asker":"Deploy pipeline's agent","canAnswer":true,"createdAt":1766536440000},{"id":"req_s4b_ro","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.question","title":"Confirm viewer read-only request presentation","question":"Confirm viewer read-only request presentation","why":"Current account does not have permission to answer this request.","asker":"Deploy pipeline's agent","choices":["Option A","Option B"],"canAnswer":false,"createdAt":1766536500000}],"history":[{"id":"h_s4b_ans","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.question","title":"Run full regression suite?","outcome":"resolved","by":"Ann","answer":"Yes, run all checks","why":"Confirming test scope before deploy.","asker":"Deploy pipeline's agent","anchor":{"session":"ses_deploy","conversation":"conv_deploy","entryId":"m1"},"resolvedAt":1766536100000},{"id":"h_s4b_app","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.elevation","title":"Temporary Admin on build host","outcome":"resolved","by":"Ann","why":"Update build cache policy.","asker":"Deploy pipeline's agent","resolvedAt":1766536000000},{"id":"h_s4b_dec","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.elevation","title":"Modify production database parameters","outcome":"declined","by":"Vic","resolvedAt":1766535900000},{"id":"h_s4b_exp","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.question","title":"Skip warmup stage?","outcome":"expired","resolvedAt":1766535800000},{"id":"h_s4b_cls","sessionId":"ses_deploy","sessionTitle":"Deploy pipeline","kind":"pi.things.question","title":"Continue waiting for build?","outcome":"closed","closedWhy":"withdrawn","resolvedAt":1766535700000}]}}`
+
+	// =========================================================================
+	// 49. 49-s4b-inbox-radio-unselected-dark (B2: choices unselected, Submit disabled, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = false
+		send_sub_snap(view, .Inbox_List, s4b_inbox_json)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_radio")
+		view.dirty = true
+
+		base := "49-s4b-inbox-radio-unselected-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 49.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Inbox && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 49/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 50. 50-s4b-inbox-radio-selected-light (B2: choice selected, Submit enabled, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		dr := ui.shell_get_or_create_request_draft(&view.shell, "req_s4b_radio")
+		ui.request_draft_set_choice(dr, lang_pref == .Zh_Hans ? "保留 7 天兼容层" : "Keep 7-day compatibility shim")
+		view.dirty = true
+
+		base := "50-s4b-inbox-radio-selected-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 50.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && len(dr.selected_choice) > 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 50/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 51. 51-s4b-inbox-freetext-dark (B2/B4: free-text answer input focused with caret, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_free")
+		df := ui.shell_get_or_create_request_draft(&view.shell, "req_s4b_free")
+		ime.text_buffer_clear(&df.text)
+		ime.text_buffer_insert(&df.text, lang_pref == .Zh_Hans ? "修复索引迁移并保留 7 天回滚方案" : "Ship index migration with 7-day rollback window")
+		ui.shell_focus_inbox_answer(&view.shell, "req_s4b_free")
+		view.dirty = true
+
+		base := "51-s4b-inbox-freetext-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 51.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.focused_answer_request_id == "req_s4b_free" && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 51/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 52. 52-s4b-inbox-freetext-toolong-dark (B2: >4000 UTF-16 code units inline error, Dark)
+	// =========================================================================
+	{
+		df := ui.shell_get_or_create_request_draft(&view.shell, "req_s4b_free")
+		ime.text_buffer_clear(&df.text)
+		lb: strings.Builder
+		strings.builder_init(&lb, context.temp_allocator)
+		for _ in 0 ..< 4005 {
+			strings.write_byte(&lb, 'x')
+		}
+		ime.text_buffer_insert(&df.text, strings.to_string(lb))
+		view.dirty = true
+
+		base := "52-s4b-inbox-freetext-toolong-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 52.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 52/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 53. 53-s4b-inbox-submitting-dark (B3: submitting lock state, Dark)
+	// =========================================================================
+	{
+		ui.shell_blur_inbox_answer(&view.shell)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_radio")
+		dr := ui.shell_get_or_create_request_draft(&view.shell, "req_s4b_radio")
+		dr.submit_state = .Sending
+		view.dirty = true
+
+		base := "53-s4b-inbox-submitting-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 53.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && dr.submit_state == .Sending && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		dr.submit_state = .Idle
+		fmt.printf("[%s 53/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 54. 54-s4b-inbox-submit-failed-light (B3: submit failed inline backend error, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_free")
+		df := ui.shell_get_or_create_request_draft(&view.shell, "req_s4b_free")
+		ime.text_buffer_clear(&df.text)
+		ime.text_buffer_insert(&df.text, lang_pref == .Zh_Hans ? "保留 7 天回滚方案" : "Keep 7-day rollback plan")
+		df.submit_state = .Idle
+		ui.request_draft_set_error(df, "Choose one of the offered answers or retry: request state changed.")
+		view.dirty = true
+
+		base := "54-s4b-inbox-submit-failed-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 54.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && len(df.error_msg) > 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		ui.request_draft_set_error(df, "")
+		fmt.printf("[%s 54/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 55. 55-s4b-inbox-other-kind-elevation-dark (B2: non-question elevation -> Decline + Classic, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_elev")
+		view.dirty = true
+
+		base := "55-s4b-inbox-other-kind-elevation-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 55.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 55/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 56. 56-s4b-inbox-readonly-dark (B2: canAnswer=false content only, no action buttons, Dark)
+	// =========================================================================
+	{
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_ro")
+		view.dirty = true
+
+		base := "56-s4b-inbox-readonly-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 56.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 56/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 57. 57-s4b-inbox-five-states-history-light (B5: History all settled states + Open in session, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.inbox_history_tab = true
+		ui.shell_set_inbox_selected_id(&view.shell, "h_s4b_ans")
+		view.dirty = true
+
+		base := "57-s4b-inbox-five-states-history-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 57.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.inbox_history_tab && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		view.shell.inbox_history_tab = false
+		fmt.printf("[%s 57/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 58. 58-s4b-chat-inline-requests-dark (B6: Chat inline waiting + settled + subagent bottom, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 58.02)
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"m1","role":"user","text":"开始执行数据库索引迁移前的检查。","createdAt":1766536200000},{"id":"m2","role":"assistant","text":"已确认需要迁移的索引列表，等待答复后继续。","createdAt":1766536300000}]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"m1","role":"user","text":"Run the pre-migration checks for the legacy session indices.","createdAt":1766536200000},{"id":"m2","role":"assistant","text":"Pre-migration checks finished; awaiting your confirmation to proceed.","createdAt":1766536300000}]}}`)
+		view.dirty = true
+
+		base := "58-s4b-chat-inline-requests-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 58.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 58/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 59. 59-s4b-win-chat-inline-requests-light (B6/B8: Windows shell + Light theme spot-check)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":false}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.dirty = true
+
+		base := "59-s4b-win-chat-inline-requests-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 59.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.host_ctx.platform == .Windows && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 59/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

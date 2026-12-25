@@ -372,13 +372,14 @@ test_s4a_a4_model_and_thinking_switch_isolation_and_disconnect :: proc(t: ^testi
 	testing.expect(t, strings.contains(payload2, `"thinking":"medium"`))
 	testing.expect(t, ui.shell_is_model_switch_pending(&v.shell, "ses_2"))
 
-	// ses_1's call fails while user is on ses_2 -> MUST NOT unlock ses_2 AND MUST NOT toast on ses_2!
+	// ses_1's call fails while user is on ses_2 -> MUST NOT unlock ses_2, and toasts with ses_1's title (V3)!
 	v.shell.toast_active = false
 	err_ses1 := tjson_id(`{"kind":"error","callId":"%s","code":"unavailable","message":"ses_1 switch failed"}`, cid)
 	view_handle_transport_frame(v, transmute([]u8)err_ses1, true)
 	testing.expect(t, !ui.shell_is_model_switch_pending(&v.shell, "ses_1"))
 	testing.expect(t, ui.shell_is_model_switch_pending(&v.shell, "ses_2"))
-	testing.expect(t, !v.shell.toast_active)
+	testing.expect(t, v.shell.toast_active)
+	testing.expect_value(t, v.shell.toast_msg, "Alpha Session: ses_1 switch failed")
 
 	// ses_2's call returns result -> unlocks ses_2, does NOT directly mutate store.models_current!
 	res_ses2 := tjson_id(`{"kind":"result","callId":"%s","data":{}}`, cid2)

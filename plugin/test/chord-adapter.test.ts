@@ -4805,4 +4805,202 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		unsubSlow();
 		assert.equal(openRefs, 0, "T3 slow path must release all refs");
 	});
+
+	it("B1: maps history why, asker, by, answer, and anchor per settledOf rules with UTF-16 surrogate-safe truncation", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(obj: T) => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set<string>(),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		// 998 'a' + '😀' (2 UTF-16 units) + 'b' = 1001 UTF-16 units -> must truncate to 998 'a' + '…' (no lone surrogate!)
+		const longWithEmojiAtBoundary = `${"a".repeat(998)}😀b`;
+		const exact1000 = "x".repeat(1000);
+		const closedRows = [
+			// 1. Single named responder on Question -> uses responder's name and own answer (not outcome.result)
+			{
+				request: "h_one_person",
+				type: Question.name,
+				workspace: "ses_1",
+				place: "Session One",
+				asker: "Agent A",
+				why: exact1000,
+				description: "Pick one",
+				raisedAt: 100,
+				conversation: { session: "ses_1", key: "1", toolCall: "tc_1/c2" },
+				outcome: {
+					request: "h_one_person",
+					kind: "resolved",
+					at: 200,
+					result: { text: "from-result" },
+					answers: [
+						{ person: "per_1", name: "Ann", answer: { text: "from-person" } },
+						{ person: "per_2", name: "Vic", answer: null },
+					],
+				},
+			},
+			// 2. Fallback to row.answers when outcome.answers is omitted + UTF-16 truncation at emoji boundary
+			{
+				request: "h_fallback_answers",
+				type: Question.name,
+				workspace: "ses_1",
+				place: "Session One",
+				asker: "Agent B",
+				why: longWithEmojiAtBoundary,
+				description: "Long reply",
+				raisedAt: 100,
+				answers: [{ person: "per_1", name: "Ann", answer: { text: longWithEmojiAtBoundary } }],
+				outcome: { request: "h_fallback_answers", kind: "resolved", at: 201 },
+			},
+			// 3. Multiple responders -> no `by`, uses `outcome.result`
+			{
+				request: "h_multi_person",
+				type: Question.name,
+				workspace: "ses_1",
+				place: "Session One",
+				asker: "Agent C",
+				why: "",
+				description: "Vote",
+				raisedAt: 100,
+				outcome: {
+					request: "h_multi_person",
+					kind: "resolved",
+					at: 202,
+					result: { text: "consensus" },
+					answers: [
+						{ person: "per_1", name: "Ann", answer: { text: "a" } },
+						{ person: "per_2", name: "Vic", answer: { text: "b" } },
+					],
+				},
+			},
+			// 4. Non-question kind resolved -> keeps `by`, omits `answer` even if object has text
+			{
+				request: "h_non_question",
+				type: "pi.things.elevation",
+				workspace: "ses_1",
+				place: "Session One",
+				asker: "Agent D",
+				why: "Needs admin",
+				description: "Admin",
+				raisedAt: 100,
+				outcome: {
+					request: "h_non_question",
+					kind: "resolved",
+					at: 203,
+					result: { text: "should-not-parse" },
+					answers: [{ person: "per_1", name: "Ann", answer: { text: "should-not-parse" } }],
+				},
+			},
+			// 5. Declined with name vs without name
+			{
+				request: "h_declined_named",
+				type: Question.name,
+				workspace: "ses_1",
+				place: "Session One",
+				asker: "Agent E",
+				why: "",
+				description: "Declined 1",
+				raisedAt: 100,
+				outcome: { request: "h_declined_named", kind: "declined", at: 204, by: "per_2", name: "Vic" },
+			},
+			{
+				request: "h_declined_anon",
+				type: Question.name,
+				workspace: "ses_1",
+				place: "Session One",
+				asker: "Agent E",
+				why: "",
+				description: "Declined 2",
+				raisedAt: 100,
+				outcome: { request: "h_declined_anon", kind: "declined", at: 205 },
+			},
+		];
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Ann", signIn: "si_1" },
+			incarnation: "inc_b1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract) => {
+				if (Type.name === RequestInbox.name) {
+					return trackRef({
+						revision: makeWatchable("rev_1"),
+						count: async () => 0,
+						actionablePage: async () => ({ rows: [] }),
+						page: async () => ({ rows: closedRows }),
+					});
+				}
+				throw new Error(`Unexpected get: ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => mockCtx,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+		const abort = new AbortController();
+		let snap: InboxListSnap | undefined;
+		const unsub = await backend.subscribe(
+			"s_b1",
+			"inbox.list",
+			{},
+			{
+				emitSnap: (d) => {
+					snap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.ok(snap?.history !== undefined);
+		const byId = new Map(snap.history.map((h) => [h.id, h]));
+
+		const h1 = byId.get("h_one_person")!;
+		assert.equal(h1.by, "Ann");
+		assert.equal(h1.answer, "from-person");
+		assert.equal(h1.why, exact1000);
+		assert.equal(h1.asker, "Agent A");
+		assert.deepEqual(h1.anchor, { session: "ses_1", conversation: "1", entryId: "tool_tc_1" });
+
+		const h2 = byId.get("h_fallback_answers")!;
+		assert.equal(h2.by, "Ann");
+		assert.equal(h2.why, `${"a".repeat(998)}…`);
+		assert.equal(h2.answer, `${"a".repeat(998)}…`);
+		// Confirm no lone UTF-16 surrogates!
+		assert.equal(h2.answer?.isWellFormed(), true);
+
+		const h3 = byId.get("h_multi_person")!;
+		assert.equal(h3.by, undefined);
+		assert.equal(h3.answer, "consensus");
+
+		const h4 = byId.get("h_non_question")!;
+		assert.equal(h4.by, "Ann");
+		assert.equal(h4.answer, undefined);
+
+		const h5 = byId.get("h_declined_named")!;
+		assert.equal(h5.by, "Vic");
+		assert.equal(h5.answer, undefined);
+
+		const h6 = byId.get("h_declined_anon")!;
+		assert.equal(h6.by, undefined);
+
+		unsub();
+		assert.equal(openRefs, 0, "B1 test must release all Chord refs");
+	});
 });
