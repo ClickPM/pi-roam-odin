@@ -7135,33 +7135,44 @@ test_k4_files_navigation_bounds_and_read_states :: proc(t: ^testing.T) {
 	pi_odin_view_transport_recv(v, raw_data(root_snap), c.size_t(len(root_snap)), true)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 
-	// At working folder root: NO Parent folder button; hidden count notice shown (205 - 3 = 202)
+	// S7-A A5/A6: At working folder root: old "Parent folder" button is gone, replaced by "Parent folders" PathMenu trigger; hidden count notice shown (205 - 3 = 202)
 	_, has_up := find_btn(v, "Parent folder")
-	testing.expect(t, !has_up, "Parent folder button must NOT appear at session working directory root")
+	testing.expect(t, !has_up, "Old Parent folder button must NOT appear")
 	testing.expect(t, has_text(v, "202 more items not shown"), "Hidden items count notice must appear when total > len(entries)")
 
-	// Enter directory `src`
+	// S7-A A5: Clicking directory `src` expands it in-place via files.list instead of changing root
 	if dr, ok := find_btn(v, "src"); ok {
 		click_at(v, (dr.x0 + dr.x1) * 0.5, (dr.y0 + dr.y1) * 0.5, t_now); t_now += 0.1
 	} else {
 		testing.fail_now(t, "src folder row not found")
 	}
-	testing.expect_value(t, v.shell.files_browse_path, "/repo/src")
-	ft_sub = strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
-	sub_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_1","path":"/repo/src","entries":[{"name":"app.odin","path":"/repo/src/app.odin","kind":"file","size":50}]}}`, ft_sub)
-	pi_odin_view_transport_recv(v, raw_data(sub_snap), c.size_t(len(sub_snap)), true)
-	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
-
-	// Now Parent folder button appears and returns to root ("")
-	if ubr, ok := find_btn(v, "Parent folder"); ok {
-		click_at(v, (ubr.x0 + ubr.x1) * 0.5, (ubr.y0 + ubr.y1) * 0.5, t_now); t_now += 0.1
-	} else {
-		testing.fail_now(t, "Parent folder button must appear inside subdirectory")
-	}
 	testing.expect_value(t, v.shell.files_browse_path, "")
-	ft_sub = strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
-	root_snap2 := tjson_id(`{"kind":"snap","subId":"%s","topic":"files.tree","data":{"session":"ses_1","path":"/repo","entries":[{"name":"main.odin","path":"/repo/main.odin","kind":"file","size":80},{"name":"logo.png","path":"/repo/logo.png","kind":"file","size":512}]}}`, ft_sub)
-	pi_odin_view_transport_recv(v, raw_data(root_snap2), c.size_t(len(root_snap2)), true)
+	testing.expect(t, "/repo/src" in v.shell.files_tree.expanded, "Clicking src must expand /repo/src in-place")
+	// Extract the files.list callId and reply with app.odin
+	cid_list := ""
+	for i := len(mock.transport_sends) - 1; i >= 0; i -= 1 {
+		if !strings.contains(mock.transport_sends[i], `"method":"files.list"`) do continue
+		val, err := json.parse_string(mock.transport_sends[i])
+		if err != .None do continue
+		defer json.destroy_value(val)
+		if obj, ok := val.(json.Object); ok {
+			if cid, cok := obj["callId"].(json.String); cok {
+				cid_list = strings.clone(cid, context.temp_allocator)
+				break
+			}
+		}
+	}
+	testing.expect(t, len(cid_list) > 0, "Expanding src must send a files.list call")
+	list_res := tjson_id(`{"kind":"result","callId":"%s","data":{"path":"/repo/src","entries":[{"name":"app.odin","path":"/repo/src/app.odin","kind":"file","size":50}]}}`, cid_list)
+	pi_odin_view_transport_recv(v, raw_data(list_res), c.size_t(len(list_res)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_text(v, "app.odin"), "Expanded src must display app.odin in-place")
+
+	// Collapse `src` again before testing file reads
+	if dr, ok := find_btn(v, "src"); ok {
+		click_at(v, (dr.x0 + dr.x1) * 0.5, (dr.y0 + dr.y1) * 0.5, t_now); t_now += 0.1
+	}
+	testing.expect(t, !("/repo/src" in v.shell.files_tree.expanded), "Clicking expanded src must collapse it")
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
 
 	// Click main.odin -> files.read Loading -> test stale reply discarded when switching to logo.png
@@ -8033,16 +8044,26 @@ test_l4_files_unavailable_and_failed_keep_up_button :: proc(t: ^testing.T) {
 	pi_odin_view_transport_recv(v, raw_data(unavail_snap), c.size_t(len(unavail_snap)), true)
 	_ = pi_odin_view_frame(v, 1.1)
 
-	// Header with "Parent folder" button must remain visible when state is unavailable
-	testing.expect(t, has_text(v, "Parent folder"), "L4: Files pane must keep Parent folder button when subdirectory is unavailable")
+	has_aria :: proc(v: ^View, label: string) -> bool {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.aria.label == label do return true
+		}
+		return false
+	}
+
+	// S7-A A6: Header with "Parent folders" trigger & clickable breadcrumb "repo" must remain visible when state is unavailable
+	testing.expect(t, has_aria(v, "Parent folders"), "L4/A6: Files pane must keep Parent folders trigger when subdirectory is unavailable")
+	testing.expect(t, has_text(v, "repo"), "L4/A6: Files pane must keep parent breadcrumb when subdirectory is unavailable")
 	testing.expect(t, has_text(v, "EACCES: permission denied"), "Files pane must still show raw error text")
 	testing.expect(t, has_text(v, "Could not load folder."), "L7: Files unavailable must use files.load_failed title, not unreachable")
 
-	// Also verify subscription `.Failed` keeps the Parent folder button
+	// Also verify subscription `.Failed` keeps the Parent folders header
 	ft_err := tjson_id(`{"kind":"error","subId":"%s","code":"forbidden","message":"folder denied"}`, ft_sub2)
 	pi_odin_view_transport_recv(v, raw_data(ft_err), c.size_t(len(ft_err)), true)
 	_ = pi_odin_view_frame(v, 1.2)
-	testing.expect(t, has_text(v, "Parent folder"), "L4: Files pane must keep Parent folder button when files.tree subscription fails")
+	testing.expect(t, has_aria(v, "Parent folders"), "L4/A6: Files pane must keep Parent folders trigger when files.tree subscription fails")
+	testing.expect(t, has_text(v, "repo"), "L4/A6: Files pane must keep parent breadcrumb when files.tree subscription fails")
 }
 
 @(test)

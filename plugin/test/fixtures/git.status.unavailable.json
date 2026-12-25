@@ -4,6 +4,7 @@
 	"topic": "git.status",
 	"data": {
 		"session": "ses_alpha_1",
+		"rev": 1,
 		"state": "unavailable",
 		"reason": "noFolder",
 		"changedFiles": []

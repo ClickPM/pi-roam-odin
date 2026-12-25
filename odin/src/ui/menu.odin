@@ -132,6 +132,8 @@ Menu_Action_Kind :: enum u8 {
 	Edit_Cut,
 	Edit_Copy,
 	Edit_Paste,
+	Files_Set_Browse_Path,
+	Files_Toggle_Hidden,
 }
 
 Menu_Action :: struct {
@@ -1537,7 +1539,9 @@ layout_menu_rect :: proc(items: []Menu_Item, anchor: Vec2, win_w, win_h: f32, is
 
 DROPDOWN_MAX_H_DP      :: f32(320.0)
 DROPDOWN_HEADER_H_DP   :: f32(20.0)
-DROPDOWN_OPTION_H_DP   :: f32(26.0)
+DROPDOWN_OPTION_H_DP    :: f32(26.0)
+DROPDOWN_PATH_OPT_H_DP  :: f32(24.0)
+DROPDOWN_SEPARATOR_H_DP :: f32(9.0)
 
 Dropdown_Kind :: enum u8 {
 	None = 0,
@@ -1546,6 +1550,7 @@ Dropdown_Kind :: enum u8 {
 	Language,
 	Model,
 	Thinking_Level,
+	Files_Path,
 }
 
 Dropdown_Option :: struct {
@@ -1555,41 +1560,47 @@ Dropdown_Option :: struct {
 	icon:         Icon_Kind,
 	selected:     bool,
 	is_header:    bool,
+	is_separator: bool,
 	is_disabled:  bool,
 	identity_key: string,
 	action:       Menu_Action,
 }
 
 Dropdown_State :: struct {
-	open:               bool,
-	kind:               Dropdown_Kind,
-	open_time_s:        f64,
-	rect:               Rect,
-	anchor_rect:        Rect,
-	opened_above:       bool,
-	win_w:              f32,
-	win_h:              f32,
-	active_val:         string,
-	active_mode:        proto.Send_Mode,
-	platform:           proto.Platform_Kind,
-	session_id:         string,
-	highlighted_idx:    int,
-	scroll_to_idx:      int,
-	scroll_center_once: bool,
-	last_scroll_y:      f32,
-	built_locale:       Locale,
-	built_pseudo:       bool,
-	options:            [dynamic]Dropdown_Option,
+	open:                 bool,
+	kind:                 Dropdown_Kind,
+	open_time_s:          f64,
+	rect:                 Rect,
+	anchor_rect:          Rect,
+	opened_above:         bool,
+	win_w:                f32,
+	win_h:                f32,
+	active_val:           string,
+	active_mode:          proto.Send_Mode,
+	platform:             proto.Platform_Kind,
+	session_id:           string,
+	files_working_folder: string,
+	files_show_hidden:    bool,
+	highlighted_idx:      int,
+	scroll_to_idx:        int,
+	scroll_center_once:   bool,
+	last_scroll_y:        f32,
+	built_locale:         Locale,
+	built_pseudo:         bool,
+	options:              [dynamic]Dropdown_Option,
 }
 
 @(private)
 dropdown_option_selectable :: proc(opt: Dropdown_Option) -> bool {
-	return !opt.is_header && !opt.is_disabled
+	return !opt.is_header && !opt.is_separator && !opt.is_disabled
 }
 
 @(private)
-dropdown_option_height :: proc(opt: Dropdown_Option) -> f32 {
-	return opt.is_header ? DROPDOWN_HEADER_H_DP : DROPDOWN_OPTION_H_DP
+dropdown_option_height :: proc(dd: ^Dropdown_State, opt: Dropdown_Option) -> f32 {
+	if opt.is_separator do return DROPDOWN_SEPARATOR_H_DP
+	if opt.is_header do return DROPDOWN_HEADER_H_DP
+	if dd.kind == .Files_Path do return DROPDOWN_PATH_OPT_H_DP
+	return DROPDOWN_OPTION_H_DP
 }
 
 @(private)
@@ -1626,6 +1637,10 @@ dropdown_destroy :: proc(dd: ^Dropdown_State) {
 		delete(dd.session_id)
 		dd.session_id = ""
 	}
+	if len(dd.files_working_folder) > 0 {
+		delete(dd.files_working_folder)
+		dd.files_working_folder = ""
+	}
 }
 
 dropdown_close :: proc(dd: ^Dropdown_State) {
@@ -1635,6 +1650,7 @@ dropdown_close :: proc(dd: ^Dropdown_State) {
 	dd.scroll_to_idx = -1
 	dd.scroll_center_once = false
 	dd.last_scroll_y = 0
+	dd.files_show_hidden = false
 	dropdown_clear_options(dd)
 	if len(dd.active_val) > 0 {
 		delete(dd.active_val)
@@ -1643,6 +1659,10 @@ dropdown_close :: proc(dd: ^Dropdown_State) {
 	if len(dd.session_id) > 0 {
 		delete(dd.session_id)
 		dd.session_id = ""
+	}
+	if len(dd.files_working_folder) > 0 {
+		delete(dd.files_working_folder)
+		dd.files_working_folder = ""
 	}
 }
 
@@ -1666,14 +1686,23 @@ dropdown_compute_rect :: proc(dd: ^Dropdown_State) {
 	win_w := dd.win_w > 0 ? dd.win_w : 1440.0
 	win_h := dd.win_h > 0 ? dd.win_h : 900.0
 	content_h: f32 = MENU_PADDING_DP * 2.0
-	max_w: f32 = max(rect_w(dd.anchor_rect), dd.kind == .Thinking_Level ? 184.0 : 240.0)
+	min_base: f32 = 240.0
+	if dd.kind == .Thinking_Level {
+		min_base = 184.0
+	} else if dd.kind == .Files_Path {
+		min_base = 280.0
+	}
+	max_w: f32 = max(rect_w(dd.anchor_rect), min_base)
 	for opt in dd.options {
-		content_h += dropdown_option_height(opt)
+		content_h += dropdown_option_height(dd, opt)
+		if opt.is_separator do continue
 		if opt.is_header {
-			lw := fallback_measure_text(opt.label, 9.5, false, true) + 28.0
+			lw := fallback_measure_text(opt.label, dd.kind == .Files_Path ? 11.0 : 9.5, false, dd.kind != .Files_Path) + 28.0
 			if lw > max_w do max_w = lw
 		} else {
-			lw := fallback_measure_text(opt.label, 11.0, false) + 46.0
+			extra: f32 = dd.kind == .Files_Path ? 76.0 : 46.0
+			font_sz: f32 = dd.kind == .Files_Path ? 12.0 : 11.0
+			lw := fallback_measure_text(opt.label, font_sz, false) + extra
 			if len(opt.note) > 0 {
 				lw += fallback_measure_text(opt.note, 9.5, false) + 18.0
 			}
@@ -1688,7 +1717,8 @@ dropdown_compute_rect :: proc(dd: ^Dropdown_State) {
 	if need_scroll {
 		max_w += 12.0
 	}
-	w := min(max_w, min(360.0, max(180.0, win_w - 16.0)))
+	cap_w := dd.kind == .Files_Path ? max(180.0, win_w - 16.0) : min(360.0, max(180.0, win_w - 16.0))
+	w := min(max_w, cap_w)
 	h := min(content_h, max_h)
 
 	avail_below := win_h - dd.anchor_rect.y1 - 8.0
@@ -1847,6 +1877,58 @@ dropdown_populate_options :: proc(
 				action       = {kind = .Set_Thinking_Level, arg_str = dd.session_id, arg_str2 = lvl},
 			})
 		}
+	case .Files_Path:
+		hdr_lbl := i18n != nil ? i18n_tr(i18n, .Files_Parent_Folders) : ""
+		dropdown_append_opt(dd, Dropdown_Option{label = hdr_lbl, is_header = true, identity_key = "fp:hdr"})
+		cur_path := dd.active_val
+		if len(cur_path) == 0 && store != nil {
+			cur_path = store.files_path
+		}
+		top := ""
+		if store != nil && len(store.files_reach) > 0 && len(cur_path) > 0 {
+			top, _ = proto.path_outermost_reach(store.files_reach[:], cur_path)
+		}
+		ancestors := proto.path_ancestors(cur_path, top, context.temp_allocator)
+		for anc, idx in ancestors {
+			target_arg := anc.path
+			if len(dd.files_working_folder) > 0 {
+				if depth, ok := proto.path_is_below(dd.files_working_folder, anc.path); ok && depth == 0 {
+					target_arg = ""
+				}
+			}
+			dropdown_append_opt(dd, Dropdown_Option{
+				label        = anc.path,
+				icon         = idx == 0 ? .Folder_Open : .Folder,
+				selected     = idx == 0,
+				identity_key = fmt.tprintf("fp:anc:%s", anc.path),
+				action       = {kind = .Files_Set_Browse_Path, arg_str = target_arg},
+			})
+		}
+		dropdown_append_opt(dd, Dropdown_Option{is_separator = true, identity_key = "fp:sep"})
+		at_working := len(dd.files_working_folder) == 0
+		if !at_working && len(cur_path) > 0 {
+			if depth, ok := proto.path_is_below(dd.files_working_folder, cur_path); ok && depth == 0 {
+				at_working = true
+			}
+		}
+		wf_lbl := i18n != nil ? i18n_tr(i18n, .Files_Working_Folder) : ""
+		dropdown_append_opt(dd, Dropdown_Option{
+			label        = wf_lbl,
+			icon         = .Corner_Down_Left,
+			is_disabled  = at_working,
+			identity_key = "fp:working",
+			action       = {kind = .Files_Set_Browse_Path, arg_str = ""},
+		})
+		hid_lbl := ""
+		if i18n != nil {
+			hid_lbl = i18n_tr(i18n, dd.files_show_hidden ? .Files_Hide_Hidden : .Files_Show_Hidden)
+		}
+		dropdown_append_opt(dd, Dropdown_Option{
+			label        = hid_lbl,
+			icon         = .Eye,
+			identity_key = "fp:hidden",
+			action       = {kind = .Files_Toggle_Hidden},
+		})
 	}
 }
 
@@ -1960,6 +2042,8 @@ dropdown_open :: proc(
 	i18n: ^I18n_State = nil,
 	active_mode: proto.Send_Mode = .Steer,
 	session_id: string = "",
+	files_working_folder: string = "",
+	files_show_hidden: bool = false,
 ) {
 	if dd.open && dd.kind == kind {
 		dropdown_close(dd)
@@ -1979,12 +2063,56 @@ dropdown_open :: proc(
 	if len(dd.session_id) > 0 do delete(dd.session_id)
 	eff_sid := len(session_id) > 0 ? session_id : (store != nil ? store.active_session_id : "")
 	dd.session_id = len(eff_sid) > 0 ? strings.clone(eff_sid) : ""
+	if len(dd.files_working_folder) > 0 do delete(dd.files_working_folder)
+	dd.files_working_folder = len(files_working_folder) > 0 ? strings.clone(files_working_folder) : ""
+	dd.files_show_hidden = files_show_hidden
 
 	dropdown_populate_options(dd, store, i18n)
 	dropdown_compute_rect(dd)
 	dd.highlighted_idx = dropdown_pick_default_highlight(dd)
 	dd.scroll_to_idx = dd.highlighted_idx
 	dd.scroll_center_once = true
+}
+
+// Middle-truncates UTF-8 text (`prefix…suffix`) to fit `max_w` using `ctx` text measurement.
+truncate_middle_utf8 :: proc(ctx: ^UI_Context, text: string, max_w: f32, font: UI_Font_Spec, ellipsis: string = "…", allocator := context.temp_allocator) -> string {
+	if len(text) == 0 || max_w <= 0 do return text
+	if ui_measure_text(ctx, text, font) <= max_w do return text
+
+	// Collect UTF-8 rune byte boundaries.
+	starts := make([dynamic]int, 0, len(text) + 1, context.temp_allocator)
+	for _, byte_idx in text {
+		append(&starts, byte_idx)
+	}
+	append(&starts, len(text))
+	n_runes := len(starts) - 1
+	if n_runes <= 2 do return text
+
+	ell_w := ui_measure_text(ctx, ellipsis, font)
+	if ell_w >= max_w do return strings.clone(ellipsis, allocator)
+
+	// Binary search total kept runes `k` split evenly between head and tail (slightly favoring tail so filename stays legible).
+	lo := 1
+	hi := n_runes - 1
+	best := 0
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		head_n := mid / 2
+		tail_n := mid - head_n
+		head := text[:starts[head_n]]
+		tail := text[starts[n_runes - tail_n]:]
+		cand := fmt.tprintf("%s%s%s", head, ellipsis, tail)
+		if ui_measure_text(ctx, cand, font) <= max_w {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best <= 0 do return strings.clone(ellipsis, allocator)
+	head_n := best / 2
+	tail_n := best - head_n
+	return fmt.aprintf("%s%s%s", text[:starts[head_n]], ellipsis, text[starts[n_runes - tail_n]:], allocator = allocator)
 }
 
 dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) -> (chosen: bool, act: Menu_Action, dismissed: bool) {
@@ -2007,9 +2135,9 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 
 	total_content_h: f32 = 0.0
 	for opt in dd.options {
-		total_content_h += dropdown_option_height(opt)
+		total_content_h += dropdown_option_height(dd, opt)
 	}
-	view_h := max(DROPDOWN_OPTION_H_DP, rect_h(dd.rect) - MENU_PADDING_DP * 2.0)
+	view_h := max(DROPDOWN_PATH_OPT_H_DP, rect_h(dd.rect) - MENU_PADDING_DP * 2.0)
 	need_scroll := total_content_h > view_h + 0.5
 
 	panel := ui_make_box_s(ctx, fmt.tprintf("###UI__Dropdown_%d", int(dd.kind)), {
@@ -2036,9 +2164,9 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 	if dd.scroll_to_idx >= 0 && dd.scroll_to_idx < len(dd.options) {
 		target_y0: f32 = 0.0
 		for j in 0 ..< dd.scroll_to_idx {
-			target_y0 += dropdown_option_height(dd.options[j])
+			target_y0 += dropdown_option_height(dd, dd.options[j])
 		}
-		row_h := dropdown_option_height(dd.options[dd.scroll_to_idx])
+		row_h := dropdown_option_height(dd, dd.options[dd.scroll_to_idx])
 		target_y1 := target_y0 + row_h
 		max_sy := max(0.0, total_content_h - view_h)
 		if dd.scroll_center_once {
@@ -2062,38 +2190,65 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 	}
 	dd.last_scroll_y = sc.scroll.y
 
+	is_files_path := dd.kind == .Files_Path
+	path_text_max_w := max(60.0, rect_w(dd.rect) - MENU_PADDING_DP * 2.0 - 16.0 - 14.0 - 14.0 - 16.0 - (need_scroll ? 10.0 : 0.0))
+
 	for opt, i in dd.options {
+		if opt.is_separator {
+			sep_wrap := ui_make_box_f(ctx, {.No_Touchy}, "##dd_sep_%d", i)
+			sep_wrap.style.size = {ui_pct(1.0, 0.0), ui_px(DROPDOWN_SEPARATOR_H_DP, 1.0)}
+			sep_wrap.style.direction = .X
+			sep_wrap.style.align = {.Center, .Center}
+			sep_wrap.style.padding = {8.0, 0, 8.0, 0}
+			ui_push_parent(ctx, sep_wrap)
+			line_b := ui_make_box_f(ctx, {.Draw_Background, .No_Touchy}, "##dd_sepl_%d", i)
+			line_b.style.size = {ui_pct(1.0, 0.0), ui_px(1.0, 1.0)}
+			line_b.style.background_color = theme.divider_color
+			ui_pop_parent(ctx)
+			continue
+		}
+
 		if opt.is_header {
 			gh := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##dd_hdr_%d", i)
 			gh.text = ui_frame_string(ctx, opt.label)
 			gh.style.size = {ui_pct(1.0, 0.0), ui_px(DROPDOWN_HEADER_H_DP, 1.0)}
-			gh.style.padding = {6.0, 3.0, 6.0, 1.0}
-			gh.style.font = {size_dp = 9.5, weight = 600}
+			gh.style.padding = is_files_path ? [4]f32{8.0, 4.0, 8.0, 2.0} : [4]f32{6.0, 3.0, 6.0, 1.0}
+			gh.style.font = {size_dp = is_files_path ? 11.0 : 9.5, weight = is_files_path ? 400 : 600}
 			gh.style.text_color = theme.text_muted_color
 			gh.style.text_align = .Center_Left
 			continue
 		}
 
+		opt_h := dropdown_option_height(dd, opt)
+
 		if opt.is_disabled {
 			info_row := ui_make_box_f(ctx, {.No_Touchy}, "##dd_info_%d", i)
-			info_row.style.size = {ui_pct(1.0, 0.0), ui_px(DROPDOWN_OPTION_H_DP, 1.0)}
+			info_row.role = .Option
+			info_row.aria.label = ui_frame_string(ctx, opt.label)
+			info_row.aria.disabled = true
+			info_row.style.size = {ui_pct(1.0, 0.0), ui_px(opt_h, 1.0)}
 			info_row.style.direction = .X
 			info_row.style.align = {.Start, .Center}
-			info_row.style.padding = {6.0, 0, 6.0, 0}
-			info_row.style.gap = 6.0
+			info_row.style.padding = is_files_path ? [4]f32{8.0, 0, 8.0, 0} : [4]f32{6.0, 0, 6.0, 0}
+			info_row.style.gap = is_files_path ? 8.0 : 6.0
 			ui_push_parent(ctx, info_row)
 			disabled_col := color_lerp(theme.text_muted_color, theme.surface_color, 0.50)
+			if is_files_path {
+				// Empty check slot matching PathMenu.dc.html alignment.
+				chk := ui_make_box_f(ctx, {.No_Touchy}, "##dd_ichk_%d", i)
+				chk.style.size = {ui_px(14.0), ui_px(14.0)}
+			}
 			if opt.icon != .None {
 				sl := ui_make_box_f(ctx, {.No_Touchy}, "##dd_isl_%d", i)
 				sl.style.size = {ui_px(14.0), ui_px(14.0)}
 				sl.icon = opt.icon
-				sl.icon_size = 13.0
+				sl.icon_size = is_files_path ? 14.0 : 13.0
 				sl.icon_color = disabled_col
 			}
 			il := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##dd_il_%d", i)
 			il.text = ui_frame_string(ctx, opt.label)
-			il.style.size = {ui_grow(1.0, 0.0), ui_px(24.0)}
-			il.style.font = {size_dp = 10.5}
+			il.style.size = {ui_grow(1.0, 0.0), ui_px(opt_h)}
+			il.style.font = {size_dp = is_files_path ? 12.0 : 10.5}
 			il.style.text_color = disabled_col
 			ui_pop_parent(ctx)
 			continue
@@ -2104,11 +2259,11 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 		row.role = .Option
 		row.aria.label = ui_frame_string(ctx, opt.label)
 		row.aria.selected = opt.selected
-		row.style.size = {ui_pct(1.0, 0.0), ui_px(DROPDOWN_OPTION_H_DP, 1.0)}
+		row.style.size = {ui_pct(1.0, 0.0), ui_px(opt_h, 1.0)}
 		row.style.direction = .X
 		row.style.align = {.Start, .Center}
-		row.style.padding = {6.0, 0, 6.0, 0}
-		row.style.gap = 6.0
+		row.style.padding = is_files_path ? [4]f32{8.0, 0, 8.0, 0} : [4]f32{6.0, 0, 6.0, 0}
+		row.style.gap = is_files_path ? 8.0 : 6.0
 		row.style.border_radius = {4.0, 4.0, 4.0, 4.0}
 		row.style.cursor = .Pointer
 		sig := ui_signal_from_box(ctx, row)
@@ -2123,21 +2278,43 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 		}
 
 		ui_push_parent(ctx, row)
-		sl := ui_make_box_f(ctx, {.No_Touchy}, "##dd_sl_%d", i)
-		sl.style.size = {ui_px(14.0), ui_px(14.0)}
-		if opt.selected {
-			sl.icon = .Check
-			sl.icon_size = 13.0
-			sl.icon_color = theme.accent_color
-		} else if opt.icon != .None {
-			sl.icon = opt.icon
-			sl.icon_size = 13.0
-			sl.icon_color = theme.text_muted_color
+		if is_files_path {
+			chk := ui_make_box_f(ctx, {.No_Touchy}, "##dd_chk_%d", i)
+			chk.style.size = {ui_px(14.0), ui_px(14.0)}
+			if opt.selected {
+				chk.icon = .Check
+				chk.icon_size = 14.0
+				chk.icon_color = theme.text_muted_color
+			}
+			ic := ui_make_box_f(ctx, {.No_Touchy}, "##dd_sl_%d", i)
+			ic.style.size = {ui_px(14.0), ui_px(14.0)}
+			if opt.icon != .None {
+				ic.icon = opt.icon
+				ic.icon_size = 14.0
+				ic.icon_color = theme.text_muted_color
+			}
+		} else {
+			sl := ui_make_box_f(ctx, {.No_Touchy}, "##dd_sl_%d", i)
+			sl.style.size = {ui_px(14.0), ui_px(14.0)}
+			if opt.selected {
+				sl.icon = .Check
+				sl.icon_size = 13.0
+				sl.icon_color = theme.accent_color
+			} else if opt.icon != .None {
+				sl.icon = opt.icon
+				sl.icon_size = 13.0
+				sl.icon_color = theme.text_muted_color
+			}
+		}
+		lbl_font := UI_Font_Spec{size_dp = is_files_path ? 12.0 : 11.0}
+		disp_lbl := opt.label
+		if is_files_path && strings.has_prefix(opt.identity_key, "fp:anc:") {
+			disp_lbl = truncate_middle_utf8(ctx, opt.label, path_text_max_w, lbl_font, "…", context.temp_allocator)
 		}
 		l := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##dd_l_%d", i)
-		l.text = ui_frame_string(ctx, opt.label)
-		l.style.size = {ui_grow(1.0, 0.0), ui_px(24.0)}
-		l.style.font = {size_dp = 11.0}
+		l.text = ui_frame_string(ctx, disp_lbl)
+		l.style.size = {ui_grow(1.0, 0.0), ui_px(opt_h)}
+		l.style.font = lbl_font
 		l.style.text_color = theme.text_color
 		if len(opt.note) > 0 {
 			n := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##dd_n_%d", i)

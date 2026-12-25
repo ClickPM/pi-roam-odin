@@ -86,6 +86,8 @@ Icon_Kind :: enum u8 {
 	Rotate_CCW,
 	Eye,
 	Play,
+	Link,
+	Corner_Down_Left,
 	Pi_Logo,
 }
 
@@ -654,5 +656,33 @@ draw_vector_icon :: proc(
 		line(dl, 7.0, 4.5, 19.5, 12.0, center, s, rotation_rad, sw, color, clip)
 		line(dl, 19.5, 12.0, 7.0, 19.5, center, s, rotation_rad, sw, color, clip)
 		line(dl, 7.0, 19.5, 7.0, 4.5, center, s, rotation_rad, sw, color, clip)
+
+	case .Link:
+		// Lucide `link` icon: two interlocking diagonal chain loops
+		// Upper-right link: M10 13 a5 5 0 0 0 7.54.54 l3-3 a5 5 0 0 0-7.07-7.07 l-1.72 1.71
+		line(dl, 11.75, 5.18, 13.47, 3.47, center, s, rotation_rad, sw, color, clip)
+		line(dl, 13.47, 3.47, 17.0, 3.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 17.0, 3.0, 20.5, 6.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 20.5, 6.5, 20.0, 10.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 20.0, 10.5, 17.54, 13.54, center, s, rotation_rad, sw, color, clip)
+		line(dl, 17.54, 13.54, 13.5, 14.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 13.5, 14.5, 10.0, 13.0, center, s, rotation_rad, sw, color, clip)
+		// Lower-left link: M14 11 a5 5 0 0 0-7.54-.54 l-3 3 a5 5 0 0 0 7.07 7.07 l1.71-1.71
+		line(dl, 14.0, 11.0, 10.5, 9.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 10.5, 9.5, 6.46, 10.46, center, s, rotation_rad, sw, color, clip)
+		line(dl, 6.46, 10.46, 3.46, 13.46, center, s, rotation_rad, sw, color, clip)
+		line(dl, 3.46, 13.46, 3.5, 17.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 3.5, 17.5, 7.0, 20.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 7.0, 20.5, 10.53, 20.53, center, s, rotation_rad, sw, color, clip)
+		line(dl, 10.53, 20.53, 12.24, 18.82, center, s, rotation_rad, sw, color, clip)
+
+	case .Corner_Down_Left:
+		// Lucide `corner-down-left`: M20 4 v7 a4 4 0 0 1-4 4 H4 + polyline 9 10 4 15 9 20
+		line(dl, 20.0, 4.0, 20.0, 11.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 20.0, 11.5, 18.8, 13.8, center, s, rotation_rad, sw, color, clip)
+		line(dl, 18.8, 13.8, 16.5, 15.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 16.5, 15.0, 4.0, 15.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 9.0, 10.0, 4.0, 15.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 4.0, 15.0, 9.0, 20.0, center, s, rotation_rad, sw, color, clip)
 	}
 }

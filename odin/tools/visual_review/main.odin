@@ -2840,7 +2840,286 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.shell.theme.is_dark && len(view.store.transcript_entries) == 2 && len(view.store.transcript_entries[0].unread_mentions) == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 85/85] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 85/89] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// Helpers for S7-A Files pane scenarios (86..89)
+	find_last_call_id_by_method :: proc(hc: ^Host_Capture, method_needle, path_needle: string) -> string {
+		for i := len(hc.transport_sends) - 1; i >= 0; i -= 1 {
+			msg := hc.transport_sends[i]
+			if !strings.contains(msg, method_needle) do continue
+			if len(path_needle) > 0 && !strings.contains(msg, path_needle) do continue
+			val, err := json.parse_string(msg)
+			if err != .None do continue
+			defer json.destroy_value(val)
+			if obj, ok := val.(json.Object); ok {
+				if cid, cok := obj["callId"].(json.String); cok {
+					return strings.clone(cid, context.temp_allocator)
+				}
+			}
+		}
+		return ""
+	}
+
+	find_box_center_by_text :: proc(v: ^pi.View, txt: string) -> (x, y: f32, ok: bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.text == txt && ui.rect_w(b.rect) > 0 && ui.rect_h(b.rect) > 0 {
+				return (b.rect.x0 + b.rect.x1) * 0.5, (b.rect.y0 + b.rect.y1) * 0.5, true
+			}
+		}
+		return 0, 0, false
+	}
+
+	find_box_center_by_aria :: proc(v: ^pi.View, label: string) -> (x, y: f32, ok: bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.aria.label == label && ui.rect_w(b.rect) > 0 && ui.rect_h(b.rect) > 0 {
+				return (b.rect.x0 + b.rect.x1) * 0.5, (b.rect.y0 + b.rect.y1) * 0.5, true
+			}
+		}
+		return 0, 0, false
+	}
+
+	click_now :: proc(v: ^pi.View, x, y: f32, t_s: f64) {
+		_ = send_pointer(v, 0, 0, x, y, t_s)
+		_ = send_pointer(v, 1, 1, x, y, t_s + 0.01)
+		_ = send_pointer(v, 2, 1, x, y, t_s + 0.02)
+	}
+
+	// =========================================================================
+	// 86. 86-s7a-files-tree-macos-dark (A8: Dark macOS, 2 levels expanded, open file, breadcrumbs inside home)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		ui.dropdown_close(&view.shell.dropdown)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.36
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Files
+		view.shell.panes.active_group = 1
+		delete(view.store.files_root_path)
+		view.store.files_root_path = ""
+		ui.files_tree_clear(&view.shell.files_tree)
+		ui.shell_set_files_browse_path(&view.shell, &view.store, "")
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 87.00)
+
+		send_sub_snap(view, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_deploy","path":"/Users/dev/Projects/pi-roam-odin","home":"/Users/dev","total":6,"entries":[{"name":"odin","path":"/Users/dev/Projects/pi-roam-odin/odin","kind":"dir","size":0},{"name":"plugin","path":"/Users/dev/Projects/pi-roam-odin/plugin","kind":"dir","size":0},{"name":"docs","path":"/Users/dev/Projects/pi-roam-odin/docs","kind":"dir","size":0},{"name":"README.md","path":"/Users/dev/Projects/pi-roam-odin/README.md","kind":"file","size":4820},{"name":"AGENTS.md","path":"/Users/dev/Projects/pi-roam-odin/AGENTS.md","kind":"file","size":6210},{"name":"current-log","path":"/Users/dev/Projects/pi-roam-odin/current-log","kind":"file","size":0,"link":true}]}}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 87.04)
+
+		// Expand level 1: odin
+		if x, y, ok := find_box_center_by_text(view, "odin"); ok {
+			click_now(view, x, y, 87.06)
+			_ = pi.pi_odin_view_frame(view, 87.10)
+			if cid := find_last_call_id_by_method(hc, `"method":"files.list"`, "/odin"); len(cid) > 0 {
+				res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"path":"/Users/dev/Projects/pi-roam-odin/odin","total":3,"entries":[{"name":"src","path":"/Users/dev/Projects/pi-roam-odin/odin/src","kind":"dir","size":0},{"name":"abi","path":"/Users/dev/Projects/pi-roam-odin/odin/abi","kind":"dir","size":0},{"name":"Makefile","path":"/Users/dev/Projects/pi-roam-odin/odin/Makefile","kind":"file","size":2140}]}}`, "$CID", cid, 1, context.temp_allocator)
+				send_stream_frame(view, res)
+			}
+			_ = pi.pi_odin_view_frame(view, 87.14)
+		}
+
+		// Expand level 2: src
+		if x, y, ok := find_box_center_by_text(view, "src"); ok {
+			click_now(view, x, y, 87.16)
+			_ = pi.pi_odin_view_frame(view, 87.20)
+			if cid := find_last_call_id_by_method(hc, `"method":"files.list"`, "/odin/src"); len(cid) > 0 {
+				res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"path":"/Users/dev/Projects/pi-roam-odin/odin/src","total":4,"entries":[{"name":"ui","path":"/Users/dev/Projects/pi-roam-odin/odin/src/ui","kind":"dir","size":0},{"name":"proto","path":"/Users/dev/Projects/pi-roam-odin/odin/src/proto","kind":"dir","size":0},{"name":"engine.odin","path":"/Users/dev/Projects/pi-roam-odin/odin/src/engine.odin","kind":"file","size":24120},{"name":"subscriptions.odin","path":"/Users/dev/Projects/pi-roam-odin/odin/src/subscriptions.odin","kind":"file","size":11840}]}}`, "$CID", cid, 1, context.temp_allocator)
+				send_stream_frame(view, res)
+			}
+			_ = pi.pi_odin_view_frame(view, 87.24)
+		}
+
+		// Open engine.odin
+		if x, y, ok := find_box_center_by_text(view, "engine.odin"); ok {
+			click_now(view, x, y, 87.26)
+			_ = pi.pi_odin_view_frame(view, 87.30)
+			if cid := find_last_call_id_by_method(hc, `"method":"files.read"`, "engine.odin"); len(cid) > 0 {
+				res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"path":"/Users/dev/Projects/pi-roam-odin/odin/src/engine.odin","language":"odin","binary":false,"size":24120,"content":"package pi_odin\n\nimport \"core:c\"\nimport \"proto\"\nimport \"ui\"\n\n// On-demand frame driver: zero frames requested once settled.\nview_frame :: proc(v: ^View, now_s: f64) -> bool {\n\tif v == nil || !v.active do return false\n\tflush_shell_effects(v)\n\tif !v.dirty && !v.animating do return false\n\treturn render_frame(v, now_s)\n}\n"}}`, "$CID", cid, 1, context.temp_allocator)
+				send_stream_frame(view, res)
+			}
+		}
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 87.34 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "86-s7a-files-tree-macos-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 87.50)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.store.host_ctx.platform == .MacOS &&
+			("/Users/dev/Projects/pi-roam-odin/odin" in view.shell.files_tree.expanded) &&
+			("/Users/dev/Projects/pi-roam-odin/odin/src" in view.shell.files_tree.expanded) &&
+			view.store.open_file_path == "/Users/dev/Projects/pi-roam-odin/odin/src/engine.odin" &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 86/89] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 87. 87-s7a-files-path-menu-macos-light (A8: Light macOS, PathMenu open)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":false}`)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 88.00)
+		pf_label := ui.shell_tr(&view.shell, .Files_Parent_Folders)
+		if x, y, ok := find_box_center_by_aria(view, pf_label); ok {
+			click_now(view, x, y, 88.04)
+		}
+		view.dirty = true
+		for step in 1 ..= 6 {
+			_ = pi.pi_odin_view_frame(view, 88.08 + f64(step) * 0.03)
+		}
+		view.dirty = true
+
+		base := "87-s7a-files-path-menu-macos-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 88.35)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.host_ctx.platform == .MacOS &&
+			view.shell.dropdown.open && view.shell.dropdown.kind == .Files_Path &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 87/89] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		ui.dropdown_close(&view.shell.dropdown)
+	}
+
+	// =========================================================================
+	// 88. 88-s7a-files-path-menu-win-dark (A8: Dark Windows, PathMenu open with C:\Users\... paths)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		delete(view.store.files_root_path)
+		view.store.files_root_path = ""
+		ui.files_tree_clear(&view.shell.files_tree)
+		ui.shell_set_files_browse_path(&view.shell, &view.store, "")
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 89.00)
+
+		// Establish working folder C:\Users\dev\Projects\pi-roam-odin, then browse into \odin so Working folder is enabled
+		send_sub_snap(view, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_deploy","path":"C:\\Users\\dev\\Projects\\pi-roam-odin","home":"C:\\Users\\dev","total":4,"entries":[{"name":"odin","path":"C:\\Users\\dev\\Projects\\pi-roam-odin\\odin","kind":"dir","size":0},{"name":"plugin","path":"C:\\Users\\dev\\Projects\\pi-roam-odin\\plugin","kind":"dir","size":0}]}}`)
+		ui.shell_set_files_browse_path(&view.shell, &view.store, `C:\Users\dev\Projects\pi-roam-odin\odin`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 89.04)
+		send_sub_snap(view, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_deploy","path":"C:\\Users\\dev\\Projects\\pi-roam-odin\\odin","home":"C:\\Users\\dev","total":3,"entries":[{"name":"src","path":"C:\\Users\\dev\\Projects\\pi-roam-odin\\odin\\src","kind":"dir","size":0},{"name":"abi","path":"C:\\Users\\dev\\Projects\\pi-roam-odin\\odin\\abi","kind":"dir","size":0},{"name":"build.ps1","path":"C:\\Users\\dev\\Projects\\pi-roam-odin\\odin\\build.ps1","kind":"file","size":3820}]}}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 89.08)
+
+		pf_label := ui.shell_tr(&view.shell, .Files_Parent_Folders)
+		if x, y, ok := find_box_center_by_aria(view, pf_label); ok {
+			click_now(view, x, y, 89.10)
+		}
+		view.dirty = true
+		for step in 1 ..= 6 {
+			_ = pi.pi_odin_view_frame(view, 89.14 + f64(step) * 0.03)
+		}
+		view.dirty = true
+
+		base := "88-s7a-files-path-menu-win-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 89.40)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.store.host_ctx.platform == .Windows &&
+			view.shell.dropdown.open && view.shell.dropdown.kind == .Files_Path &&
+			len(view.shell.dropdown.options) >= 8 && strings.has_prefix(view.shell.dropdown.options[1].label, `C:\Users\`) &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 88/89] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		ui.dropdown_close(&view.shell.dropdown)
+	}
+
+	// =========================================================================
+	// 89. 89-s7a-files-states-light (A8: Light, one dir failed, one empty, one with unshown items)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":false}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		delete(view.store.files_root_path)
+		view.store.files_root_path = ""
+		ui.files_tree_clear(&view.shell.files_tree)
+		ui.shell_set_files_browse_path(&view.shell, &view.store, "")
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 90.00)
+
+		send_sub_snap(view, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_deploy","path":"/Users/dev/Projects/pi-roam-odin","home":"/Users/dev","total":5,"entries":[{"name":"restricted","path":"/Users/dev/Projects/pi-roam-odin/restricted","kind":"dir","size":0},{"name":"empty_dir","path":"/Users/dev/Projects/pi-roam-odin/empty_dir","kind":"dir","size":0},{"name":"many_files","path":"/Users/dev/Projects/pi-roam-odin/many_files","kind":"dir","size":0},{"name":"README.md","path":"/Users/dev/Projects/pi-roam-odin/README.md","kind":"file","size":4820},{"name":"docs-link","path":"/Users/dev/Projects/pi-roam-odin/docs-link","kind":"file","size":0,"link":true}]}}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 90.04)
+
+		// Expand restricted -> error
+		if x, y, ok := find_box_center_by_text(view, "restricted"); ok {
+			click_now(view, x, y, 90.06)
+			_ = pi.pi_odin_view_frame(view, 90.10)
+			if cid := find_last_call_id_by_method(hc, `"method":"files.list"`, "/restricted"); len(cid) > 0 {
+				err_frame, _ := strings.replace(`{"kind":"error","callId":"$CID","code":"forbidden","message":"EACCES: permission denied"}`, "$CID", cid, 1, context.temp_allocator)
+				send_stream_frame(view, err_frame)
+			}
+			_ = pi.pi_odin_view_frame(view, 90.14)
+		}
+
+		// Expand empty_dir -> empty
+		if x, y, ok := find_box_center_by_text(view, "empty_dir"); ok {
+			click_now(view, x, y, 90.16)
+			_ = pi.pi_odin_view_frame(view, 90.20)
+			if cid := find_last_call_id_by_method(hc, `"method":"files.list"`, "/empty_dir"); len(cid) > 0 {
+				res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"path":"/Users/dev/Projects/pi-roam-odin/empty_dir","total":0,"entries":[]}}`, "$CID", cid, 1, context.temp_allocator)
+				send_stream_frame(view, res)
+			}
+			_ = pi.pi_odin_view_frame(view, 90.24)
+		}
+
+		// Expand many_files -> 2540 total with 3 entries shown -> 2537 more items not shown
+		if x, y, ok := find_box_center_by_text(view, "many_files"); ok {
+			click_now(view, x, y, 90.26)
+			_ = pi.pi_odin_view_frame(view, 90.30)
+			if cid := find_last_call_id_by_method(hc, `"method":"files.list"`, "/many_files"); len(cid) > 0 {
+				res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"path":"/Users/dev/Projects/pi-roam-odin/many_files","total":2540,"entries":[{"name":"chunk_0001.bin","path":"/Users/dev/Projects/pi-roam-odin/many_files/chunk_0001.bin","kind":"file","size":4096},{"name":"chunk_0002.bin","path":"/Users/dev/Projects/pi-roam-odin/many_files/chunk_0002.bin","kind":"file","size":4096},{"name":"chunk_0003.bin","path":"/Users/dev/Projects/pi-roam-odin/many_files/chunk_0003.bin","kind":"file","size":4096}]}}`, "$CID", cid, 1, context.temp_allocator)
+				send_stream_frame(view, res)
+			}
+		}
+
+		_ = send_pointer(view, 0, 0, 120, 148, 90.33)
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 90.34 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		has_err_row := false
+		has_empty_row := false
+		has_more_row := false
+		for r in view.shell.files_tree.flat_rows {
+			if r.kind == .Failed do has_err_row = true
+			if r.kind == .Empty do has_empty_row = true
+			if r.kind == .More_Hidden && r.remaining == 2537 do has_more_row = true
+		}
+
+		base := "89-s7a-files-states-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 90.50)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark &&
+			has_err_row && has_empty_row && has_more_row &&
+			view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 89/89] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

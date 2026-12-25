@@ -301,7 +301,10 @@ I18n_Key :: enum u16 {
 
 	// files.*
 	Files_Title,
+	Files_Parent_Folders,
 	Files_Working_Folder,
+	Files_Show_Hidden,
+	Files_Hide_Hidden,
 	Files_No_File,
 	Files_Empty_Folder,
 	Files_Too_Large,
@@ -312,7 +315,8 @@ I18n_Key :: enum u16 {
 	Files_Truncated,
 	Files_More_Hidden_One,
 	Files_More_Hidden_Other,
-	Files_Up_Folder,
+	Files_Failed_Retry,
+	Files_Ellipsis,
 
 	// terminals.*
 	Terminals_Title,
@@ -737,7 +741,10 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Changes_List_Cut            = "changes.list_cut",
 
 	.Files_Title                 = "files.title",
+	.Files_Parent_Folders        = "files.parent_folders",
 	.Files_Working_Folder        = "files.working_folder",
+	.Files_Show_Hidden           = "files.show_hidden",
+	.Files_Hide_Hidden           = "files.hide_hidden",
 	.Files_No_File               = "files.no_file",
 	.Files_Empty_Folder          = "files.empty_folder",
 	.Files_Too_Large             = "files.too_large",
@@ -748,7 +755,8 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Files_Truncated             = "files.truncated",
 	.Files_More_Hidden_One       = "files.more_hidden.one",
 	.Files_More_Hidden_Other     = "files.more_hidden.other",
-	.Files_Up_Folder             = "files.up_folder",
+	.Files_Failed_Retry          = "files.failed_retry",
+	.Files_Ellipsis              = "files.ellipsis",
 
 	.Terminals_Title             = "terminals.title",
 	.Terminals_Empty             = "terminals.empty",

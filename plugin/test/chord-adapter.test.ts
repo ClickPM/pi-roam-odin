@@ -3017,6 +3017,14 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			total: 50,
 			entries: [{ name: "mod.odin", path: "/repo/mod.odin", kind: "file", size: 42 }],
 		});
+		// Let async `home` metadata push settle before testing subsequent `reading` transition (S7-A A1).
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(slowOps.length, 1);
+		assert.equal(slowOps[0]?.op, "replace_tree");
+		if (slowOps[0]?.op === "replace_tree") {
+			assert.equal(slowOps[0].home, "/repo");
+			assert.equal(slowOps[0].total, 50);
+		}
 		// Subsequent re-read (`reading`) must NOT wipe `total` or emit a snapshot dropping `total`
 		const opsBeforeReread = slowOps.length;
 		await statusWatch.update({ kind: "reading" });
@@ -5174,5 +5182,442 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		);
 		assert.deepEqual(callOrder, ["abort"]);
 		assert.equal(openRefs, 0, "C1 empty-queue abort failure must release all refs");
+	});
+
+	it("S7-A A1: files.tree & files.list share paging/wait/link/error logic, files.tree pushes home/reach asynchronously, and files.info resolves links with zero ref leaks", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		const makeRows = (start: number, count: number) =>
+			Array.from({ length: count }, (_, idx) => {
+				const n = start + idx;
+				return {
+					name: `f_${String(n).padStart(4, "0")}.txt`,
+					path: `/repo/big/f_${String(n).padStart(4, "0")}.txt`,
+					kind: (n === 0 ? "symlink" : "file") as "symlink" | "file",
+					size: 12,
+					modified: 1,
+					bucket: 1,
+				};
+			});
+
+		let moreCalls = 0;
+		let moreGate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+		let listWaitMode = false;
+		let listFailMode = false;
+		let homeGate = Promise.withResolvers<{ kind: "found"; home: string; scratch: string }>();
+		let reachValue: { kind: "use" } | { kind: "read"; folders: string[] } = {
+			kind: "read",
+			folders: ["/repo"],
+		};
+		let hiddenSeen: boolean | undefined;
+		let infoResult: { kind: "file" | "directory"; path: string; size: number } | Error = {
+			kind: "directory",
+			path: "/repo/real_dir",
+			size: 0,
+		};
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Ann", signIn: "si_1" },
+			incarnation: "inc_s7a_a1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				switch (Type.name) {
+					case ThingsList.name:
+						return trackRef({
+							list: makeWatchable({ rows: [{ thing: "agt_1", kind: AgentKind.name, name: "Agent" }] }),
+						});
+					case AgentKind.contract.name:
+						return trackRef({
+							location: makeWatchable({ machine: "mach_1", folder: "/repo" }),
+							conversations: makeWatchable({ rows: [] }),
+						});
+					case Files.name:
+						return trackRef({
+							home: {
+								watch: async () => {
+									const found = await homeGate.promise;
+									return { value: found, start() {}, async stop() {} };
+								},
+							},
+							access: makeWatchable(reachValue),
+							info: async () => {
+								if (infoResult instanceof Error) throw infoResult;
+								return { name: "target", ...infoResult, modified: 1 };
+							},
+						});
+					case FolderListing.name: {
+						hiddenSeen = params?.hidden as boolean | undefined;
+						if (listFailMode) {
+							return trackRef({
+								entries: makeWatchable({ rows: [], moreAfter: false }),
+								status: makeWatchable({ kind: "failed", details: "EACCES: cannot list /repo/secret" }),
+							});
+						}
+						if (listWaitMode) {
+							const entriesW = makeWatchable({ rows: [] as ReturnType<typeof makeRows>, moreAfter: false });
+							const statusW = makeWatchable<
+								{ kind: "reading" } | { kind: "read"; count: number } | { kind: "failed"; details: string }
+							>({ kind: "reading" });
+							setTimeout(() => {
+								void entriesW.update({ rows: makeRows(0, 2), moreAfter: false });
+								void statusW.update({ kind: "read", count: 2 });
+							}, 25);
+							return trackRef({ entries: entriesW, status: statusW });
+						}
+						// Paged listing with 2500 total entries (200 per page) so paging caps at 2000.
+						let loaded = 200;
+						const entriesW = makeWatchable({ rows: makeRows(0, loaded), moreAfter: true });
+						const statusW = makeWatchable({ kind: "read" as const, count: 2500 });
+						return trackRef({
+							entries: entriesW,
+							status: statusW,
+							more: async () => {
+								moreCalls++;
+								if (moreGate !== undefined) await moreGate.promise;
+								loaded = Math.min(loaded + 200, 2500);
+								await entriesW.update({ rows: makeRows(0, loaded), moreAfter: loaded < 2500 });
+								return null;
+							},
+						});
+					}
+					default:
+						throw forbidden(`Unhandled ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+		const abort = new AbortController();
+
+		// 1. files.tree pages up to 2000 entries while preserving total: 2500, marks symlink as kind:"file", link:true,
+		// passes hidden:true, and does NOT wait for slow home/reach before emitting initial snap!
+		let treeSnap: unknown;
+		const treeOps: StreamOp[] = [];
+		const unsubTree = await backend.subscribe(
+			"s_a1",
+			"files.tree",
+			{ session: "ses_1", path: "/repo/big", hidden: true },
+			{
+				emitSnap: (d) => {
+					treeSnap = d;
+				},
+				emitOps: (o) => treeOps.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(hiddenSeen, true);
+		const snapObj = treeSnap as {
+			total?: number;
+			home?: string;
+			reach?: string[];
+			entries: Array<{ kind: string; link?: boolean }>;
+		};
+		assert.equal(snapObj.total, 2500);
+		assert.equal(snapObj.entries.length, 2000);
+		assert.equal(snapObj.entries[0]?.kind, "file");
+		assert.equal(snapObj.entries[0]?.link, true);
+		assert.equal(snapObj.entries[1]?.link, undefined);
+		assert.equal(snapObj.home, undefined, "Initial snap must not wait on slow home");
+
+		// Resolve slow home -> replace_tree delivers home + reach.
+		homeGate.resolve({ kind: "found", home: "/Users/ann", scratch: "/Users/ann/.scratch" });
+		await new Promise((r) => setTimeout(r, 20));
+		const metaOp = treeOps.at(-1);
+		assert.equal(metaOp?.op, "replace_tree");
+		if (metaOp?.op === "replace_tree") {
+			assert.equal(metaOp.home, "/Users/ann");
+			assert.deepEqual(metaOp.reach, ["/repo"]);
+		}
+		unsubTree();
+		assert.equal(openRefs, 0, "files.tree unsub must release all refs");
+
+		// 2. files.list waits for initial "reading" to settle (never returns empty list while reading).
+		listWaitMode = true;
+		const listRes = await backend.call("files.list", { session: "ses_1", path: "/repo/wait" }, abort.signal);
+		assert.equal(listRes.total, 2);
+		assert.equal(listRes.entries.length, 2);
+		assert.equal(listRes.entries[0]?.link, true);
+		assert.equal(openRefs, 0);
+
+		// 3. files.list propagates ReadFailure.details verbatim on failed read.
+		listWaitMode = false;
+		listFailMode = true;
+		await assert.rejects(
+			backend.call("files.list", { session: "ses_1", path: "/repo/secret" }, abort.signal),
+			/EACCES: cannot list \/repo\/secret/,
+		);
+		assert.equal(openRefs, 0);
+
+		// 4. Aborting files.list mid-paging stops fetching further pages and releases all refs.
+		listFailMode = false;
+		moreCalls = 0;
+		moreGate = Promise.withResolvers<void>();
+		const cancelList = new AbortController();
+		const listPending = backend.call("files.list", { session: "ses_1", path: "/repo/big" }, cancelList.signal);
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(moreCalls, 1);
+		cancelList.abort();
+		moreGate.resolve();
+		await assert.rejects(listPending);
+		assert.equal(moreCalls, 1, "Aborted files.list must not request any further pages");
+		moreGate = undefined;
+		assert.equal(openRefs, 0);
+
+		// 5. files.info resolves symlink to dir or file and propagates error verbatim.
+		homeGate = Promise.withResolvers();
+		reachValue = { kind: "use" };
+		assert.deepEqual(await backend.call("files.info", { session: "ses_1", path: "/repo/link" }, abort.signal), {
+			path: "/repo/real_dir",
+			kind: "dir",
+		});
+		infoResult = { kind: "file", path: "/repo/real_file.txt", size: 99 };
+		assert.deepEqual(await backend.call("files.info", { session: "ses_1", path: "/repo/link" }, abort.signal), {
+			path: "/repo/real_file.txt",
+			kind: "file",
+			size: 99,
+		});
+		infoResult = new ChordError({ code: "unavailable", message: "ENOENT: dangling symlink" });
+		await assert.rejects(
+			backend.call("files.info", { session: "ses_1", path: "/repo/dangling" }, abort.signal),
+			/ENOENT: dangling symlink/,
+		);
+		assert.equal(openRefs, 0, "files.info must release all refs");
+	});
+
+	it("S7-A A2: git.status coalesces concurrent activity rereads, increments rev on identical content, stops after unsub, and git.patch forwards previous and cuts at line boundary", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		const activityWatch = makeWatchable({ touchedAt: 1, attention: "none", summary: { run: "idle", main: "1" } });
+		let stackCalls = 0;
+		let stackGate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+		let lastPatchArgs: Record<string, unknown> | undefined;
+		let patchText = "diff --git a/old.txt b/new.txt\n@@ -1 +1 @@\n-a\n+b\n";
+		let patchUpstreamCut = false;
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Ann", signIn: "si_1" },
+			incarnation: "inc_s7a_a2",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef({ activity: activityWatch }, ["present"]);
+					case ThingsList.name:
+						return trackRef({
+							list: makeWatchable({ rows: [{ thing: "agt_1", kind: AgentKind.name, name: "Agent" }] }),
+						});
+					case AgentKind.contract.name:
+						return trackRef({
+							location: makeWatchable({ machine: "mach_1", folder: "/repo" }),
+							conversations: makeWatchable({ rows: [] }),
+						});
+					case Vcs.name:
+						return trackRef({
+							stack: async () => {
+								stackCalls++;
+								if (stackGate !== undefined) {
+									const gate = stackGate;
+									stackGate = undefined;
+									await gate.promise;
+								}
+								return {
+									kind: "repository",
+									stack: {
+										root: "/repo",
+										backend: "git",
+										branch: "feat/s7",
+										base: { name: "main", revision: "base_1" },
+										revisions: [
+											{ revision: "WORK", kind: "working", short: "", title: "", author: "Ann", at: 200 },
+											{
+												revision: "c_1",
+												kind: "commit",
+												short: "1111111",
+												title: "Init",
+												author: "Ann",
+												at: 100,
+											},
+										],
+										cut: false,
+									},
+								};
+							},
+							files: async () => ({
+								files: [
+									{
+										path: "new.txt",
+										previous: "old.txt",
+										status: "renamed",
+										additions: 1,
+										deletions: 1,
+										binary: false,
+									},
+								],
+								folders: [],
+								cut: false,
+							}),
+							patch: async (args: Record<string, unknown>) => {
+								lastPatchArgs = args;
+								return { text: patchText, cut: patchUpstreamCut };
+							},
+						});
+					default:
+						throw forbidden(`Unhandled ${Type.name}: ${JSON.stringify(params)}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+		const abort = new AbortController();
+
+		let snap: GitStatusSnap | undefined;
+		const ops: StreamOp[] = [];
+		const unsub = await backend.subscribe(
+			"s_git",
+			"git.status",
+			{ session: "ses_1", scope: "auto" },
+			{
+				emitSnap: (d) => {
+					snap = d;
+				},
+				emitOps: (o) => ops.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		assert.equal(snap?.rev, 1);
+		assert.equal(snap?.scope, "uncommitted");
+		assert.equal(snap?.machine, "mach_1");
+		assert.equal(snap?.root, "/repo");
+		assert.deepEqual(snap?.range, { from: "WORK", to: "WORK" });
+		assert.equal(snap?.changedFiles[0]?.previous, "old.txt");
+		assert.equal(stackCalls, 1);
+
+		// Idle: no spurious pushes.
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(ops.length, 0);
+
+		// Gate the next reread, trigger 3 activity events while in flight -> coalesces into 1 extra reread (rev 2, then rev 3)!
+		const gate1 = Promise.withResolvers<void>();
+		stackGate = gate1;
+		const p1 = activityWatch.update({ touchedAt: 2, attention: "none", summary: { run: "idle", main: "1" } });
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(stackCalls, 2);
+		const p2 = activityWatch.update({ touchedAt: 3, attention: "none", summary: { run: "idle", main: "1" } });
+		const p3 = activityWatch.update({ touchedAt: 4, attention: "none", summary: { run: "idle", main: "1" } });
+		gate1.resolve();
+		await Promise.all([p1, p2, p3]);
+		assert.equal(stackCalls, 3, "Two activities during reread must coalesce into exactly one follow-up reread");
+		assert.equal(ops.length, 2, "Identical content rereads must still push replace_git");
+		assert.equal(ops[0]?.op === "replace_git" ? ops[0].rev : undefined, 2);
+		assert.equal(ops[1]?.op === "replace_git" ? ops[1].rev : undefined, 3);
+
+		// Unsub while a reread is in flight -> no further push when it resolves, and zero ref leaks.
+		const gate2 = Promise.withResolvers<void>();
+		stackGate = gate2;
+		const p4 = activityWatch.update({ touchedAt: 5, attention: "none", summary: { run: "idle", main: "1" } });
+		await new Promise((r) => setTimeout(r, 10));
+		unsub();
+		gate2.resolve();
+		await p4;
+		assert.equal(ops.length, 2, "Must not push after unsub");
+		assert.equal(openRefs, 0, "git.status unsub must release all refs");
+
+		// git.patch forwards previous and cuts cleanly at a line boundary when > 768 KiB.
+		const patchRes = await backend.call(
+			"git.patch",
+			{
+				session: "ses_1",
+				machine: "mach_1",
+				root: "/repo",
+				from: "WORK",
+				to: "WORK",
+				path: "new.txt",
+				previous: "old.txt",
+			},
+			abort.signal,
+		);
+		assert.equal(patchRes.text, patchText);
+		assert.equal(patchRes.cut, undefined);
+		assert.deepEqual(lastPatchArgs, {
+			at: { machine: "mach_1", folder: "/repo" },
+			range: { from: "WORK", to: "WORK" },
+			path: "new.txt",
+			previous: "old.txt",
+		});
+
+		// Huge patch (> 768 KiB) truncates at a newline boundary and sets cut: true.
+		const bigLine = `+${"x".repeat(1000)}\n`;
+		patchText = bigLine.repeat(900);
+		patchUpstreamCut = false;
+		const cutRes = await backend.call(
+			"git.patch",
+			{
+				session: "ses_1",
+				machine: "mach_1",
+				root: "/repo",
+				from: "WORK",
+				to: "WORK",
+				path: "big.txt",
+			},
+			abort.signal,
+		);
+		assert.equal(cutRes.cut, true);
+		assert.ok(cutRes.text.endsWith("\n"), "Cut patch must end at a line boundary");
+		assert.ok(Buffer.byteLength(JSON.stringify(cutRes), "utf8") <= 768 * 1024);
+		assert.equal(openRefs, 0, "git.patch must release Vcs ref");
 	});
 });

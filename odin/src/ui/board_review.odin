@@ -1,6 +1,8 @@
 package pi_odin_ui
 
 import "core:fmt"
+import "core:math"
+import "core:slice"
 import "core:strings"
 import proto "../proto"
 
@@ -27,50 +29,28 @@ changes_status_badge :: proc(sh: ^Shell, status: string) -> (label: string, tone
 	return "", .Neutral, false
 }
 
-@(private)
-strip_trailing_sep :: proc(p: string) -> string {
-	s := p
-	for len(s) > 1 && (s[len(s) - 1] == '/' || s[len(s) - 1] == '\\') {
-		// Preserve Windows drive roots such as `C:\`.
-		if len(s) == 3 && s[1] == ':' do break
-		s = s[:len(s) - 1]
+// S7-A A4: Returns true when `cur` can step up to a parent folder within `boundary`
+// (when `boundary` is empty, any non-root full path can go up to its filesystem root).
+files_can_go_up :: proc(cur, boundary: string) -> bool {
+	if len(cur) == 0 do return false
+	if len(boundary) > 0 {
+		depth, ok := proto.path_is_below(boundary, cur)
+		return ok && depth > 0
 	}
-	return s
+	parts, ok := proto.path_parts(cur, "", context.temp_allocator)
+	return ok && len(parts.names) > 0
 }
 
-// K4: Returns true ONLY when `cur` is strictly inside `root` (never allows navigating above session working directory).
-files_can_go_up :: proc(cur, root: string) -> bool {
-	if len(cur) == 0 || len(root) == 0 do return false
-	c := strip_trailing_sep(cur)
-	r := strip_trailing_sep(root)
-	if len(c) <= len(r) || c == r do return false
-	if !strings.has_prefix(c, r) do return false
-	// Root might end with `/` (e.g. `/` or `C:\`) or require separator right after `r`.
-	if r[len(r) - 1] == '/' || r[len(r) - 1] == '\\' {
-		return true
-	}
-	sep := c[len(r)]
-	return sep == '/' || sep == '\\'
-}
-
-// K4: Computes parent folder of `cur` clamped at `root`; returns "" when reaching `root` so `files.tree` subscribes root.
-files_parent_path :: proc(cur, root: string) -> string {
-	if !files_can_go_up(cur, root) do return ""
-	c := strip_trailing_sep(cur)
-	r := strip_trailing_sep(root)
-	last_sep := -1
-	for i := len(c) - 1; i >= 0; i -= 1 {
-		if c[i] == '/' || c[i] == '\\' {
-			last_sep = i
-			break
+// S7-A A4: Computes parent folder of `cur` clamped at `boundary` (using `context.temp_allocator`).
+// When `boundary` is non-empty and the parent equals `boundary`, returns `boundary` (or `""` if caller maps working dir).
+files_parent_path :: proc(cur, boundary: string) -> string {
+	if !files_can_go_up(cur, boundary) do return ""
+	parent, ok := proto.path_parent(cur, context.temp_allocator)
+	if !ok do return ""
+	if len(boundary) > 0 {
+		if depth, is_b := proto.path_is_below(boundary, parent); !is_b || depth == 0 {
+			return ""
 		}
-	}
-	if last_sep < 0 do return ""
-	parent := c[:last_sep]
-	if len(parent) == 0 && c[0] == '/' do parent = "/"
-	if len(parent) == 2 && parent[1] == ':' do parent = c[:3]
-	if strip_trailing_sep(parent) == r || len(strip_trailing_sep(parent)) <= len(r) {
-		return ""
 	}
 	return parent
 }
@@ -661,8 +641,527 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 }
 
 // ============================================================================
-// FilesPane (K2, K4, K7, L2, L4, L5, L6, L7: Live files.tree + files.read, directory nav, virtualized viewer)
+// FilesPane (S7-A A5–A7: Tree with lazy `files.list`, Breadcrumbs + PathMenu,
+//            Symlinks via `files.info`, Refresh preserving scroll/selection,
+//            and O(1) virtualized rows for thousands of expanded entries)
 // ============================================================================
+
+FILES_TREE_ROW_H_DP   :: f32(26.0)
+FILES_TREE_ROW_GAP_DP :: f32(1.0)
+FILES_TREE_STRIDE_DP  :: FILES_TREE_ROW_H_DP + FILES_TREE_ROW_GAP_DP
+FILES_TREE_MAX_DEPTH  :: 64
+
+Files_Dir_Status :: enum u8 {
+	Idle = 0,
+	Loading,
+	Ready,
+	Failed,
+}
+
+Files_Dir_Cache :: struct {
+	status:         Files_Dir_Status,
+	has_loaded:     bool,
+	entries:        [dynamic]proto.File_Entry, // owned strings
+	has_total:      bool,
+	total:          int,
+	error_msg:      string, // owned
+	latest_call_id: string, // owned
+	req_hidden:     bool,
+}
+
+Files_Flat_Row_Kind :: enum u8 {
+	Entry = 0,
+	Loading,
+	Failed,
+	Empty,
+	More_Hidden,
+}
+
+Files_Flat_Row :: struct {
+	kind:        Files_Flat_Row_Kind,
+	depth:       int,
+	name:        string, // owned
+	path:        string, // owned (entry path for .Entry, owning folder path for status rows)
+	is_dir:      bool,
+	is_link:     bool,
+	is_expanded: bool,
+	remaining:   int,    // for .More_Hidden
+	error_msg:   string, // owned (for .Failed)
+}
+
+Files_Tree_State :: struct {
+	session_id:         string, // owned
+	expanded:           map[string]bool,
+	dirs:               map[string]Files_Dir_Cache,
+
+	// Cached flattened rows: recomputed only when tree state or root snapshot changes (0 work on idle frames).
+	tree_version:       u64,
+	flat_valid:         bool,
+	flat_tree_version:  u64,
+	flat_root_rev:      u64,
+	flat_root_path:     string, // owned
+	flat_rows:          [dynamic]Files_Flat_Row,
+	flat_recompute_cnt: u64,
+	prev_scroll_y:      f32,
+
+	// A7: Link lookup (`files.info`) — latest click wins, discarded on session switch.
+	link_call_id:       string, // owned
+	link_session_id:    string, // owned
+	link_path:          string, // owned
+	link_error:         string, // owned
+	link_failed:        bool,
+}
+
+@(private)
+files_dir_cache_free_entries :: proc(dc: ^Files_Dir_Cache) {
+	for &e in dc.entries {
+		if len(e.name) > 0 do delete(e.name)
+		if len(e.path) > 0 do delete(e.path)
+		if len(e.kind) > 0 do delete(e.kind)
+	}
+	clear(&dc.entries)
+}
+
+@(private)
+files_dir_cache_destroy :: proc(dc: ^Files_Dir_Cache) {
+	files_dir_cache_free_entries(dc)
+	delete(dc.entries)
+	if len(dc.error_msg) > 0 do delete(dc.error_msg)
+	if len(dc.latest_call_id) > 0 do delete(dc.latest_call_id)
+	dc^ = {}
+}
+
+@(private)
+files_flat_rows_clear :: proc(ft: ^Files_Tree_State) {
+	for &r in ft.flat_rows {
+		if len(r.name) > 0 do delete(r.name)
+		if len(r.path) > 0 do delete(r.path)
+		if len(r.error_msg) > 0 do delete(r.error_msg)
+	}
+	clear(&ft.flat_rows)
+	ft.flat_valid = false
+}
+
+files_tree_clear_link :: proc(ft: ^Files_Tree_State) {
+	if len(ft.link_call_id) > 0 {
+		delete(ft.link_call_id)
+		ft.link_call_id = ""
+	}
+	if len(ft.link_session_id) > 0 {
+		delete(ft.link_session_id)
+		ft.link_session_id = ""
+	}
+	if len(ft.link_path) > 0 {
+		delete(ft.link_path)
+		ft.link_path = ""
+	}
+	if len(ft.link_error) > 0 {
+		delete(ft.link_error)
+		ft.link_error = ""
+	}
+	ft.link_failed = false
+}
+
+files_tree_clear :: proc(ft: ^Files_Tree_State) {
+	if len(ft.session_id) > 0 {
+		delete(ft.session_id)
+		ft.session_id = ""
+	}
+	for k in ft.expanded {
+		delete(k)
+	}
+	clear(&ft.expanded)
+	for k, &dc in ft.dirs {
+		files_dir_cache_destroy(&dc)
+		delete(k)
+	}
+	clear(&ft.dirs)
+	files_flat_rows_clear(ft)
+	if len(ft.flat_root_path) > 0 {
+		delete(ft.flat_root_path)
+		ft.flat_root_path = ""
+	}
+	ft.flat_root_rev = 0
+	ft.flat_tree_version = 0
+	ft.tree_version += 1
+	ft.prev_scroll_y = 0
+	files_tree_clear_link(ft)
+}
+
+files_tree_destroy :: proc(ft: ^Files_Tree_State) {
+	files_tree_clear(ft)
+	delete(ft.expanded)
+	delete(ft.dirs)
+	delete(ft.flat_rows)
+	ft^ = {}
+}
+
+// Mirrors upstream `files-tree.tsx` `reached(root, path, expanded)`:
+// true iff `path` is strictly below `root` AND every intermediate folder between `root` and `path` is expanded.
+files_tree_is_reached :: proc(root, path: string, expanded: ^map[string]bool) -> bool {
+	if len(root) == 0 || len(path) == 0 do return false
+	below, ok := proto.path_below(root, path, context.temp_allocator)
+	if !ok || len(below) == 0 do return false
+	cur := root
+	for i := 0; i < len(below) - 1; i += 1 {
+		next, ok_a := proto.path_appended(cur, below[i], context.temp_allocator)
+		if !ok_a do return false
+		if !(next in expanded^) do return false
+		cur = next
+	}
+	return true
+}
+
+@(private)
+files_tree_get_or_create_dir :: proc(ft: ^Files_Tree_State, path: string) -> ^Files_Dir_Cache {
+	if dc, ok := &ft.dirs[path]; ok {
+		return dc
+	}
+	ft.dirs[strings.clone(path)] = Files_Dir_Cache{}
+	return &ft.dirs[path]
+}
+
+@(private)
+files_tree_set_owned_str :: proc(dst: ^string, src: string) {
+	if len(dst^) > 0 {
+		delete(dst^)
+		dst^ = ""
+	}
+	if len(src) > 0 {
+		dst^ = strings.clone(src)
+	}
+}
+
+files_tree_request_dir :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) {
+	if store == nil || len(path) == 0 || len(store.active_session_id) == 0 do return
+	ft := &sh.files_tree
+	if len(ft.session_id) == 0 {
+		files_tree_set_owned_str(&ft.session_id, store.active_session_id)
+	}
+	dc := files_tree_get_or_create_dir(ft, path)
+	if !store.connected || !store.hello_valid {
+		files_tree_set_owned_str(&dc.latest_call_id, "")
+		if !dc.has_loaded {
+			dc.status = .Failed
+			files_tree_set_owned_str(&dc.error_msg, shell_tr(sh, .Status_Not_Connected))
+		}
+		ft.tree_version += 1
+		sh.effects.dirty = true
+		return
+	}
+	frame := proto.build_call_files_list(store, store.active_session_id, path, sh.files_show_hidden)
+	cid := proto.last_pending_call_id(store)
+	files_tree_set_owned_str(&dc.latest_call_id, cid)
+	dc.req_hidden = sh.files_show_hidden
+	if !dc.has_loaded {
+		dc.status = .Loading
+		files_tree_set_owned_str(&dc.error_msg, "")
+	}
+	emit_transport_msg(sh, frame)
+	ft.tree_version += 1
+	sh.effects.dirty = true
+}
+
+files_tree_toggle_dir :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) {
+	if store == nil || len(path) == 0 do return
+	ft := &sh.files_tree
+	if len(ft.session_id) == 0 && len(store.active_session_id) > 0 {
+		files_tree_set_owned_str(&ft.session_id, store.active_session_id)
+	}
+
+	if path in ft.expanded {
+		// Collapse `path` and every expanded descendant beneath it.
+		to_remove := make([dynamic]string, 0, 8, context.temp_allocator)
+		for k in ft.expanded {
+			if k == path {
+				append(&to_remove, k)
+				continue
+			}
+			if _, ok := proto.path_is_below(path, k); ok {
+				append(&to_remove, k)
+			}
+		}
+		for k in to_remove {
+			if old_k, _ := delete_key(&ft.expanded, k); len(old_k) > 0 {
+				if dc, has_dc := &ft.dirs[old_k]; has_dc {
+					files_tree_set_owned_str(&dc.latest_call_id, "")
+					if dc.status == .Loading {
+						dc.status = dc.has_loaded ? .Ready : .Idle
+					}
+				}
+				delete(old_k)
+			}
+		}
+		ft.tree_version += 1
+		sh.effects.dirty = true
+		return
+	}
+
+	// Expand `path` in-place and lazily fetch its children via `files.list`.
+	ft.expanded[strings.clone(path)] = true
+	files_tree_request_dir(sh, store, path)
+}
+
+files_tree_on_root_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_snapshot: bool) {
+	if store == nil do return
+	ft := &sh.files_tree
+	if len(ft.session_id) > 0 && len(store.active_session_id) > 0 && ft.session_id != store.active_session_id {
+		files_tree_clear(ft)
+	}
+	if len(ft.session_id) == 0 && len(store.active_session_id) > 0 {
+		files_tree_set_owned_str(&ft.session_id, store.active_session_id)
+	}
+	ft.tree_version += 1
+
+	// Unified refresh path for Refresh button, Reconnect, Pane re-show, and Toggle hidden files:
+	// whenever a fresh root `snap` arrives, re-read every currently visible expanded directory while
+	// keeping existing rows on screen until the new `files.list` answers arrive.
+	if is_snapshot && store.files_state == .Normal && len(store.files_path) > 0 && store.connected && store.hello_valid {
+		reached_dirs := make([dynamic]string, 0, len(ft.expanded), context.temp_allocator)
+		for k in ft.expanded {
+			if files_tree_is_reached(store.files_path, k, &ft.expanded) {
+				append(&reached_dirs, k)
+			}
+		}
+		if len(reached_dirs) > 1 {
+			slice.sort(reached_dirs[:])
+		}
+		for dir_path in reached_dirs {
+			files_tree_request_dir(sh, store, dir_path)
+		}
+	}
+
+	// Keep PathMenu synchronized if open when `home`/`reach`/`path` updates arrive.
+	if sh.dropdown.open && sh.dropdown.kind == .Files_Path {
+		cur_path := len(store.files_path) > 0 ? store.files_path : sh.files_browse_path
+		root_for_session := (len(store.files_root_session) == 0 || store.files_root_session == store.active_session_id) ? store.files_root_path : ""
+		files_tree_set_owned_str(&sh.dropdown.active_val, cur_path)
+		files_tree_set_owned_str(&sh.dropdown.files_working_folder, root_for_session)
+		sh.dropdown.files_show_hidden = sh.files_show_hidden
+		prev_key := (sh.dropdown.highlighted_idx >= 0 && sh.dropdown.highlighted_idx < len(sh.dropdown.options)) ? strings.clone(sh.dropdown.options[sh.dropdown.highlighted_idx].identity_key, context.temp_allocator) : ""
+		dropdown_populate_options(&sh.dropdown, store, &sh.i18n)
+		dropdown_compute_rect(&sh.dropdown)
+		dropdown_restore_highlight(&sh.dropdown, prev_key)
+	}
+}
+
+files_tree_handle_list_result :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	call_id, session_id, req_path: string,
+	req_hidden: bool,
+	has_total: bool,
+	total: int,
+	entries: []proto.File_Entry,
+) {
+	if store == nil do return
+	ft := &sh.files_tree
+	if len(call_id) == 0 || len(req_path) == 0 do return
+	if session_id != store.active_session_id || (len(ft.session_id) > 0 && session_id != ft.session_id) do return
+	if req_hidden != sh.files_show_hidden do return
+	if !(req_path in ft.expanded) do return
+
+	dc, ok := &ft.dirs[req_path]
+	if !ok || dc.latest_call_id != call_id do return
+
+	files_tree_set_owned_str(&dc.latest_call_id, "")
+	files_dir_cache_free_entries(dc)
+	for e in entries {
+		append(&dc.entries, proto.File_Entry{
+			name = strings.clone(e.name),
+			path = strings.clone(e.path),
+			kind = strings.clone(e.kind),
+			size = e.size,
+			link = e.link,
+		})
+	}
+	dc.has_total = has_total
+	dc.total = total
+	files_tree_set_owned_str(&dc.error_msg, "")
+	dc.status = .Ready
+	dc.has_loaded = true
+	ft.tree_version += 1
+	sh.effects.dirty = true
+}
+
+files_tree_handle_list_error :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	call_id, session_id, req_path: string,
+	req_hidden: bool,
+	error_msg: string,
+) {
+	if store == nil do return
+	ft := &sh.files_tree
+	if len(call_id) == 0 || len(req_path) == 0 do return
+	if session_id != store.active_session_id || (len(ft.session_id) > 0 && session_id != ft.session_id) do return
+	if req_hidden != sh.files_show_hidden do return
+	if !(req_path in ft.expanded) do return
+
+	dc, ok := &ft.dirs[req_path]
+	if !ok || dc.latest_call_id != call_id do return
+
+	files_tree_set_owned_str(&dc.latest_call_id, "")
+	dc.status = .Failed
+	files_tree_set_owned_str(&dc.error_msg, len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable))
+	ft.tree_version += 1
+	sh.effects.dirty = true
+}
+
+files_tree_handle_info_result :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	call_id, session_id, info_path, info_kind: string,
+) {
+	if store == nil do return
+	ft := &sh.files_tree
+	if len(call_id) == 0 || ft.link_call_id != call_id do return
+	if session_id != store.active_session_id || session_id != ft.link_session_id do return
+
+	files_tree_clear_link(ft)
+	if len(info_path) == 0 do return
+
+	if info_kind == "dir" || info_kind == "directory" {
+		shell_set_files_browse_path(sh, store, info_path)
+	} else {
+		shell_set_selected_file_name(sh, proto.path_last_name(info_path))
+		_ = shell_request_file_read(sh, store, info_path)
+	}
+	sh.effects.dirty = true
+}
+
+files_tree_handle_info_error :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	call_id, session_id, error_msg: string,
+) {
+	if store == nil do return
+	ft := &sh.files_tree
+	if len(call_id) == 0 || ft.link_call_id != call_id do return
+	if session_id != store.active_session_id || session_id != ft.link_session_id do return
+
+	files_tree_set_owned_str(&ft.link_call_id, "")
+	ft.link_failed = true
+	files_tree_set_owned_str(&ft.link_error, len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable))
+	sh.effects.dirty = true
+}
+
+files_tree_on_disconnect :: proc(sh: ^Shell) {
+	ft := &sh.files_tree
+	changed := false
+	for _, &dc in ft.dirs {
+		if len(dc.latest_call_id) > 0 || dc.status == .Loading {
+			files_tree_set_owned_str(&dc.latest_call_id, "")
+			if dc.has_loaded {
+				dc.status = .Ready
+			} else {
+				dc.status = .Failed
+				files_tree_set_owned_str(&dc.error_msg, shell_tr(sh, .Status_Not_Connected))
+			}
+			changed = true
+		}
+	}
+	if len(ft.link_call_id) > 0 {
+		files_tree_set_owned_str(&ft.link_call_id, "")
+		ft.link_failed = true
+		files_tree_set_owned_str(&ft.link_error, shell_tr(sh, .Status_Not_Connected))
+		changed = true
+	}
+	if changed {
+		ft.tree_version += 1
+		sh.effects.dirty = true
+	}
+}
+
+@(private)
+files_tree_append_entries :: proc(
+	ft: ^Files_Tree_State,
+	dir_path: string,
+	entries: []proto.File_Entry,
+	has_total: bool,
+	total: int,
+	depth: int,
+) {
+	if depth > FILES_TREE_MAX_DEPTH do return
+	for fe in entries {
+		is_dir := fe.kind == "dir" || fe.kind == "directory"
+		is_exp := is_dir && (fe.path in ft.expanded)
+		append(&ft.flat_rows, Files_Flat_Row{
+			kind        = .Entry,
+			depth       = depth,
+			name        = strings.clone(fe.name),
+			path        = strings.clone(fe.path),
+			is_dir      = is_dir,
+			is_link     = fe.link,
+			is_expanded = is_exp,
+		})
+		if is_exp {
+			dc, has_dc := &ft.dirs[fe.path]
+			if !has_dc || dc.status == .Loading || dc.status == .Idle {
+				if has_dc && dc.has_loaded {
+					if len(dc.entries) == 0 {
+						append(&ft.flat_rows, Files_Flat_Row{
+							kind  = .Empty,
+							depth = depth + 1,
+							path  = strings.clone(fe.path),
+						})
+					} else {
+						files_tree_append_entries(ft, fe.path, dc.entries[:], dc.has_total, dc.total, depth + 1)
+					}
+				} else {
+					append(&ft.flat_rows, Files_Flat_Row{
+						kind  = .Loading,
+						depth = depth + 1,
+						path  = strings.clone(fe.path),
+					})
+				}
+			} else if dc.status == .Failed {
+				append(&ft.flat_rows, Files_Flat_Row{
+					kind      = .Failed,
+					depth     = depth + 1,
+					path      = strings.clone(fe.path),
+					error_msg = strings.clone(dc.error_msg),
+				})
+			} else {
+				// .Ready
+				if len(dc.entries) == 0 {
+					append(&ft.flat_rows, Files_Flat_Row{
+						kind  = .Empty,
+						depth = depth + 1,
+						path  = strings.clone(fe.path),
+					})
+				} else {
+					files_tree_append_entries(ft, fe.path, dc.entries[:], dc.has_total, dc.total, depth + 1)
+				}
+			}
+		}
+	}
+	if has_total && total > len(entries) {
+		append(&ft.flat_rows, Files_Flat_Row{
+			kind      = .More_Hidden,
+			depth     = depth,
+			path      = strings.clone(dir_path),
+			remaining = total - len(entries),
+		})
+	}
+}
+
+files_tree_sync_flat :: proc(ft: ^Files_Tree_State, store: ^proto.Stream_Store) {
+	if store == nil do return
+	if ft.flat_valid &&
+	   ft.flat_tree_version == ft.tree_version &&
+	   ft.flat_root_rev == store.files_snap_rev &&
+	   ft.flat_root_path == store.files_path {
+		return
+	}
+	files_flat_rows_clear(ft)
+	files_tree_append_entries(ft, store.files_path, store.files_entries[:], store.files_has_total, store.files_total, 0)
+	ft.flat_valid = true
+	ft.flat_tree_version = ft.tree_version
+	ft.flat_root_rev = store.files_snap_rev
+	files_tree_set_owned_str(&ft.flat_root_path, store.files_path)
+	ft.flat_recompute_cnt += 1
+}
 
 build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
 	classic_target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.files.pane") : proto.route_home()
@@ -693,45 +1192,187 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 		return
 	}
 
-	// L4: Always render the Header Bar (`36dp`) so Parent folder, path, Refresh, and Classic stay
-	// accessible even when entering an unreadable or deleted subdirectory (`Failed` or `Unavailable`).
+	// Header Bar (`36dp`): always visible even when entering an unreadable/failed subdirectory (L4).
 	cur_path := len(store.files_path) > 0 ? store.files_path : sh.files_browse_path
 	root_for_session := (len(store.files_root_session) == 0 || store.files_root_session == store.active_session_id) ? store.files_root_path : ""
-	can_up := files_can_go_up(cur_path, root_for_session)
+	top_boundary := ""
+	if len(store.files_reach) > 0 && len(cur_path) > 0 {
+		top_boundary, _ = proto.path_outermost_reach(store.files_reach[:], cur_path)
+	}
 
 	hdr := ui_make_box_f(&sh.ui, {}, "##files_hdr_%d", pane_idx)
 	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
 	hdr.style.direction = .X
 	hdr.style.align = {.Start, .Center}
-	hdr.style.padding = {8.0, 0, 8.0, 0}
+	hdr.style.padding = {6.0, 0, 8.0, 0}
 	hdr.style.gap = 6.0
 	ui_push_parent(&sh.ui, hdr)
 
-	if can_up {
-		up_sig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##files_up_%d", pane_idx), shell_tr(sh, .Files_Up_Folder), .Chevron_Left, .Ghost, .Small)
-		if up_sig.clicked {
-			parent := files_parent_path(cur_path, root_for_session)
-			shell_set_files_browse_path(sh, store, parent)
+	// A6: Leftmost "Parent folders" menu trigger (`24dp` tall, `.Folder_Open` + `.Chevron_Down`).
+	path_menu_open := sh.dropdown.open && sh.dropdown.kind == .Files_Path
+	pm_btn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##files_pm_%d", pane_idx)
+	pm_btn.role = .Button
+	pm_btn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Files_Parent_Folders))
+	pm_btn.aria.expanded = path_menu_open
+	pm_btn.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
+	pm_btn.style.direction = .X
+	pm_btn.style.align = {.Center, .Center}
+	pm_btn.style.padding = {6.0, 0, 6.0, 0}
+	pm_btn.style.gap = 6.0
+	pm_btn.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+	pm_btn.style.cursor = .Pointer
+	pm_sig := ui_signal_from_box(&sh.ui, pm_btn)
+	pm_bg_alpha: f32 = path_menu_open ? 0.12 : (0.10 * pm_btn.hot_t + 0.08 * pm_btn.active_t)
+	pm_btn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, pm_bg_alpha)
+	if pm_sig.clicked {
+		dropdown_open(
+			&sh.dropdown,
+			.Files_Path,
+			pm_btn.rect,
+			sh.win_w,
+			sh.win_h,
+			sh.last_now_s,
+			cur_path,
+			store,
+			&sh.i18n,
+			sh.send_mode,
+			store.active_session_id,
+			root_for_session,
+			sh.files_show_hidden,
+		)
+		sh.effects.dirty = true
+	}
+	pm_ic_col := (path_menu_open || pm_sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
+	ui_push_parent(&sh.ui, pm_btn)
+	pm_fic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_pm_fic_%d", pane_idx)
+	pm_fic.icon = .Folder_Open
+	pm_fic.icon_size = 14.0
+	pm_fic.icon_color = pm_ic_col
+	pm_fic.style.size = {ui_px(14.0), ui_px(14.0)}
+	pm_chev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_pm_ch_%d", pane_idx)
+	pm_chev.icon = .Chevron_Down
+	pm_chev.icon_size = 12.0
+	pm_chev.icon_color = pm_ic_col
+	pm_chev.style.size = {ui_px(12.0), ui_px(12.0)}
+	ui_pop_parent(&sh.ui)
+
+	// A6: Breadcrumbs (`~` inside non-root home, else root; clamped at `reach`; left-side `…` when narrow;
+	// last segment is current folder, non-clickable, truncates if alone wider than available width).
+	bc_nav := ui_make_box_f(&sh.ui, {.Clip}, "##files_bc_nav_%d", pane_idx)
+	bc_nav.role = .Group
+	bc_nav.aria.label = ui_frame_string(&sh.ui, len(cur_path) > 0 ? cur_path : shell_tr(sh, .Files_Working_Folder))
+	bc_nav.style.size = {ui_grow(1.0, 0.0), ui_px(24.0, 1.0)}
+	bc_nav.style.direction = .X
+	bc_nav.style.align = {.Start, .Center}
+	bc_nav.style.gap = 2.0
+	ui_push_parent(&sh.ui, bc_nav)
+
+	crumbs := proto.path_breadcrumbs(cur_path, store.files_home, top_boundary, context.temp_allocator)
+	if len(crumbs) == 0 {
+		wf := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_bc_wf_%d", pane_idx)
+		wf.text = ui_frame_string(&sh.ui, shell_tr(sh, .Files_Working_Folder))
+		wf.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
+		wf.style.font = {size_dp = 12.0}
+		wf.style.text_color = sh.theme.text_color
+	} else {
+		bc_font := UI_Font_Spec{size_dp = 12.0}
+		avail_w := !rect_is_empty(bc_nav.rect) ? rect_w(bc_nav.rect) : max(sh.win_w * 0.5 - 140.0, 80.0)
+		sep_w: f32 = 16.0 // 12dp chevron + 2*2dp gap
+
+		crumb_widths := make([dynamic]f32, len(crumbs), context.temp_allocator)
+		total_w: f32 = 0.0
+		for c, i in crumbs {
+			cw := ui_measure_text(&sh.ui, c.name, bc_font) + 8.0
+			crumb_widths[i] = cw
+			total_w += cw
+			if i > 0 do total_w += sep_w
+		}
+
+		first_visible := 0
+		show_ellipsis := false
+		if total_w > avail_w && len(crumbs) > 1 {
+			ell_txt := shell_tr(sh, .Files_Ellipsis)
+			ell_w := ui_measure_text(&sh.ui, ell_txt, bc_font) + 8.0 + sep_w
+			used := ell_w + crumb_widths[len(crumbs) - 1]
+			first_visible = len(crumbs) - 1
+			for i := len(crumbs) - 2; i >= 0; i -= 1 {
+				need := crumb_widths[i] + sep_w
+				if used + need <= avail_w {
+					used += need
+					first_visible = i
+				} else {
+					break
+				}
+			}
+			show_ellipsis = first_visible > 0
+		}
+
+		if show_ellipsis {
+			ell_box := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##files_bc_ell_%d", pane_idx)
+			ell_box.text = ui_frame_string(&sh.ui, shell_tr(sh, .Files_Ellipsis))
+			ell_box.style.size = {ui_text_sz(8.0, 1.0), ui_px(22.0)}
+			ell_box.style.padding = {4.0, 0, 4.0, 0}
+			ell_box.style.font = bc_font
+			ell_box.style.text_color = sh.theme.text_muted_color
+			ell_box.style.text_align = .Center
+
+			esep := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_bc_esep_%d", pane_idx)
+			esep.icon = .Chevron_Right
+			esep.icon_size = 12.0
+			esep.icon_color = sh.theme.text_muted_color
+			esep.style.size = {ui_px(12.0), ui_px(12.0)}
+		}
+
+		for i := first_visible; i < len(crumbs); i += 1 {
+			c := crumbs[i]
+			is_last := i == len(crumbs) - 1
+			if i > first_visible {
+				sep := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_bc_sep_%d_%d", pane_idx, i)
+				sep.icon = .Chevron_Right
+				sep.icon_size = 12.0
+				sep.icon_color = sh.theme.text_muted_color
+				sep.style.size = {ui_px(12.0), ui_px(12.0)}
+			}
+			if is_last {
+				cur_b := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_bc_cur_%d", pane_idx)
+				cur_b.text = ui_frame_string(&sh.ui, c.name)
+				cur_b.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
+				cur_b.style.padding = {4.0, 0, 4.0, 0}
+				cur_b.style.font = bc_font
+				cur_b.style.text_color = sh.theme.text_color
+				cur_b.style.text_align = .Center_Left
+			} else {
+				cb := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Text}, "##files_bc_btn_%d_%d", pane_idx, i)
+				cb.role = .Button
+				cb.aria.label = ui_frame_string(&sh.ui, c.path)
+				cb.text = ui_frame_string(&sh.ui, c.name)
+				cb.style.size = {ui_text_sz(8.0, 1.0), ui_px(22.0)}
+				cb.style.padding = {4.0, 0, 4.0, 0}
+				cb.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+				cb.style.font = bc_font
+				cb.style.text_align = .Center
+				cb.style.cursor = .Pointer
+				csig := ui_signal_from_box(&sh.ui, cb)
+				cb.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.10 * cb.hot_t + 0.08 * cb.active_t)
+				cb.style.text_color = csig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+				if csig.clicked {
+					target_path := c.path
+					if len(root_for_session) > 0 {
+						if depth, ok := proto.path_is_below(root_for_session, c.path); ok && depth == 0 {
+							target_path = ""
+						}
+					}
+					shell_set_files_browse_path(sh, store, target_path)
+				}
+			}
 		}
 	}
-
-	fic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##files_hic_%d", pane_idx)
-	fic.icon = .Folder_Open
-	fic.icon_size = 14.0
-	fic.icon_color = sh.theme.accent_color
-	fic.style.size = {ui_px(15.0), ui_px(15.0)}
-
-	bc := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_bc_%d", pane_idx)
-	bc.text = ui_frame_string(&sh.ui, len(cur_path) > 0 ? cur_path : shell_tr(sh, .Files_Working_Folder))
-	bc.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
-	bc.style.font = {size_dp = 11.0, is_mono = len(cur_path) > 0}
-	bc.style.text_color = sh.theme.text_color
+	ui_pop_parent(&sh.ui) // bc_nav
 
 	refresh_flags: UI_Box_Flags = ft_status == .Loading ? {.Disabled} : {}
 	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##files_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 26.0, extra_flags = refresh_flags)
 	if ref_sig.clicked {
-		shell_request_topic_retry(sh, .Files_Tree)
-		sh.effects.dirty = true
+		shell_refresh_files_pane(sh, store)
 	}
 
 	cls_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##files_classic_%d", pane_idx), .Sparkles, shell_tr(sh, .Classic_Open), 26.0)
@@ -781,94 +1422,237 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 		return
 	}
 
-	// Body: Left directory listing + Right file viewer
+	// Body: Left virtualized file tree (`196dp`) + Right file viewer
 	body := ui_make_box_f(&sh.ui, {}, "##files_body_%d", pane_idx)
 	body.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
 	body.style.direction = .X
 	ui_push_parent(&sh.ui, body)
 
-	// Left Directory Listing (`196dp`)
+	// Left Directory Tree (`196dp`), O(1) virtualized over cached `flat_rows`.
 	tree := ui_make_box_f(&sh.ui, {.Clip, .Scroll_Y}, "##files_tree_%d", pane_idx)
 	tree.style.size = {ui_px(196.0, 1.0), ui_pct(1.0, 0.0)}
 	tree.style.direction = .Y
 	tree.style.padding = {6.0, 6.0, 6.0, 6.0}
-	tree.style.gap = 1.0
+	tree.style.gap = FILES_TREE_ROW_GAP_DP
 	tree.style.edge_fade = {0.0, 14.0, 0.0, 14.0}
 	_ = ui_signal_from_box(&sh.ui, tree)
 	ui_push_parent(&sh.ui, tree)
 
-	if len(store.files_entries) == 0 {
-		// State 4: Genuinely empty folder
+	files_tree_sync_flat(&sh.files_tree, store)
+	n_rows := len(sh.files_tree.flat_rows)
+
+	if n_rows == 0 {
+		// State 4: Genuinely empty root folder
 		emp := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##files_empty_%d", pane_idx)
 		emp.text = ui_frame_string(&sh.ui, shell_tr(sh, .Files_Empty_Folder))
 		emp.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		emp.style.padding = {8.0, 12.0, 8.0, 8.0}
-		emp.style.font = {size_dp = 11.0}
+		emp.style.font = {size_dp = 11.5}
 		emp.style.text_color = sh.theme.text_muted_color
 	} else {
-		for fe, ni in store.files_entries {
-			is_dir := fe.kind == "dir" || fe.kind == "directory"
-			is_sel := !is_dir && len(store.open_file_path) > 0 && store.open_file_path == fe.path
-			r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ft_nd_%d_%d", pane_idx, ni)
-			r.role = .Button
-			r.aria.label = ui_frame_string(&sh.ui, fe.name)
-			r.aria.selected = is_sel
-			r.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
-			r.style.direction = .X
-			r.style.align = {.Start, .Center}
-			r.style.padding = {6.0, 0, 6.0, 0}
-			r.style.gap = 6.0
-			r.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-			r.style.cursor = .Pointer
-			sig := ui_signal_from_box(&sh.ui, r)
-			r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, is_sel ? 0.12 : 0.06 * r.hot_t)
-			if sig.clicked {
-				if is_dir {
-					shell_set_files_browse_path(sh, store, fe.path)
-				} else {
-					shell_set_selected_file_name(sh, fe.name)
-					_ = shell_request_file_read(sh, store, fe.path)
-				}
-			}
+		// O(1) visible slice calculation over uniform `FILES_TREE_STRIDE_DP` rows.
+		view_h := !rect_is_empty(tree.rect) ? rect_h(tree.rect) : max(sh.win_h - 120.0, 300.0)
+		scroll_y := max(tree.scroll.y, 0.0)
+		if abs(scroll_y - sh.files_tree.prev_scroll_y) > 0.25 {
+			sh.files_tree.prev_scroll_y = scroll_y
+		}
+		overscan := 4
+		first_idx := max(0, int(math.floor(scroll_y / FILES_TREE_STRIDE_DP)) - overscan)
+		last_idx := min(n_rows, int(math.ceil((scroll_y + view_h) / FILES_TREE_STRIDE_DP)) + overscan)
+		if first_idx > last_idx do first_idx = last_idx
 
-			ui_push_parent(&sh.ui, r)
-			ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ft_ic_%d_%d", pane_idx, ni)
-			ic.icon = is_dir ? .Folder : (strings.has_suffix(fe.name, ".md") ? .File_Text : .File_Code)
-			ic.icon_size = 13.0
-			ic.icon_color = is_sel ? sh.theme.accent_color : sh.theme.text_muted_color
-			ic.style.size = {ui_px(14.0), ui_px(14.0)}
-
-			lb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_lb_%d_%d", pane_idx, ni)
-			lb.text = ui_frame_string(&sh.ui, fe.name)
-			lb.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-			lb.style.font = {size_dp = 11.0, weight = is_sel ? 600 : 400}
-			lb.style.text_color = (is_sel || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
-			ui_pop_parent(&sh.ui)
+		top_h := first_idx > 0 ? f32(first_idx) * FILES_TREE_STRIDE_DP - FILES_TREE_ROW_GAP_DP : 0.0
+		if top_h > 0.5 {
+			tsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ft_sp_top_%d", pane_idx)
+			tsp.style.size = {ui_pct(1.0, 0.0), ui_px(top_h, 1.0)}
 		}
 
-		// K1: Show remaining hidden count when upstream `total` exceeds listed page size.
-		if store.files_has_total && store.files_total > len(store.files_entries) {
-			rem := store.files_total - len(store.files_entries)
-			more_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##ft_more_%d", pane_idx)
-			more_lbl.text = ui_frame_string(&sh.ui, shell_tr_count(sh, .Files_More_Hidden_One, .Files_More_Hidden_Other, rem))
-			more_lbl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-			more_lbl.style.padding = {6.0, 8.0, 6.0, 6.0}
-			more_lbl.style.font = {size_dp = 10.5}
-			more_lbl.style.text_color = sh.theme.text_muted_color
+		for ri := first_idx; ri < last_idx; ri += 1 {
+			row := sh.files_tree.flat_rows[ri]
+			pad_l := f32(6 + 14 * row.depth)
+			switch row.kind {
+			case .Entry:
+				if row.is_dir {
+					r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ft_d_%d_%s", pane_idx, row.path)
+					r.role = .Button
+					r.aria.label = ui_frame_string(&sh.ui, row.name)
+					r.aria.expanded = row.is_expanded
+					r.style.size = {ui_pct(1.0, 0.0), ui_px(FILES_TREE_ROW_H_DP, 1.0)}
+					r.style.direction = .X
+					r.style.align = {.Start, .Center}
+					r.style.padding = {pad_l, 0, 4.0, 0}
+					r.style.gap = 8.0
+					r.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+					r.style.cursor = .Pointer
+					sig := ui_signal_from_box(&sh.ui, r)
+					r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.08 * r.hot_t + 0.06 * r.active_t)
+					if sig.clicked {
+						files_tree_toggle_dir(sh, store, row.path)
+					}
+
+					ui_push_parent(&sh.ui, r)
+					ch := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ft_ch_%d_%d", pane_idx, ri)
+					ch.icon = row.is_expanded ? .Chevron_Down : .Chevron_Right
+					ch.icon_size = 12.0
+					ch.icon_color = sig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+					ch.style.size = {ui_px(12.0), ui_px(12.0)}
+
+					ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ft_ic_%d_%d", pane_idx, ri)
+					ic.icon = row.is_expanded ? .Folder_Open : .Folder
+					ic.icon_size = 14.0
+					ic.icon_color = sig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+					ic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+					lb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_lb_%d_%d", pane_idx, ri)
+					lb.text = ui_frame_string(&sh.ui, row.name)
+					lb.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+					lb.style.font = {size_dp = 12.0}
+					lb.style.text_color = sig.hovered ? sh.theme.text_color : sh.theme.text_muted_color
+					ui_pop_parent(&sh.ui)
+				} else {
+					is_sel := !sh.files_tree.link_failed && len(store.open_file_path) > 0 && store.open_file_path == row.path
+					r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ft_f_%d_%s", pane_idx, row.path)
+					r.role = .Button
+					r.aria.label = ui_frame_string(&sh.ui, row.name)
+					r.aria.selected = is_sel
+					r.style.size = {ui_pct(1.0, 0.0), ui_px(FILES_TREE_ROW_H_DP, 1.0)}
+					r.style.direction = .X
+					r.style.align = {.Start, .Center}
+					r.style.padding = {pad_l + 18.0, 0, 4.0, 0}
+					r.style.gap = 8.0
+					r.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+					r.style.cursor = .Pointer
+					sig := ui_signal_from_box(&sh.ui, r)
+					r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, is_sel ? 0.12 : 0.08 * r.hot_t + 0.06 * r.active_t)
+					if sig.clicked {
+						if row.is_link {
+							_ = shell_request_file_info(sh, store, row.path)
+						} else {
+							files_tree_clear_link(&sh.files_tree)
+							shell_set_selected_file_name(sh, row.name)
+							_ = shell_request_file_read(sh, store, row.path)
+						}
+					}
+
+					ui_push_parent(&sh.ui, r)
+					ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ft_ic_%d_%d", pane_idx, ri)
+					if row.is_link {
+						ic.icon = .Link
+					} else if strings.has_suffix(row.name, ".md") || strings.has_suffix(row.name, ".txt") {
+						ic.icon = .File_Text
+					} else {
+						ic.icon = .File_Code
+					}
+					ic.icon_size = 14.0
+					ic.icon_color = (is_sel || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
+					ic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+					lb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_lb_%d_%d", pane_idx, ri)
+					lb.text = ui_frame_string(&sh.ui, row.name)
+					lb.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+					lb.style.font = {size_dp = 12.0, weight = is_sel ? 500 : 400}
+					lb.style.text_color = (is_sel || sig.hovered) ? sh.theme.text_color : sh.theme.text_muted_color
+					ui_pop_parent(&sh.ui)
+				}
+
+			case .Loading:
+				lb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_ld_%d_%d", pane_idx, ri)
+				lb.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Loading))
+				lb.style.size = {ui_pct(1.0, 0.0), ui_px(FILES_TREE_ROW_H_DP, 1.0)}
+				lb.style.padding = {pad_l + 18.0, 0, 4.0, 0}
+				lb.style.font = {size_dp = 11.5}
+				lb.style.text_color = sh.theme.text_muted_color
+				lb.style.text_align = .Center_Left
+
+			case .Empty:
+				lb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_em_%d_%d", pane_idx, ri)
+				lb.text = ui_frame_string(&sh.ui, shell_tr(sh, .Files_Empty_Folder))
+				lb.style.size = {ui_pct(1.0, 0.0), ui_px(FILES_TREE_ROW_H_DP, 1.0)}
+				lb.style.padding = {pad_l + 18.0, 0, 4.0, 0}
+				lb.style.font = {size_dp = 11.5}
+				lb.style.text_color = sh.theme.text_muted_color
+				lb.style.text_align = .Center_Left
+
+			case .Failed:
+				why := len(row.error_msg) > 0 ? row.error_msg : shell_tr(sh, .Files_Load_Failed)
+				fail_txt := shell_tr_fmt(sh, .Files_Failed_Retry, {{key = "why", value = why}})
+				r := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ft_fl_%d_%s", pane_idx, row.path)
+				r.role = .Button
+				r.aria.label = ui_frame_string(&sh.ui, fail_txt)
+				r.style.size = {ui_pct(1.0, 0.0), ui_px(FILES_TREE_ROW_H_DP, 1.0)}
+				r.style.direction = .X
+				r.style.align = {.Start, .Center}
+				r.style.padding = {pad_l + 18.0, 0, 4.0, 0}
+				r.style.gap = 4.0
+				r.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+				r.style.cursor = .Pointer
+				sig := ui_signal_from_box(&sh.ui, r)
+				r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.08 * r.hot_t + 0.06 * r.active_t)
+				if sig.clicked {
+					files_tree_request_dir(sh, store, row.path)
+				}
+				ui_push_parent(&sh.ui, r)
+				why_b := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_fl_w_%d_%d", pane_idx, ri)
+				why_b.text = ui_frame_string(&sh.ui, why)
+				why_b.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+				why_b.style.font = {size_dp = 11.5}
+				why_b.style.text_color = sh.theme.status_red
+				why_b.style.text_align = .Center_Left
+
+				retry_b := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ft_fl_r_%d_%d", pane_idx, ri)
+				retry_b.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Retry))
+				retry_b.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
+				retry_b.style.font = {size_dp = 11.5, weight = 500}
+				retry_b.style.text_color = sig.hovered ? sh.theme.text_color : sh.theme.accent_color
+				retry_b.style.text_align = .Center_Left
+				ui_pop_parent(&sh.ui)
+
+			case .More_Hidden:
+				more_txt := shell_tr_count(sh, .Files_More_Hidden_One, .Files_More_Hidden_Other, row.remaining)
+				lb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ft_mr_%d_%d", pane_idx, ri)
+				lb.text = ui_frame_string(&sh.ui, more_txt)
+				lb.style.size = {ui_pct(1.0, 0.0), ui_px(FILES_TREE_ROW_H_DP, 1.0)}
+				lb.style.padding = {pad_l + 18.0, 0, 4.0, 0}
+				lb.style.font = {size_dp = 10.5}
+				lb.style.text_color = sh.theme.text_muted_color
+				lb.style.text_align = .Center_Left
+			}
+		}
+
+		rem_after := n_rows - last_idx
+		bot_h := rem_after > 0 ? f32(rem_after) * FILES_TREE_STRIDE_DP - FILES_TREE_ROW_GAP_DP : 0.0
+		if bot_h > 0.5 {
+			bsp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ft_sp_bot_%d", pane_idx)
+			bsp.style.size = {ui_pct(1.0, 0.0), ui_px(bot_h, 1.0)}
 		}
 	}
 	ui_pop_parent(&sh.ui) // tree
 
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##files_vdiv_%d", pane_idx), false, true)
 
-	// Right File Viewer (`files.read` + K7 virtualized lines)
+	// Right File Viewer (`files.read` + A7 link error + italic muted filename header + K7 virtualized lines)
 	viewer := ui_make_box_f(&sh.ui, {.Clip, .Scroll_Y}, "##files_viewer_%d", pane_idx)
 	viewer.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	viewer.style.direction = .Y
-	viewer.style.padding = {0, 6.0, 0, 12.0}
+	viewer.style.padding = {0, 8.0, 0, 12.0}
 	viewer.style.edge_fade = {0.0, 14.0, 0.0, 14.0}
 	_ = ui_signal_from_box(&sh.ui, viewer)
 	ui_push_parent(&sh.ui, viewer)
+
+	if sh.files_tree.link_failed {
+		build_pane_state_view(
+			sh, store,
+			fmt.tprintf("##files_link_err_%d", pane_idx),
+			.Link, sh.theme.status_red,
+			shell_tr(sh, .Files_Read_Failed),
+			detail = sh.files_tree.link_error,
+			retry_link_info = len(sh.files_tree.link_path) > 0,
+			classic_route = classic_target,
+		)
+		ui_pop_parent(&sh.ui) // viewer
+		ui_pop_parent(&sh.ui) // body
+		return
+	}
 
 	switch store.open_file_status {
 	case .Disconnected:
@@ -881,18 +1665,15 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 
 	case .Loading:
 		if len(store.open_file_path) > 0 {
-			fbar := ui_make_box_f(&sh.ui, {}, "##files_fbar_l_%d", pane_idx)
-			fbar.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
-			fbar.style.direction = .X
-			fbar.style.align = {.Start, .Center}
-			fbar.style.padding = {12.0, 0, 12.0, 0}
-			ui_push_parent(&sh.ui, fbar)
+			disp_name := proto.path_last_name(store.open_file_path)
+			if len(disp_name) == 0 do disp_name = store.open_file_path
 			fn_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_l_name_%d", pane_idx)
-			fn_lbl.text = ui_frame_string(&sh.ui, store.open_file_path)
-			fn_lbl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-			fn_lbl.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
-			fn_lbl.style.text_color = sh.theme.text_color
-			ui_pop_parent(&sh.ui)
+			fn_lbl.aria.label = ui_frame_string(&sh.ui, store.open_file_path)
+			fn_lbl.text = ui_frame_string(&sh.ui, disp_name)
+			fn_lbl.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+			fn_lbl.style.padding = {14.0, 2.0, 14.0, 8.0}
+			fn_lbl.style.font = {size_dp = 12.0, is_italic = true}
+			fn_lbl.style.text_color = sh.theme.text_muted_color
 		}
 		build_pane_state_view(
 			sh, store,
@@ -913,25 +1694,16 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 		)
 
 	case .Ready:
-		if len(store.open_file_path) > 0 || len(store.open_file_language) > 0 {
-			fbar := ui_make_box_f(&sh.ui, {}, "##files_fbar_%d", pane_idx)
-			fbar.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
-			fbar.style.direction = .X
-			fbar.style.align = {.Start, .Center}
-			fbar.style.padding = {12.0, 0, 12.0, 0}
-			fbar.style.gap = 8.0
-			ui_push_parent(&sh.ui, fbar)
-			if len(store.open_file_path) > 0 {
-				fn_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_cur_name_%d", pane_idx)
-				fn_lbl.text = ui_frame_string(&sh.ui, store.open_file_path)
-				fn_lbl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-				fn_lbl.style.font = {size_dp = 11.0, is_mono = true, weight = 600}
-				fn_lbl.style.text_color = sh.theme.text_color
-			}
-			if len(store.open_file_language) > 0 {
-				_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##files_lang_%d", pane_idx), store.open_file_language, .Neutral)
-			}
-			ui_pop_parent(&sh.ui)
+		if len(store.open_file_path) > 0 {
+			disp_name := proto.path_last_name(store.open_file_path)
+			if len(disp_name) == 0 do disp_name = store.open_file_path
+			fn_lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##files_cur_name_%d", pane_idx)
+			fn_lbl.aria.label = ui_frame_string(&sh.ui, store.open_file_path)
+			fn_lbl.text = ui_frame_string(&sh.ui, disp_name)
+			fn_lbl.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+			fn_lbl.style.padding = {14.0, 2.0, 14.0, 8.0}
+			fn_lbl.style.font = {size_dp = 12.0, is_italic = true}
+			fn_lbl.style.text_color = sh.theme.text_muted_color
 		}
 
 		if store.open_file_too_large {

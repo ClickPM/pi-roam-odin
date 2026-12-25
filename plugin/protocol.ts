@@ -1,5 +1,5 @@
 // Wire protocol types, validators, and incremental diff builders for the Odin Data Plane v1
-// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.7.
+// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.8.
 
 import { isChordError, NAME_MAX } from "@earendil-works/pi-roam/v1";
 
@@ -10,6 +10,10 @@ export const MENTIONS_MAX = 100;
 export const SEND_PARTS_MAX = 1_000;
 export const FILES_SEARCH_QUERY_MAX = 200;
 export const FILES_SEARCH_RESULTS_MAX = 20;
+export const FILES_LIST_ENTRIES_MAX = 2_000;
+export const FILES_LIST_MAX_JSON_BYTES = 768 * 1024;
+export const GIT_STATUS_MAX_JSON_BYTES = 768 * 1024;
+export const GIT_PATCH_MAX_JSON_BYTES = 768 * 1024;
 
 export type RunKind = "idle" | "busy" | "failed" | "stopped";
 
@@ -143,6 +147,7 @@ export type FileTreeEntry = {
 	readonly path: string;
 	readonly kind: "file" | "dir";
 	readonly size?: number;
+	readonly link?: true;
 };
 
 export type FilesReadState = "unavailable";
@@ -153,10 +158,14 @@ export type FilesTreeSnap = {
 	readonly state?: FilesReadState;
 	readonly error?: string;
 	readonly total?: number;
+	readonly home?: string;
+	readonly reach?: readonly string[];
 	readonly entries: readonly FileTreeEntry[];
 };
 
 export type GitScope = "uncommitted" | "branch";
+
+export type GitStatusScopeParam = "auto" | GitScope;
 
 export type GitReadState = "noRepository" | "unavailable";
 
@@ -169,19 +178,41 @@ export type GitChangedFolder = {
 
 export type GitChangedFile = {
 	readonly path: string;
+	readonly previous?: string;
 	readonly status: string;
 	readonly additions?: number;
 	readonly deletions?: number;
 	readonly binary?: boolean;
 };
 
+export type GitStatusRange = {
+	readonly from: string;
+	readonly to: string;
+};
+
+export type GitStatusCommit = {
+	readonly id: string;
+	readonly short: string;
+	readonly title: string;
+	readonly author?: string;
+	readonly at?: number;
+};
+
 export type GitStatusSnap = {
 	readonly session: string;
+	readonly rev?: number;
 	readonly state?: GitReadState;
 	readonly reason?: GitUnavailableReason;
 	readonly error?: string;
+	readonly scope?: GitScope;
+	readonly commit?: string;
+	readonly machine?: string;
+	readonly root?: string;
+	readonly range?: GitStatusRange;
 	readonly branch?: string;
 	readonly baseBranch?: string;
+	readonly commits?: readonly GitStatusCommit[];
+	readonly commitsCut?: true;
 	readonly changedFiles: readonly GitChangedFile[];
 	readonly folders?: readonly GitChangedFolder[];
 	readonly cut?: boolean;
@@ -419,8 +450,12 @@ export type TopicName = keyof TopicSnapMap;
 export type SessionsListParams = { readonly workspace?: string };
 export type TranscriptEntriesParams = { readonly session: string; readonly conversation?: string };
 export type InboxListParams = Record<string, never>;
-export type FilesTreeParams = { readonly session: string; readonly path?: string };
-export type GitStatusParams = { readonly session: string; readonly scope?: GitScope };
+export type FilesTreeParams = { readonly session: string; readonly path?: string; readonly hidden?: boolean };
+export type GitStatusParams = {
+	readonly session: string;
+	readonly scope?: GitStatusScopeParam;
+	readonly commit?: string;
+};
 export type GitDiffParams = {
 	readonly session: string;
 	readonly path?: string;
@@ -476,16 +511,26 @@ export type FilesTreeOp = {
 	readonly state?: FilesReadState;
 	readonly error?: string;
 	readonly total?: number;
+	readonly home?: string;
+	readonly reach?: readonly string[];
 	readonly entries: readonly FileTreeEntry[];
 };
 
 export type GitStatusOp = {
 	readonly op: "replace_git";
+	readonly rev?: number;
 	readonly state?: GitReadState;
 	readonly reason?: GitUnavailableReason;
 	readonly error?: string;
+	readonly scope?: GitScope;
+	readonly commit?: string;
+	readonly machine?: string;
+	readonly root?: string;
+	readonly range?: GitStatusRange;
 	readonly branch?: string;
 	readonly baseBranch?: string;
+	readonly commits?: readonly GitStatusCommit[];
+	readonly commitsCut?: true;
 	readonly changedFiles: readonly GitChangedFile[];
 	readonly folders?: readonly GitChangedFolder[];
 	readonly cut?: boolean;
@@ -636,9 +681,27 @@ export type CallParamsMap = {
 		readonly session: string;
 		readonly path: string;
 	};
+	readonly "files.list": {
+		readonly session: string;
+		readonly path: string;
+		readonly hidden?: boolean;
+	};
+	readonly "files.info": {
+		readonly session: string;
+		readonly path: string;
+	};
 	readonly "files.search": {
 		readonly session: string;
 		readonly query: string;
+	};
+	readonly "git.patch": {
+		readonly session: string;
+		readonly machine: string;
+		readonly root: string;
+		readonly from: string;
+		readonly to: string;
+		readonly path: string;
+		readonly previous?: string;
 	};
 	readonly "terminals.create": {
 		readonly session: string;
@@ -697,9 +760,23 @@ export type CallResultMap = {
 		readonly size?: number;
 		readonly truncated?: boolean;
 	};
+	readonly "files.list": {
+		readonly path: string;
+		readonly total?: number;
+		readonly entries: readonly FileTreeEntry[];
+	};
+	readonly "files.info": {
+		readonly path: string;
+		readonly kind: "file" | "dir";
+		readonly size?: number;
+	};
 	readonly "files.search": {
 		readonly files: readonly FileSearchItem[];
 		readonly partial?: true;
+	};
+	readonly "git.patch": {
+		readonly text: string;
+		readonly cut?: true;
 	};
 	readonly "terminals.create": { readonly id: string; readonly title: string };
 	readonly "terminals.close": { readonly ok: true };
@@ -802,7 +879,10 @@ const METHODS: ReadonlySet<string> = new Set<CallMethod>([
 	"inbox.respond",
 	"inbox.undo",
 	"files.read",
+	"files.list",
+	"files.info",
 	"files.search",
+	"git.patch",
 	"terminals.create",
 	"terminals.close",
 	"settings.toggle_plugin",
@@ -975,21 +1055,35 @@ function validateTopicParams(
 			if (session === undefined) return bad("files.tree: session is required.");
 			const path = optionalString(params.path, 4096);
 			if (!path.valid) return bad("files.tree: path must be a string.");
+			const hidden = params.hidden;
+			if (hidden !== undefined && typeof hidden !== "boolean") {
+				return bad("files.tree: hidden must be a boolean when provided.");
+			}
 			return {
 				ok: true,
-				params: path.value !== undefined && path.value !== "" ? { session, path: path.value } : { session },
+				params: {
+					session,
+					...(path.value !== undefined && path.value !== "" ? { path: path.value } : {}),
+					...(hidden !== undefined ? { hidden } : {}),
+				},
 			};
 		}
 		case "git.status": {
 			const session = nonEmptyString(params.session, 200);
 			if (session === undefined) return bad("git.status: session is required.");
 			const scope = params.scope;
-			if (scope !== undefined && scope !== "uncommitted" && scope !== "branch") {
-				return bad('git.status: scope must be "uncommitted" or "branch" when provided.');
+			if (scope !== undefined && scope !== "auto" && scope !== "uncommitted" && scope !== "branch") {
+				return bad('git.status: scope must be "auto", "uncommitted", or "branch" when provided.');
 			}
+			const commit = optionalString(params.commit, 200);
+			if (!commit.valid) return bad("git.status: commit must be a string when provided.");
 			return {
 				ok: true,
-				params: scope !== undefined ? { session, scope } : { session },
+				params: {
+					session,
+					...(scope !== undefined ? { scope } : {}),
+					...(commit.value !== undefined && commit.value !== "" ? { commit: commit.value } : {}),
+				},
 			};
 		}
 		case "git.diff": {
@@ -1202,6 +1296,33 @@ function validateCallParams(
 			}
 			return { ok: true, params: { session, path } };
 		}
+		case "files.list": {
+			const session = nonEmptyString(params.session, 200);
+			const path = nonEmptyString(params.path, 4096);
+			if (session === undefined || path === undefined) {
+				return bad("files.list: session (string) and path (string) are required.");
+			}
+			const hidden = params.hidden;
+			if (hidden !== undefined && typeof hidden !== "boolean") {
+				return bad("files.list: hidden must be a boolean when provided.");
+			}
+			return {
+				ok: true,
+				params: {
+					session,
+					path,
+					...(hidden !== undefined ? { hidden } : {}),
+				},
+			};
+		}
+		case "files.info": {
+			const session = nonEmptyString(params.session, 200);
+			const path = nonEmptyString(params.path, 4096);
+			if (session === undefined || path === undefined) {
+				return bad("files.info: session (string) and path (string) are required.");
+			}
+			return { ok: true, params: { session, path } };
+		}
 		case "files.search": {
 			const session = nonEmptyString(params.session, 200);
 			if (session === undefined) {
@@ -1211,6 +1332,40 @@ function validateCallParams(
 				return bad(`files.search: query must be a string of at most ${FILES_SEARCH_QUERY_MAX} characters.`);
 			}
 			return { ok: true, params: { session, query: params.query } };
+		}
+		case "git.patch": {
+			const session = nonEmptyString(params.session, 200);
+			const machine = nonEmptyString(params.machine, 200);
+			const root = nonEmptyString(params.root, 4096);
+			const from = nonEmptyString(params.from, 200);
+			const to = nonEmptyString(params.to, 200);
+			const path = nonEmptyString(params.path, 4096);
+			const previous = optionalString(params.previous, 4096);
+			if (
+				session === undefined ||
+				machine === undefined ||
+				root === undefined ||
+				from === undefined ||
+				to === undefined ||
+				path === undefined ||
+				!previous.valid
+			) {
+				return bad(
+					"git.patch: session, machine, root, from, to, and path (non-empty strings) are required; previous must be a string when provided.",
+				);
+			}
+			return {
+				ok: true,
+				params: {
+					session,
+					machine,
+					root,
+					from,
+					to,
+					path,
+					...(previous.value !== undefined && previous.value !== "" ? { previous: previous.value } : {}),
+				},
+			};
 		}
 		case "terminals.create": {
 			const session = nonEmptyString(params.session, 200);

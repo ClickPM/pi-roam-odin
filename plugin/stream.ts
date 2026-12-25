@@ -53,9 +53,11 @@ import { type MachineId, Machines } from "@earendil-works/pi-roam/v1/environment
 import {
 	FILES_TEXT_MAX,
 	Files,
+	type FilesReach,
 	type FolderEntry,
 	FolderListing,
 	type FolderRead,
+	type HomeRead,
 } from "@earendil-works/pi-roam/v1/files";
 import * as HarnessV1 from "@earendil-works/pi-roam/v1/harness";
 import {
@@ -120,15 +122,21 @@ import {
 	diffTerminalsSnapshot,
 	diffTranscriptSnapshot,
 	errorFrameFromThrown,
+	FILES_LIST_ENTRIES_MAX,
+	FILES_LIST_MAX_JSON_BYTES,
 	FILES_SEARCH_RESULTS_MAX,
 	type FileSearchItem,
 	type FilesTreeSnap,
 	type FileTreeEntry,
+	GIT_PATCH_MAX_JSON_BYTES,
+	GIT_STATUS_MAX_JSON_BYTES,
 	type GitChangedFile,
 	type GitChangedFolder,
 	type GitCommitSummary,
 	type GitDiffSnap,
 	type GitScope,
+	type GitStatusCommit,
+	type GitStatusScopeParam,
 	type GitStatusSnap,
 	type HomeAppEntry,
 	type HomeGlobalThing,
@@ -493,6 +501,7 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 					return subscribeGitStatus(
 						ctx,
 						subCtx,
+						subId,
 						params as TopicParamsMap["git.status"],
 						emitter as SubscriptionEmitter<"git.status">,
 					);
@@ -610,12 +619,18 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 					});
 				case "files.read":
 					return (await callFilesRead(ctx, callCtx, params as CallParamsMap["files.read"])) as CallResultMap[M];
+				case "files.list":
+					return (await callFilesList(ctx, callCtx, params as CallParamsMap["files.list"])) as CallResultMap[M];
+				case "files.info":
+					return (await callFilesInfo(ctx, callCtx, params as CallParamsMap["files.info"])) as CallResultMap[M];
 				case "files.search":
 					return (await callFilesSearch(
 						ctx,
 						callCtx,
 						params as CallParamsMap["files.search"],
 					)) as CallResultMap[M];
+				case "git.patch":
+					return (await callGitPatch(ctx, callCtx, params as CallParamsMap["git.patch"])) as CallResultMap[M];
 				case "terminals.create":
 					return (await callTerminalsCreate(
 						ctx,
@@ -2395,6 +2410,11 @@ type FilesTreeStatusProjection = {
 	readonly total?: number;
 };
 
+type FolderEntriesSnapshot = {
+	readonly rows: readonly FolderEntry[];
+	readonly moreAfter?: boolean;
+};
+
 function projectFolderReadStatus(status: FolderRead): FilesTreeStatusProjection {
 	if (status.kind === "read") {
 		return { total: status.count };
@@ -2409,20 +2429,88 @@ function projectFolderReadStatus(status: FolderRead): FilesTreeStatusProjection 
 	return {};
 }
 
-function buildFilesTreeSnap(
+function capFileEntriesToFrameBudget(
+	entries: readonly FileTreeEntry[],
+	overheadBytes: number,
+	maxEntries = FILES_LIST_ENTRIES_MAX,
+	maxBytes = FILES_LIST_MAX_JSON_BYTES,
+): { readonly entries: readonly FileTreeEntry[]; readonly budgetHit: boolean } {
+	const limit = Math.min(entries.length, maxEntries);
+	const kept: FileTreeEntry[] = [];
+	let usedBytes = overheadBytes;
+	let budgetHit = entries.length >= maxEntries;
+	for (let i = 0; i < limit; i++) {
+		const entry = entries[i]!;
+		const pieceBytes = Buffer.byteLength(JSON.stringify(entry), "utf8") + (kept.length > 0 ? 1 : 0);
+		if (usedBytes + pieceBytes > maxBytes) {
+			budgetHit = true;
+			break;
+		}
+		usedBytes += pieceBytes;
+		kept.push(entry);
+	}
+	return { entries: kept, budgetHit };
+}
+
+function filesTreeEnvelopeBytes(
+	subId: string,
 	session: string,
 	path: string,
-	entries: readonly FileTreeEntry[],
 	proj: FilesTreeStatusProjection,
+	home?: string,
+	reach?: readonly string[],
+): number {
+	const emptySnap: FilesTreeSnap = {
+		session,
+		path,
+		...(proj.state !== undefined ? { state: proj.state } : {}),
+		...(proj.error !== undefined ? { error: proj.error } : {}),
+		...(proj.total !== undefined ? { total: proj.total } : {}),
+		...(home !== undefined ? { home } : {}),
+		...(reach !== undefined ? { reach } : {}),
+		entries: [],
+	};
+	return Buffer.byteLength(JSON.stringify({ kind: "snap", subId, topic: "files.tree", data: emptySnap }), "utf8");
+}
+
+function filesListEnvelopeBytes(path: string, total?: number): number {
+	const emptyResult: CallResultMap["files.list"] = {
+		path,
+		...(total !== undefined ? { total } : {}),
+		entries: [],
+	};
+	return Buffer.byteLength(
+		JSON.stringify({ kind: "result", callId: "c_0000000000000000", data: emptyResult }),
+		"utf8",
+	);
+}
+
+function buildFilesTreeSnap(
+	subId: string,
+	session: string,
+	path: string,
+	rawEntries: readonly FileTreeEntry[],
+	proj: FilesTreeStatusProjection,
+	home?: string,
+	reach?: readonly string[],
 ): FilesTreeSnap {
+	const overhead = filesTreeEnvelopeBytes(subId, session, path, proj, home, reach);
+	const { entries } = capFileEntriesToFrameBudget(rawEntries, overhead);
 	return {
 		session,
 		path,
 		...(proj.state !== undefined ? { state: proj.state } : {}),
 		...(proj.error !== undefined ? { error: proj.error } : {}),
 		...(proj.total !== undefined ? { total: proj.total } : {}),
+		...(home !== undefined ? { home } : {}),
+		...(reach !== undefined ? { reach } : {}),
 		entries,
 	};
+}
+
+function sameOptionalStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
 function sameFilesTreeSnap(a: FilesTreeSnap, b: FilesTreeSnap): boolean {
@@ -2431,8 +2519,278 @@ function sameFilesTreeSnap(a: FilesTreeSnap, b: FilesTreeSnap): boolean {
 		a.state === b.state &&
 		a.error === b.error &&
 		a.total === b.total &&
+		a.home === b.home &&
+		sameOptionalStrings(a.reach, b.reach) &&
 		sameFileEntries(a.entries, b.entries)
 	);
+}
+
+type OpenedFolderListing = {
+	readonly getStatus: () => FilesTreeStatusProjection;
+	readonly getEntries: () => readonly FileTreeEntry[];
+	readonly settleAndPage: (getOverheadBytes: (proj: FilesTreeStatusProjection) => number) => Promise<{
+		readonly status: FilesTreeStatusProjection;
+		readonly entries: readonly FileTreeEntry[];
+	}>;
+	readonly pageToLimit: (getOverheadBytes: (proj: FilesTreeStatusProjection) => number) => Promise<void>;
+	readonly dispose: () => void;
+};
+
+/**
+ * Shared directory reader used by both `files.tree` and `files.list`:
+ * waits for initial read to settle (refreshing cached results on open), pages via `more` up to
+ * `FILES_LIST_ENTRIES_MAX` and `FILES_LIST_MAX_JSON_BYTES`, projects entries, and releases all
+ * Chord references and watches in `dispose()`.
+ */
+async function openFolderListing(
+	ctx: Ctx<PiRoamPrincipal>,
+	opCtx: Context,
+	opts: {
+		readonly session: SessionId;
+		readonly machine: MachineId;
+		readonly path: TypedPath;
+		readonly hidden: boolean;
+		readonly screen: string;
+		readonly onUpdate?: () => void;
+	},
+): Promise<OpenedFolderListing> {
+	const bag = new DisposerBag();
+	try {
+		const listingRef = await ctx.get(FolderListing, {
+			workspace: opts.session,
+			machine: opts.machine,
+			path: opts.path,
+			folders: false,
+			hidden: opts.hidden,
+			screen: opts.screen,
+		});
+		bag.addRef(listingRef);
+
+		const entriesWatch = await listingRef.entries.watch(opCtx);
+		bag.addWatch(entriesWatch);
+		const statusWatch = await listingRef.status.watch(opCtx);
+		bag.addWatch(statusWatch);
+
+		let currentRows: readonly FolderEntry[] = entriesWatch.value.rows;
+		let currentMoreAfter: boolean | undefined = (entriesWatch.value as FolderEntriesSnapshot).moreAfter;
+		let currentEntries: readonly FileTreeEntry[] = currentRows.map(mapFolderEntry);
+		let currentStatus: FilesTreeStatusProjection = projectFolderReadStatus(statusWatch.value);
+		let initialSettled = statusWatch.value.kind !== "reading";
+		let paging = false;
+
+		let initialWaitResolve: (() => void) | undefined;
+		const resolveInitialWait = (): void => {
+			if (initialWaitResolve !== undefined) {
+				const done = initialWaitResolve;
+				initialWaitResolve = undefined;
+				done();
+			}
+		};
+		bag.add(resolveInitialWait);
+
+		let entriesWaitResolve: (() => void) | undefined;
+		const resolveEntriesWait = (): void => {
+			if (entriesWaitResolve !== undefined) {
+				const done = entriesWaitResolve;
+				entriesWaitResolve = undefined;
+				done();
+			}
+		};
+		bag.add(resolveEntriesWait);
+
+		const syncRowsFromWatch = (): void => {
+			const val = entriesWatch.value as FolderEntriesSnapshot;
+			currentRows = val.rows;
+			currentMoreAfter = val.moreAfter;
+			currentEntries = currentRows.map(mapFolderEntry);
+		};
+
+		statusWatch.start(async (call) => {
+			if (bag.closed) return;
+			if (call.kind === "failed") {
+				const errText = call.error instanceof Error && call.error.message !== "" ? call.error.message : undefined;
+				currentStatus = { state: "unavailable", ...(errText !== undefined ? { error: errText } : {}) };
+				initialSettled = true;
+				resolveInitialWait();
+				opts.onUpdate?.();
+				return;
+			}
+			if (call.value.kind === "reading") {
+				// Keep previous `state`/`error`/`total` while a subsequent refresh is in flight.
+				return;
+			}
+			currentStatus = projectFolderReadStatus(call.value);
+			initialSettled = true;
+			resolveInitialWait();
+			opts.onUpdate?.();
+		});
+
+		if (statusWatch.closed !== undefined) {
+			void statusWatch.closed.then(() => {
+				if (bag.closed) return;
+				if (!initialSettled) {
+					currentStatus = { state: "unavailable" };
+					initialSettled = true;
+					resolveInitialWait();
+				}
+				resolveEntriesWait();
+			});
+		}
+
+		entriesWatch.start(async (call) => {
+			if (bag.closed) return;
+			if (call.kind !== "value") {
+				resolveEntriesWait();
+				return;
+			}
+			const val = call.value as FolderEntriesSnapshot;
+			currentRows = val.rows;
+			currentMoreAfter = val.moreAfter;
+			currentEntries = currentRows.map(mapFolderEntry);
+			resolveEntriesWait();
+			opts.onUpdate?.();
+		});
+
+		const pageToLimit = async (getOverheadBytes: (proj: FilesTreeStatusProjection) => number): Promise<void> => {
+			if (paging || bag.closed || opCtx.abortSignal?.aborted) return;
+			if (currentStatus.state !== undefined || typeof listingRef.more !== "function") return;
+			paging = true;
+			try {
+				while (!bag.closed && !opCtx.abortSignal?.aborted && currentStatus.state === undefined) {
+					syncRowsFromWatch();
+					if (currentEntries.length >= FILES_LIST_ENTRIES_MAX) break;
+					const { budgetHit } = capFileEntriesToFrameBudget(currentEntries, getOverheadBytes(currentStatus));
+					if (budgetHit) break;
+					const hasMore =
+						currentMoreAfter === true ||
+						(currentMoreAfter === undefined &&
+							currentStatus.total !== undefined &&
+							currentEntries.length < currentStatus.total);
+					if (!hasMore) break;
+
+					const prevLen = currentRows.length;
+					let entriesChanged = false;
+					const waitEntries = new Promise<void>((resolve) => {
+						let done = false;
+						const finish = (): void => {
+							if (done) return;
+							done = true;
+							entriesWaitResolve = undefined;
+							opCtx.abortSignal?.removeEventListener("abort", finish);
+							resolve();
+						};
+						entriesWaitResolve = () => {
+							entriesChanged = true;
+							finish();
+						};
+						opCtx.abortSignal?.addEventListener("abort", finish, { once: true });
+					});
+
+					try {
+						await listingRef.more({}, opCtx);
+					} catch (error) {
+						resolveEntriesWait();
+						if (bag.closed || opCtx.abortSignal?.aborted) break;
+						if (isExpectedUnavailable(error)) break;
+						throw error;
+					}
+
+					if (bag.closed || opCtx.abortSignal?.aborted) {
+						resolveEntriesWait();
+						break;
+					}
+					syncRowsFromWatch();
+					if (currentRows.length === prevLen && !entriesChanged && currentMoreAfter === true) {
+						await waitEntries;
+						syncRowsFromWatch();
+					} else {
+						resolveEntriesWait();
+					}
+					if (currentRows.length <= prevLen) break;
+				}
+			} finally {
+				paging = false;
+			}
+		};
+
+		const settleAndPage = async (
+			getOverheadBytes: (proj: FilesTreeStatusProjection) => number,
+		): Promise<{ readonly status: FilesTreeStatusProjection; readonly entries: readonly FileTreeEntry[] }> => {
+			// Upstream caches `FolderListing` until `refresh` is called. When opening a listing that is
+			// already `read` or `failed`, trigger one `refresh` so retries and re-entry see fresh entries.
+			const readFolderStatus = (): FolderRead => statusWatch.value;
+			if (readFolderStatus().kind !== "reading" && typeof listingRef.refresh === "function") {
+				try {
+					await listingRef.refresh({}, opCtx);
+					syncRowsFromWatch();
+					const postStatus = readFolderStatus();
+					if (postStatus.kind === "reading") {
+						initialSettled = false;
+					} else {
+						currentStatus = projectFolderReadStatus(postStatus);
+						initialSettled = true;
+					}
+				} catch (error) {
+					if (!isExpectedUnavailable(error) && !bag.closed) throw error;
+					if (readFolderStatus().kind !== "failed") {
+						const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
+						currentStatus = { state: "unavailable", ...(errText !== undefined ? { error: errText } : {}) };
+					}
+					initialSettled = true;
+				}
+			}
+
+			// Never return an empty list while the initial read is still in flight.
+			if (!initialSettled && !bag.closed && !opCtx.abortSignal?.aborted) {
+				await new Promise<void>((resolve) => {
+					let done = false;
+					const finish = (): void => {
+						if (done) return;
+						done = true;
+						initialWaitResolve = undefined;
+						opCtx.abortSignal?.removeEventListener("abort", finish);
+						resolve();
+					};
+					initialWaitResolve = finish;
+					if (initialSettled || bag.closed || opCtx.abortSignal?.aborted) {
+						finish();
+						return;
+					}
+					opCtx.abortSignal?.addEventListener("abort", finish, { once: true });
+				});
+				syncRowsFromWatch();
+				if (!initialSettled && statusWatch.value.kind !== "reading") {
+					currentStatus = projectFolderReadStatus(statusWatch.value);
+					initialSettled = true;
+				}
+			}
+
+			if (!bag.closed && !opCtx.abortSignal?.aborted && currentStatus.state === undefined) {
+				await pageToLimit(getOverheadBytes);
+			}
+			syncRowsFromWatch();
+			return { status: currentStatus, entries: currentEntries };
+		};
+
+		return {
+			getStatus: () => currentStatus,
+			getEntries: () => currentEntries,
+			settleAndPage,
+			pageToLimit,
+			dispose: () => bag.dispose(),
+		};
+	} catch (error) {
+		bag.dispose();
+		throw error;
+	}
+}
+
+function projectHomeRead(home: HomeRead | undefined): string | undefined {
+	return home !== undefined && home.kind === "found" ? home.home : undefined;
+}
+
+function projectFilesReach(reach: FilesReach | undefined): readonly string[] | undefined {
+	return reach !== undefined && reach.kind === "read" ? [...reach.folders] : undefined;
 }
 
 async function subscribeFilesTree(
@@ -2445,25 +2803,79 @@ async function subscribeFilesTree(
 	const bag = new DisposerBag();
 	try {
 		const session = asSessionId(params.session);
-		const location = await resolveSessionLocation(ctx, subCtx, session);
-		if (location === null) {
-			emitter.emitSnap({ session, path: params.path ?? "", state: "unavailable", entries: [] });
+		const locRes = await resolveSessionLocationDetail(ctx, subCtx, session);
+		if (locRes.kind !== "found") {
+			const errText = locRes.kind === "unavailable" ? locRes.error : undefined;
+			emitter.emitSnap({
+				session,
+				path: params.path ?? "",
+				state: "unavailable",
+				...(errText !== undefined ? { error: errText } : {}),
+				entries: [],
+			});
 			return bag.dispose;
 		}
+		const location = locRes.location;
 		const targetPath =
 			params.path !== undefined && params.path !== ""
 				? resolveFileTargetPath(location.folder, params.path)
 				: location.folder;
+		const hidden = params.hidden === true;
 
-		let listingRef: Reference<typeof FolderListing>;
+		let currentHome: string | undefined;
+		let currentReach: readonly string[] | undefined;
+		let initialEmitted = false;
+		let lastEmittedSnap: FilesTreeSnap | undefined;
+		let handle: OpenedFolderListing | undefined;
+
+		const publishIfChanged = (): void => {
+			if (!initialEmitted || bag.closed || handle === undefined) return;
+			const nextSnap = buildFilesTreeSnap(
+				subId,
+				session,
+				targetPath,
+				handle.getEntries(),
+				handle.getStatus(),
+				currentHome,
+				currentReach,
+			);
+			if (lastEmittedSnap !== undefined && sameFilesTreeSnap(lastEmittedSnap, nextSnap)) return;
+			lastEmittedSnap = nextSnap;
+			emitter.emitOps([
+				{
+					op: "replace_tree",
+					path: nextSnap.path,
+					...(nextSnap.state !== undefined ? { state: nextSnap.state } : {}),
+					...(nextSnap.error !== undefined ? { error: nextSnap.error } : {}),
+					...(nextSnap.total !== undefined ? { total: nextSnap.total } : {}),
+					...(nextSnap.home !== undefined ? { home: nextSnap.home } : {}),
+					...(nextSnap.reach !== undefined ? { reach: nextSnap.reach } : {}),
+					entries: nextSnap.entries,
+				},
+			]);
+		};
+
+		const getOverhead = (proj: FilesTreeStatusProjection): number =>
+			filesTreeEnvelopeBytes(subId, session, targetPath, proj, currentHome, currentReach);
+
 		try {
-			listingRef = await ctx.get(FolderListing, {
-				workspace: session,
+			handle = await openFolderListing(ctx, subCtx, {
+				session,
 				machine: location.machine,
 				path: targetPath,
-				folders: false,
-				hidden: false,
+				hidden,
 				screen: `odin:${subId}`,
+				onUpdate: () => {
+					if (!initialEmitted || bag.closed) return;
+					if (handle !== undefined && handle.getStatus().state === undefined) {
+						void handle
+							.pageToLimit(getOverhead)
+							.then(() => publishIfChanged())
+							.catch(() => publishIfChanged());
+					} else {
+						publishIfChanged();
+					}
+				},
 			});
 		} catch (error) {
 			if (isExpectedUnavailable(error)) {
@@ -2479,143 +2891,84 @@ async function subscribeFilesTree(
 			}
 			throw error;
 		}
-		bag.addRef(listingRef);
+		bag.add(() => handle?.dispose());
 
-		const entriesWatch = await listingRef.entries.watch(subCtx);
-		bag.addWatch(entriesWatch);
-		const statusWatch = await listingRef.status.watch(subCtx);
-		bag.addWatch(statusWatch);
-
-		let currentEntries = entriesWatch.value.rows.map(mapFolderEntry);
-		let currentStatus: FilesTreeStatusProjection = projectFolderReadStatus(statusWatch.value);
-		let initialSettled = statusWatch.value.kind !== "reading";
-		let initialEmitted = false;
-		let lastEmittedSnap: FilesTreeSnap | undefined;
-
-		const publishIfChanged = (): void => {
-			if (!initialEmitted || bag.closed) return;
-			const nextSnap = buildFilesTreeSnap(session, targetPath, currentEntries, currentStatus);
-			if (lastEmittedSnap !== undefined && sameFilesTreeSnap(lastEmittedSnap, nextSnap)) return;
-			lastEmittedSnap = nextSnap;
-			emitter.emitOps([
-				{
-					op: "replace_tree",
-					path: nextSnap.path,
-					...(nextSnap.state !== undefined ? { state: nextSnap.state } : {}),
-					...(nextSnap.error !== undefined ? { error: nextSnap.error } : {}),
-					...(nextSnap.total !== undefined ? { total: nextSnap.total } : {}),
-					entries: nextSnap.entries,
-				},
-			]);
-		};
-
-		// L3: Defer initial `snap` until the first directory read settles (`read`, `failed`, watch failure/close),
-		// and preserve previous `state`/`error`/`total` during subsequent `reading` refreshes.
-		let initialWaitResolve: (() => void) | undefined;
-		const resolveInitialWait = (): void => {
-			if (initialWaitResolve !== undefined) {
-				const done = initialWaitResolve;
-				initialWaitResolve = undefined;
-				done();
-			}
-		};
-		bag.add(resolveInitialWait);
-
-		statusWatch.start(async (call) => {
-			if (bag.closed) return;
-			if (call.kind === "failed") {
-				const errText = call.error instanceof Error && call.error.message !== "" ? call.error.message : undefined;
-				currentStatus = { state: "unavailable", ...(errText !== undefined ? { error: errText } : {}) };
-				initialSettled = true;
-				resolveInitialWait();
-				publishIfChanged();
-				return;
-			}
-			if (call.value.kind === "reading") {
-				// Keep previous `state`/`error`/`total` while a subsequent refresh is in flight.
-				return;
-			}
-			currentStatus = projectFolderReadStatus(call.value);
-			initialSettled = true;
-			resolveInitialWait();
-			publishIfChanged();
-		});
-
-		if (statusWatch.closed !== undefined) {
-			void statusWatch.closed.then(() => {
-				if (bag.closed) return;
-				if (!initialSettled) {
-					currentStatus = { state: "unavailable" };
-					initialSettled = true;
-					resolveInitialWait();
-				}
-			});
-		}
-
-		entriesWatch.start(async (call) => {
-			if (bag.closed || call.kind !== "value") return;
-			currentEntries = call.value.rows.map(mapFolderEntry);
-			publishIfChanged();
-		});
-
-		// Upstream caches `FolderListing` until `refresh` is called. When opening a new subscription
-		// against a listing that is already `read` or `failed`, trigger one `refresh` so retries and
-		// re-entry see fresh entries.
-		const readFolderStatus = (): FolderRead => statusWatch.value;
-		if (readFolderStatus().kind !== "reading" && typeof listingRef.refresh === "function") {
-			try {
-				await listingRef.refresh({}, subCtx);
-				currentEntries = entriesWatch.value.rows.map(mapFolderEntry);
-				const postStatus = readFolderStatus();
-				if (postStatus.kind === "reading") {
-					initialSettled = false;
-				} else {
-					currentStatus = projectFolderReadStatus(postStatus);
-					initialSettled = true;
-				}
-			} catch (error) {
-				if (!isExpectedUnavailable(error) && !bag.closed) throw error;
-				if (readFolderStatus().kind !== "failed") {
-					const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
-					currentStatus = { state: "unavailable", ...(errText !== undefined ? { error: errText } : {}) };
-				}
-				initialSettled = true;
-			}
-		}
-
-		// L3: Never emit an empty `snap` while the initial read is still in flight; wait until read/failed/watch-error/abort.
-		if (!initialSettled && !bag.closed && !subCtx.abortSignal?.aborted) {
-			await new Promise<void>((resolve) => {
-				let done = false;
-				const finish = (): void => {
-					if (done) return;
-					done = true;
-					initialWaitResolve = undefined;
-					subCtx.abortSignal?.removeEventListener("abort", finish);
-					resolve();
-				};
-				initialWaitResolve = finish;
-				if (initialSettled || bag.closed || subCtx.abortSignal?.aborted) {
-					finish();
-					return;
-				}
-				subCtx.abortSignal?.addEventListener("abort", finish, { once: true });
-			});
-			currentEntries = entriesWatch.value.rows.map(mapFolderEntry);
-			if (!initialSettled && statusWatch.value.kind !== "reading") {
-				currentStatus = projectFolderReadStatus(statusWatch.value);
-				initialSettled = true;
-			}
-		}
-
+		const settled = await handle.settleAndPage(getOverhead);
 		if (bag.closed || subCtx.abortSignal?.aborted) {
 			bag.dispose();
 			return bag.dispose;
 		}
-		const initialSnap = buildFilesTreeSnap(session, targetPath, currentEntries, currentStatus);
+
+		const initialSnap = buildFilesTreeSnap(
+			subId,
+			session,
+			targetPath,
+			settled.entries,
+			settled.status,
+			currentHome,
+			currentReach,
+		);
 		lastEmittedSnap = initialSnap;
 		initialEmitted = true;
 		emitter.emitSnap(initialSnap);
+
+		// Read `home` and `reach` asynchronously after the initial snap so they never delay or fail the listing.
+		queueMicrotask(() => {
+			if (bag.closed || subCtx.abortSignal?.aborted) return;
+			void (async () => {
+				let filesRef: Reference<typeof Files> | undefined;
+				try {
+					filesRef = await ctx.get(Files, { workspace: session, machine: location.machine });
+					if (bag.closed || subCtx.abortSignal?.aborted) {
+						filesRef.release();
+						return;
+					}
+					bag.addRef(filesRef);
+
+					if (filesRef.home !== undefined && typeof filesRef.home.watch === "function") {
+						try {
+							const homeWatch = await filesRef.home.watch(subCtx);
+							if (bag.closed || subCtx.abortSignal?.aborted) {
+								void homeWatch.stop();
+								return;
+							}
+							bag.addWatch(homeWatch);
+							currentHome = projectHomeRead(homeWatch.value);
+							homeWatch.start(async (call) => {
+								if (bag.closed) return;
+								currentHome = call.kind === "value" ? projectHomeRead(call.value) : undefined;
+								publishIfChanged();
+							});
+						} catch {
+							// `home` is optional; omit on failure.
+						}
+					}
+
+					if (filesRef.access !== undefined && typeof filesRef.access.watch === "function") {
+						try {
+							const accessWatch = await filesRef.access.watch(subCtx);
+							if (bag.closed || subCtx.abortSignal?.aborted) {
+								void accessWatch.stop();
+								return;
+							}
+							bag.addWatch(accessWatch);
+							currentReach = projectFilesReach(accessWatch.value);
+							accessWatch.start(async (call) => {
+								if (bag.closed) return;
+								currentReach = call.kind === "value" ? projectFilesReach(call.value) : undefined;
+								publishIfChanged();
+							});
+						} catch {
+							// `reach` is optional; omit on failure.
+						}
+					}
+
+					publishIfChanged();
+				} catch {
+					// Optional metadata failure leaves listing intact.
+				}
+			})();
+		});
 
 		return bag.dispose;
 	} catch (error) {
@@ -2625,12 +2978,14 @@ async function subscribeFilesTree(
 }
 
 function mapFolderEntry(entry: FolderEntry): FileTreeEntry {
-	const kind: "file" | "dir" = entry.kind === "directory" || entry.bucket === 0 ? "dir" : "file";
+	const kind: "file" | "dir" =
+		entry.kind === "directory" || (entry.kind !== "symlink" && entry.bucket === 0) ? "dir" : "file";
 	return {
 		name: entry.name,
 		path: entry.path,
 		kind,
 		...(kind === "file" ? { size: entry.size } : {}),
+		...(entry.kind === "symlink" ? { link: true as const } : {}),
 	};
 }
 
@@ -2642,7 +2997,8 @@ function sameFileEntries(a: readonly FileTreeEntry[], b: readonly FileTreeEntry[
 				item.name === b[idx]!.name &&
 				item.path === b[idx]!.path &&
 				item.kind === b[idx]!.kind &&
-				item.size === b[idx]!.size,
+				item.size === b[idx]!.size &&
+				item.link === b[idx]!.link,
 		)
 	);
 }
@@ -2650,6 +3006,69 @@ function sameFileEntries(a: readonly FileTreeEntry[], b: readonly FileTreeEntry[
 // ---------------------------------------------------------------------------
 // 5. `git.status`
 // ---------------------------------------------------------------------------
+
+export type GitStatusSelection = {
+	readonly scope: GitScope;
+	readonly commit?: string;
+	readonly range?: VcsRange;
+};
+
+/**
+ * Pure range selector for `git.status` (`docs/protocol.md` §2.8):
+ * - `commit` (if present in `revisions` as a commit) takes precedence over `scope` and sets `scope: "branch"`.
+ * - A stale `commit` missing from `revisions` (e.g. after rebase) is ignored and falls back to `"branch"`.
+ * - `scope: "auto"` resolves to `"uncommitted"` when a `working` revision exists, else `"branch"`.
+ * - Missing `scope` defaults to `"branch"`.
+ */
+export function selectGitStatusRange(
+	revisions: readonly Revision[],
+	scopeParam: GitStatusScopeParam | undefined,
+	commitParam?: string,
+): GitStatusSelection {
+	const newest = revisions[0];
+	const oldest = revisions.at(-1);
+	const branchRange: VcsRange | undefined =
+		newest !== undefined && oldest !== undefined ? { from: oldest.revision, to: newest.revision } : undefined;
+
+	if (commitParam !== undefined && commitParam !== "") {
+		const matched = revisions.find((rev) => rev.kind === "commit" && rev.revision === commitParam);
+		if (matched !== undefined) {
+			return {
+				scope: "branch",
+				commit: matched.revision,
+				range: { from: matched.revision, to: matched.revision },
+			};
+		}
+		return {
+			scope: "branch",
+			...(branchRange !== undefined ? { range: branchRange } : {}),
+		};
+	}
+
+	const working = revisions.find((rev) => rev.kind === "working");
+	if (scopeParam === "uncommitted") {
+		return {
+			scope: "uncommitted",
+			...(working !== undefined ? { range: { from: working.revision, to: working.revision } } : {}),
+		};
+	}
+	if (scopeParam === "auto") {
+		if (working !== undefined) {
+			return {
+				scope: "uncommitted",
+				range: { from: working.revision, to: working.revision },
+			};
+		}
+		return {
+			scope: "branch",
+			...(branchRange !== undefined ? { range: branchRange } : {}),
+		};
+	}
+	return {
+		scope: "branch",
+		...(branchRange !== undefined ? { range: branchRange } : {}),
+	};
+}
 
 function selectVcsRange(
 	revisions: readonly Revision[],
@@ -2672,26 +3091,139 @@ function selectVcsRange(
 	return { from: oldest.revision, to: newest.revision };
 }
 
+function capGitStatusSnap(subId: string, snap: GitStatusSnap, maxBytes = GIT_STATUS_MAX_JSON_BYTES): GitStatusSnap {
+	const measure = (candidate: GitStatusSnap): number =>
+		Buffer.byteLength(JSON.stringify({ kind: "snap", subId, topic: "git.status", data: candidate }), "utf8");
+	if (measure(snap) <= maxBytes) return snap;
+
+	let lo = 0;
+	let hi = snap.changedFiles.length;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		const candidate: GitStatusSnap = {
+			...snap,
+			changedFiles: snap.changedFiles.slice(0, mid),
+			cut: true,
+		};
+		if (measure(candidate) <= maxBytes) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	let result: GitStatusSnap = {
+		...snap,
+		changedFiles: snap.changedFiles.slice(0, lo),
+		cut: true,
+	};
+	if (measure(result) > maxBytes && result.folders !== undefined && result.folders.length > 0) {
+		let flo = 0;
+		let fhi = result.folders.length;
+		while (flo < fhi) {
+			const mid = (flo + fhi + 1) >> 1;
+			const candidate: GitStatusSnap = {
+				...result,
+				folders: result.folders.slice(0, mid),
+				cut: true,
+			};
+			if (measure(candidate) <= maxBytes) {
+				flo = mid;
+			} else {
+				fhi = mid - 1;
+			}
+		}
+		const trimmedFolders = result.folders.slice(0, flo);
+		const { folders: _oldFolders, ...rest } = result;
+		result = trimmedFolders.length > 0 ? { ...rest, folders: trimmedFolders, cut: true } : { ...rest, cut: true };
+	}
+	return result;
+}
+
+function truncateGitPatchToFrameBudget(
+	text: string,
+	upstreamCut: boolean,
+	maxBytes = GIT_PATCH_MAX_JSON_BYTES,
+): { readonly text: string; readonly cut: boolean } {
+	const envelopeOverhead = 256;
+	const budget = Math.max(0, maxBytes - envelopeOverhead);
+	if (Buffer.byteLength(JSON.stringify(text), "utf8") <= budget) {
+		return { text, cut: upstreamCut };
+	}
+	// Trim at a line boundary so every emitted line is complete.
+	const lineEnds: number[] = [];
+	for (let i = 0; i < text.length; i++) {
+		if (text.charCodeAt(i) === 10) lineEnds.push(i + 1);
+	}
+	if (lineEnds.length > 0) {
+		let lo = 0;
+		let hi = lineEnds.length;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			const candidate = text.slice(0, lineEnds[mid - 1]!);
+			if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= budget) {
+				lo = mid;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		if (lo > 0) {
+			return { text: text.slice(0, lineEnds[lo - 1]!), cut: true };
+		}
+	}
+	// Fallback when even the first line alone exceeds budget: binary search character prefix.
+	let lo = 0;
+	let hi = text.length;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		let cutAt = mid;
+		if (cutAt > 0 && cutAt < text.length) {
+			const code = text.charCodeAt(cutAt - 1);
+			if (code >= 0xd800 && code <= 0xdbff) cutAt--;
+		}
+		if (Buffer.byteLength(JSON.stringify(text.slice(0, cutAt)), "utf8") <= budget) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	let finalCut = lo;
+	if (finalCut > 0 && finalCut < text.length) {
+		const code = text.charCodeAt(finalCut - 1);
+		if (code >= 0xd800 && code <= 0xdbff) finalCut--;
+	}
+	return { text: text.slice(0, finalCut), cut: true };
+}
+
 async function subscribeGitStatus(
 	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
+	subId: string,
 	params: TopicParamsMap["git.status"],
 	emitter: SubscriptionEmitter<"git.status">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
 	try {
 		const session = asSessionId(params.session);
-		const makeUnavailableSnap = (opts?: {
-			readonly reason?: "noFolder";
-			readonly error?: string;
-		}): GitStatusSnap => ({
+		const makeUnavailableSnap = (
+			rev: number,
+			opts?: {
+				readonly reason?: "noFolder";
+				readonly error?: string;
+			},
+		): GitStatusSnap => ({
 			session,
+			rev,
 			state: "unavailable",
 			...(opts?.reason !== undefined ? { reason: opts.reason } : {}),
 			...(opts?.error !== undefined && opts.error !== "" ? { error: opts.error } : {}),
 			changedFiles: [],
 		});
-		const noRepoSnap: GitStatusSnap = { session, state: "noRepository", changedFiles: [] };
+		const makeNoRepoSnap = (rev: number): GitStatusSnap => ({
+			session,
+			rev,
+			state: "noRepository",
+			changedFiles: [],
+		});
 
 		let vcsRef: Reference<typeof Vcs>;
 		try {
@@ -2699,38 +3231,56 @@ async function subscribeGitStatus(
 		} catch (error) {
 			if (isExpectedUnavailable(error)) {
 				const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
-				emitter.emitSnap(makeUnavailableSnap(errText !== undefined ? { error: errText } : undefined));
+				emitter.emitSnap(makeUnavailableSnap(1, errText !== undefined ? { error: errText } : undefined));
 				return bag.dispose;
 			}
 			throw error;
 		}
 		bag.addRef(vcsRef);
 
-		const readGitStatus = async (): Promise<GitStatusSnap> => {
+		const readGitStatus = async (rev: number): Promise<GitStatusSnap> => {
 			const locRes = await resolveSessionLocationDetail(ctx, subCtx, session);
-			if (locRes.kind === "noFolder") return makeUnavailableSnap({ reason: "noFolder" });
+			if (locRes.kind === "noFolder") return makeUnavailableSnap(rev, { reason: "noFolder" });
 			if (locRes.kind === "unavailable") {
-				return makeUnavailableSnap(locRes.error !== undefined ? { error: locRes.error } : undefined);
+				return makeUnavailableSnap(rev, locRes.error !== undefined ? { error: locRes.error } : undefined);
 			}
 			const location = locRes.location;
 			try {
 				const stackRead = await vcsRef.stack({ at: location }, subCtx);
-				if (stackRead.kind === "none") return noRepoSnap;
+				if (stackRead.kind === "none") return makeNoRepoSnap(rev);
 				const { stack } = stackRead;
 				const branch = stack.branch !== "" ? stack.branch : undefined;
 				const baseBranch = stack.base !== null ? stack.base.name : undefined;
-				const range = selectVcsRange(stack.revisions, params.scope);
-				if (range === undefined) {
-					return {
-						session,
-						...(branch !== undefined ? { branch } : {}),
-						...(baseBranch !== undefined ? { baseBranch } : {}),
-						changedFiles: [],
-					};
+				const commits: GitStatusCommit[] = stack.revisions
+					.filter((r) => r.kind === "commit")
+					.map((r) => ({
+						id: r.revision,
+						short: r.short,
+						title: r.title,
+						...(r.author !== "" ? { author: r.author } : {}),
+						...(r.at > 0 ? { at: r.at } : {}),
+					}));
+				const selection = selectGitStatusRange(stack.revisions, params.scope, params.commit);
+				const baseFields = {
+					session,
+					rev,
+					scope: selection.scope,
+					...(selection.commit !== undefined ? { commit: selection.commit } : {}),
+					machine: location.machine,
+					root: stack.root,
+					...(selection.range !== undefined ? { range: selection.range } : {}),
+					...(branch !== undefined ? { branch } : {}),
+					...(baseBranch !== undefined ? { baseBranch } : {}),
+					commits,
+					...(stack.cut === true ? { commitsCut: true as const } : {}),
+				};
+				if (selection.range === undefined) {
+					return capGitStatusSnap(subId, { ...baseFields, changedFiles: [] });
 				}
-				const changed = await vcsRef.files({ at: location, range }, subCtx);
+				const changed = await vcsRef.files({ at: location, range: selection.range }, subCtx);
 				const changedFiles: GitChangedFile[] = changed.files.map((file) => ({
 					path: file.path,
+					...(file.previous !== undefined && file.previous !== "" ? { previous: file.previous } : {}),
 					status: file.status,
 					additions: file.additions,
 					deletions: file.deletions,
@@ -2740,27 +3290,62 @@ async function subscribeGitStatus(
 					path: folder.path,
 					files: folder.files,
 				}));
-				return {
-					session,
-					...(branch !== undefined ? { branch } : {}),
-					...(baseBranch !== undefined ? { baseBranch } : {}),
+				return capGitStatusSnap(subId, {
+					...baseFields,
 					changedFiles,
 					...(folders.length > 0 ? { folders } : {}),
 					...(changed.cut === true ? { cut: true } : {}),
-				};
+				});
 			} catch (error) {
 				if (isExpectedUnavailable(error)) {
 					const errText = error instanceof Error && error.message !== "" ? error.message : undefined;
-					return makeUnavailableSnap(errText !== undefined ? { error: errText } : undefined);
+					return makeUnavailableSnap(rev, errText !== undefined ? { error: errText } : undefined);
 				}
 				throw error;
 			}
 		};
 
-		let currentSnap = await readGitStatus();
-		emitter.emitSnap(currentSnap);
+		let rev = 1;
+		const initialSnap = await readGitStatus(rev);
+		if (bag.closed || subCtx.abortSignal?.aborted) {
+			bag.dispose();
+			return bag.dispose;
+		}
+		emitter.emitSnap(initialSnap);
 
 		// Refresh git status whenever the session's workspace activity advances (a turn or tool round settles).
+		// Multiple activities during an in-flight reread coalesce into one reread after it completes.
+		// Every completed reread pushes `replace_git` with `rev + 1` even if file counts look unchanged.
+		let rereading = false;
+		let dirty = false;
+		const triggerReread = async (): Promise<void> => {
+			if (bag.closed || subCtx.abortSignal?.aborted) return;
+			if (rereading) {
+				dirty = true;
+				return;
+			}
+			rereading = true;
+			try {
+				for (;;) {
+					dirty = false;
+					if (bag.closed || subCtx.abortSignal?.aborted) return;
+					try {
+						const nextRev = rev + 1;
+						const nextSnap = await readGitStatus(nextRev);
+						if (bag.closed || subCtx.abortSignal?.aborted) return;
+						rev = nextRev;
+						const { session: _session, ...rest } = nextSnap;
+						emitter.emitOps([{ op: "replace_git", ...rest }]);
+					} catch {
+						// Transient machine/git error leaves the last known status intact.
+					}
+					if (!dirty || bag.closed || subCtx.abortSignal?.aborted) break;
+				}
+			} finally {
+				rereading = false;
+			}
+		};
+
 		try {
 			const wsRef = await ctx.get(Workspace, { workspace: session });
 			bag.addRef(wsRef);
@@ -2770,26 +3355,7 @@ async function subscribeGitStatus(
 				bag.addWatch(actWatch);
 				actWatch.start(async (call) => {
 					if (bag.closed || call.kind !== "value") return;
-					try {
-						const nextSnap = await readGitStatus();
-						if (bag.closed || sameGitSnap(currentSnap, nextSnap)) return;
-						currentSnap = nextSnap;
-						emitter.emitOps([
-							{
-								op: "replace_git",
-								...(nextSnap.state !== undefined ? { state: nextSnap.state } : {}),
-								...(nextSnap.reason !== undefined ? { reason: nextSnap.reason } : {}),
-								...(nextSnap.error !== undefined ? { error: nextSnap.error } : {}),
-								...(nextSnap.branch !== undefined ? { branch: nextSnap.branch } : {}),
-								...(nextSnap.baseBranch !== undefined ? { baseBranch: nextSnap.baseBranch } : {}),
-								changedFiles: nextSnap.changedFiles,
-								...(nextSnap.folders !== undefined ? { folders: nextSnap.folders } : {}),
-								...(nextSnap.cut === true ? { cut: true } : {}),
-							},
-						]);
-					} catch {
-						// Transient machine/git error leaves the last known status intact.
-					}
+					await triggerReread();
 				});
 			}
 		} catch (error) {
@@ -2801,30 +3367,6 @@ async function subscribeGitStatus(
 		bag.dispose();
 		throw error;
 	}
-}
-
-function sameGitSnap(a: GitStatusSnap, b: GitStatusSnap): boolean {
-	const aFolders = a.folders ?? [];
-	const bFolders = b.folders ?? [];
-	return (
-		a.state === b.state &&
-		a.reason === b.reason &&
-		a.error === b.error &&
-		a.branch === b.branch &&
-		a.baseBranch === b.baseBranch &&
-		(a.cut ?? false) === (b.cut ?? false) &&
-		a.changedFiles.length === b.changedFiles.length &&
-		a.changedFiles.every(
-			(file, idx) =>
-				file.path === b.changedFiles[idx]!.path &&
-				file.status === b.changedFiles[idx]!.status &&
-				file.additions === b.changedFiles[idx]!.additions &&
-				file.deletions === b.changedFiles[idx]!.deletions &&
-				(file.binary ?? false) === (b.changedFiles[idx]!.binary ?? false),
-		) &&
-		aFolders.length === bFolders.length &&
-		aFolders.every((folder, idx) => folder.path === bFolders[idx]!.path && folder.files === bFolders[idx]!.files)
-	);
 }
 
 // ---------------------------------------------------------------------------
@@ -4841,6 +5383,83 @@ async function callInboxRespond(
 	}
 }
 
+async function callFilesList(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["files.list"],
+): Promise<CallResultMap["files.list"]> {
+	const session = asSessionId(params.session);
+	const locRes = await resolveSessionLocationDetail(ctx, callCtx, session);
+	if (locRes.kind !== "found") {
+		throw new ChordError({
+			code: "unavailable",
+			message:
+				(locRes.kind === "unavailable" && locRes.error) ||
+				`No usable machine is available to list files in session ${session}.`,
+		});
+	}
+	const targetPath = resolveFileTargetPath(locRes.location.folder, params.path);
+	const hidden = params.hidden === true;
+	const handle = await openFolderListing(ctx, callCtx, {
+		session,
+		machine: locRes.location.machine,
+		path: targetPath,
+		hidden,
+		screen: `odin:list:${uuidv7()}`,
+	});
+	try {
+		const getOverhead = (proj: FilesTreeStatusProjection): number => filesListEnvelopeBytes(targetPath, proj.total);
+		const settled = await handle.settleAndPage(getOverhead);
+		if (callCtx.abortSignal?.aborted) {
+			throw new ChordError({ code: "aborted", message: "Folder listing was cancelled." });
+		}
+		if (settled.status.state === "unavailable") {
+			throw new ChordError({
+				code: "unavailable",
+				message: settled.status.error ?? `Unable to read folder ${targetPath}.`,
+			});
+		}
+		const { entries } = capFileEntriesToFrameBudget(settled.entries, getOverhead(settled.status));
+		return {
+			path: targetPath,
+			...(settled.status.total !== undefined ? { total: settled.status.total } : {}),
+			entries,
+		};
+	} finally {
+		handle.dispose();
+	}
+}
+
+async function callFilesInfo(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["files.info"],
+): Promise<CallResultMap["files.info"]> {
+	const session = asSessionId(params.session);
+	const locRes = await resolveSessionLocationDetail(ctx, callCtx, session);
+	if (locRes.kind !== "found") {
+		throw new ChordError({
+			code: "unavailable",
+			message:
+				(locRes.kind === "unavailable" && locRes.error) ||
+				`No usable machine is available to inspect files in session ${session}.`,
+		});
+	}
+	const targetPath = resolveFileTargetPath(locRes.location.folder, params.path);
+	const filesRef = await ctx.get(Files, { workspace: session, machine: locRes.location.machine });
+	try {
+		const entry = await filesRef.info({ path: targetPath }, callCtx);
+		const kind: "file" | "dir" = entry.kind === "directory" ? "dir" : "file";
+		return {
+			path: entry.path,
+			kind,
+			...(kind === "file" ? { size: entry.size } : {}),
+		};
+	} finally {
+		filesRef.release();
+	}
+}
+
 async function callFilesRead(
 	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
@@ -4966,6 +5585,33 @@ async function callFilesSearch(
 		};
 	} finally {
 		filesRef.release();
+	}
+}
+
+async function callGitPatch(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["git.patch"],
+): Promise<CallResultMap["git.patch"]> {
+	const session = asSessionId(params.session);
+	const vcsRef = await ctx.get(Vcs, { session });
+	try {
+		const patch = await vcsRef.patch(
+			{
+				at: { machine: params.machine as MachineId, folder: params.root as TypedPath },
+				range: { from: params.from, to: params.to },
+				path: params.path,
+				...(params.previous !== undefined ? { previous: params.previous } : {}),
+			},
+			callCtx,
+		);
+		const { text, cut } = truncateGitPatchToFrameBudget(patch.text, patch.cut === true);
+		return {
+			text,
+			...(cut ? { cut: true as const } : {}),
+		};
+	} finally {
+		vcsRef.release();
 	}
 }
 

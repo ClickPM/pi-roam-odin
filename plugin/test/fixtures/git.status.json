@@ -4,8 +4,25 @@
 	"topic": "git.status",
 	"data": {
 		"session": "ses_alpha_1",
+		"rev": 1,
+		"scope": "uncommitted",
+		"machine": "mach_1",
+		"root": "/repo",
+		"range": {
+			"from": "rev_work",
+			"to": "rev_work"
+		},
 		"branch": "feat/s2b",
 		"baseBranch": "main",
+		"commits": [
+			{
+				"id": "rev_commit_1",
+				"short": "abc1234",
+				"title": "Add change scope support",
+				"author": "Operator",
+				"at": 1766563100000
+			}
+		],
 		"changedFiles": [
 			{
 				"path": "plugin/stream.ts",

@@ -3001,9 +3001,13 @@
       "en": "{count} more items not shown",
       "zh-Hans": "还有 {count} 项未显示"
     },
-    "files.up_folder": {
-      "en": "Parent folder",
-      "zh-Hans": "返回上级"
+    "files.failed_retry": {
+      "en": "{why} · Retry",
+      "zh-Hans": "{why} · 重试"
+    },
+    "files.ellipsis": {
+      "en": "…",
+      "zh-Hans": "…"
     },
     "terminals.load_failed": {
       "en": "Could not load terminals.",

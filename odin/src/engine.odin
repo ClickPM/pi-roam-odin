@@ -436,7 +436,12 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		ui.shell_on_transcript_updated(&v.shell, &v.store, ev.is_snapshot)
 		view_mark_dirty(v)
 
-	case .Files_Updated, .File_Content_Loaded,
+	case .Files_Updated:
+		ui.shell_on_files_tree_updated(&v.shell, &v.store, ev.is_snapshot)
+		flush_shell_effects(v)
+		view_mark_dirty(v)
+
+	case .File_Content_Loaded,
 		.Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated, .Dock_Updated:
 		view_mark_dirty(v)
 
@@ -503,7 +508,17 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			ev.call_stop_error,
 			ev.call_search_files,
 			ev.call_search_partial,
+			ev.call_file_path,
+			ev.call_hidden,
+			ev.call_list_path,
+			ev.call_list_has_total,
+			ev.call_list_total,
+			ev.call_list_entries,
+			ev.call_info_path,
+			ev.call_info_kind,
+			ev.call_info_size,
 		)
+		flush_shell_effects(v)
 		view_mark_dirty(v)
 
 	case .Sub_Error:
@@ -531,7 +546,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			view_mark_dirty(v)
 			return
 		}
-		if !ui.shell_handle_call_error(&v.shell, &v.store, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id, ev.error_code) {
+		if !ui.shell_handle_call_error(&v.shell, &v.store, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id, ev.error_code, ev.call_file_path, ev.call_hidden) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
 			ui.shell_show_toast(&v.shell, msg)
 		}

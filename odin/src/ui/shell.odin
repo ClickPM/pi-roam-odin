@@ -296,6 +296,8 @@ Shell :: struct {
 	session_info_tab:        Session_Info_Tab,
 	selected_file_name:      string,
 	files_browse_path:       string,
+	files_show_hidden:       bool,
+	files_tree:              Files_Tree_State,
 	git_scope:               proto.Git_Scope,
 	git_diff_path:           string,
 	git_diff_commit:         string,
@@ -568,6 +570,7 @@ shell_destroy :: proc(sh: ^Shell) {
 	if len(sh.pref_lang_error) > 0 do delete(sh.pref_lang_error)
 	if len(sh.selected_file_name) > 0 do delete(sh.selected_file_name)
 	if len(sh.files_browse_path) > 0 do delete(sh.files_browse_path)
+	files_tree_destroy(&sh.files_tree)
 	if len(sh.git_diff_path) > 0 do delete(sh.git_diff_path)
 	if len(sh.git_diff_commit) > 0 do delete(sh.git_diff_commit)
 	if len(sh.inbox_selected_id) > 0 do delete(sh.inbox_selected_id)
@@ -2447,16 +2450,58 @@ shell_set_selected_file_name :: proc(sh: ^Shell, name: string) {
 	}
 }
 
-shell_request_file_read :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) -> bool {
+shell_request_file_read :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string, preserve_existing: bool = false) -> bool {
 	if !store.connected || !store.hello_valid {
 		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
 		sh.effects.dirty = true
 		return false
 	}
 	if len(store.active_session_id) == 0 || len(path) == 0 do return false
-	emit_transport_msg(sh, proto.build_call_files_read(store, store.active_session_id, path))
+	emit_transport_msg(sh, proto.build_call_files_read(store, store.active_session_id, path, preserve_existing))
 	sh.effects.dirty = true
 	return true
+}
+
+shell_request_file_info :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: string) -> bool {
+	if !store.connected || !store.hello_valid {
+		shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+		sh.effects.dirty = true
+		return false
+	}
+	if len(store.active_session_id) == 0 || len(path) == 0 do return false
+	frame := proto.build_call_files_info(store, store.active_session_id, path)
+	cid := proto.last_pending_call_id(store)
+	files_tree_clear_link(&sh.files_tree)
+	sh.files_tree.link_call_id = strings.clone(cid)
+	sh.files_tree.link_session_id = strings.clone(store.active_session_id)
+	sh.files_tree.link_path = strings.clone(path)
+	emit_transport_msg(sh, frame)
+	sh.effects.dirty = true
+	return true
+}
+
+shell_toggle_files_hidden :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	sh.files_show_hidden = !sh.files_show_hidden
+	// Keep old root & expanded folder contents on screen until the new snapshot arrives.
+	_ = store
+	sh.effects.dirty = true
+}
+
+shell_refresh_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if store == nil do return
+	shell_request_topic_retry(sh, .Files_Tree)
+	if store.connected && store.hello_valid && len(store.active_session_id) > 0 {
+		if store.open_file_status == .Ready && len(store.open_file_path) > 0 && store.open_file_session == store.active_session_id {
+			_ = shell_request_file_read(sh, store, store.open_file_path, preserve_existing = true)
+		} else if store.open_file_status == .Failed && len(store.open_file_req_path) > 0 {
+			_ = shell_request_file_read(sh, store, store.open_file_req_path, preserve_existing = false)
+		}
+	}
+	sh.effects.dirty = true
+}
+
+shell_on_files_tree_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_snapshot: bool) {
+	files_tree_on_root_updated(sh, store, is_snapshot)
 }
 
 @(private)
@@ -2485,7 +2530,7 @@ shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 		sh.git_scope = .Uncommitted
 	}
 
-	// Reset per-session browse/diff selection and entry fold overrides.
+	// Reset per-session browse/diff selection, files tree state, and entry fold overrides.
 	if len(sh.files_browse_path) > 0 {
 		delete(sh.files_browse_path)
 		sh.files_browse_path = ""
@@ -2493,6 +2538,10 @@ shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 	if len(sh.selected_file_name) > 0 {
 		delete(sh.selected_file_name)
 		sh.selected_file_name = ""
+	}
+	files_tree_clear(&sh.files_tree)
+	if sh.dropdown.open && sh.dropdown.kind == .Files_Path {
+		dropdown_close(&sh.dropdown)
 	}
 	if len(sh.git_diff_path) > 0 {
 		delete(sh.git_diff_path)
@@ -2825,6 +2874,11 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		mention_popup_close(&sh.mention_popup, dismiss_trigger = false)
 		sh.effects.dirty = true
 	}
+	if sh.dropdown.open && sh.dropdown.kind == .Files_Path {
+		dropdown_close(&sh.dropdown)
+		sh.effects.dirty = true
+	}
+	files_tree_on_disconnect(sh)
 	if sh.decline.state == .Sending {
 		sh.decline.disconnected_while_sending = true
 		if len(sh.decline.call_id) > 0 {
@@ -3171,9 +3225,28 @@ shell_handle_call_result :: proc(
 	call_stop_error: string = "",
 	call_search_files: []proto.File_Search_Item = nil,
 	call_search_partial: bool = false,
+	call_file_path: string = "",
+	call_hidden: bool = false,
+	call_list_path: string = "",
+	call_list_has_total: bool = false,
+	call_list_total: int = 0,
+	call_list_entries: []proto.File_Entry = nil,
+	call_info_path: string = "",
+	call_info_kind: string = "",
+	call_info_size: int = 0,
 ) {
 	if call_kind == .Files_Search {
 		shell_handle_files_search_result(sh, store, call_id, call_target_id, call_search_files, call_search_partial)
+		return
+	}
+	if call_kind == .Files_List {
+		req_path := len(call_file_path) > 0 ? call_file_path : call_list_path
+		files_tree_handle_list_result(sh, store, call_id, call_target_id, req_path, call_hidden, call_list_has_total, call_list_total, call_list_entries)
+		return
+	}
+	if call_kind == .Files_Info {
+		_ = call_info_size
+		files_tree_handle_info_result(sh, store, call_id, call_target_id, call_info_path, call_info_kind)
 		return
 	}
 	// B3: Only match reject results as decline success; approve results must never trigger "Declined".
@@ -3334,9 +3407,19 @@ shell_handle_call_error :: proc(
 	error_msg: string,
 	call_target_id: string = "",
 	error_code: string = "",
+	call_file_path: string = "",
+	call_hidden: bool = false,
 ) -> bool {
 	if call_kind == .Files_Search {
 		shell_handle_files_search_error(sh, store, call_id, call_target_id, error_code, error_msg)
+		return true
+	}
+	if call_kind == .Files_List {
+		files_tree_handle_list_error(sh, store, call_id, call_target_id, call_file_path, call_hidden, error_msg)
+		return true
+	}
+	if call_kind == .Files_Info {
+		files_tree_handle_info_error(sh, store, call_id, call_target_id, error_msg)
 		return true
 	}
 	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
@@ -3626,7 +3709,15 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		palette_refresh_locale(&sh.palette, store, &sh.catalog, &sh.i18n)
 	}
 	if sh.dropdown.open {
-		dropdown_refresh_locale(&sh.dropdown, store, &sh.i18n)
+		if sh.dropdown.kind == .Files_Path {
+			vp := panes_visible(&sh.panes, sh.win_w)
+			if store.route_kind != .Coding_Session || !(.Files in vp.mask) || !store.connected || !store.hello_valid || len(store.active_session_id) == 0 {
+				dropdown_close(&sh.dropdown)
+			}
+		}
+		if sh.dropdown.open {
+			dropdown_refresh_locale(&sh.dropdown, store, &sh.i18n)
+		}
 	}
 
 	// Apply live hover theme preview when browsing themes inside Level 2/3 menus
@@ -6623,6 +6714,10 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		navigate_to_coding(sh, store)
 		panes_open_tab(&sh.panes, act.pane)
 		shell_sync_composer_visibility(sh, store)
+	case .Files_Set_Browse_Path:
+		shell_set_files_browse_path(sh, store, act.arg_str)
+	case .Files_Toggle_Hidden:
+		shell_toggle_files_hidden(sh, store)
 	case .Split_Pane_Right:
 		navigate_to_coding(sh, store)
 		panes_split_right(&sh.panes, .Session_Info)

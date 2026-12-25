@@ -1,0 +1,57 @@
+{
+	"kind": "ops",
+	"subId": "s8",
+	"ops": [
+		{
+			"op": "replace_tree",
+			"path": "/home/ann/work",
+			"total": 7,
+			"home": "/home/ann",
+			"reach": ["/home/ann/work", "/home/ann/uploads_1"],
+			"entries": [
+				{
+					"name": "locked",
+					"path": "/home/ann/work/locked",
+					"kind": "dir"
+				},
+				{
+					"name": "many",
+					"path": "/home/ann/work/many",
+					"kind": "dir"
+				},
+				{
+					"name": "sub",
+					"path": "/home/ann/work/sub",
+					"kind": "dir"
+				},
+				{
+					"name": "link_broken",
+					"path": "/home/ann/work/link_broken",
+					"kind": "file",
+					"size": 6,
+					"link": true
+				},
+				{
+					"name": "link_to_dir",
+					"path": "/home/ann/work/link_to_dir",
+					"kind": "file",
+					"size": 6,
+					"link": true
+				},
+				{
+					"name": "link_to_file",
+					"path": "/home/ann/work/link_to_file",
+					"kind": "file",
+					"size": 6,
+					"link": true
+				},
+				{
+					"name": "visible.txt",
+					"path": "/home/ann/work/visible.txt",
+					"kind": "file",
+					"size": 6
+				}
+			]
+		}
+	]
+}

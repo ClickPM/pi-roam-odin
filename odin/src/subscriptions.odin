@@ -48,6 +48,7 @@ Topic_Params :: struct {
 	path:         string,          // files.tree, git.diff
 	commit:       string,          // git.diff
 	scope:        proto.Git_Scope, // git.status, git.diff (defaults to .Uncommitted)
+	hidden:       bool,            // files.tree (S7-A)
 }
 
 Desired_Topic :: struct {
@@ -186,6 +187,7 @@ derive_desired_subscriptions :: proc(
 				params = Topic_Params{
 					session = active_session,
 					path    = sh.files_browse_path,
+					hidden  = sh.files_show_hidden,
 				},
 			}
 		}
@@ -272,7 +274,7 @@ topic_params_changed :: proc(tk: proto.Topic_Kind, prev, next: Topic_Params) -> 
 		}
 		return false
 	case .Files_Tree:
-		return prev.session != next.session || prev.path != next.path
+		return prev.session != next.session || prev.path != next.path || prev.hidden != next.hidden
 	case .Git_Status:
 		return prev.session != next.session || prev.scope != next.scope
 	case .Terminals_List, .Session_Info, .Models_List, .Session_Dock:
@@ -346,9 +348,16 @@ sub_manager_reconcile :: proc(
 		}
 		m.retry_needed -= {tk}
 
-		// E8: clear stale topic data only when parameters actually changed; preserve data on same-param resub.
+		// E8 + S7-A A5: clear stale topic data only when parameters actually changed.
+		// For `files.tree`, toggling `hidden` on the same `(session, path)` keeps old content on screen
+		// until the fresh snapshot arrives.
 		if params_changed_from_last {
-			proto.store_clear_topic_data(store, tk)
+			keep_files_on_hidden_toggle := tk == .Files_Tree &&
+				m.last_params[tk].session == d.params.session &&
+				m.last_params[tk].path == d.params.path
+			if !keep_files_on_hidden_toggle {
+				proto.store_clear_topic_data(store, tk)
+			}
 		}
 
 		frame := build_sub_for_topic(store, tk, d.params)
@@ -373,7 +382,7 @@ build_sub_for_topic :: proc(store: ^proto.Stream_Store, tk: proto.Topic_Kind, p:
 	case .Transcript_Entries:
 		return proto.build_sub_transcript(store, p.session, p.conversation)
 	case .Files_Tree:
-		return proto.build_sub_files_tree(store, p.session, p.path)
+		return proto.build_sub_files_tree(store, p.session, p.path, p.hidden)
 	case .Git_Status:
 		return proto.build_sub_git_status(store, p.session, p.scope)
 	case .Git_Diff:
@@ -415,6 +424,7 @@ free_topic_params :: proc(p: ^Topic_Params) {
 	replace_owned_str(&p.path, "")
 	replace_owned_str(&p.commit, "")
 	p.scope = .Uncommitted
+	p.hidden = false
 }
 
 @(private = "file")
@@ -425,6 +435,7 @@ clone_topic_params :: proc(dst: ^Topic_Params, src: Topic_Params) {
 	replace_owned_str(&dst.path, src.path)
 	replace_owned_str(&dst.commit, src.commit)
 	dst.scope = src.scope
+	dst.hidden = src.hidden
 }
 
 @(private = "file")

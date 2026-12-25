@@ -281,6 +281,7 @@ File_Entry :: struct {
 	path: string,
 	kind: string, // "file" | "dir"
 	size: int,
+	link: bool,
 }
 
 Files_Read_State :: enum u8 {
@@ -529,6 +530,8 @@ Pending_Call_Kind :: enum {
 	Archive_Session,
 	Inbox_Respond,
 	Files_Read,
+	Files_List,
+	Files_Info,
 	Files_Search,
 	Terminals_Create,
 	Terminals_Close,
@@ -551,6 +554,7 @@ Pending_Call :: struct {
 	target_id:     string, // session_id or project_id ("" = root workspace for ~new)
 	send_seq:      u64,    // per-target monotonic send counter for ordered put-back (D2)
 	item_id:       i64,    // queued item id for .Transcript_Withdraw
+	hidden:        bool,   // hidden flag for .Files_List
 }
 
 Hello_Frame :: struct {
@@ -622,6 +626,14 @@ Stream_Event :: struct {
 	call_restart_needed:  bool,
 	call_search_files:    []File_Search_Item, // temp-allocated items for .Files_Search result
 	call_search_partial:  bool,               // partial: true for .Files_Search result
+	call_hidden:          bool,               // hidden flag for .Files_List
+	call_list_path:       string,             // path for .Files_List result
+	call_list_has_total:  bool,               // total present for .Files_List result
+	call_list_total:      int,                // total for .Files_List result
+	call_list_entries:    []File_Entry,       // temp-allocated entries for .Files_List result
+	call_info_path:       string,             // resolved path for .Files_Info result
+	call_info_kind:       string,             // "file" | "dir" for .Files_Info result
+	call_info_size:       int,                // size for .Files_Info result
 	created_id:           string,
 	created_route:        string,
 	error_code:           string,
@@ -684,9 +696,12 @@ Stream_Store :: struct {
 	files_has_total:      bool,
 	files_session:        string,
 	files_path:           string,
-	files_root_path:      string, // working folder path returned when browsing root (upper bound for "up")
+	files_root_path:      string, // working folder path returned when browsing root
 	files_root_session:   string, // session owning `files_root_path` (L5)
 	files_sub_has_path:   bool,   // true when current `files.tree` subscription requested an explicit `path` (L5)
+	files_home:           string, // machine home directory from `files.tree` (`HomeRead.kind === "found"`)
+	files_reach:          [dynamic]string, // readable folders when caller has Read (not Use) on machine
+	files_snap_rev:       u64,    // monotonic counter bumped on every `files.tree` snap / replace_tree
 	files_entries:        [dynamic]File_Entry,
 	open_file_session:    string,
 	open_file_path:       string,
@@ -797,6 +812,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.files_path)
 	free_str(&s.files_root_path)
 	free_str(&s.files_root_session)
+	free_str(&s.files_home)
 	free_str(&s.open_file_session)
 	free_str(&s.open_file_path)
 	free_str(&s.open_file_content)
@@ -831,6 +847,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	delete(s.inbox_history)
 	clear_files(s)
 	delete(s.files_entries)
+	delete(s.files_reach)
 	clear_git_changed(s)
 	delete(s.git_changed_files)
 	delete(s.git_changed_folders)
@@ -937,6 +954,8 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		free_str(&s.files_error)
 		free_str(&s.files_session)
 		free_str(&s.files_path)
+		free_str(&s.files_home)
+		s.files_snap_rev += 1
 		if len(s.open_file_session) > 0 && s.open_file_session != s.active_session_id {
 			store_clear_open_file(s)
 		}
@@ -1108,6 +1127,7 @@ next_call_id :: proc(
 	send_seq: u64 = 0,
 	file_path: string = "",
 	item_id: i64 = 0,
+	hidden: bool = false,
 ) -> string {
 	id := fmt.aprintf("c%d", s.next_call_num)
 	s.next_call_num += 1
@@ -1121,6 +1141,7 @@ next_call_id :: proc(
 		target_id     = len(target_id) > 0 ? strings.clone(target_id) : "",
 		send_seq      = send_seq,
 		item_id       = item_id,
+		hidden        = hidden,
 	})
 	return id
 }
@@ -1966,7 +1987,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "result":
 		call_id := get_str(obj, "callId")
-		call_kind, call_decision, _, call_is_new, call_target_id, call_send_seq, call_file_path, call_item := pop_pending_call(s, call_id)
+		call_kind, call_decision, _, call_is_new, call_target_id, call_send_seq, call_file_path, call_item, call_hidden := pop_pending_call(s, call_id)
 		ev.kind = .Call_Result
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
 		ev.call_kind = call_kind
@@ -1976,6 +1997,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		ev.call_target_id = call_target_id
 		ev.call_send_seq = call_send_seq
 		ev.call_item = call_item
+		ev.call_hidden = call_hidden
 		if data_v, has_data := obj["data"]; has_data {
 			if data_obj, is_obj := data_v.(json.Object); is_obj {
 				#partial switch call_kind {
@@ -1993,18 +2015,62 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 					   (call_target_id != s.open_file_req_session || call_file_path != s.open_file_req_path) {
 						return Stream_Event{kind = .None}
 					}
+					new_path := get_str(data_obj, "path")
+					new_content := get_str(data_obj, "content")
+					new_lang := get_str(data_obj, "language")
+					new_binary := get_bool(data_obj, "binary")
+					new_too_large := get_bool(data_obj, "tooLarge")
+					new_truncated := get_bool(data_obj, "truncated")
+					new_size := get_int(data_obj, "size")
+					changed := s.open_file_status != .Ready ||
+						s.open_file_session != call_target_id ||
+						s.open_file_path != new_path ||
+						s.open_file_content != new_content ||
+						s.open_file_binary != new_binary ||
+						s.open_file_too_large != new_too_large ||
+						s.open_file_truncated != new_truncated ||
+						s.open_file_size != new_size
 					replace_str(&s.open_file_session, call_target_id)
-					replace_str(&s.open_file_path, get_str(data_obj, "path"))
-					replace_str(&s.open_file_content, get_str(data_obj, "content"))
-					replace_str(&s.open_file_language, get_str(data_obj, "language"))
-					s.open_file_binary = get_bool(data_obj, "binary")
-					s.open_file_too_large = get_bool(data_obj, "tooLarge")
-					s.open_file_truncated = get_bool(data_obj, "truncated")
-					s.open_file_size = get_int(data_obj, "size")
+					replace_str(&s.open_file_path, new_path)
+					replace_str(&s.open_file_content, new_content)
+					replace_str(&s.open_file_language, new_lang)
+					s.open_file_binary = new_binary
+					s.open_file_too_large = new_too_large
+					s.open_file_truncated = new_truncated
+					s.open_file_size = new_size
 					s.open_file_status = .Ready
 					free_str(&s.open_file_error)
-					s.open_file_rev += 1
+					if changed {
+						s.open_file_rev += 1
+					}
 					ev.kind = .File_Content_Loaded
+				case .Files_List:
+					ev.call_list_path = strings.clone(get_str(data_obj, "path"), context.temp_allocator)
+					if _, has_total := data_obj["total"]; has_total {
+						ev.call_list_has_total = true
+						ev.call_list_total = get_int(data_obj, "total")
+					}
+					if env_v, has_e := data_obj["entries"]; has_e {
+						if arr, is_arr := env_v.(json.Array); is_arr && len(arr) > 0 {
+							items := make([dynamic]File_Entry, 0, len(arr), context.temp_allocator)
+							for item in arr {
+								if eo, is_o := item.(json.Object); is_o {
+									append(&items, File_Entry{
+										name = strings.clone(get_str(eo, "name"), context.temp_allocator),
+										path = strings.clone(get_str(eo, "path"), context.temp_allocator),
+										kind = strings.clone(get_str(eo, "kind"), context.temp_allocator),
+										size = get_int(eo, "size"),
+										link = get_bool(eo, "link"),
+									})
+								}
+							}
+							ev.call_list_entries = items[:]
+						}
+					}
+				case .Files_Info:
+					ev.call_info_path = strings.clone(get_str(data_obj, "path"), context.temp_allocator)
+					ev.call_info_kind = strings.clone(get_str(data_obj, "kind"), context.temp_allocator)
+					ev.call_info_size = get_int(data_obj, "size")
 				case .Settings_Toggle_Plugin:
 					if _, has_pa := data_obj["pendingApply"]; has_pa {
 						s.settings_pending_apply = get_int(data_obj, "pendingApply")
@@ -2088,7 +2154,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 			ev.error_message = strings.clone(message, context.temp_allocator)
 			return ev
 		}
-		call_kind, call_decision, call_text, call_is_new, call_target_id, call_send_seq, call_file_path, call_item := pop_pending_call(s, call_id)
+		call_kind, call_decision, call_text, call_is_new, call_target_id, call_send_seq, call_file_path, call_item, call_hidden := pop_pending_call(s, call_id)
 		if call_kind == .Files_Read {
 			if len(call_target_id) > 0 && len(call_file_path) > 0 &&
 			   (call_target_id != s.open_file_req_session || call_file_path != s.open_file_req_path) {
@@ -2113,6 +2179,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		ev.call_target_id = call_target_id
 		ev.call_send_seq = call_send_seq
 		ev.call_item = call_item
+		ev.call_hidden = call_hidden
 		ev.error_code = strings.clone(code, context.temp_allocator)
 		ev.error_message = strings.clone(message, context.temp_allocator)
 	}
@@ -2278,6 +2345,20 @@ apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
 		s.files_has_total = false
 		s.files_total = 0
 	}
+	if hv := get_str(data, "home"); len(hv) > 0 {
+		replace_str(&s.files_home, hv)
+	} else {
+		free_str(&s.files_home)
+	}
+	if rv, has_r := data["reach"]; has_r {
+		if arr, is_arr := rv.(json.Array); is_arr {
+			for item in arr {
+				if sv, is_s := item.(json.String); is_s && len(sv) > 0 {
+					append(&s.files_reach, strings.clone(string(sv)))
+				}
+			}
+		}
+	}
 	if ev, has_e := data["entries"]; has_e {
 		if arr, is_arr := ev.(json.Array); is_arr {
 			for item in arr {
@@ -2287,11 +2368,13 @@ apply_files_snap :: proc(s: ^Stream_Store, data: json.Object) {
 						path = strings.clone(get_str(eo, "path")),
 						kind = strings.clone(get_str(eo, "kind")),
 						size = get_int(eo, "size"),
+						link = get_bool(eo, "link"),
 					})
 				}
 			}
 		}
 	}
+	s.files_snap_rev += 1
 }
 
 @(private)
@@ -2963,7 +3046,7 @@ build_sub_transcript :: proc(s: ^Stream_Store, session_id: string, conversation:
 	return strings.to_string(b)
 }
 
-build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string = "", allocator := context.allocator) -> string {
+build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string = "", hidden: bool = false, allocator := context.allocator) -> string {
 	sub_id := next_sub_id(s, context.temp_allocator)
 	store_begin_topic_sub(s, .Files_Tree, sub_id)
 	replace_str(&s.files_session, session_id)
@@ -2978,6 +3061,9 @@ build_sub_files_tree :: proc(s: ^Stream_Store, session_id: string, path: string 
 	if len(path) > 0 {
 		strings.write_string(&b, `,"path":`)
 		write_json_string(&b, path)
+	}
+	if hidden {
+		strings.write_string(&b, `,"hidden":true`)
 	}
 	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
@@ -3271,20 +3357,23 @@ build_call_inbox_respond :: proc(s: ^Stream_Store, item_id, decision: string, no
 	return strings.to_string(b)
 }
 
-build_call_files_read :: proc(s: ^Stream_Store, session_id, path: string, allocator := context.allocator) -> string {
+build_call_files_read :: proc(s: ^Stream_Store, session_id, path: string, preserve_existing: bool = false, allocator := context.allocator) -> string {
 	replace_str(&s.open_file_req_session, session_id)
 	replace_str(&s.open_file_req_path, path)
-	replace_str(&s.open_file_session, session_id)
-	replace_str(&s.open_file_path, path)
-	free_str(&s.open_file_content)
-	free_str(&s.open_file_language)
-	free_str(&s.open_file_error)
-	s.open_file_binary = false
-	s.open_file_too_large = false
-	s.open_file_truncated = false
-	s.open_file_size = 0
-	s.open_file_status = .Loading
-	s.open_file_rev += 1
+	keep := preserve_existing && s.open_file_status == .Ready && s.open_file_session == session_id && s.open_file_path == path
+	if !keep {
+		replace_str(&s.open_file_session, session_id)
+		replace_str(&s.open_file_path, path)
+		free_str(&s.open_file_content)
+		free_str(&s.open_file_language)
+		free_str(&s.open_file_error)
+		s.open_file_binary = false
+		s.open_file_too_large = false
+		s.open_file_truncated = false
+		s.open_file_size = 0
+		s.open_file_status = .Loading
+		s.open_file_rev += 1
+	}
 
 	call_id := next_call_id(s, .Files_Read, target_id = session_id, file_path = path)
 	defer delete(call_id)
@@ -3294,6 +3383,41 @@ build_call_files_read :: proc(s: ^Stream_Store, session_id, path: string, alloca
 	strings.write_string(&b, `{"kind":"call","callId":`)
 	write_json_string(&b, call_id)
 	strings.write_string(&b, `,"method":"files.read","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"path":`)
+	write_json_string(&b, path)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_files_list :: proc(s: ^Stream_Store, session_id, path: string, hidden: bool = false, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Files_List, target_id = session_id, file_path = path, hidden = hidden)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"files.list","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"path":`)
+	write_json_string(&b, path)
+	if hidden {
+		strings.write_string(&b, `,"hidden":true`)
+	}
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_files_info :: proc(s: ^Stream_Store, session_id, path: string, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Files_Info, target_id = session_id, file_path = path)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"files.info","params":{"session":`)
 	write_json_string(&b, session_id)
 	strings.write_string(&b, `,"path":`)
 	write_json_string(&b, path)
@@ -3919,6 +4043,7 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 	send_seq: u64,
 	file_path: string,
 	item_id: i64,
+	hidden: bool,
 ) {
 	for i := 0; i < len(s.pending_calls); i += 1 {
 		if s.pending_calls[i].call_id == call_id {
@@ -3926,6 +4051,7 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 			target_is_new = s.pending_calls[i].target_is_new
 			send_seq = s.pending_calls[i].send_seq
 			item_id = s.pending_calls[i].item_id
+			hidden = s.pending_calls[i].hidden
 			if len(s.pending_calls[i].decision) > 0 {
 				decision = strings.clone(s.pending_calls[i].decision, context.temp_allocator)
 			}
@@ -3944,10 +4070,10 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 			free_str(&s.pending_calls[i].file_path)
 			free_str(&s.pending_calls[i].target_id)
 			ordered_remove(&s.pending_calls, i)
-			return kind, decision, text, target_is_new, target_id, send_seq, file_path, item_id
+			return kind, decision, text, target_is_new, target_id, send_seq, file_path, item_id, hidden
 		}
 	}
-	return .Generic, "", "", false, "", 0, "", 0
+	return .Generic, "", "", false, "", 0, "", 0, false
 }
 
 @(private)
@@ -4040,6 +4166,10 @@ clear_files :: proc(s: ^Stream_Store) {
 		free_str(&f.kind)
 	}
 	clear(&s.files_entries)
+	for &r in s.files_reach {
+		free_str(&r)
+	}
+	clear(&s.files_reach)
 }
 
 @(private)

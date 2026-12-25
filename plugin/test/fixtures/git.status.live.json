@@ -1,0 +1,92 @@
+{
+	"kind": "snap",
+	"subId": "s4",
+	"topic": "git.status",
+	"data": {
+		"session": "ses_live",
+		"rev": 1,
+		"scope": "branch",
+		"machine": "mach_live",
+		"root": "/work",
+		"range": {
+			"from": "commit_live_1",
+			"to": "work_live"
+		},
+		"branch": "feat/s7",
+		"baseBranch": "main",
+		"commits": [
+			{
+				"id": "commit_live_2",
+				"short": "c2short",
+				"title": "Second commit",
+				"author": "Ann",
+				"at": 1767225600000
+			},
+			{
+				"id": "commit_live_1",
+				"short": "c1short",
+				"title": "Feature changes",
+				"author": "Ann",
+				"at": 1767225600000
+			}
+		],
+		"changedFiles": [
+			{
+				"path": "added.txt",
+				"status": "added",
+				"additions": 2,
+				"deletions": 0
+			},
+			{
+				"path": "bin.dat",
+				"status": "added",
+				"additions": 0,
+				"deletions": 0,
+				"binary": true
+			},
+			{
+				"path": "delete.txt",
+				"status": "deleted",
+				"additions": 0,
+				"deletions": 1
+			},
+			{
+				"path": "modify.txt",
+				"status": "modified",
+				"additions": 2,
+				"deletions": 1
+			},
+			{
+				"path": "no_newline.txt",
+				"status": "modified",
+				"additions": 1,
+				"deletions": 1
+			},
+			{
+				"path": "renamed_file.txt",
+				"previous": "rename_me.txt",
+				"status": "renamed",
+				"additions": 1,
+				"deletions": 1
+			},
+			{
+				"path": "script.sh",
+				"status": "modified",
+				"additions": 0,
+				"deletions": 0
+			},
+			{
+				"path": "space 中文.txt",
+				"status": "modified",
+				"additions": 1,
+				"deletions": 0
+			},
+			{
+				"path": "untracked.txt",
+				"status": "added",
+				"additions": 1,
+				"deletions": 0
+			}
+		]
+	}
+}

@@ -1,0 +1,7 @@
+{
+	"kind": "result",
+	"callId": "c1",
+	"data": {
+		"text": "diff --git a/rename_me.txt b/renamed_file.txt\nsimilarity index 80%\nrename from rename_me.txt\nrename to renamed_file.txt\nindex 5449ef7..0d3ed03 100644\n--- a/rename_me.txt\n+++ b/renamed_file.txt\n@@ -2,7 +2,7 @@ row 1\n row 2\n row 3\n row 4\n-row 5\n+row 5 edited\n row 6\n row 7\n row 8\n"
+	}
+}

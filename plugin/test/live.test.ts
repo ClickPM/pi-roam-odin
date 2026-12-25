@@ -2,8 +2,9 @@
 // upstream's. The S3 frames here are the shared fixtures the Odin parser is tested on.
 
 import assert from "node:assert/strict";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT, type SessionId } from "@earendil-works/pi-roam/v1";
 import { AgentConversation, ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
@@ -766,6 +767,333 @@ describe("the data plane on a real Pi", () => {
 				cacheHitRate: 0.5,
 			});
 			fresh.close();
+		});
+	});
+
+	it("tracks real git branches, commits, renames, binary/mode/unicode/no-eol files, and matches git diff via git.patch (S7-A A3)", async () => {
+		await withPi(["Ready."], async ({ ann }) => {
+			const session = await answered(ann, "Hello");
+			const folder = await folderOf(ann, session);
+			const gitEnv = {
+				...process.env,
+				GIT_AUTHOR_NAME: "Ann",
+				GIT_AUTHOR_EMAIL: "ann@example.com",
+				GIT_COMMITTER_NAME: "Ann",
+				GIT_COMMITTER_EMAIL: "ann@example.com",
+				GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
+				GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_CONFIG_GLOBAL: "/dev/null",
+			};
+			const git = (args: readonly string[]): string =>
+				execFileSync("git", args, { cwd: folder, env: gitEnv, encoding: "utf8" });
+
+			git(["init", "-b", "main"]);
+			await writeFile(join(folder, "modify.txt"), "line1\nline2\nline3\n");
+			await writeFile(join(folder, "delete.txt"), "to be deleted\n");
+			await writeFile(
+				join(folder, "rename_me.txt"),
+				`${Array.from({ length: 10 }, (_, i) => `row ${i + 1}`).join("\n")}\n`,
+			);
+			await writeFile(join(folder, "script.sh"), "#!/bin/sh\necho hi\n");
+			await writeFile(join(folder, "no_newline.txt"), "before");
+			await writeFile(join(folder, "space 中文.txt"), "hello\n");
+			git(["add", "."]);
+			git(["commit", "-m", "Base commit"]);
+			const baseHash = git(["rev-parse", "HEAD"]).trim();
+
+			git(["checkout", "-b", "feat/s7"]);
+			await writeFile(join(folder, "modify.txt"), "line1\nline2-edited\nline3\n");
+			await writeFile(join(folder, "added.txt"), "brand new\n");
+			await unlink(join(folder, "delete.txt"));
+			await unlink(join(folder, "rename_me.txt"));
+			await writeFile(
+				join(folder, "renamed_file.txt"),
+				`${Array.from({ length: 10 }, (_, i) => (i === 4 ? "row 5 edited" : `row ${i + 1}`)).join("\n")}\n`,
+			);
+			await writeFile(join(folder, "bin.dat"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]));
+			await chmod(join(folder, "script.sh"), 0o755);
+			await writeFile(join(folder, "no_newline.txt"), "after");
+			await writeFile(join(folder, "space 中文.txt"), "hello\nworld\n");
+			git(["add", "-A"]);
+			git(["commit", "-m", "Feature changes"]);
+			const commit1Hash = git(["rev-parse", "HEAD"]).trim();
+
+			await writeFile(join(folder, "added.txt"), "brand new\nsecond line\n");
+			git(["add", "added.txt"]);
+			git(["commit", "-m", "Second commit"]);
+			const commit2Hash = git(["rev-parse", "HEAD"]).trim();
+
+			// Uncommitted modification + untracked file.
+			await writeFile(join(folder, "modify.txt"), "line1\nline2-edited\nline3\nuncommitted\n");
+			await writeFile(join(folder, "untracked.txt"), "untracked line\n");
+
+			// 1. scope: "auto" picks uncommitted because working tree has changes.
+			const autoSub = await ann.sub("git.status", { session, scope: "auto" });
+			assert.equal(autoSub.snap.state, undefined);
+			assert.equal(autoSub.snap.rev, 1);
+			assert.equal(autoSub.snap.scope, "uncommitted");
+			assert.equal(autoSub.snap.branch, "feat/s7");
+			assert.equal(autoSub.snap.baseBranch, "main");
+			assert.ok(autoSub.snap.machine);
+			assert.equal(autoSub.snap.root, folder);
+			assert.ok(autoSub.snap.range);
+			assert.deepEqual(
+				autoSub.snap.changedFiles.map((f) => [f.path, f.status]),
+				[
+					["modify.txt", "modified"],
+					["untracked.txt", "added"],
+				],
+			);
+			assert.deepEqual(
+				autoSub.snap.commits?.map((c) => c.title),
+				["Second commit", "Feature changes"],
+			);
+			autoSub.close();
+
+			// 2. scope: "branch" returns full branch + working tree changes.
+			const branchSub = await ann.sub("git.status", { session, scope: "branch" });
+			assert.equal(branchSub.snap.scope, "branch");
+			assert.equal(branchSub.snap.rev, 1);
+			const byPath = new Map(branchSub.snap.changedFiles.map((f) => [f.path, f]));
+			assert.equal(byPath.get("modify.txt")?.status, "modified");
+			assert.equal(byPath.get("added.txt")?.status, "added");
+			assert.equal(byPath.get("delete.txt")?.status, "deleted");
+			assert.equal(byPath.get("renamed_file.txt")?.status, "renamed");
+			assert.equal(byPath.get("renamed_file.txt")?.previous, "rename_me.txt");
+			assert.equal(byPath.get("renamed_file.txt")?.additions, 1);
+			assert.equal(byPath.get("renamed_file.txt")?.deletions, 1);
+			assert.equal(byPath.get("bin.dat")?.binary, true);
+			assert.equal(byPath.get("script.sh")?.status, "modified");
+			assert.equal(byPath.get("script.sh")?.additions, 0);
+			assert.equal(byPath.get("script.sh")?.deletions, 0);
+			assert.equal(byPath.get("space 中文.txt")?.status, "modified");
+			assert.equal(byPath.get("no_newline.txt")?.status, "modified");
+			assert.equal(byPath.get("untracked.txt")?.status, "added");
+
+			// 3. Single commit view (`commit: commit1Hash`).
+			const commit1Sub = await ann.sub("git.status", { session, scope: "auto", commit: commit1Hash });
+			assert.equal(commit1Sub.snap.scope, "branch");
+			assert.equal(commit1Sub.snap.commit, commit1Hash);
+			assert.deepEqual(commit1Sub.snap.range, { from: commit1Hash, to: commit1Hash });
+			assert.ok(!commit1Sub.snap.changedFiles.some((f) => f.path === "untracked.txt"));
+			assert.equal(
+				commit1Sub.snap.changedFiles.find((f) => f.path === "renamed_file.txt")?.previous,
+				"rename_me.txt",
+			);
+
+			// 4. Verify git.patch for every file in Commit 1 matches direct `git diff` in the same repo.
+			const machine = commit1Sub.snap.machine!;
+			const root = commit1Sub.snap.root!;
+			const range = commit1Sub.snap.range!;
+			let renamePatchFrame: unknown;
+			for (const file of commit1Sub.snap.changedFiles) {
+				const frame = await ann.tryCall("git.patch", {
+					session,
+					machine,
+					root,
+					from: range.from,
+					to: range.to,
+					path: file.path,
+					...(file.previous !== undefined ? { previous: file.previous } : {}),
+				});
+				assert.equal(frame.kind, "result", `${file.path}: ${frame.code} ${frame.message}`);
+				const patchData = frame.data as { readonly text: string; readonly cut?: true };
+				const paths = file.previous !== undefined ? [file.previous, file.path] : [file.path];
+				const expected = git([
+					"-c",
+					"core.quotepath=off",
+					"-c",
+					"diff.noprefix=false",
+					"-c",
+					"diff.mnemonicprefix=false",
+					"diff",
+					"--no-color",
+					"--no-ext-diff",
+					"--no-textconv",
+					"-M",
+					"--unified=3",
+					baseHash,
+					commit1Hash,
+					"--",
+					...paths,
+				]);
+				assert.equal(patchData.text, expected, `git.patch mismatch for ${file.path}`);
+				if (file.path === "renamed_file.txt") {
+					renamePatchFrame = frame;
+					const bodyLines = patchData.text.split("\n");
+					assert.equal(
+						bodyLines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length,
+						1,
+						"Renamed file must have 1 added line, not whole-file add",
+					);
+					assert.equal(
+						bodyLines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length,
+						1,
+						"Renamed file must have 1 deleted line",
+					);
+				}
+			}
+
+			// 5. Generate shared live fixtures (`git.status.live.json` & `git.patch.json`) with sanitized paths/hashes.
+			// Replace `folder` before `session` because `folder` ends with `/${session}`.
+			const c1 = branchSub.snap.commits!.find((c) => c.id === commit1Hash)!;
+			const c2 = branchSub.snap.commits!.find((c) => c.id === commit2Hash)!;
+			const gitNames: Record<string, string> = {
+				[folder]: "/work",
+				[session]: "ses_live",
+				[machine]: "mach_live",
+				[commit1Hash]: "commit_live_1",
+				[commit2Hash]: "commit_live_2",
+				[c1.short]: "c1short",
+				[c2.short]: "c2short",
+				...(branchSub.snap.range?.to && branchSub.snap.range.to !== commit2Hash
+					? { [branchSub.snap.range.to]: "work_live" }
+					: {}),
+			};
+			await matchesFixture("git.status.live.json", branchSub.frame, gitNames, {
+				subId: "s4",
+				at: 1_767_225_600_000,
+			});
+			assert.ok(renamePatchFrame !== undefined);
+			await matchesFixture("git.patch.json", renamePatchFrame as object, {}, { callId: "c1" });
+
+			branchSub.close();
+			commit1Sub.close();
+		});
+	});
+
+	it("lists >200 entries, toggles hidden files, resolves symlinks, handles unreadable dirs, reads parent dirs, and enforces reach for read-only members (S7-A A3)", async () => {
+		await withPi(["Ready."], async ({ ann, join: joinPi }) => {
+			const session = await answered(ann, "Hello");
+			const folder = await folderOf(ann, session);
+			const parentFolder = dirname(folder);
+
+			// Build real directory fixture inside session folder.
+			const manyDir = join(folder, "many");
+			const subDir = join(folder, "sub");
+			const lockedDir = join(folder, "locked");
+			await mkdir(manyDir, { recursive: true });
+			await mkdir(subDir, { recursive: true });
+			await mkdir(lockedDir, { recursive: true });
+
+			await Promise.all(
+				Array.from({ length: 205 }, (_, i) =>
+					writeFile(join(manyDir, `item_${String(i + 1).padStart(3, "0")}.txt`), "x\n"),
+				),
+			);
+			await writeFile(join(folder, ".hidden_file"), "secret\n");
+			await writeFile(join(folder, "visible.txt"), "hello\n");
+			await writeFile(join(subDir, "inside.txt"), "inside\n");
+			await symlink(join(folder, "visible.txt"), join(folder, "link_to_file"));
+			await symlink(subDir, join(folder, "link_to_dir"));
+			await symlink(join(folder, "missing_target"), join(folder, "link_broken"));
+			await symlink(join(subDir, "inside.txt"), join(subDir, "sub_link"));
+			await chmod(lockedDir, 0o000);
+
+			try {
+				// 1. Directory with > 200 entries is read completely via `more` paging.
+				const manyList = await ann.call("files.list", { session, path: manyDir });
+				assert.equal(manyList.total, 205);
+				assert.equal(manyList.entries.length, 205);
+				assert.equal(manyList.entries[0]?.name, "item_001.txt");
+				assert.equal(manyList.entries.at(-1)?.name, "item_205.txt");
+
+				// 2. Hidden files toggle (`hidden: false` vs `hidden: true`).
+				const withoutHidden = await ann.call("files.list", { session, path: folder, hidden: false });
+				assert.ok(!withoutHidden.entries.some((e) => e.name === ".hidden_file"));
+				assert.ok(withoutHidden.entries.some((e) => e.name === "visible.txt"));
+
+				const withHidden = await ann.call("files.list", { session, path: folder, hidden: true });
+				assert.ok(withHidden.entries.some((e) => e.name === ".hidden_file"));
+
+				// 3. Symlinks appear as kind:"file", link:true; files.info resolves all 3 cases.
+				const linkFile = withoutHidden.entries.find((e) => e.name === "link_to_file");
+				const linkDir = withoutHidden.entries.find((e) => e.name === "link_to_dir");
+				const linkBroken = withoutHidden.entries.find((e) => e.name === "link_broken");
+				assert.deepEqual([linkFile?.kind, linkFile?.link], ["file", true]);
+				assert.deepEqual([linkDir?.kind, linkDir?.link], ["file", true]);
+				assert.deepEqual([linkBroken?.kind, linkBroken?.link], ["file", true]);
+
+				assert.deepEqual(await ann.call("files.info", { session, path: join(folder, "link_to_file") }), {
+					path: join(folder, "visible.txt"),
+					kind: "file",
+					size: 6,
+				});
+				assert.deepEqual(await ann.call("files.info", { session, path: join(folder, "link_to_dir") }), {
+					path: subDir,
+					kind: "dir",
+				});
+				const brokenErr = await ann.tryCall("files.info", { session, path: join(folder, "link_broken") });
+				assert.equal(brokenErr.kind, "error");
+				assert.ok((brokenErr.message ?? "").length > 0);
+
+				// 4. Unreadable directory returns error with upstream details (when running non-root).
+				if (typeof process.getuid === "function" && process.getuid() !== 0) {
+					const lockedRes = await ann.tryCall("files.list", { session, path: lockedDir });
+					assert.equal(lockedRes.kind, "error");
+					assert.ok((lockedRes.message ?? "").length > 0);
+				}
+
+				// 5. Parent directory outside session folder is readable by owner.
+				const parentRes = await ann.call("files.list", { session, path: parentFolder });
+				assert.ok(parentRes.entries.length > 0);
+
+				// 6. Owner files.tree receives async `home` via replace_tree (and no `reach` since owner has Use).
+				const ownerTree = await ann.sub("files.tree", { session });
+				const ownerMeta = await ownerTree.op("replace_tree", (op) => op.home !== undefined);
+				assert.ok(ownerMeta.home && ownerMeta.home.length > 0);
+				assert.equal(ownerMeta.reach, undefined);
+				ownerTree.close();
+
+				// 7. Read-only member (`viewer`) receives `reach` and gets upstream's error reading outside `reach`.
+				const vic = await joinPi("Vic", "viewer");
+				const vicTree = await vic.sub("files.tree", { session });
+				const vicMeta = await vicTree.op(
+					"replace_tree",
+					(op) => op.reach !== undefined && op.reach.length > 0 && op.home !== undefined,
+				);
+				assert.ok(vicMeta.reach!.includes(folder));
+
+				const outsideRes = await vic.tryCall("files.list", { session, path: parentFolder });
+				assert.equal(outsideRes.kind, "error");
+				assert.match(outsideRes.message ?? "", /outside|folder|machine/i);
+
+				// 8. Generate shared live fixtures (`files.tree.live.json` & `files.list.json`) with sanitized paths.
+				const realHome = vicMeta.home!;
+				const sanitizeNames: Record<string, string> = {};
+				// Replace longer paths before shorter prefixes so no temp path or username leaks.
+				const orderedReplacements: Array<[string, string]> = [
+					[folder, "/home/ann/work"] as [string, string],
+					...vicMeta
+						.reach!.filter((r) => r !== folder)
+						.map((r, i): [string, string] => [r, `/home/ann/uploads_${i + 1}`]),
+					[realHome, "/home/ann"] as [string, string],
+					[session, "ses_live"] as [string, string],
+				].sort((a, b) => b[0].length - a[0].length);
+				for (const [k, v] of orderedReplacements) sanitizeNames[k] = v;
+
+				const treeWithMetaFrame = {
+					kind: "ops",
+					subId: "s8",
+					ops: [vicMeta],
+				};
+				await matchesFixture("files.tree.live.json", treeWithMetaFrame, sanitizeNames, {
+					subId: "s8",
+					size: 6,
+				});
+
+				const subListFrame = await ann.tryCall("files.list", { session, path: subDir });
+				assert.equal(subListFrame.kind, "result");
+				await matchesFixture("files.list.json", subListFrame, sanitizeNames, {
+					callId: "c1",
+					size: 7,
+				});
+
+				vicTree.close();
+			} finally {
+				await chmod(lockedDir, 0o755);
+			}
 		});
 	});
 });

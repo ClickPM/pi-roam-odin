@@ -10,6 +10,7 @@ import { describe, it } from "node:test";
 import {
 	type Contract,
 	type Ctx,
+	epochOf,
 	forbidden,
 	NO_TIME,
 	type PiRoamPrincipal,
@@ -61,6 +62,7 @@ import {
 	type StreamSocketLike,
 	SUBAGENTS_SETTLE_MS,
 	type SubscriptionEmitter,
+	selectGitStatusRange,
 	summarizeSubagents,
 	truncateUtf8,
 } from "../stream.ts";
@@ -2121,5 +2123,198 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 		const emptyRes = await backend.call("files.search", { session: "ses_1", query: "" }, abort.signal);
 		assert.deepEqual(emptyRes, { files: [] });
 		assert.equal(openRefs, 0);
+	});
+
+	it("validates S7-A §2.8 client frames (files.tree hidden, files.list, files.info, git.status auto/commit, git.patch)", () => {
+		const ft = parseClientFrame(
+			JSON.stringify({ kind: "sub", subId: "s1", topic: "files.tree", params: { session: "ses_1", hidden: true } }),
+		);
+		assert.equal(ft.ok, true);
+		if (ft.ok && ft.frame.kind === "sub") {
+			assert.deepEqual(ft.frame.params, { session: "ses_1", hidden: true });
+		}
+		assert.equal(
+			parseClientFrame(
+				JSON.stringify({
+					kind: "sub",
+					subId: "s1",
+					topic: "files.tree",
+					params: { session: "ses_1", hidden: "yes" },
+				}),
+			).ok,
+			false,
+		);
+
+		const fl = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "c1",
+				method: "files.list",
+				params: { session: "ses_1", path: "/repo/src", hidden: true },
+			}),
+		);
+		assert.equal(fl.ok, true);
+		if (fl.ok && fl.frame.kind === "call") {
+			assert.deepEqual(fl.frame.params, { session: "ses_1", path: "/repo/src", hidden: true });
+		}
+		assert.equal(
+			parseClientFrame(
+				JSON.stringify({ kind: "call", callId: "c1", method: "files.list", params: { session: "ses_1" } }),
+			).ok,
+			false,
+		);
+
+		const fi = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "c2",
+				method: "files.info",
+				params: { session: "ses_1", path: "/repo/link" },
+			}),
+		);
+		assert.equal(fi.ok, true);
+		assert.equal(
+			parseClientFrame(
+				JSON.stringify({
+					kind: "call",
+					callId: "c2",
+					method: "files.info",
+					params: { session: "ses_1", path: "" },
+				}),
+			).ok,
+			false,
+		);
+
+		const gs = parseClientFrame(
+			JSON.stringify({
+				kind: "sub",
+				subId: "s2",
+				topic: "git.status",
+				params: { session: "ses_1", scope: "auto", commit: "c_abc" },
+			}),
+		);
+		assert.equal(gs.ok, true);
+		if (gs.ok && gs.frame.kind === "sub") {
+			assert.deepEqual(gs.frame.params, { session: "ses_1", scope: "auto", commit: "c_abc" });
+		}
+		assert.equal(
+			parseClientFrame(
+				JSON.stringify({
+					kind: "sub",
+					subId: "s2",
+					topic: "git.status",
+					params: { session: "ses_1", scope: "bad" },
+				}),
+			).ok,
+			false,
+		);
+
+		const gp = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "c3",
+				method: "git.patch",
+				params: {
+					session: "ses_1",
+					machine: "m1",
+					root: "/repo",
+					from: "rev1",
+					to: "rev2",
+					path: "b.txt",
+					previous: "a.txt",
+				},
+			}),
+		);
+		assert.equal(gp.ok, true);
+		if (gp.ok && gp.frame.kind === "call") {
+			assert.deepEqual(gp.frame.params, {
+				session: "ses_1",
+				machine: "m1",
+				root: "/repo",
+				from: "rev1",
+				to: "rev2",
+				path: "b.txt",
+				previous: "a.txt",
+			});
+		}
+		assert.equal(
+			parseClientFrame(
+				JSON.stringify({
+					kind: "call",
+					callId: "c3",
+					method: "git.patch",
+					params: { session: "ses_1", machine: "m1", root: "/repo", from: "rev1", to: "rev2" },
+				}),
+			).ok,
+			false,
+		);
+	});
+
+	it("S7-A A2: selectGitStatusRange handles auto, uncommitted, branch, valid/stale commit, and empty repo", () => {
+		const work = {
+			revision: "WORK",
+			kind: "working" as const,
+			short: "",
+			title: "",
+			author: "Ann",
+			at: epochOf(100),
+		};
+		const c2 = {
+			revision: "rev_2",
+			kind: "commit" as const,
+			short: "2222222",
+			title: "Second",
+			author: "Ann",
+			at: epochOf(90),
+		};
+		const c1 = {
+			revision: "rev_1",
+			kind: "commit" as const,
+			short: "1111111",
+			title: "First",
+			author: "Ann",
+			at: epochOf(80),
+		};
+
+		// 1. auto with working + commits -> uncommitted
+		assert.deepEqual(selectGitStatusRange([work, c2, c1], "auto"), {
+			scope: "uncommitted",
+			range: { from: "WORK", to: "WORK" },
+		});
+		// 2. auto without working (commits only) -> branch
+		assert.deepEqual(selectGitStatusRange([c2, c1], "auto"), {
+			scope: "branch",
+			range: { from: "rev_1", to: "rev_2" },
+		});
+		// 3. auto with ONLY working -> uncommitted
+		assert.deepEqual(selectGitStatusRange([work], "auto"), {
+			scope: "uncommitted",
+			range: { from: "WORK", to: "WORK" },
+		});
+		// 4. valid commit overrides scope ("auto" or "uncommitted") and resolves to scope: "branch" + commit
+		assert.deepEqual(selectGitStatusRange([work, c2, c1], "uncommitted", "rev_1"), {
+			scope: "branch",
+			commit: "rev_1",
+			range: { from: "rev_1", to: "rev_1" },
+		});
+		assert.deepEqual(selectGitStatusRange([work, c2, c1], "auto", "rev_2"), {
+			scope: "branch",
+			commit: "rev_2",
+			range: { from: "rev_2", to: "rev_2" },
+		});
+		// 5. stale commit not in revisions -> ignored, falls back to "branch"
+		assert.deepEqual(selectGitStatusRange([work, c2, c1], "uncommitted", "rev_rebased_away"), {
+			scope: "branch",
+			range: { from: "rev_1", to: "WORK" },
+		});
+		// 6. empty repository -> range omitted
+		assert.deepEqual(selectGitStatusRange([], "auto"), { scope: "branch" });
+		assert.deepEqual(selectGitStatusRange([], "uncommitted"), { scope: "uncommitted" });
+		assert.deepEqual(selectGitStatusRange([], "branch", "rev_missing"), { scope: "branch" });
+		// 7. omitted scope -> "branch" (legacy default preserved)
+		assert.deepEqual(selectGitStatusRange([work, c2, c1], undefined), {
+			scope: "branch",
+			range: { from: "rev_1", to: "WORK" },
+		});
 	});
 });

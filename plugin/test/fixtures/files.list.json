@@ -1,0 +1,23 @@
+{
+	"kind": "result",
+	"callId": "c1",
+	"data": {
+		"path": "/home/ann/work/sub",
+		"total": 2,
+		"entries": [
+			{
+				"name": "inside.txt",
+				"path": "/home/ann/work/sub/inside.txt",
+				"kind": "file",
+				"size": 7
+			},
+			{
+				"name": "sub_link",
+				"path": "/home/ann/work/sub/sub_link",
+				"kind": "file",
+				"size": 7,
+				"link": true
+			}
+		]
+	}
+}

@@ -26,6 +26,7 @@ build_pane_state_view :: proc(
 	retry_file_read: bool = false,
 	classic_route: string = "",
 	fill_height: bool = true,
+	retry_link_info: bool = false,
 ) {
 	wrap := ui_make_box_f(&sh.ui, {}, "%s_wrap", id_prefix)
 	wrap.style.size = {ui_pct(1.0, 0.0), fill_height ? ui_grow(1.0, 0.0) : ui_children_sum(1.0)}
@@ -72,7 +73,7 @@ build_pane_state_view :: proc(
 		dt.style.text_align = .Center
 	}
 
-	has_retry := retry_topics != {} || retry_file_read
+	has_retry := retry_topics != {} || retry_file_read || retry_link_info
 	has_classic := len(classic_route) > 0
 	if has_retry || has_classic {
 		acts := ui_make_box_f(&sh.ui, {}, "%s_acts", id_prefix)
@@ -87,6 +88,8 @@ build_pane_state_view :: proc(
 			if rsig.clicked {
 				if !store.connected || !store.hello_valid {
 					shell_show_toast(sh, shell_tr(sh, .Status_Not_Connected), 0)
+				} else if retry_link_info {
+					_ = shell_request_file_info(sh, store, sh.files_tree.link_path)
 				} else if retry_file_read {
 					_ = shell_request_file_read(sh, store, store.open_file_req_path)
 				} else {
