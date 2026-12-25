@@ -15,7 +15,7 @@
 
 1. **专注官方内置 GUI 重制与定制**：用 **Odin** 与 **WebGPU (`vendor:wgpu`)** 硬件加速引擎重新打磨官方自带核心工作台（Coding 会话、文件树、Git Diff、收件箱、持久终端、Home 与设置等），并在重制版 GUI 之上演进专属视觉工艺与交互定制；官方生态中由智能体动态热改/生成的第三方插件视图与 `html-widgets` 仍由底层经典 WebView 原样承接。
 2. **插件提供数据、100% 零分叉**：上游仓库 [`earendil-works/pi`](https://github.com/earendil-works/pi) 作为只读子模块 (`vendor/pi`，当前跟踪 **`v1.11.0`**) 挂载，不改上游任何一行源码。所有面向重制版 GUI 的实时数据流与控制面 RPC 均由标准插件 [`clickpm.odin`](plugin/) 通过 `@earendil-works/pi-roam/v1/*` 官方契约提供；macOS 宿主直接 `import PiKit` (`apps/roam-mac/PiKit`)；Windows 宿主直接引用 `Pi.Core` (`apps/roam-windows/Pi.Core`) 并原样链接 `PiWindow`。
-3. **保留官方外壳与双引擎同窗锁步切换**：进程生命周期、多实例切换器 (`PiSwitcher`)、Radius 远程实例、登录遮罩 (`Cover`) 全部沿用官方实现。同一窗口内按下 `F5`（macOS 支持 `⌥⌘G`）或点击标题栏按钮即可在「Odin 重制版 GUI」与「官方经典 WebView」之间无闪烁瞬切，共享同一登录会话与导航路由。
+3. **保留官方外壳与双引擎同窗锁步切换**：进程生命周期、多实例切换器 (`PiSwitcher`)、Radius 远程实例、登录遮罩 (`Cover`) 全部沿用官方实现。同一窗口内按下 `F5`（macOS 支持 `⌥⌘G`）或点击标题栏按钮即可在「Odin 重制版 GUI」与「官方经典 WebView」之间无闪烁瞬切，共享同一登录会话与导航路由。重制模式下正文、文件与 Diff 支持拖选复制（`⌘C` / `Ctrl+C`），对话选区支持引用回复（`⌥⌘Q` / `Ctrl+Alt+Q`）。
 
 ---
 

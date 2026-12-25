@@ -36,6 +36,7 @@ ui_layout :: proc(ctx: ^UI_Context) {
 	ctx.root.rect = Rect{0, 0, ctx.root.computed_size[0], ctx.root.computed_size[1]}
 	ctx.root.scissor_rect = root_clip
 	layout_position_children(ctx, ctx.root, root_clip)
+	ctx.layout_done_frame = ctx.frame_index
 
 	// Update interactive scrollbar thumb dragging if active.
 	handle_scrollbar_drag(ctx, ctx.root)
@@ -862,7 +863,7 @@ emit_box_subtree :: proc(
 	if (.Scroll_Y in box.flags) && box.view_bounds.y > rect_h(box.rect) + 2.0 {
 		thumb_r, ok := compute_vscrollbar_thumb(box)
 		if ok {
-			is_hot := rect_contains(thumb_r, ctx.mouse) || ui_key_eq(ctx.scrollbar_drag_key, box.key)
+			is_hot := (rect_contains(thumb_r, ctx.mouse) && !ui_point_occluded(ctx, ctx.mouse, box.effective_layer, include_local_controls = true)) || ui_key_eq(ctx.scrollbar_drag_key, box.key)
 			sb_col := is_hot ? theme.scrollbar_active_color : theme.scrollbar_bar_color
 			dl_push_rect(dl, thumb_r, color_with_alpha(sb_col, sb_col.a * eff_opacity), SCROLLBAR_THUMB_RAD, clip)
 		}
@@ -931,36 +932,40 @@ handle_scrollbar_drag :: proc(ctx: ^UI_Context, box: ^UI_Box) {
 		thumb_r, ok := compute_vscrollbar_thumb(box)
 		if ok {
 			hit_r := Rect{thumb_r.x0 - 4.0, thumb_r.y0, thumb_r.x1 + 4.0, thumb_r.y1}
-			if ctx.mouse_pressed[1] && rect_contains(hit_r, ctx.mouse) {
+			if ctx.mouse_pressed[1] && rect_contains(hit_r, ctx.mouse) && !ui_point_occluded(ctx, ctx.mouse, box.effective_layer, include_local_controls = true) {
 				ctx.scrollbar_drag_key = box.key
 				ctx.scrollbar_drag_off = ctx.mouse.y - thumb_r.y0
 				ctx.scrollbar_drag_last_y = ctx.mouse.y
 			}
 			if ui_key_eq(ctx.scrollbar_drag_key, box.key) && ctx.mouse_down[1] {
-				vh := rect_h(box.rect)
-				ch := box.view_bounds.y
-				max_sy := max(0.0, ch - vh)
-				// C8: Holding the scrollbar steady must NEVER overwrite scroll position when content grows.
-				// Only recompute scroll position when the pointer actually moves.
-				if abs(ctx.mouse.y - ctx.scrollbar_drag_last_y) > 0.01 {
-					ctx.scrollbar_drag_last_y = ctx.mouse.y
-					track_h := max(12.0, vh - 8.0)
-					thumb_h := clamp(track_h * (vh / ch), 24.0, track_h)
-					travel := max(1.0, track_h - thumb_h)
-					ratio := clamp((ctx.mouse.y - ctx.scrollbar_drag_off - (box.rect.y0 + 4.0)) / travel, 0.0, 1.0)
-					// Direct thumb manipulation is always instantaneous (1:1), never eased.
-					new_sy := ratio * max_sy
-					if abs(new_sy - box.scroll.y) > 0.01 {
-						box.scroll.y = new_sy
-						box.scroll_target.y = new_sy
-						ctx.animating = true
-					} else {
-						box.scroll.y = new_sy
-						box.scroll_target.y = new_sy
-					}
+				if ui_point_occluded(ctx, ctx.mouse, box.effective_layer) {
+					ctx.scrollbar_drag_key = ui_key_null()
 				} else {
-					box.scroll.y = clamp(box.scroll.y, 0.0, max_sy)
-					box.scroll_target.y = box.scroll.y
+					vh := rect_h(box.rect)
+					ch := box.view_bounds.y
+					max_sy := max(0.0, ch - vh)
+					// C8: Holding the scrollbar steady must NEVER overwrite scroll position when content grows.
+					// Only recompute scroll position when the pointer actually moves.
+					if abs(ctx.mouse.y - ctx.scrollbar_drag_last_y) > 0.01 {
+						ctx.scrollbar_drag_last_y = ctx.mouse.y
+						track_h := max(12.0, vh - 8.0)
+						thumb_h := clamp(track_h * (vh / ch), 24.0, track_h)
+						travel := max(1.0, track_h - thumb_h)
+						ratio := clamp((ctx.mouse.y - ctx.scrollbar_drag_off - (box.rect.y0 + 4.0)) / travel, 0.0, 1.0)
+						// Direct thumb manipulation is always instantaneous (1:1), never eased.
+						new_sy := ratio * max_sy
+						if abs(new_sy - box.scroll.y) > 0.01 {
+							box.scroll.y = new_sy
+							box.scroll_target.y = new_sy
+							ctx.animating = true
+						} else {
+							box.scroll.y = new_sy
+							box.scroll_target.y = new_sy
+						}
+					} else {
+						box.scroll.y = clamp(box.scroll.y, 0.0, max_sy)
+						box.scroll_target.y = box.scroll.y
+					}
 				}
 			}
 		}

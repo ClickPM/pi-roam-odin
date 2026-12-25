@@ -1067,14 +1067,20 @@ test_s5b_b6_links_wrapped_drag_cancel_a11y_and_dangerous :: proc(t: ^testing.T) 
 	}
 	testing.expectf(t, underline_hits >= len(l0_segs), "hovering segment 0 must underline all %d wrapped segments, got %d", len(l0_segs), underline_hits)
 
-	// 2. Press on segment 0, release on segment 1 (SAME wrapped link) -> opens ONCE!
+	// 2. Click segment 0 directly -> opens ONCE!
 	s5b_pointer(v, 1, 1, seg0_x, seg0_y, 5.2)
-	s5b_pointer(v, 0, 0, seg1_x, seg1_y, 5.21)
-	s5b_pointer(v, 2, 1, seg1_x, seg1_y, 5.22)
+	s5b_pointer(v, 2, 1, seg0_x, seg0_y, 5.21)
 	testing.expect_value(t, len(hs.open_externals), 1)
 	if len(hs.open_externals) >= 1 {
 		testing.expect_value(t, hs.open_externals[0], "https://example.com/%E6%96%87%E6%A1%A3/guide?a=1&b=2")
 	}
+
+	// 2b. D7: Press on segment 0, drag (> 3dp) to segment 1 of the SAME wrapped link -> selects text, MUST NOT open!
+	s5b_pointer(v, 1, 1, seg0_x, seg0_y, 5.22)
+	s5b_pointer(v, 0, 0, seg1_x, seg1_y, 5.23)
+	s5b_pointer(v, 2, 1, seg1_x, seg1_y, 5.24)
+	testing.expect_value(t, len(hs.open_externals), 1)
+	testing.expect(t, v.shell.selection.active, "D7: dragging across a link must select text instead of opening it")
 
 	// 3. Click segment 1 directly -> opens ONCE!
 	s5b_pointer(v, 1, 1, seg1_x, seg1_y, 5.3)

@@ -565,6 +565,34 @@ static class OdinKeyForwarding
 	public const uint ModAlt = 4u;
 	public const uint ModMeta = 8u;
 	public const uint VkProcessKey = 0xE5u;
+	public const uint ToUnicodeNoStateChange = 0x4u;
+
+	/// <summary>
+	/// On Windows, AltGr is reported as Ctrl+Alt. When both Ctrl and Alt are held and the active
+	/// keyboard layout translates the key to a visible character (or dead key), strip Ctrl and Alt
+	/// so Odin treats it as character input instead of a Ctrl+Alt shortcut (e.g. Polish ń/ć, German @).
+	/// </summary>
+	public static uint StripAltGrModifiers(uint modifiers, int toUnicodeResult, ReadOnlySpan<char> translated)
+	{
+		bool hasCtrlAlt = (modifiers & (ModCtrl | ModAlt)) == (ModCtrl | ModAlt);
+		if (!hasCtrlAlt) return modifiers;
+
+		if (toUnicodeResult < 0)
+			return modifiers & ~(ModCtrl | ModAlt);
+
+		if (toUnicodeResult > 0)
+		{
+			int count = Math.Min(toUnicodeResult, translated.Length);
+			for (int i = 0; i < count; i++)
+			{
+				char ch = translated[i];
+				if (ch >= 0x20 && ch != 0x7F && !char.IsControl(ch))
+					return modifiers & ~(ModCtrl | ModAlt);
+			}
+		}
+
+		return modifiers;
+	}
 
 	public static bool IsPasteShortcut(uint vk, uint modifiers)
 	{

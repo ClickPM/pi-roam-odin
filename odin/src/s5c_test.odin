@@ -334,10 +334,29 @@ test_s5c_c7_a11y_name_is_plain_text :: proc(t: ^testing.T) {
 
 @(test)
 test_s5c_c4_hostile_linear_scaling :: proc(t: ^testing.T) {
-	// C4: Check 4x length scaling stays roughly linear (ratio << 10, vs 15-28x for quadratic)
+	// C4: Check 4x length scaling stays roughly linear (ratio < 10, vs 15-28x for quadratic)
 	// across &, [, <, ![, *a ... b*, ~~a ... b~~.
+	// Warm up each length once and take the minimum across multiple runs so OS scheduling
+	// jitter on CI cannot cause spurious single-sample spikes.
 	patterns := []string{"&", "[", "<", "![", "*a ", "~~a "}
 	tails    := []string{"",  "",  "",  "",   "b*",  "b~~"}
+	REPS :: 5
+	measure_min_us :: proc(input: string) -> f64 {
+		// Warm up once before timing.
+		warm := ui.md_parse(input)
+		ui.md_doc_destroy(&warm)
+
+		best: f64 = 1e18
+		for _ in 0 ..< REPS {
+			t0 := time.tick_now()
+			d := ui.md_parse(input)
+			dt := max(time.duration_microseconds(time.tick_since(t0)), 1.0)
+			ui.md_doc_destroy(&d)
+			if dt < best do best = dt
+		}
+		return best
+	}
+
 	for pi in 0 ..< len(patterns) {
 		build_input :: proc(pat, tail: string, total_bytes: int) -> string {
 			b: strings.Builder
@@ -356,18 +375,11 @@ test_s5c_c4_hostile_linear_scaling :: proc(t: ^testing.T) {
 		small := build_input(patterns[pi], tails[pi], 12_000)
 		large := build_input(patterns[pi], tails[pi], 48_000)
 
-		t0 := time.tick_now()
-		d1 := ui.md_parse(small)
-		dt_small := max(time.duration_microseconds(time.tick_since(t0)), 1.0)
-		ui.md_doc_destroy(&d1)
-
-		t1 := time.tick_now()
-		d2 := ui.md_parse(large)
-		dt_large := max(time.duration_microseconds(time.tick_since(t1)), 1.0)
-		ui.md_doc_destroy(&d2)
+		dt_small := measure_min_us(small)
+		dt_large := measure_min_us(large)
 
 		ratio := dt_large / dt_small
-		testing.expectf(t, ratio < 10.0, "C4 pattern %q: 4x input scaled by %.2fx (small=%.1fus, large=%.1fus)", patterns[pi], ratio, dt_small, dt_large)
+		testing.expectf(t, ratio < 10.0, "C4 pattern %q: 4x input scaled by %.2fx (min small=%.1fus, min large=%.1fus)", patterns[pi], ratio, dt_small, dt_large)
 	}
 }
 

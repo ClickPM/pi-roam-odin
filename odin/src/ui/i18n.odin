@@ -155,6 +155,7 @@ I18n_Key :: enum u16 {
 	Menu_Open_Session_Settings,
 	Menu_Open_Plugins,
 	Menu_Workspace_View,
+	Menu_Quote_In_Reply,
 
 	// palette.*
 	Palette_Title,
@@ -573,6 +574,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Menu_Open_Session_Settings  = "menu.open_session_settings",
 	.Menu_Open_Plugins           = "menu.open_plugins",
 	.Menu_Workspace_View         = "menu.workspace_view",
+	.Menu_Quote_In_Reply         = "menu.quote_in_reply",
 
 	.Palette_Title               = "palette.title",
 	.Palette_Search_Label        = "palette.search_label",

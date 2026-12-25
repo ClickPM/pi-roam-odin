@@ -127,6 +127,8 @@ Menu_Action_Kind :: enum u8 {
 	Archive_Session,
 	Navigate_Route,
 	Select_Session,
+	Copy_Selection,
+	Quote_Selection,
 }
 
 Menu_Action :: struct {
@@ -310,6 +312,8 @@ Menu_State :: struct {
 	in_coding:                 bool,
 	can_zoom_pane:             bool,
 	can_close_pane:            bool,
+	has_selection_copy:        bool,
+	has_selection_quote:       bool,
 	built_locale:              Locale,
 	built_pseudo:              bool,
 	levels:                    [MENU_MAX_LEVELS]Menu_Level,
@@ -357,6 +361,8 @@ menu_close :: proc(m: ^Menu_State) -> (restore_theme_id: string) {
 	m.open = false
 	m.show_search = false
 	m.show_safe_triangle_visual = false
+	m.has_selection_copy = false
+	m.has_selection_quote = false
 	m.scheduled_wakeup_at_s = 0
 	m.pending_wakeup_ms = 0
 	if len(m.search_query) > 0 {
@@ -393,10 +399,14 @@ menu_open_quick :: proc(
 	catalog: ^Theme_Catalog,
 	i18n: ^I18n_State,
 	with_search: bool = false,
+	has_sel_copy: bool = false,
+	has_sel_quote: bool = false,
 ) {
 	_ = menu_close(m)
 	m.open = true
 	m.show_search = with_search
+	m.has_selection_copy = has_sel_copy
+	m.has_selection_quote = has_sel_quote
 	m.last_cursor = anchor
 	m.context_is_pinned = false
 	if i18n != nil {
@@ -417,7 +427,7 @@ menu_open_quick :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = sub
-	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
+	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.has_selection_copy, m.has_selection_quote)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = with_search)
 }
 
@@ -523,7 +533,7 @@ menu_refresh_locale :: proc(
 	for li in 0 ..< MENU_MAX_LEVELS {
 		lvl := &m.levels[li]
 		if !lvl.open || lvl.sub_id == .None do continue
-		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane)
+		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.has_selection_copy, m.has_selection_quote)
 	}
 }
 
@@ -1008,7 +1018,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, i18n: ^I1
 				chev.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
 			} else if len(item.shortcut) > 0 {
 				sc := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##msc_%d_%d", li, idx)
-				sc.text = ui_frame_string(ctx, format_shortcut(m.platform, item.shortcut))
+				sc.text = ui_frame_string(ctx, menu_format_shortcut(m.platform, item.shortcut))
 				sc.style.size = {ui_text_sz(2.0, 1.0), ui_px(MENU_ITEM_HEIGHT_DP, 1.0)}
 				sc.style.font = {size_dp = 9.5}
 				sc.style.text_color = theme.text_muted_color
@@ -1114,6 +1124,29 @@ sync_child_submenu :: proc(
 	parent.safe_tri.aim_timestamp_s = now_s
 }
 
+// Formats macOS-canonical shortcut labels in exact Windows `Ctrl+Alt+Shift+Key` order (D9).
+@(private)
+menu_format_shortcut :: proc(platform: proto.Platform_Kind, mac_shortcut: string, allocator := context.temp_allocator) -> string {
+	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
+	if is_mac || len(mac_shortcut) == 0 do return mac_shortcut
+	has_ctrl := strings.contains(mac_shortcut, "⌘")
+	has_alt := strings.contains(mac_shortcut, "⌥")
+	has_shift := strings.contains(mac_shortcut, "⇧")
+	if !has_ctrl && !has_alt && !has_shift {
+		return mac_shortcut
+	}
+	b: strings.Builder
+	strings.builder_init(&b, 0, len(mac_shortcut) + 12, allocator)
+	if has_ctrl do strings.write_string(&b, "Ctrl+")
+	if has_alt do strings.write_string(&b, "Alt+")
+	if has_shift do strings.write_string(&b, "Shift+")
+	for r in mac_shortcut {
+		if r == '⌘' || r == '⌥' || r == '⇧' do continue
+		strings.write_rune(&b, r)
+	}
+	return strings.to_string(b)
+}
+
 @(private)
 populate_submenu_items :: proc(
 	lvl: ^Menu_Level,
@@ -1129,6 +1162,8 @@ populate_submenu_items :: proc(
 	in_coding: bool = false,
 	can_zoom_pane: bool = false,
 	can_close_pane: bool = false,
+	has_sel_copy: bool = false,
+	has_sel_quote: bool = false,
 ) {
 	clear_menu_level_items(lvl)
 	tr :: proc(i18n: ^I18n_State, key: I18n_Key) -> string {
@@ -1158,6 +1193,13 @@ populate_submenu_items :: proc(
 		return
 
 	case .Root_Quick:
+		if has_sel_copy {
+			push(lvl, Menu_Item{label = tr(i18n, .Common_Copy), shortcut = "⌘C", icon = .Copy, action = {kind = .Copy_Selection}})
+			if has_sel_quote {
+				push(lvl, Menu_Item{label = tr(i18n, .Menu_Quote_In_Reply), shortcut = "⌥⌘Q", icon = .Quote, action = {kind = .Quote_Selection}})
+			}
+			push(lvl, Menu_Item{separator = true})
+		}
 		push(lvl, Menu_Item{label = tr(i18n, .Rail_New_Session), shortcut = "⌘N", icon = .Plus, action = {kind = .New_Session}})
 		push(lvl, Menu_Item{label = tr(i18n, .Palette_Title), shortcut = "⌘K", icon = .Command, action = {kind = .Open_Command_Palette}})
 		push(lvl, Menu_Item{separator = true})

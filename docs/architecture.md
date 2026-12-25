@@ -120,7 +120,7 @@ sequenceDiagram
 - **快捷键**：
   - 经典模式：通过 `/v1/web` 的 `command(self, ToggleEngine)` 注册默认键位（通用 `F5`，macOS 额外绑定 `⌥⌘G` 以避开系统查找上一个 `⌘⇧G`），自动集成至 `⌘K` 命令面板并阻止浏览器默认 `F5` 刷新。
   - Windows 将增加 `Ctrl+Alt+G`，与 `⌥⌘G` 对应。设计已定，代码待 [`iterations.md`](iterations.md) 的 SD-2 实现，目前 Windows 只有 `F5`。
-  - 重制模式：macOS 由菜单栏 `EngineCommands` 处理；Windows 由包裹层 `KeyboardAccelerator` 与窗口子类热键（避开上游已占用的热键 ID `1`）处理。
+  - 重制模式：macOS 由菜单栏 `EngineCommands` 处理；Windows 由包裹层 `KeyboardAccelerator` 与窗口子类热键（避开上游已占用的热键 ID `1`）处理。对话选区引用回复使用 `⌥⌘Q`（macOS，会话页内无选区时亦拦截以免落到系统「退出并保留窗口」）与 `Ctrl+Alt+Q`（Windows，仅在存在对话选区时拦截，且 `AltGr` 组合键打出可见字符时不触发快捷键）。
 
 ### 4.3 嵌入式 `vendor:wgpu` 渲染避坑规范
 

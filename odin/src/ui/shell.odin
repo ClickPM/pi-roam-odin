@@ -190,7 +190,7 @@ Key_Input :: struct {
 }
 
 Key_Id :: enum u8 {
-	K, N, B, J, A, C, V, Comma,
+	K, N, B, J, A, C, Q, V, Comma,
 	Enter, Numpad_Enter, Tab, Escape, Backspace, Delete, Space,
 	Left, Right, Up, Down, Home, End, F5,
 }
@@ -207,6 +207,7 @@ key_code_for :: proc(platform: proto.Platform_Kind, id: Key_Id) -> u32 {
 		.J            = {0x4A, 38},
 		.A            = {0x41, 0},
 		.C            = {0x43, 8},
+		.Q            = {0x51, 12},
 		.V            = {0x56, 9},
 		.Comma        = {0xBC, 43},
 		.Enter        = {0x0D, 36},
@@ -325,9 +326,16 @@ Shell :: struct {
 	transcript_stb_target:         f32,
 	transcript_stb_start_alpha:    f32,
 	transcript_stb_anim_start_s:   f64,
-	transcript_wheel_dy_frame:     f32,
-	transcript_reader_scrolled_dn: bool,
-	transcript_was_dragging_sb:    bool,
+	transcript_wheel_dy_frame:         f32,
+	transcript_reader_scrolled_dn:     bool,
+	transcript_wheel_easing_to_bottom: bool,
+	transcript_pre_layout_target_y:    f32,
+	transcript_was_dragging_sb:        bool,
+	transcript_was_dragging_sel:       bool,
+
+	// S5-D Content selection & per-frame selectable targets
+	selection:                 Content_Selection,
+	sel_targets:               [dynamic]Sel_Target,
 
 	// S5-B/C Markdown & transcript wrap caches (per-entry keyed by entry ID, freed on session switch / shell_destroy)
 	md_caches:                 map[string]^Md_Entry_Cache,
@@ -510,6 +518,8 @@ shell_destroy :: proc(sh: ^Shell) {
 	md_table_hscroll_drag_clear(&sh.md_table_drag)
 	delete(sh.md_frame_bodies)
 	delete(sh.transcript_placeholders)
+	content_selection_destroy(&sh.selection)
+	delete(sh.sel_targets)
 	if len(sh.md_cache_session) > 0 do delete(sh.md_cache_session)
 	for k in sh.plugin_pending_toggles do delete(k)
 	delete(sh.plugin_pending_toggles)
@@ -1663,7 +1673,10 @@ shell_reset_transcript_scroll :: proc(sh: ^Shell) {
 	sh.transcript_stb_anim_start_s = 0
 	sh.transcript_wheel_dy_frame = 0
 	sh.transcript_reader_scrolled_dn = false
+	sh.transcript_wheel_easing_to_bottom = false
+	sh.transcript_pre_layout_target_y = 0
 	sh.transcript_was_dragging_sb = false
+	sh.transcript_was_dragging_sel = false
 	sh.transcript_prev_scroll_y = 0
 	shell_clear_transcript_anchors(sh)
 }
@@ -1711,10 +1724,12 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	vh := rect_h(sb.rect)
 	max_sy := max(0.0, sb.view_bounds.y - vh)
 	dragging_sb := ui_key_eq(sh.ui.scrollbar_drag_key, sb.key)
+	dragging_sel := sh.selection.dragging && sh.selection.region == .Transcript
 
 	// 1. Newly triggered C9 Scroll-to-Bottom click
 	if sh.transcript_glide_pending {
 		sh.transcript_glide_pending = false
+		sh.transcript_wheel_easing_to_bottom = false
 		if sh.ui.animations_disabled || sh.ui.disable_animations_this_frame || sh.ui.in_live_resize {
 			ui_shift_scroll_children_y(sb, max_sy)
 			sb.scroll_target.y = sb.scroll.y
@@ -1751,8 +1766,28 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 		shell_clear_transcript_jump(sh)
 		sh.transcript_scroll_mode = (max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP) ? .Follow_Bottom : .Reader_Place
 		sh.transcript_reader_scrolled_dn = false
+		sh.transcript_wheel_easing_to_bottom = false
+	} else if dragging_sel {
+		// D7: Pause transcript follow-bottom during active text drag selection.
+		sh.transcript_wheel_easing_to_bottom = false
+		if sh.transcript_scroll_mode == .Glide_To_Bottom {
+			sh.transcript_scroll_mode = .Reader_Place
+		}
+		sh.transcript_was_dragging_sel = true
+	} else if sh.transcript_was_dragging_sel {
+		// D7: After text drag release, re-evaluate C8 bottom rule.
+		sh.transcript_was_dragging_sel = false
+		sh.transcript_wheel_easing_to_bottom = false
+		if max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
+			sh.transcript_scroll_mode = .Follow_Bottom
+			ui_shift_scroll_children_y(sb, max_sy)
+			sb.scroll_target.y = sb.scroll.y
+		} else {
+			sh.transcript_scroll_mode = .Reader_Place
+		}
 	} else if dragging_sb {
 		// 3. Mouse holding scrollbar thumb: never rewrite scroll position; detect upward drag.
+		sh.transcript_wheel_easing_to_bottom = false
 		if sh.transcript_scroll_mode == .Glide_To_Bottom {
 			sh.transcript_scroll_mode = .Reader_Place
 		} else if sh.transcript_scroll_mode == .Follow_Bottom && max_sy > TRANSCRIPT_AT_END_DP && sb.scroll.y < sh.transcript_prev_scroll_y - 0.5 {
@@ -1762,6 +1797,7 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	} else if sh.transcript_was_dragging_sb {
 		// 4. Scrollbar thumb released: resume Follow_Bottom if within 4dp of end.
 		sh.transcript_was_dragging_sb = false
+		sh.transcript_wheel_easing_to_bottom = false
 		if max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
 			sh.transcript_scroll_mode = .Follow_Bottom
 			ui_shift_scroll_children_y(sb, max_sy)
@@ -1773,10 +1809,12 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 		switch sh.transcript_scroll_mode {
 		case .Follow_Bottom:
 			// Pin to exact bottom on the SAME frame (no easing, no stale-position frame).
+			sh.transcript_wheel_easing_to_bottom = false
 			ui_shift_scroll_children_y(sb, max_sy)
 			sb.scroll_target.y = sb.scroll.y
 
 		case .Glide_To_Bottom:
+			sh.transcript_wheel_easing_to_bottom = false
 			if sh.ui.animations_disabled || sh.ui.disable_animations_this_frame || sh.ui.in_live_resize {
 				ui_shift_scroll_children_y(sb, max_sy)
 				sb.scroll_target.y = sb.scroll.y
@@ -1798,39 +1836,74 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 			}
 
 		case .Reader_Place:
+			// D4: Do not jump to bottom when downward wheel target lands within 4dp of end;
+			// let wheel easing finish first while chasing any bottom growth in the meantime.
 			if sh.transcript_wheel_dy_frame < -0.001 && max_sy - sb.scroll_target.y <= TRANSCRIPT_AT_END_DP {
-				// Reader wheeled down to within 4dp of bottom -> resume Follow_Bottom.
-				sh.transcript_scroll_mode = .Follow_Bottom
-				sh.transcript_reader_scrolled_dn = false
-				ui_shift_scroll_children_y(sb, max_sy)
-				sb.scroll_target.y = sb.scroll.y
-			} else {
-				// Keep the reader's first visible anchor row stationary when content above changes
-				// height or the window resizes (keep-row.ts).
-				anchor_found := false
-				for saved in sh.transcript_anchors {
-					for row in sh.transcript_rows {
-						if row.anchor != saved.anchor || row.box == nil do continue
-						cur_top := row.box.rect.y0 - sb.rect.y0
-						delta_content_y := (cur_top + sb.scroll.y) - (saved.top_dp + sh.transcript_prev_scroll_y)
-						if abs(delta_content_y) >= 0.5 {
-							new_sy := clamp(sb.scroll.y + delta_content_y, 0.0, max_sy)
-							sb.scroll_target.y = clamp(sb.scroll_target.y + delta_content_y, 0.0, max_sy)
-							ui_shift_scroll_children_y(sb, new_sy)
-						}
-						anchor_found = true
-						break
-					}
-					if anchor_found do break
-				}
+				sh.transcript_wheel_easing_to_bottom = true
+			}
 
-				if sh.transcript_reader_scrolled_dn && abs(sb.scroll_target.y - sb.scroll.y) <= 1e-3 {
+			// D1: Compute the reader's new scroll position directly from
+			// (anchor's new content Y - its prior viewport offset), then clamp to [0, max_sy],
+			// preserving any unfinished wheel easing distance (never double-applying layout's clamp).
+			rem_ease := sh.transcript_pre_layout_target_y - sh.transcript_prev_scroll_y
+			anchor_found := false
+			for saved in sh.transcript_anchors {
+				for row in sh.transcript_rows {
+					if row.anchor != saved.anchor || row.box == nil do continue
+					anchor_content_y := (row.box.rect.y0 - sb.rect.y0) + sb.scroll.y
+					old_anchor_content_y := saved.top_dp + sh.transcript_prev_scroll_y
+					delta_content_y := anchor_content_y - old_anchor_content_y
+					if abs(delta_content_y) >= 0.5 {
+						base_sy := clamp(anchor_content_y - saved.top_dp, 0.0, max_sy)
+						target_sy := clamp(base_sy + rem_ease, 0.0, max_sy)
+						sb.scroll_target.y = target_sy
+						new_sy := base_sy
+						if sh.ui.disable_animations_this_frame {
+							new_sy = target_sy
+						} else if abs(target_sy - base_sy) > 1e-3 {
+							next_y, active := step_continuous(base_sy, target_sy, 16.0, sh.ui.dt_s)
+							new_sy = next_y
+							if active do sh.ui.animating = true
+						} else {
+							new_sy = target_sy
+						}
+						ui_shift_scroll_children_y(sb, new_sy)
+					}
+					anchor_found = true
+					break
+				}
+				if anchor_found do break
+			}
+
+			if sh.transcript_wheel_easing_to_bottom {
+				sb.scroll_target.y = max_sy
+				if sh.ui.disable_animations_this_frame {
+					ui_shift_scroll_children_y(sb, max_sy)
+					sb.scroll_target.y = sb.scroll.y
+				} else if abs(sb.scroll_target.y - sb.scroll.y) > 1e-3 {
+					if abs(sb.scroll.y - sh.transcript_prev_scroll_y) < 1e-4 {
+						next_y, active := step_continuous(sb.scroll.y, max_sy, 16.0, sh.ui.dt_s)
+						ui_shift_scroll_children_y(sb, next_y)
+						if active do sh.ui.animating = true
+					} else {
+						sh.ui.animating = true
+					}
+				}
+				if abs(sb.scroll_target.y - sb.scroll.y) <= 1e-3 {
+					sh.transcript_wheel_easing_to_bottom = false
 					sh.transcript_reader_scrolled_dn = false
 					if max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
 						sh.transcript_scroll_mode = .Follow_Bottom
 						ui_shift_scroll_children_y(sb, max_sy)
 						sb.scroll_target.y = sb.scroll.y
 					}
+				}
+			} else if sh.transcript_reader_scrolled_dn && abs(sb.scroll_target.y - sb.scroll.y) <= 1e-3 {
+				sh.transcript_reader_scrolled_dn = false
+				if max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
+					sh.transcript_scroll_mode = .Follow_Bottom
+					ui_shift_scroll_children_y(sb, max_sy)
+					sb.scroll_target.y = sb.scroll.y
 				}
 			}
 		}
@@ -1938,6 +2011,31 @@ shell_has_blocking_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bo
 		return true
 	}
 	return false
+}
+
+// D3: Populates the single shared overlay blocker list on `sh.ui` so wheel routing, scrollbars,
+// transcript follow-bottom, table h-scroll, links, and selection all check the same rule.
+shell_sync_overlay_blockers :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	ui_clear_overlay_blockers(&sh.ui)
+	win_r := Rect{0, 0, sh.win_w, sh.win_h}
+	if store != nil && store.route_kind == .Account_Modal {
+		ui_push_overlay_blocker(&sh.ui, LAYER_MODAL, win_r)
+	}
+	if store != nil && store.route_kind == .Settings_Center {
+		ui_push_overlay_blocker(&sh.ui, LAYER_SETTINGS, win_r)
+	}
+	if sh.plugin_confirm_disable_self {
+		ui_push_overlay_blocker(&sh.ui, LAYER_MODAL, win_r)
+	}
+	if sh.palette.open {
+		ui_push_overlay_blocker(&sh.ui, LAYER_COMMAND_PALETTE, win_r)
+	}
+	if sh.dropdown.open {
+		ui_push_overlay_blocker(&sh.ui, LAYER_DROPDOWN, win_r)
+	}
+	if sh.menu.open {
+		ui_push_overlay_blocker(&sh.ui, LAYER_CONTEXT_MENU, win_r)
+	}
 }
 
 shell_is_ime_composing :: proc(sh: ^Shell) -> bool {
@@ -2240,6 +2338,7 @@ shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 		sh.git_diff_commit = ""
 	}
 	shell_clear_entry_folds(sh)
+	shell_clear_selection(sh)
 	shell_reset_transcript_scroll(sh)
 }
 
@@ -3343,12 +3442,15 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 
 	ui_begin_frame(&sh.ui, sh.win_w, sh.win_h, sh.dpi_scale, now_s)
+	shell_sync_overlay_blockers(sh, store)
 	sh.transcript_scroll_box = nil
 	sh.transcript_stb_btn = nil
 	sh.pending_jump_target_box = nil
 	clear(&sh.md_frame_bodies)
+	clear(&sh.sel_targets)
 	clear(&sh.transcript_placeholders)
 	clear(&sh.transcript_rows)
+	shell_validate_selection(sh, store)
 	shell_reclaim_a11y_session_ids(sh, store)
 	sh.ui.root.aria.label = len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : ui_frame_string(&sh.ui, shell_tr(sh, .Window_App_Title))
 	// Reset live caret every frame so non-text routes (Inbox, Home) clear stale IME coordinates (`M-14`, `W-04`)!
@@ -3499,7 +3601,8 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		ui_pop_layer(&sh.ui)
 	}
 
-	// 4. 5-Pass Flex Layout Solver
+	// 4. 5-Pass Flex Layout Solver (refresh blockers in case an overlay opened/closed during build)
+	shell_sync_overlay_blockers(sh, store)
 	ui_layout(&sh.ui)
 
 	// C8/C9/B7: Same-frame follow-bottom, reader-anchor preservation, 300ms glide, jump, and Scroll-to-Bottom button.
@@ -3512,6 +3615,10 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	// B5/B6: Populate visible Markdown interactive controls (code Copy buttons & link segments)
 	// using finalized post-layout rects so off-screen content allocates zero buttons/a11y nodes.
 	shell_finalize_markdown_interactive(sh, now_s)
+
+	// D6/D7: Update text selection drag, multi-click, edge auto-scroll, and IBeam cursor
+	// using finalized post-layout rects before emitting the draw list.
+	shell_update_selection(sh, store, now_s)
 
 	// 5. Reset Draw_List with L1 premultiplied translucent clear (`theme.background * 0.50`)
 	l1_alpha: f32 = sh.backdrop == .None ? 1.0 : sh.theme.background_opacity
@@ -3874,8 +3981,8 @@ build_pane_group_column :: proc(
 	// L2 Solid `6dp` Rounded Reading Pod (active pane gets subtle accent border + seamless active-tab bridge!)
 	is_active_pane := sh.panes.active_group == g_idx
 	pod := ui_make_box_f(&sh.ui, {.Clip, .Draw_Background, .Draw_Border, .Clickable}, "##pane_pod_%d", g_idx)
+	pod.role = .Group
 	if is_leftmost {
-		pod.role = .Group
 		pod.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Window_Workspace_Content))
 		pod.a11y_id = a11y.NODE_CONTENT_POD
 	}
@@ -4546,10 +4653,12 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 	if now_s > sh.last_now_s do sh.last_now_s = now_s
 
 	ui_feed_pointer(&sh.ui, ev)
+	shell_sync_overlay_blockers(sh, store)
 
-	// B7/C8/C9: User scroll or pointer press inside the transcript updates follow-bottom, glide, and pending jump.
+	// B7/C8/C9/D3: User scroll or pointer press inside the transcript updates follow-bottom, glide,
+	// and pending jump ONLY when the pointer is not occluded by an overlay.
 	if sb := sh.transcript_scroll_box; sb != nil && !rect_is_empty(sb.rect) && rect_contains(sb.rect, p) {
-		if ev.phase == 4 {
+		if ev.phase == 4 && !ui_point_occluded(&sh.ui, p, sb.effective_layer) {
 			if sh.pending_jump.active && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001) {
 				shell_clear_transcript_jump(sh)
 			}
@@ -4561,6 +4670,7 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 					// Reader wheeled UP: immediately leave bottom or stop glide.
 					sh.transcript_glide_pending = false
 					sh.transcript_reader_scrolled_dn = false
+					sh.transcript_wheel_easing_to_bottom = false
 					if sh.transcript_scroll_mode == .Glide_To_Bottom {
 						sh.transcript_scroll_mode = .Reader_Place
 					} else if sh.transcript_scroll_mode == .Follow_Bottom && max_sy > TRANSCRIPT_AT_END_DP {
@@ -4576,15 +4686,12 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 					}
 				}
 			}
-		} else if ev.phase == 1 && sh.transcript_scroll_mode == .Glide_To_Bottom {
-			// Pressing mouse inside the transcript (outside the Scroll-to-Bottom button) stops the glide where it is.
-			on_stb := sh.transcript_stb_btn != nil && !(.Hidden in sh.transcript_stb_btn.flags) && rect_contains(sh.transcript_stb_btn.rect, p)
-			if !on_stb {
-				max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
-				sb.scroll_target.y = sb.scroll.y
-				sh.transcript_glide_pending = false
-				sh.transcript_scroll_mode = (max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP) ? .Follow_Bottom : .Reader_Place
-			}
+		} else if ev.phase == 1 && sh.transcript_scroll_mode == .Glide_To_Bottom && !ui_point_occluded(&sh.ui, p, sb.effective_layer, include_local_controls = true) {
+			// Pressing mouse inside the transcript (outside overlays & Scroll-to-Bottom button) stops the glide where it is.
+			max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
+			sb.scroll_target.y = sb.scroll.y
+			sh.transcript_glide_pending = false
+			sh.transcript_scroll_mode = (max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP) ? .Follow_Bottom : .Reader_Place
 		}
 	}
 
@@ -4613,6 +4720,7 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 
 	if ev.phase == 1 && ev.button == 2 && !sh.palette.open {
 		sync_menu_context(sh, store)
+		shell_validate_selection(sh, store)
 		hovered_session := false
 		for row in store.sessions {
 			if row.archived do continue
@@ -4627,7 +4735,10 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 			if hovered_session do break
 		}
 		if !hovered_session {
-			menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, with_search = false)
+			in_sel_region := shell_point_in_selection_region(sh, p)
+			has_sel_copy := sh.selection.active && in_sel_region
+			has_sel_quote := has_sel_copy && sh.selection.region == .Transcript
+			menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, with_search = false, has_sel_copy = has_sel_copy, has_sel_quote = has_sel_quote)
 		}
 		sh.effects.dirty = true
 		shell_layout_and_build(sh, store, a11y_tree, now_s, advance_clock = false)
@@ -4657,13 +4768,17 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	primary_mod := ctrl || meta
 
 	platform := store.host_ctx.platform
+	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
 	is_k := key_is(platform, ev.key_code, .K)
 	is_n := key_is(platform, ev.key_code, .N)
 	is_b := key_is(platform, ev.key_code, .B)
 	is_j := key_is(platform, ev.key_code, .J)
 	is_a := key_is(platform, ev.key_code, .A)
 	is_c := key_is(platform, ev.key_code, .C)
+	is_q := key_is(platform, ev.key_code, .Q)
 	is_v := key_is(platform, ev.key_code, .V)
+	exact_copy := (is_mac && ev.modifiers == 8 && is_c) || (!is_mac && ev.modifiers == 2 && is_c)
+	exact_quote := (is_mac && ev.modifiers == (4 | 8) && is_q) || (!is_mac && ev.modifiers == (2 | 4) && is_q)
 	is_comma := key_is(platform, ev.key_code, .Comma)
 	is_enter := key_is(platform, ev.key_code, .Enter) || key_is(platform, ev.key_code, .Numpad_Enter)
 	is_tab := key_is(platform, ev.key_code, .Tab)
@@ -4886,12 +5001,14 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		}
 		if primary_mod && is_a {
 			ime.text_buffer_select_all(&sh.palette.query)
+			if ime.text_buffer_has_selection(&sh.palette.query) {
+				shell_clear_selection(sh)
+			}
 			sh.effects.dirty = true
 			return true
 		}
-		if primary_mod && is_c {
+		if exact_copy {
 			sel := ime.text_buffer_selected_string(&sh.palette.query)
-			if len(sel) == 0 do sel = ime.text_buffer_string(&sh.palette.query)
 			if len(sel) > 0 {
 				if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
 				sh.effects.clipboard_set = strings.clone(sel)
@@ -4904,21 +5021,25 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		}
 		if is_left {
 			ime.text_buffer_move_left(&sh.palette.query, shift)
+			if ime.text_buffer_has_selection(&sh.palette.query) do shell_clear_selection(sh)
 			sh.effects.dirty = true
 			return true
 		}
 		if is_right {
 			ime.text_buffer_move_right(&sh.palette.query, shift)
+			if ime.text_buffer_has_selection(&sh.palette.query) do shell_clear_selection(sh)
 			sh.effects.dirty = true
 			return true
 		}
 		if is_home {
 			ime.text_buffer_move_home(&sh.palette.query, shift)
+			if ime.text_buffer_has_selection(&sh.palette.query) do shell_clear_selection(sh)
 			sh.effects.dirty = true
 			return true
 		}
 		if is_end {
 			ime.text_buffer_move_end(&sh.palette.query, shift)
+			if ime.text_buffer_has_selection(&sh.palette.query) do shell_clear_selection(sh)
 			sh.effects.dirty = true
 			return true
 		}
@@ -4945,6 +5066,21 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		return false
 	}
 
+	// D9: Quote transcript selection into Composer (`⌥⌘Q` on macOS, `Ctrl+Alt+Q` on Windows).
+	// On macOS Coding page, consume `⌥⌘Q` even with no selection so system "Quit and Keep Windows"
+	// cannot fire accidentally; outside Coding page (or on Windows without selection), do not intercept.
+	if exact_quote && !shell_has_blocking_overlay(sh, store) {
+		shell_validate_selection(sh, store)
+		if sh.selection.active && sh.selection.region == .Transcript && store.route_kind == .Coding_Session {
+			_ = shell_quote_content_selection(sh, store)
+			return true
+		}
+		if is_mac && store.route_kind == .Coding_Session {
+			return true
+		}
+		return false
+	}
+
 	// B2/B4: Focused request answer text input (shares editing keys with Composer; Enter submits; J/K type text).
 	shell_sync_answer_focus(sh, store)
 	if answer_draft, answer_focused := shell_focused_answer_draft(sh, store); answer_focused {
@@ -4955,7 +5091,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			_ = shell_submit_inbox_answer(sh, store, sh.focused_answer_request_id)
 			return true
 		}
-		if handle_text_buffer_edit_key(sh, &answer_draft.text, platform, ev) {
+		if handle_text_buffer_edit_key(sh, store, &answer_draft.text, platform, ev, now_s) {
 			request_draft_set_error(answer_draft, "")
 			return true
 		}
@@ -5009,7 +5145,14 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			sh.effects.dirty = true
 			return true
 		}
-		if handle_text_buffer_edit_key(sh, &sh.composer, platform, ev) {
+		if handle_text_buffer_edit_key(sh, store, &sh.composer, platform, ev, now_s) {
+			return true
+		}
+	}
+
+	// D8: Content selection copy when no text input is focused (`⌘C` on macOS, `Ctrl+C` on Windows).
+	if exact_copy && !shell_has_blocking_overlay(sh, store) {
+		if shell_copy_content_selection(sh, store, now_s) {
 			return true
 		}
 	}
@@ -5017,25 +5160,36 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	return false
 }
 
-// Shared text-editing key handler for Composer and Request Answer input (B2).
+// Shared text-editing key handler for Composer and Request Answer input (B2 + D8).
 @(private)
-handle_text_buffer_edit_key :: proc(sh: ^Shell, buf: ^ime.Text_Buffer, platform: proto.Platform_Kind, ev: Key_Input) -> bool {
+handle_text_buffer_edit_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, buf: ^ime.Text_Buffer, platform: proto.Platform_Kind, ev: Key_Input, now_s: f64) -> bool {
 	shift := (ev.modifiers & 1) != 0
 	ctrl := (ev.modifiers & 2) != 0
 	meta := (ev.modifiers & 8) != 0
 	primary_mod := ctrl || meta
+	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
+	exact_copy := (is_mac && ev.modifiers == 8 && key_is(platform, ev.key_code, .C)) ||
+	              (!is_mac && ev.modifiers == 2 && key_is(platform, ev.key_code, .C))
 
 	if primary_mod && key_is(platform, ev.key_code, .A) {
 		ime.text_buffer_select_all(buf)
+		if ime.text_buffer_has_selection(buf) {
+			shell_clear_selection(sh)
+		}
 		sh.effects.dirty = true
 		return true
 	}
-	if primary_mod && key_is(platform, ev.key_code, .C) {
+	if exact_copy {
 		sel := ime.text_buffer_selected_string(buf)
-		if len(sel) == 0 do sel = ime.text_buffer_string(buf)
 		if len(sel) > 0 {
 			if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
 			sh.effects.clipboard_set = strings.clone(sel)
+			return true
+		}
+		// D8: With no input selection, copy active content selection (if any) without clobbering
+		// the clipboard when neither target has a selection.
+		if shell_copy_content_selection(sh, store, now_s) {
+			return true
 		}
 		return true
 	}
@@ -5055,21 +5209,25 @@ handle_text_buffer_edit_key :: proc(sh: ^Shell, buf: ^ime.Text_Buffer, platform:
 	}
 	if key_is(platform, ev.key_code, .Left) {
 		ime.text_buffer_move_left(buf, shift)
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
 		sh.effects.dirty = true
 		return true
 	}
 	if key_is(platform, ev.key_code, .Right) {
 		ime.text_buffer_move_right(buf, shift)
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
 		sh.effects.dirty = true
 		return true
 	}
 	if key_is(platform, ev.key_code, .Home) {
 		ime.text_buffer_move_home(buf, shift)
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
 		sh.effects.dirty = true
 		return true
 	}
 	if key_is(platform, ev.key_code, .End) {
 		ime.text_buffer_move_end(buf, shift)
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
 		sh.effects.dirty = true
 		return true
 	}
@@ -5480,6 +5638,10 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		navigate_to_route(sh, store, act.arg_str)
 	case .Select_Session:
 		select_session_by_id(sh, store, act.arg_str)
+	case .Copy_Selection:
+		_ = shell_copy_content_selection(sh, store, now_s)
+	case .Quote_Selection:
+		_ = shell_quote_content_selection(sh, store)
 	}
 }
 

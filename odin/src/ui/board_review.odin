@@ -526,6 +526,16 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 
 			total_h := len(dcache.y_offsets) > 0 ? dcache.y_offsets[len(dcache.y_offsets) - 1] : 0.0
 			vlist.style.size = {ui_pct(1.0, 0.0), ui_px(total_h, 1.0)}
+			append(&sh.sel_targets, Sel_Target{
+				kind        = .Diff_Viewer,
+				region      = .Diff,
+				scroll_box  = scroll_box,
+				content_box = vlist,
+				layer       = ui_top_layer(&sh.ui),
+				pane_idx    = pane_idx,
+				diff_cache  = dcache,
+				code_font   = code_font,
+			})
 			vis_y0, vis_y1 := virtual_compute_viewport_y(scroll_box, vlist, &dcache.prev_scroll_y, sh.win_h)
 			first_row, last_row := virtual_visible_range(dcache.y_offsets[:], vis_y0, vis_y1)
 
@@ -594,13 +604,25 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 					pm.style.text_align = .Center
 
 					seg_txt := dl_item.text[vr.seg_start:vr.seg_end]
-					cd := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##dlnc_%d_%d", pane_idx, row_idx)
+					cd := ui_make_box_f(&sh.ui, {.No_Touchy}, "##dlnc_%d_%d", pane_idx, row_idx)
 					cd.text = ui_frame_string(&sh.ui, seg_txt)
 					cd.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
 					cd.style.padding = {4.0, 0, 8.0, 0}
 					cd.style.font = code_font
 					cd.style.text_color = sh.theme.foreground
 					cd.style.text_align = .Center_Left
+					cd_draw := ui_frame_new(&sh.ui, Code_Line_Draw_Data)
+					cd_draw^ = Code_Line_Draw_Data{
+						sh             = sh,
+						is_diff        = true,
+						diff_hunk      = vr.hunk_idx,
+						diff_line      = vr.line_idx,
+						line_rel_start = vr.seg_start,
+						line_rel_end   = vr.seg_end,
+						full_line_len  = len(dl_item.text),
+					}
+					cd.custom_draw = code_line_custom_draw
+					cd.custom_user = cd_draw
 					ui_pop_parent(&sh.ui)
 				}
 			}
@@ -965,6 +987,16 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 
 			total_h := len(fcache.y_offsets) > 0 ? fcache.y_offsets[len(fcache.y_offsets) - 1] : 0.0
 			vlist.style.size = {ui_pct(1.0, 0.0), ui_px(total_h, 1.0)}
+			append(&sh.sel_targets, Sel_Target{
+				kind        = .File_Viewer,
+				region      = .File,
+				scroll_box  = viewer,
+				content_box = vlist,
+				layer       = ui_top_layer(&sh.ui),
+				pane_idx    = pane_idx,
+				file_cache  = fcache,
+				code_font   = code_font,
+			})
 			vis_y0, vis_y1 := virtual_compute_viewport_y(viewer, vlist, &fcache.prev_scroll_y, sh.win_h)
 			first_ln, last_ln := virtual_visible_range(fcache.y_offsets[:], vis_y0, vis_y1)
 
@@ -979,7 +1011,12 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 				span := fcache.lines[vi]
 				row_h := fcache.y_offsets[vi + 1] - fcache.y_offsets[vi]
 				line_txt := store.open_file_content[span.start:span.end]
-				build_code_line(&sh.ui, &sh.theme, pane_idx, vi, span.is_first ? int(span.source_line) : 0, line_txt, row_h, code_font)
+				// Find full source line length for selection highlight clamping on wrapped/empty lines
+				full_len := int(span.end - span.line_start)
+				for k := vi + 1; k < len(fcache.lines) && fcache.lines[k].source_line == span.source_line; k += 1 {
+					full_len = int(fcache.lines[k].end - span.line_start)
+				}
+				build_code_line(sh, &sh.ui, &sh.theme, pane_idx, vi, span.is_first ? int(span.source_line) : 0, span.source_line, span.start - span.line_start, span.end - span.line_start, full_len, line_txt, row_h, code_font)
 			}
 
 			bot_h := total_h - fcache.y_offsets[last_ln]
@@ -996,7 +1033,17 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 }
 
 @(private)
-build_code_line :: proc(ctx: ^UI_Context, theme: ^Theme, pane_idx, visual_idx, line_num: int, text: string, row_h: f32, code_font: UI_Font_Spec) {
+build_code_line :: proc(
+	sh: ^Shell,
+	ctx: ^UI_Context,
+	theme: ^Theme,
+	pane_idx, visual_idx, line_num: int,
+	source_line, line_rel_start, line_rel_end: u32,
+	full_line_len: int,
+	text: string,
+	row_h: f32,
+	code_font: UI_Font_Spec,
+) {
 	row := ui_make_box_f(ctx, {}, "##cln_%d_%d", pane_idx, visual_idx)
 	row.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
 	row.style.direction = .X
@@ -1011,12 +1058,23 @@ build_code_line :: proc(ctx: ^UI_Context, theme: ^Theme, pane_idx, visual_idx, l
 	nbox.style.text_color = theme.line_number_color
 	nbox.style.text_align = .Center_Right
 
-	cbox := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##clnc_%d_%d", pane_idx, visual_idx)
+	cbox := ui_make_box_f(ctx, {.No_Touchy}, "##clnc_%d_%d", pane_idx, visual_idx)
 	cbox.text = ui_frame_string(ctx, text)
 	cbox.style.size = {ui_grow(1.0, 0.0), ui_px(row_h, 1.0)}
 	cbox.style.padding = {0, 0, 12.0, 0}
 	cbox.style.font = code_font
 	cbox.style.text_color = theme.foreground
 	cbox.style.text_align = .Center_Left
+	cd_draw := ui_frame_new(ctx, Code_Line_Draw_Data)
+	cd_draw^ = Code_Line_Draw_Data{
+		sh             = sh,
+		is_diff        = false,
+		file_line      = source_line,
+		line_rel_start = line_rel_start,
+		line_rel_end   = line_rel_end,
+		full_line_len  = full_line_len,
+	}
+	cbox.custom_draw = code_line_custom_draw
+	cbox.custom_user = cd_draw
 	ui_pop_parent(ctx)
 }

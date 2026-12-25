@@ -121,8 +121,8 @@ is_allowed_untranslated :: proc(s: string, catalog: ^ui.Theme_Catalog) -> bool {
 is_shortcut_key_string :: proc(s: string) -> bool {
 	switch s {
 	case "F5", "Esc", "Enter", "Tab", "Bksp", "Backspace", "⌫", "↑↓", "J", "K",
-	     "⌘K", "⌘N", "⌘B", "⌘,",
-	     "Ctrl+K", "Ctrl+N", "Ctrl+B", "Ctrl+,":
+	     "⌘K", "⌘N", "⌘B", "⌘,", "⌘C", "⌥⌘Q",
+	     "Ctrl+K", "Ctrl+N", "Ctrl+B", "Ctrl+,", "Ctrl+C", "Ctrl+Alt+Q":
 		return true
 	}
 	return false

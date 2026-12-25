@@ -150,6 +150,35 @@ Check("Smooth wheel/trackpad classification & protected keyboard shortcut forwar
 	Assert(!OdinKeyForwarding.IsPasteShortcut(0x43u, ctrl), "Ctrl+C is not a paste shortcut");
 });
 
+Check("Windows AltGr modifier stripping (D10: Polish ń/ć, German @, US Ctrl+Alt+Q)", () =>
+{
+	uint shift = OdinKeyForwarding.ModShift;
+	uint ctrl = OdinKeyForwarding.ModCtrl;
+	uint alt = OdinKeyForwarding.ModAlt;
+	uint ctrlAlt = ctrl | alt;
+
+	// Polish AltGr+N -> 'ń', AltGr+C -> 'ć', German AltGr+Q -> '@' strip Ctrl+Alt.
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrlAlt, 1, "ń".AsSpan()) == 0u, "Polish AltGr+N must strip Ctrl+Alt");
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrlAlt, 1, "ć".AsSpan()) == 0u, "Polish AltGr+C must strip Ctrl+Alt");
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrlAlt, 1, "@".AsSpan()) == 0u, "German AltGr+Q must strip Ctrl+Alt");
+
+	// Shift+AltGr producing uppercase visible char preserves Shift while stripping Ctrl+Alt.
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrlAlt | shift, 1, "Ń".AsSpan()) == shift, "Shift+AltGr must preserve Shift");
+
+	// Dead key (ToUnicodeEx < 0) strips Ctrl+Alt.
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrlAlt, -1, "~".AsSpan()) == 0u, "AltGr dead key must strip Ctrl+Alt");
+
+	// US layout Ctrl+Alt+Q (no translation or control character) keeps Ctrl+Alt intact.
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrlAlt, 0, ReadOnlySpan<char>.Empty) == ctrlAlt, "US Ctrl+Alt+Q (res=0) must keep Ctrl+Alt");
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrlAlt, 1, "\u0011".AsSpan()) == ctrlAlt, "Control char translation must keep Ctrl+Alt");
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrlAlt, 1, "\u007F".AsSpan()) == ctrlAlt, "DEL (0x7F) translation must keep Ctrl+Alt");
+
+	// Non-Ctrl+Alt combinations remain untouched regardless of translated output.
+	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrl, 1, "c".AsSpan()) == ctrl, "Ctrl-only must stay intact");
+	Assert(OdinKeyForwarding.StripAltGrModifiers(alt, 1, "@".AsSpan()) == alt, "Alt-only must stay intact");
+	Assert(OdinKeyForwarding.StripAltGrModifiers(shift, 1, "A".AsSpan()) == shift, "Shift-only must stay intact");
+});
+
 Check("Theme/backdrop & Odin -> Host §1.4 control-plane round-trips", () =>
 {
 	var nav = OdinControlPlane.ParseOdinPageSend("""{"type":"navigate","entry":"/w/abc","replace":true}""");

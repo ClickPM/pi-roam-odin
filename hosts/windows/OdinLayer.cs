@@ -809,6 +809,28 @@ sealed partial class OdinLayer : IOdinHostSink
 		return m;
 	}
 
+	static unsafe uint CurrentKeyModifiers(uint vk, uint scanCode)
+	{
+		uint modifiers = CurrentModifiers();
+		if ((modifiers & (OdinKeyForwarding.ModCtrl | OdinKeyForwarding.ModAlt)) !=
+			(OdinKeyForwarding.ModCtrl | OdinKeyForwarding.ModAlt))
+			return modifiers;
+
+		byte* keyState = stackalloc byte[256];
+		if (!GetKeyboardState(keyState))
+			return modifiers;
+
+		keyState[0x11] |= 0x80; // VK_CONTROL
+		keyState[0x12] |= 0x80; // VK_MENU
+		if ((modifiers & OdinKeyForwarding.ModShift) != 0)
+			keyState[0x10] |= 0x80; // VK_SHIFT
+
+		char* buf = stackalloc char[8];
+		nint hkl = GetKeyboardLayout(0);
+		int res = ToUnicodeEx(vk, scanCode, keyState, buf, 8, OdinKeyForwarding.ToUnicodeNoStateChange, hkl);
+		return OdinKeyForwarding.StripAltGrModifiers(modifiers, res, new ReadOnlySpan<char>(buf, 8));
+	}
+
 	static bool IsKeyDown(VirtualKey key) =>
 		InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
 
@@ -938,7 +960,7 @@ sealed partial class OdinLayer : IOdinHostSink
 		uint vk = (uint)e.Key;
 		if (vk == OdinKeyForwarding.VkProcessKey) return;
 
-		uint modifiers = CurrentModifiers();
+		uint modifiers = CurrentKeyModifiers(vk, e.KeyStatus.ScanCode);
 		if (OdinKeyForwarding.IsPasteShortcut(vk, modifiers))
 			OdinBridge.RefreshClipboardCacheSync(hwnd);
 
@@ -962,7 +984,7 @@ sealed partial class OdinLayer : IOdinHostSink
 		uint vk = (uint)e.Key;
 		if (vk == OdinKeyForwarding.VkProcessKey) return;
 
-		uint modifiers = CurrentModifiers();
+		uint modifiers = CurrentKeyModifiers(vk, e.KeyStatus.ScanCode);
 		var ev = new OdinNative.PiOdinKey
 		{
 			StructSize = (uint)sizeof(OdinNative.PiOdinKey),
@@ -1155,4 +1177,15 @@ sealed partial class OdinLayer : IOdinHostSink
 
 	[LibraryImport("user32.dll")]
 	private static partial int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+	[LibraryImport("user32.dll")]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static unsafe partial bool GetKeyboardState(byte* lpKeyState);
+
+	[LibraryImport("user32.dll")]
+	private static partial nint GetKeyboardLayout(uint idThread);
+
+	[LibraryImport("user32.dll")]
+	private static unsafe partial int ToUnicodeEx(
+		uint wVirtKey, uint wScanCode, byte* lpKeyState, char* pwszBuff, int cchBuff, uint wFlags, nint dwhkl);
 }

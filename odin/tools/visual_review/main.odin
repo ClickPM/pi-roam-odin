@@ -2269,7 +2269,131 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.panes.split_count == 2 && has_hscroll_71 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 71/71] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 71/73] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 72. 72-s5d-transcript-selection-menu-dark (D12: Dark, selection across paragraph + list + code block + context menu)
+	// =========================================================================
+	{
+		ui.shell_clear_selection(&view.shell)
+		_ = ui.menu_close(&view.shell.menu)
+		ui.shell_reset_transcript_scroll(&view.shell)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md72_u","role":"user","text":"检查跨段落、列表和代码块的选区绘制与右键菜单项。","createdAt":1766537000000},{"id":"md72_a","role":"assistant","text":"选区只记录与排版宽度无关的内容坐标，缩放或重排后仍指向同一段文字：\n\n- 跨自动折行复制时保持空格，不插入多余换行。\n- 从头选中的列表项自动保留前缀标记。\n- 代码块按原文复制，制表符不被改写成空格。\n\n` + "```odin\\nselect_range :: proc(buf: string, lo, hi: int) -> string {\\n\\tif lo >= hi do return \\\"\\\"\\n\\treturn buf[lo:hi]\\n}\\n```" + `\n\n按下右键会保留当前选区，并在菜单顶部显示复制与引用回复。","createdAt":1766537060000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md72_u","role":"user","text":"Verify text selection across a paragraph, list, and code block with the selection context menu open.","createdAt":1766537000000},{"id":"md72_a","role":"assistant","text":"Selection endpoints store width-independent content coordinates so resizing never drifts the highlighted text:\n\n- Soft-wrapped paragraphs preserve spaces without inserting hard breaks.\n- List items selected from the start keep their bullet or number prefix.\n- Code blocks copy verbatim source text with tabs preserved intact.\n\n` + "```odin\\nselect_range :: proc(buf: string, lo, hi: int) -> string {\\n\\tif lo >= hi do return \\\"\\\"\\n\\treturn buf[lo:hi]\\n}\\n```" + `\n\nRight-clicking inside the transcript keeps the selection active and prepends Copy and Quote in reply.","createdAt":1766537060000}],"queue":[]}}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 73.0)
+
+		// Find paragraph block (block 0) and code block (block 2) coordinates inside md72_a and drag-select across them.
+		drag_ok := false
+		menu_pt := ui.Vec2{640.0, 320.0}
+		for tgt in view.shell.sel_targets {
+			if tgt.kind != .Md_Body || tgt.entry_id != "md72_a" || tgt.md_fd == nil || tgt.md_fd.cache == nil do continue
+			ec := tgt.md_fd.cache
+			if len(ec.blocks) >= 3 && len(ec.blocks[0].lines) > 0 && len(ec.blocks[2].lines) >= 2 {
+				box := tgt.content_box
+				b0 := &ec.blocks[0]
+				b2 := &ec.blocks[2]
+				start_x := box.rect.x0 + 90.0
+				start_y := box.rect.y0 + b0.y0 + (b0.lines[0].y0 + b0.lines[0].y1) * 0.5
+				end_ln := b2.lines[min(2, len(b2.lines) - 1)]
+				end_x := box.rect.x0 + 180.0
+				end_y := box.rect.y0 + b2.y0 + (end_ln.y0 + end_ln.y1) * 0.5
+				menu_pt = {box.rect.x0 + 440.0, box.rect.y0 + b2.y0 + 28.0}
+
+				p_down := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 1, button = 1, x = start_x, y = start_y, click_count = 1, timestamp_sec = 73.05}
+				p_move := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 0, button = 0, x = end_x, y = end_y, timestamp_sec = 73.08}
+				p_up := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 2, button = 1, x = end_x, y = end_y, timestamp_sec = 73.10}
+				_ = pi.pi_odin_view_pointer(view, &p_down)
+				_ = pi.pi_odin_view_pointer(view, &p_move)
+				_ = pi.pi_odin_view_pointer(view, &p_up)
+				drag_ok = true
+				break
+			}
+		}
+
+		// Right-click inside the transcript to open the context menu with Copy & Quote in reply at the top.
+		r_down := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 1, button = 2, x = menu_pt.x, y = menu_pt.y, click_count = 1, timestamp_sec = 73.15}
+		_ = pi.pi_odin_view_pointer(view, &r_down)
+		// Advance past 100ms popup reveal animation so the screenshot is fully settled.
+		for step in 1 ..= 10 {
+			_ = pi.pi_odin_view_frame(view, 73.15 + f64(step) * 0.04)
+		}
+		view.dirty = true
+
+		base := "72-s5d-transcript-selection-menu-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 73.80)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && drag_ok && view.shell.theme.is_dark && view.shell.selection.active && view.shell.selection.region == .Transcript && view.shell.menu.open && view.shell.menu.has_selection_copy && view.shell.menu.has_selection_quote && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 72/73] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 73. 73-s5d-diff-selection-split-light (D12: Light, split pane, right Diff multi-line selection across add/del)
+	// =========================================================================
+	{
+		_ = ui.menu_close(&view.shell.menu)
+		ui.shell_clear_selection(&view.shell)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.46
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 73.90)
+		send_sub_snap(view, .Git_Status, `{"kind":"snap","subId":"$SUB","topic":"git.status","data":{"branch":"feat/s5d-selection","baseBranch":"main","changedFiles":[{"path":"odin/src/gpu/font.odin","status":"M","additions":5,"deletions":1},{"path":"odin/src/ui/selection.odin","status":"A","additions":720,"deletions":0},{"path":"odin/src/ui/markdown.odin","status":"M","additions":180,"deletions":24}]}}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 73.95)
+		send_sub_snap(view, .Git_Diff, `{"kind":"snap","subId":"$SUB","topic":"git.diff","data":{"branch":"feat/s5d-selection","baseBranch":"main","path":"odin/src/gpu/font.odin","commits":[{"hash":"ece58f2","title":"S5-C scroll & table layout","author":"Click","at":"now"}],"hunks":[{"header":"@@ -162,7 +162,14 @@ rasterize_glyph :: proc(atlas: ^Font_Atlas, key: Glyph_Key)","lines":[{"kind":"ctx","oldLine":162,"newLine":162,"text":"\tscale := stbtt.ScaleForPixelHeight(&face.info, size_px)"},{"kind":"del","oldLine":163,"newLine":0,"text":"\tstbtt.MakeGlyphBitmap(&face.info, dst, w, h, w, scale, scale, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":163,"text":"\tif size_px <= 40.0 {"},{"kind":"add","oldLine":0,"newLine":164,"text":"\t\t// 2x2 oversampled rasterization + box filter for crisp CJK"},{"kind":"add","oldLine":0,"newLine":165,"text":"\t\tstbtt.MakeGlyphBitmap(&face.info, os_buf, ow, oh, ow, scale*2, scale*2, glyph_idx)"},{"kind":"add","oldLine":0,"newLine":166,"text":"\t\tdownsample_2x2_box(os_buf, dst, w, h, ow, oh)"},{"kind":"add","oldLine":0,"newLine":167,"text":"\t}"},{"kind":"ctx","oldLine":164,"newLine":168,"text":"\tatlas_upload_region(atlas, gx, gy, w, h, dst)"}]}]}}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 74.0)
+		_ = pi.pi_odin_view_frame(view, 74.05)
+
+		diff_drag_ok := false
+		for tgt in view.shell.sel_targets {
+			if tgt.kind != .Diff_Viewer || tgt.diff_cache == nil || tgt.content_box == nil do continue
+			dc := tgt.diff_cache
+			// Row 0 is hunk header, Row 1 is ctx, Row 2 is del, Row 3..6 are add lines!
+			if len(dc.rows) >= 6 && len(dc.y_offsets) >= 7 {
+				box := tgt.content_box
+				code_x0 := box.rect.x0 + 84.5
+				start_x := code_x0 + 24.0
+				start_y := box.rect.y0 + (dc.y_offsets[2] + dc.y_offsets[3]) * 0.5 // del line
+				end_x := code_x0 + 210.0
+				end_y := box.rect.y0 + (dc.y_offsets[5] + dc.y_offsets[6]) * 0.5 // 3rd add line
+
+				p_down := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 1, button = 1, x = start_x, y = start_y, click_count = 1, timestamp_sec = 74.10}
+				p_move := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 0, button = 0, x = end_x, y = end_y, timestamp_sec = 74.12}
+				p_up := pi.Pointer_Event{struct_size = size_of(pi.Pointer_Event), phase = 2, button = 1, x = end_x, y = end_y, timestamp_sec = 74.14}
+				_ = pi.pi_odin_view_pointer(view, &p_down)
+				_ = pi.pi_odin_view_pointer(view, &p_move)
+				_ = pi.pi_odin_view_pointer(view, &p_up)
+				diff_drag_ok = true
+				break
+			}
+		}
+		view.dirty = true
+
+		base := "73-s5d-diff-selection-split-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 74.40)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && diff_drag_ok && !view.shell.theme.is_dark && view.shell.panes.split_count == 2 && view.shell.selection.active && view.shell.selection.region == .Diff && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 73/73] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+
+		ui.shell_clear_selection(&view.shell)
+		_ = ui.menu_close(&view.shell.menu)
 	}
 
 	return all_passed

@@ -363,6 +363,7 @@ UI_Context :: struct {
 	mouse_pressed:          [6]bool,
 	mouse_released:         [6]bool,
 	mouse_click_count:      u32,
+	mouse_modifiers:        u32,
 	wheel_delta:            Vec2,
 
 	hover_key:              UI_Key,
@@ -397,6 +398,58 @@ UI_Context :: struct {
 	using_keyboard_navigation:     bool,
 	// Retained-key integrity diagnostic: count of non-null keys built twice in one frame.
 	key_conflicts_this_frame:      u32,
+
+	// D3: Shared overlay occlusion state (populated by Shell before pointer/build/layout,
+	// paired with `layout_done_frame` so wheel, scrollbars, follow-bottom, tables, links,
+	// and selection all share one occlusion predicate).
+	overlay_blockers:              [16]UI_Overlay_Blocker,
+	overlay_blocker_count:         int,
+	layout_done_frame:             u64,
+}
+
+UI_Overlay_Blocker :: struct {
+	layer: i32,
+	rect:  Rect,
+}
+
+ui_clear_overlay_blockers :: proc(ctx: ^UI_Context) {
+	ctx.overlay_blocker_count = 0
+}
+
+ui_push_overlay_blocker :: proc(ctx: ^UI_Context, layer: i32, rect: Rect) {
+	if ctx.overlay_blocker_count >= len(ctx.overlay_blockers) do return
+	ctx.overlay_blockers[ctx.overlay_blocker_count] = UI_Overlay_Blocker{layer = layer, rect = rect}
+	ctx.overlay_blocker_count += 1
+}
+
+// D3: Shared occlusion predicate. Returns true when `pos` is covered by an active overlay
+// (command palette, context menu, dropdown, settings, account, confirm modal, toast) above `layer`.
+// When `include_local_controls` is true, also considers higher-layer floating controls such as the
+// Scroll-to-Bottom button (`LAYER_MAIN + 1`). Overlay-owned lists at `box_layer == overlay.layer`
+// are never occluded (`blk.layer > layer` is false) and scroll normally.
+ui_point_occluded :: proc(ctx: ^UI_Context, pos: Vec2, layer: i32, include_local_controls: bool = false) -> bool {
+	if ctx == nil do return false
+	for i in 0 ..< ctx.overlay_blocker_count {
+		blk := ctx.overlay_blockers[i]
+		if blk.layer > layer && rect_contains(blk.rect, pos) {
+			return true
+		}
+	}
+	if ctx.layout_done_frame == 0 do return false
+	for _, b in ctx.box_cache {
+		if b.last_frame_touched < ctx.layout_done_frame do continue
+		if (.Hidden in b.flags) || (.No_Touchy in b.flags) || (.Disabled in b.flags) do continue
+		if b.effective_layer <= layer do continue
+		if !include_local_controls && b.effective_layer < LAYER_FLOATING_BASE do continue
+		is_blocker := (.Mouse_Sink in b.flags) || (include_local_controls && ((.Clickable in b.flags) || (.Draggable in b.flags)))
+		if !is_blocker do continue
+		if rect_is_empty(b.rect) || rect_is_empty(b.scissor_rect) do continue
+		vis := rect_intersect(b.rect, b.scissor_rect)
+		if rect_contains(vis, pos) {
+			return true
+		}
+	}
+	return false
 }
 
 ui_ctx_init :: proc(ctx: ^UI_Context) {
@@ -674,13 +727,14 @@ ui_signal_from_box :: proc(ctx: ^UI_Context, box: ^UI_Box) -> UI_Signal {
 		return sig
 	}
 
+	box_layer := max(box.style.layer_index, box.effective_layer)
 	is_hovered := box.key.u64 != 0 && ui_key_eq(ctx.hover_key, box.key)
 	// Fallback geometric check for boxes mounted on this very first frame (e.g., programmatic tests).
 	// Uses the same `hit_overflow` forgiving target as the retained hit-test so clicks
 	// started inside the expanded region never drop when frames reorder.
 	if !is_hovered && !rect_is_empty(box.rect) {
 		hit_r := rect_expand_edges(box.rect, box.style.hit_overflow)
-		if rect_contains(hit_r, ctx.mouse) && ctx.hover_key.u64 == 0 {
+		if rect_contains(hit_r, ctx.mouse) && ctx.hover_key.u64 == 0 && !ui_point_occluded(ctx, ctx.mouse, box_layer, include_local_controls = true) {
 			is_hovered = true
 		}
 	}
@@ -747,8 +801,8 @@ ui_signal_from_box :: proc(ctx: ^UI_Context, box: ^UI_Box) -> UI_Signal {
 		}
 	}
 
-	// Scroll wheel routing for scroll containers (when mouse is anywhere inside container rect)
-	if ((.Scroll_Y in box.flags) || (.Scroll_X in box.flags)) && !rect_is_empty(box.rect) && rect_contains(box.rect, ctx.mouse) {
+	// Scroll wheel routing for scroll containers (when mouse is inside container rect and not occluded by an overlay)
+	if ((.Scroll_Y in box.flags) || (.Scroll_X in box.flags)) && !rect_is_empty(box.rect) && rect_contains(box.rect, ctx.mouse) && !ui_point_occluded(ctx, ctx.mouse, box_layer) {
 		if abs(ctx.wheel_delta.y) > 0.001 || abs(ctx.wheel_delta.x) > 0.001 {
 			sig.scroll_delta = ctx.wheel_delta
 			// Wheel input accumulates into `scroll_target`; the layout pass eases the
@@ -850,6 +904,7 @@ ui_feed_pointer :: proc(ctx: ^UI_Context, ev: Pointer_Input) {
 			ctx.mouse_down[ev.button] = true
 			ctx.mouse_pressed[ev.button] = true
 			ctx.mouse_click_count = ev.click_count
+			ctx.mouse_modifiers = ev.modifiers
 			// Focus etiquette: any pointer press suppresses keyboard focus rings
 			// until the user navigates with Tab / arrow keys again.
 			ctx.using_keyboard_navigation = false

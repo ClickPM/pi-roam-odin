@@ -30,6 +30,13 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 
 	// Scrollable Transcript Stream (`max 760dp` centered column)
 	tr_scroll := ui_scroll_begin(&sh.ui, "##transcript_scroll", {20.0, 14.0, 20.0, 10.0}, 10.0)
+	// D2: Restore reader scroll position when `##transcript_scroll` is rebuilt for the same session
+	// (after switching tabs/routes, splitting, zooming, or closing modals) so frame 1 lands in place.
+	if tr_scroll.first_frame_touched == sh.ui.frame_index && !sh.transcript_scroll_reset_next && sh.transcript_scroll_mode != .Follow_Bottom {
+		tr_scroll.scroll.y = sh.transcript_prev_scroll_y
+		tr_scroll.scroll_target.y = sh.transcript_prev_scroll_y
+	}
+	sh.transcript_pre_layout_target_y = tr_scroll.scroll_target.y
 	sh.transcript_scroll_box = tr_scroll
 
 	col := ui_make_box_s(&sh.ui, "##transcript_col", {})
@@ -810,12 +817,28 @@ transcript_entry_near_viewport :: proc(sh: ^Shell, tr_scroll: ^UI_Box, entry_box
 }
 
 @(private)
-attach_cached_plain_wrap :: proc(sh: ^Shell, box: ^UI_Box, cache_key: string, text: string, content_version: u64, font: UI_Font_Spec, color: Color) {
+attach_cached_plain_wrap :: proc(
+	sh: ^Shell,
+	box: ^UI_Box,
+	tr_scroll: ^UI_Box,
+	cache_key: string,
+	entry_key: string,
+	entry_idx: int,
+	part: Transcript_Part,
+	text: string,
+	content_version: u64,
+	font: UI_Font_Spec,
+	color: Color,
+) {
 	pc := shell_get_plain_wrap_cache(sh, cache_key)
 	fd := ui_frame_new(&sh.ui, Plain_Wrap_Frame_Data)
+	ek_frame := ui_frame_string(&sh.ui, entry_key)
 	fd^ = Plain_Wrap_Frame_Data{
 		sh              = sh,
 		cache           = pc,
+		entry_key       = ek_frame,
+		entry_idx       = entry_idx,
+		part            = part,
 		source_text     = text,
 		content_version = content_version,
 		font            = font,
@@ -825,6 +848,17 @@ attach_cached_plain_wrap :: proc(sh: ^Shell, box: ^UI_Box, cache_key: string, te
 	box.measure_user = fd
 	box.custom_draw = plain_wrap_custom_draw
 	box.custom_user = fd
+	append(&sh.sel_targets, Sel_Target{
+		kind        = .Plain_Wrap,
+		region      = .Transcript,
+		scroll_box  = tr_scroll,
+		content_box = box,
+		layer       = ui_top_layer(&sh.ui),
+		entry_id    = ek_frame,
+		entry_idx   = entry_idx,
+		part        = part,
+		plain_fd    = fd,
+	})
 }
 
 @(private)
@@ -933,6 +967,24 @@ build_thinking_header_box :: proc(sh: ^Shell, idx: int, entry_key, fold_key: str
 	return th_hdr
 }
 
+// Shared quote insertion path used by both Assistant footer Quote button and D9 (`⌥⌘Q` / `Ctrl+Alt+Q` / context menu).
+shell_quote_text_into_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, text: string) {
+	if len(text) == 0 do return
+	shell_blur_inbox_answer(sh)
+	shell_sync_composer_draft(sh, store)
+	quoted := build_quoted_reply(text)
+	cur_txt := ime.text_buffer_string(&sh.composer)
+	lo, _ := ime.text_buffer_selection_range(&sh.composer)
+	to_insert := quoted
+	if lo > 0 && cur_txt[lo - 1] != '\n' {
+		to_insert = strings.concatenate({"\n", quoted}, context.temp_allocator)
+	}
+	sh.composer_focused = true
+	sh.composer_restore_focus = false
+	shell_insert_text(sh, store, to_insert)
+	sh.effects.dirty = true
+}
+
 @(private)
 build_assistant_footer_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: proto.Transcript_Entry, idx: int, entry_key: string, now_s: f64) -> ^UI_Box {
 	ft := ui_make_box_f(&sh.ui, {}, "##msg_a_ft_%d_%s", idx, entry_key)
@@ -952,18 +1004,7 @@ build_assistant_footer_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 
 	qt_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_qt_%d_%s", idx, entry_key), .Quote, shell_tr(sh, .Common_Quote), 20.0)
 	if qt_sig.clicked {
-		shell_blur_inbox_answer(sh)
-		shell_sync_composer_draft(sh, store)
-		quoted := build_quoted_reply(entry.text)
-		cur_txt := ime.text_buffer_string(&sh.composer)
-		lo, _ := ime.text_buffer_selection_range(&sh.composer)
-		to_insert := quoted
-		if lo > 0 && cur_txt[lo - 1] != '\n' {
-			to_insert = strings.concatenate({"\n", quoted}, context.temp_allocator)
-		}
-		sh.composer_focused = true
-		shell_insert_text(sh, store, to_insert)
-		sh.effects.dirty = true
+		shell_quote_text_into_composer(sh, store, entry.text)
 	}
 
 	a_ts := shell_format_time(sh, entry.created_at_ms)
@@ -1093,7 +1134,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		u_font := UI_Font_Spec{size_dp = 12.0}
 		bub.style.font = u_font
 		bub.style.text_color = sh.theme.text_color
-		attach_cached_plain_wrap(sh, bub, fmt.tprintf("u:%s", entry_key), entry.text, entry.content_version, u_font, sh.theme.text_color)
+		attach_cached_plain_wrap(sh, bub, tr_scroll, fmt.tprintf("u:%s", entry_key), entry_key, idx, .User_Text, entry.text, entry.content_version, u_font, sh.theme.text_color)
 		if !near {
 			append(&sh.transcript_placeholders, Transcript_Placeholder{
 				entry_idx = idx,
@@ -1140,7 +1181,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 			t_font := UI_Font_Spec{size_dp = 11.0, is_mono = true}
 			tb.style.font = t_font
 			tb.style.text_color = sh.theme.text_muted_color
-			attach_cached_plain_wrap(sh, tb, fmt.tprintf("t:%s", entry_key), entry.text, entry.content_version, t_font, sh.theme.text_muted_color)
+			attach_cached_plain_wrap(sh, tb, tr_scroll, fmt.tprintf("t:%s", entry_key), entry_key, idx, .Tool_Body, entry.text, entry.content_version, t_font, sh.theme.text_muted_color)
 			tb_box = tb
 		}
 		if !near {
@@ -1195,7 +1236,7 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 				k_font := UI_Font_Spec{size_dp = 10.5}
 				th_txt.style.font = k_font
 				th_txt.style.text_color = sh.theme.text_muted_color
-				attach_cached_plain_wrap(sh, th_txt, fmt.tprintf("k:%s", entry_key), entry.thinking, entry.thinking_version, k_font, sh.theme.text_muted_color)
+				attach_cached_plain_wrap(sh, th_txt, tr_scroll, fmt.tprintf("k:%s", entry_key), entry_key, idx, .Thinking, entry.thinking, entry.thinking_version, k_font, sh.theme.text_muted_color)
 				thk_txt_box = th_txt
 				ui_pop_parent(&sh.ui)
 			}
@@ -1210,10 +1251,12 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 			body := ui_make_box_f(&sh.ui, {}, "##msg_a_txt_%d_%s", idx, entry_key)
 			body.role = .Paragraph
 			body.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+			ek_frame := ui_frame_string(&sh.ui, entry_key)
 			fd^ = Md_Body_Frame_Data{
 				sh                = sh,
 				cache             = md_cache,
-				entry_key         = ui_frame_string(&sh.ui, entry_key),
+				entry_key         = ek_frame,
+				entry_idx         = idx,
 				source_text       = entry.text,
 				content_version   = entry.content_version,
 				streaming         = is_streaming,
@@ -1226,6 +1269,17 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 			body.custom_draw = md_body_custom_draw
 			body.custom_user = fd
 			append(&sh.md_frame_bodies, fd)
+			append(&sh.sel_targets, Sel_Target{
+				kind        = .Md_Body,
+				region      = .Transcript,
+				scroll_box  = tr_scroll,
+				content_box = body,
+				layer       = ui_top_layer(&sh.ui),
+				entry_id    = ek_frame,
+				entry_idx   = idx,
+				part        = .Assistant_Body,
+				md_fd       = fd,
+			})
 			body_box = body
 
 			// Footer actions: Copy to clipboard (raw Markdown), Quote into Composer (raw Markdown), real timestamp

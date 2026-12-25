@@ -973,57 +973,106 @@ md_parse_table_row_inlines :: proc(
 }
 
 @(private)
-md_container_track_line :: proc(line: string, open_para: ^bool, in_fence: ^bool, f_ch: ^u8, f_len: ^int) {
-	if in_fence^ {
-		if md_is_fence_close(line, f_ch^, f_len^) {
-			in_fence^ = false
+Md_Container_State :: struct {
+	open_para:     bool,
+	in_fence:      bool,
+	f_ch:          u8,
+	f_len:         int,
+	in_table:      bool,
+	table_qdepth:  int,
+	has_prev_line: bool,
+	prev_line:     string,
+}
+
+@(private)
+md_container_track_line :: proc(line: string, st: ^Md_Container_State, track_tables: bool, qdepth: int = 0) {
+	if st.in_fence {
+		if md_is_fence_close(line, st.f_ch, st.f_len) {
+			st.in_fence = false
 		}
-		open_para^ = false
+		st.open_para = false
+		st.in_table = false
+		st.has_prev_line = false
 		return
 	}
 	if md_is_blank_line(line) {
-		open_para^ = false
+		st.open_para = false
+		st.in_table = false
+		st.has_prev_line = false
+		return
+	}
+	if qrest, ok_q := md_is_blockquote_line(line); ok_q {
+		if track_tables && st.in_table && qdepth == st.table_qdepth {
+			st.in_table = false
+			st.has_prev_line = false
+		}
+		md_container_track_line(qrest, st, track_tables, qdepth + 1)
+		return
+	}
+	if track_tables && st.in_table {
+		col, _ := md_line_indent(line)
+		if qdepth == st.table_qdepth && col < 4 && !md_line_starts_block(line, interrupt_para = true) {
+			st.open_para = false
+			st.has_prev_line = false
+			return
+		}
+		st.in_table = false
+		st.has_prev_line = false
+	}
+	if lm, ok_l := md_parse_list_marker(line); ok_l {
+		st.open_para = false
+		st.in_table = false
+		st.has_prev_line = false
+		if !lm.empty_line {
+			md_container_track_line(lm.rest, st, track_tables, qdepth)
+		}
 		return
 	}
 	if fc, fl, _, _, ok_f := md_parse_fence_open(line); ok_f {
-		in_fence^ = true
-		f_ch^ = fc
-		f_len^ = fl
-		open_para^ = false
+		st.in_fence = true
+		st.f_ch = fc
+		st.f_len = fl
+		st.open_para = false
+		st.in_table = false
+		st.has_prev_line = false
 		return
 	}
-	if !open_para^ {
+	if !st.open_para {
 		if col, _ := md_line_indent(line); col >= 4 {
-			open_para^ = false
+			st.open_para = false
+			st.in_table = false
+			st.has_prev_line = false
 			return
 		}
 	}
 	if _, _, ok_h := md_parse_atx_heading(line); ok_h {
-		open_para^ = false
+		st.open_para = false
+		st.in_table = false
+		st.has_prev_line = false
+		return
+	}
+	if track_tables && st.open_para && st.has_prev_line && md_can_start_table(st.prev_line, line) {
+		st.in_table = true
+		st.table_qdepth = qdepth
+		st.open_para = false
+		st.has_prev_line = false
 		return
 	}
 	if md_is_thematic_break(line) {
-		open_para^ = false
+		st.open_para = false
+		st.in_table = false
+		st.has_prev_line = false
 		return
 	}
-	if open_para^ && md_setext_underline_level(line) > 0 {
-		open_para^ = false
+	if st.open_para && md_setext_underline_level(line) > 0 {
+		st.open_para = false
+		st.in_table = false
+		st.has_prev_line = false
 		return
 	}
-	if qrest, ok_q := md_is_blockquote_line(line); ok_q {
-		md_container_track_line(qrest, open_para, in_fence, f_ch, f_len)
-		return
-	}
-	if lm, ok_l := md_parse_list_marker(line); ok_l {
-		if lm.empty_line {
-			open_para^ = false
-			return
-		}
-		open_para^ = false
-		md_container_track_line(lm.rest, open_para, in_fence, f_ch, f_len)
-		return
-	}
-	open_para^ = true
+	st.open_para = true
+	st.has_prev_line = true
+	st.prev_line = line
 }
 
 @(private)
@@ -1142,12 +1191,8 @@ md_parse_blocks_into :: proc(
 			strings.write_string(&qb, qrest)
 			append(&q_lazy, false)
 			last_end := lines[i].next
-			q_open_para := false
-			q_in_fence := false
-			q_fch: u8 = 0
-			q_flen := 0
-			q_prev_line := qrest
-			md_container_track_line(qrest, &q_open_para, &q_in_fence, &q_fch, &q_flen)
+			q_st: Md_Container_State
+			md_container_track_line(qrest, &q_st, track_tables = true)
 			i += 1
 			for i < n {
 				nl := src[lines[i].start:lines[i].end]
@@ -1155,22 +1200,18 @@ md_parse_blocks_into :: proc(
 					strings.write_byte(&qb, '\n')
 					strings.write_string(&qb, r2)
 					append(&q_lazy, false)
-					if !q_in_fence && md_can_start_table(q_prev_line, r2) {
-						q_open_para = false
-					} else {
-						md_container_track_line(r2, &q_open_para, &q_in_fence, &q_fch, &q_flen)
-					}
-					q_prev_line = r2
+					md_container_track_line(r2, &q_st, track_tables = true)
 					last_end = lines[i].next
 					i += 1
 					continue
 				}
-				// Lazy continuation line applies ONLY to an open paragraph inside the blockquote.
-				if q_open_para && !q_in_fence && !md_is_blank_line(nl) && !md_line_starts_block(nl, interrupt_para = true, for_blockquote = true) {
+				// Lazy continuation line applies ONLY to an open paragraph inside the blockquote (never tables/fences).
+				if q_st.open_para && !q_st.in_fence && !q_st.in_table && !md_is_blank_line(nl) && !md_line_starts_block(nl, interrupt_para = true, for_blockquote = true) {
 					strings.write_byte(&qb, '\n')
 					strings.write_string(&qb, nl)
 					append(&q_lazy, true)
-					q_prev_line = nl
+					q_st.has_prev_line = true
+					q_st.prev_line = nl
 					last_end = lines[i].next
 					i += 1
 					continue
@@ -1234,12 +1275,9 @@ md_parse_blocks_into :: proc(
 				strings.write_string(&ib, item_m.rest)
 				append(&i_lazy, false)
 				item_end := lines[i].next
-				i_open_para := false
-				in_fence := false
-				in_fence_ch: u8 = 0
-				in_fence_len := 0
+				i_st: Md_Container_State
 				if !item_m.empty_line {
-					md_container_track_line(item_m.rest, &i_open_para, &in_fence, &in_fence_ch, &in_fence_len)
+					md_container_track_line(item_m.rest, &i_st, track_tables = false)
 				}
 				i += 1
 
@@ -1258,7 +1296,9 @@ md_parse_blocks_into :: proc(
 								append(&i_lazy, false)
 								item_end = lines[k].next
 							}
-							i_open_para = false
+							i_st.open_para = false
+							i_st.in_table = false
+							i_st.has_prev_line = false
 							i = j
 							continue
 						}
@@ -1278,7 +1318,7 @@ md_parse_blocks_into :: proc(
 						strings.write_byte(&ib, '\n')
 						strings.write_string(&ib, stripped)
 						append(&i_lazy, false)
-						md_container_track_line(stripped, &i_open_para, &in_fence, &in_fence_ch, &in_fence_len)
+						md_container_track_line(stripped, &i_st, track_tables = false)
 						item_end = lines[i].next
 						i += 1
 						continue
@@ -1290,10 +1330,12 @@ md_parse_blocks_into :: proc(
 					}
 
 					// Lazy continuation line applies ONLY to an open paragraph inside the list item (not fences or headings).
-					if i_open_para && !in_fence && !md_line_starts_block(nl, interrupt_para = true) {
+					if i_st.open_para && !i_st.in_fence && !md_line_starts_block(nl, interrupt_para = true) {
 						strings.write_byte(&ib, '\n')
 						strings.write_string(&ib, nl)
 						append(&i_lazy, true)
+						i_st.has_prev_line = true
+						i_st.prev_line = nl
 						item_end = lines[i].next
 						i += 1
 						continue
@@ -3337,6 +3379,7 @@ Md_Layout_Run :: struct {
 }
 
 Md_Layout_Line :: struct {
+	x0:         f32, // left text origin relative to block x0 (for empty-line selection rect)
 	y0:         f32, // relative to top-level block y0
 	y1:         f32,
 	text_y:     f32,
@@ -3398,6 +3441,8 @@ Md_Layout_Table_Cell :: struct {
 	row_idx:    int, // 0 = header, 1.. = body
 	x0, x1:     f32, // relative to table content x0 (before scroll_x)
 	y0, y1:     f32, // relative to block y0
+	text_start: u32, // byte range inside `Md_Cached_Block.plain_text`
+	text_end:   u32,
 	line_start: u32,
 	line_count: u32,
 	seg_start:  u32,
@@ -3424,6 +3469,18 @@ Md_Table_HScroll_Drag :: struct {
 	grab_off_x: f32,
 }
 
+Md_List_Item_Meta :: struct {
+	text_start: u32,
+	text_end:   u32,
+	prefix:     string, // owned: "- " or "1. ", "2. ", etc.
+}
+
+Md_Code_Range :: struct {
+	text_start: u32,
+	text_end:   u32,
+	language:   string, // owned
+}
+
 Md_Cached_Block :: struct {
 	raw_source:  string,
 	settled:     bool,
@@ -3437,6 +3494,8 @@ Md_Cached_Block :: struct {
 	y1:          f32,
 
 	plain_text:  string,
+	list_items:  [dynamic]Md_List_Item_Meta,
+	code_ranges: [dynamic]Md_Code_Range,
 	lines:       [dynamic]Md_Layout_Line,
 	runs:        [dynamic]Md_Layout_Run,
 	decorations: [dynamic]Md_Decoration,
@@ -3469,6 +3528,7 @@ Md_Body_Frame_Data :: struct {
 	sh:                ^Shell,
 	cache:             ^Md_Entry_Cache,
 	entry_key:         string, // frame-arena string
+	entry_idx:         int,
 	source_text:       string, // points into live `store.transcript_entries[idx].text`
 	content_version:   u64,
 	streaming:         bool,
@@ -3492,6 +3552,9 @@ Plain_Wrap_Cache :: struct {
 Plain_Wrap_Frame_Data :: struct {
 	sh:              ^Shell,
 	cache:           ^Plain_Wrap_Cache,
+	entry_key:       string, // frame-arena string
+	entry_idx:       int,
+	part:            Transcript_Part,
 	source_text:     string,
 	content_version: u64,
 	font:            UI_Font_Spec,
@@ -3536,6 +3599,14 @@ md_cached_block_clear_layout :: proc(cb: ^Md_Cached_Block) {
 		delete(cb.plain_text)
 		cb.plain_text = ""
 	}
+	for &li in cb.list_items {
+		if len(li.prefix) > 0 do delete(li.prefix)
+	}
+	clear(&cb.list_items)
+	for &cr in cb.code_ranges {
+		if len(cr.language) > 0 do delete(cr.language)
+	}
+	clear(&cb.code_ranges)
 	clear(&cb.lines)
 	clear(&cb.runs)
 	for &d in cb.decorations {
@@ -3565,6 +3636,8 @@ md_cached_block_destroy :: proc(cb: ^Md_Cached_Block) {
 	if len(cb.raw_source) > 0 do delete(cb.raw_source)
 	md_block_destroy(&cb.ast)
 	md_cached_block_clear_layout(cb)
+	delete(cb.list_items)
+	delete(cb.code_ranges)
 	delete(cb.lines)
 	delete(cb.runs)
 	delete(cb.decorations)
@@ -3819,6 +3892,8 @@ md_lb_layout_inlines :: proc(
 		r:        rune,
 		span_idx: int,
 		b0, b1:   u32,
+		plain_b0: u32, // width-independent byte range in `lb.plain_b`
+		plain_b1: u32,
 		width:    f32,
 		is_code:  bool,
 	}
@@ -3916,6 +3991,7 @@ md_lb_layout_inlines :: proc(
 		}
 
 		append(out_lines, Md_Layout_Line{
+			x0         = x_indent + shift_x,
 			y0         = cur_y^,
 			y1         = cur_y^ + line_h,
 			text_y     = text_y,
@@ -3953,9 +4029,9 @@ md_lb_layout_inlines :: proc(
 			piece := sp.text[atoms[k].b0:atoms[end_k - 1].b1]
 			lidx := span_link_idx[si]
 
-			t0 := u32(strings.builder_len(lb.plain_b))
-			strings.write_string(&lb.plain_b, piece)
-			t1 := u32(strings.builder_len(lb.plain_b))
+			// D6: Reference pre-populated width-independent `lb.plain_b` byte offsets directly.
+			t0 := atoms[k].plain_b0
+			t1 := atoms[end_k - 1].plain_b1
 
 			if sp.code {
 				pw := ui_measure_text(lb.ctx, piece, code_font)
@@ -4023,12 +4099,18 @@ md_lb_layout_inlines :: proc(
 				for bi < len(sp.text) {
 					r, rlen := utf8.decode_rune_in_string(sp.text[bi:])
 					if rlen <= 0 do rlen = 1
-					rw := md_lb_measure_rune(lb, run_font, r, sp.text[bi:bi + rlen])
+					r_slice := sp.text[bi:bi + rlen]
+					rw := md_lb_measure_rune(lb, run_font, r, r_slice)
+					pb0 := u32(strings.builder_len(lb.plain_b))
+					strings.write_string(&lb.plain_b, r_slice)
+					pb1 := u32(strings.builder_len(lb.plain_b))
 					append(&atoms, Md_Atom{
 						r        = r,
 						span_idx = si,
 						b0       = u32(bi),
 						b1       = u32(bi + rlen),
+						plain_b0 = pb0,
+						plain_b1 = pb1,
 						width    = rw,
 						is_code  = sp.code,
 					})
@@ -4179,11 +4261,22 @@ md_lb_layout_block :: proc(
 		inner_x := x_indent + MD_QUOTE_BAR_W + MD_QUOTE_INDENT
 		cur_y := y_start
 		prev_kind := Md_Block_Kind.Paragraph
+		emitted_any := false
 		for &ch, ci in blk.children {
 			if ci > 0 {
 				cur_y += md_block_gap(prev_kind, ch.kind, false)
 			}
+			before_len := strings.builder_len(lb.plain_b)
+			if emitted_any {
+				strings.write_string(&lb.plain_b, "\n\n")
+			}
+			after_sep := strings.builder_len(lb.plain_b)
 			cur_y = md_lb_layout_block(lb, &ch, inner_x, cur_y, in_quote = true, in_list_item = false)
+			if strings.builder_len(lb.plain_b) == after_sep {
+				resize(&lb.plain_b.buf, before_len)
+			} else {
+				emitted_any = true
+			}
 			prev_kind = ch.kind
 		}
 		if cur_y <= y_start {
@@ -4213,6 +4306,7 @@ md_lb_layout_block :: proc(
 		}
 
 		cur_y := y_start
+		emitted_any := false
 		for &it, ii in blk.items {
 			if ii > 0 {
 				cur_y += MD_LIST_ITEM_GAP
@@ -4255,6 +4349,19 @@ md_lb_layout_block :: proc(
 				item_text_x = list_x + 6.0 + MD_LIST_MARKER_GAP
 			}
 
+			before_item := strings.builder_len(lb.plain_b)
+			if emitted_any {
+				strings.write_byte(&lb.plain_b, '\n')
+			}
+			item_t0 := u32(strings.builder_len(lb.plain_b))
+			item_slot := len(lb.cb.list_items)
+			append(&lb.cb.list_items, Md_List_Item_Meta{
+				text_start = item_t0,
+				text_end   = item_t0,
+				prefix     = blk.ordered ? fmt.aprintf("%d. ", blk.list_start + ii) : strings.clone("- "),
+			})
+
+			item_emitted := false
 			if len(it.children) == 0 {
 				cur_y = item_y0 + MD_BODY_LINE_HEIGHT
 			} else {
@@ -4263,11 +4370,32 @@ md_lb_layout_block :: proc(
 					if ci > 0 {
 						cur_y += md_block_gap(prev_ck, ch.kind, true)
 					}
+					before_ch := strings.builder_len(lb.plain_b)
+					if item_emitted {
+						strings.write_string(&lb.plain_b, ch.kind == .List ? "\n" : "\n\n")
+					}
+					after_ch_sep := strings.builder_len(lb.plain_b)
 					// Nested lists indent by `MD_LIST_INDENT` (18 dp) per level from parent list X
 					child_x := ch.kind == .List ? (list_x + MD_LIST_INDENT) : item_text_x
 					cur_y = md_lb_layout_block(lb, &ch, child_x, cur_y, in_quote = in_quote, in_list_item = true)
+					if strings.builder_len(lb.plain_b) == after_ch_sep {
+						resize(&lb.plain_b.buf, before_ch)
+					} else {
+						item_emitted = true
+					}
 					prev_ck = ch.kind
 				}
+			}
+			item_t1 := u32(strings.builder_len(lb.plain_b))
+			if !item_emitted {
+				resize(&lb.plain_b.buf, before_item)
+				if item_slot < len(lb.cb.list_items) {
+					delete(lb.cb.list_items[item_slot].prefix)
+					ordered_remove(&lb.cb.list_items, item_slot)
+				}
+			} else {
+				emitted_any = true
+				lb.cb.list_items[item_slot].text_end = item_t1
 			}
 		}
 		return cur_y
@@ -4286,17 +4414,31 @@ md_lb_layout_block :: proc(
 			lb.rc_code_init = true
 		}
 
+		// D6/D8: Write verbatim source code once into `lb.plain_b` (tabs & newlines preserved,
+		// 100% independent of wrap width), then point each wrapped line/run at exact offsets.
+		code_base := u32(strings.builder_len(lb.plain_b))
+		strings.write_string(&lb.plain_b, blk.code)
+		code_end := u32(strings.builder_len(lb.plain_b))
+		append(&lb.cb.code_ranges, Md_Code_Range{
+			text_start = code_base,
+			text_end   = code_end,
+			language   = len(blk.language) > 0 ? strings.clone(blk.language) : "",
+		})
+
 		cur_y := header_y1 + MD_CODE_PAD_Y
 		wspans := make([dynamic]UI_Wrap_Span, 0, 4, context.temp_allocator)
 
 		if len(blk.code) == 0 {
 			append(&lb.cb.lines, Md_Layout_Line{
-				y0        = cur_y,
-				y1        = cur_y + MD_CODE_LINE_HEIGHT,
-				text_y    = cur_y + half_l - 0.25,
-				font_size = MD_CODE_FONT_SIZE,
-				run_start = u32(len(lb.cb.runs)),
-				run_count = 0,
+				x0         = code_x0,
+				y0         = cur_y,
+				y1         = cur_y + MD_CODE_LINE_HEIGHT,
+				text_y     = cur_y + half_l - 0.25,
+				font_size  = MD_CODE_FONT_SIZE,
+				text_start = code_base,
+				text_end   = code_base,
+				run_start  = u32(len(lb.cb.runs)),
+				run_count  = 0,
 			})
 			cur_y += MD_CODE_LINE_HEIGHT
 		} else {
@@ -4311,8 +4453,9 @@ md_lb_layout_block :: proc(
 				src_line_idx += 1
 				raw_line := blk.code[pos:end]
 				if len(raw_line) == 0 {
-					t_off := u32(strings.builder_len(lb.plain_b))
+					t_off := code_base + u32(pos)
 					append(&lb.cb.lines, Md_Layout_Line{
+						x0         = code_x0,
 						y0         = cur_y,
 						y1         = cur_y + MD_CODE_LINE_HEIGHT,
 						text_y     = cur_y + half_l - 0.25,
@@ -4322,7 +4465,6 @@ md_lb_layout_block :: proc(
 						run_start  = u32(len(lb.cb.runs)),
 						run_count  = 0,
 					})
-					strings.write_byte(&lb.plain_b, '\n')
 					cur_y += MD_CODE_LINE_HEIGHT
 				} else {
 					clear(&wspans)
@@ -4330,9 +4472,8 @@ md_lb_layout_block :: proc(
 					for ws in wspans {
 						seg := raw_line[ws.start:ws.end]
 						sw := ui_measure_text(lb.ctx, seg, code_font)
-						t0 := u32(strings.builder_len(lb.plain_b))
-						strings.write_string(&lb.plain_b, seg)
-						t1 := u32(strings.builder_len(lb.plain_b))
+						t0 := code_base + u32(pos) + ws.start
+						t1 := code_base + u32(pos) + ws.end
 						ty := cur_y + half_l - 0.25
 						rstart := u32(len(lb.cb.runs))
 						append(&lb.cb.runs, Md_Layout_Run{
@@ -4346,6 +4487,7 @@ md_lb_layout_block :: proc(
 							is_mono    = true,
 						})
 						append(&lb.cb.lines, Md_Layout_Line{
+							x0         = code_x0,
 							y0         = cur_y,
 							y1         = cur_y + MD_CODE_LINE_HEIGHT,
 							text_y     = ty,
@@ -4357,7 +4499,6 @@ md_lb_layout_block :: proc(
 						})
 						cur_y += MD_CODE_LINE_HEIGHT
 					}
-					strings.write_byte(&lb.plain_b, '\n')
 				}
 				if rel < 0 do break
 				pos = end + 1
@@ -4475,6 +4616,9 @@ md_lb_layout_block :: proc(
 
 		total_rows := 1 + len(blk.table_rows)
 		for ri in 0 ..< total_rows {
+			if ri > 0 {
+				strings.write_byte(&lb.plain_b, '\n')
+			}
 			is_header := ri == 0
 			row_ptr := is_header ? &blk.table_head : &blk.table_rows[ri - 1]
 			row_y0 := cur_y
@@ -4483,12 +4627,16 @@ md_lb_layout_block :: proc(
 
 			first_cell_idx := len(lt.cells)
 			for c in 0 ..< num_cols {
+				if c > 0 {
+					strings.write_byte(&lb.plain_b, '\t')
+				}
 				cell_x0 := lt.col_x[c]
 				cell_x1 := lt.col_x[c + 1]
 				inner_w := max(16.0, (cell_x1 - cell_x0) - MD_TABLE_CELL_PAD_R)
 				align := c < len(blk.table_aligns) ? blk.table_aligns[c] : Md_Table_Align.None
 				l_start := u32(len(lt.lines))
 				s_start := u32(len(lt.link_segs))
+				cell_t0 := u32(strings.builder_len(lb.plain_b))
 				cell_end := cell_top + MD_TABLE_LINE_HEIGHT
 				if c < len(row_ptr.cells) && len(row_ptr.cells[c].inlines) > 0 {
 					cell_end = md_lb_layout_inlines(
@@ -4508,6 +4656,7 @@ md_lb_layout_block :: proc(
 						align = align,
 					)
 				}
+				cell_t1 := u32(strings.builder_len(lb.plain_b))
 				if cell_end > max_cell_end do max_cell_end = cell_end
 				append(&lt.cells, Md_Layout_Table_Cell{
 					col_idx    = c,
@@ -4516,6 +4665,8 @@ md_lb_layout_block :: proc(
 					x1         = cell_x1,
 					y0         = row_y0,
 					y1         = row_y0, // finalized below once row height is known
+					text_start = cell_t0,
+					text_end   = cell_t1,
 					line_start = l_start,
 					line_count = u32(len(lt.lines)) - l_start,
 					seg_start  = s_start,
@@ -4864,24 +5015,35 @@ md_body_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 		}
 
 		// 3. Visible lines & runs (O(log L) virtualized even inside huge paragraphs / code blocks)
+		sel_b0, sel_b1, has_blk_sel := shell_selection_block_range(fd.sh, fd.entry_key, fd.entry_idx, .Assistant_Body, bi, len(cb.plain_text))
+		sel_bg := has_blk_sel ? selection_highlight_color(theme, eff_op) : Color{}
 		first_l, last_l := md_visible_line_range(cb.lines[:], rel_y0, rel_y1)
 		for li := first_l; li < last_l; li += 1 {
 			ln := cb.lines[li]
 			r_end := ln.run_start + ln.run_count
+			// 3a. Inline code pill backgrounds first (D11: selection highlight draws ABOVE inline code pills)
+			for ri := ln.run_start; ri < r_end; ri += 1 {
+				run := cb.runs[ri]
+				if !run.has_code_bg || run.text_end <= run.text_start || int(run.text_end) > len(cb.plain_text) do continue
+				pill := Rect{
+					bx + run.x0,
+					by + run.text_y - MD_INLINE_CODE_PAD_Y,
+					bx + run.x1,
+					by + run.text_y + run.font_size + MD_INLINE_CODE_PAD_Y,
+				}
+				dl_push_rect(dl, pill, icode_bg, MD_INLINE_CODE_RADIUS, clip)
+			}
+
+			// 3b. D11 Selection highlight (below text, above code-block frame & inline code pills)
+			if has_blk_sel {
+				sel_draw_md_line_highlight(ctx, dl, cb.plain_text, ln, cb.runs[:], bx, by, sel_b0, sel_b1, sel_bg, clip)
+			}
+
+			// 3c. Text & strikethrough (text color unchanged)
 			for ri := ln.run_start; ri < r_end; ri += 1 {
 				run := cb.runs[ri]
 				if run.text_end <= run.text_start || int(run.text_end) > len(cb.plain_text) do continue
 				txt := cb.plain_text[run.text_start:run.text_end]
-
-				if run.has_code_bg {
-					pill := Rect{
-						bx + run.x0,
-						by + run.text_y - MD_INLINE_CODE_PAD_Y,
-						bx + run.x1,
-						by + run.text_y + run.font_size + MD_INLINE_CODE_PAD_Y,
-					}
-					dl_push_rect(dl, pill, icode_bg, MD_INLINE_CODE_RADIUS, clip)
-				}
 
 				col := fg_col
 				if run.link_id != 0 {
@@ -4953,18 +5115,22 @@ md_body_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 						r_end := ln.run_start + ln.run_count
 						for ri := ln.run_start; ri < r_end; ri += 1 {
 							run := tb.runs[ri]
+							if !run.has_code_bg || run.text_end <= run.text_start || int(run.text_end) > len(cb.plain_text) do continue
+							pill := Rect{
+								t_rect.x0 + run.x0 - sx,
+								by + run.text_y - MD_INLINE_CODE_PAD_Y,
+								t_rect.x0 + run.x1 - sx,
+								by + run.text_y + run.font_size + MD_INLINE_CODE_PAD_Y,
+							}
+							dl_push_rect(dl, pill, icode_bg, MD_INLINE_CODE_RADIUS, cell_clip)
+						}
+						if has_blk_sel {
+							sel_draw_md_line_highlight(ctx, dl, cb.plain_text, ln, tb.runs[:], t_rect.x0 - sx, by, sel_b0, sel_b1, sel_bg, cell_clip)
+						}
+						for ri := ln.run_start; ri < r_end; ri += 1 {
+							run := tb.runs[ri]
 							if run.text_end <= run.text_start || int(run.text_end) > len(cb.plain_text) do continue
 							txt := cb.plain_text[run.text_start:run.text_end]
-
-							if run.has_code_bg {
-								pill := Rect{
-									t_rect.x0 + run.x0 - sx,
-									by + run.text_y - MD_INLINE_CODE_PAD_Y,
-									t_rect.x0 + run.x1 - sx,
-									by + run.text_y + run.font_size + MD_INLINE_CODE_PAD_Y,
-								}
-								dl_push_rect(dl, pill, icode_bg, MD_INLINE_CODE_RADIUS, cell_clip)
-							}
 
 							col := fg_col
 							if run.link_id != 0 {
@@ -5006,13 +5172,131 @@ md_body_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 				thumb_x := t_rect.x0 + (view_w - thumb_w) * ratio
 				thumb_r := Rect{thumb_x, bar_y0, thumb_x + thumb_w, bar_y0 + MD_TABLE_HSCROLL_BAR_H}
 				hit_r := Rect{t_rect.x0, by + tb.y0 + tb.table_h - 2.0, t_rect.x1, by + tb.y1 + 2.0}
-				is_hot := rect_contains(hit_r, ctx.mouse) || (fd.sh.md_table_drag.active && fd.sh.md_table_drag.key == tkey)
+				is_hot := (rect_contains(hit_r, ctx.mouse) && !ui_point_occluded(ctx, ctx.mouse, box.effective_layer, include_local_controls = true)) || (fd.sh.md_table_drag.active && fd.sh.md_table_drag.key == tkey)
 				sb_col := is_hot ? theme.scrollbar_active_color : theme.scrollbar_bar_color
 				dl_push_rect(dl, thumb_r, color_with_alpha(sb_col, sb_col.a * eff_op), 2.0, clip)
 			}
 		}
 	}
 	_ = ctx
+}
+
+// D6/D8: Width-independent AST-to-plain_text builder matching `md_lb_layout_block` byte-for-byte.
+// Used for offscreen transcript entries that have no cached layout when copying across messages.
+md_block_build_plain_text :: proc(
+	blk: ^Md_Block,
+	plain_b: ^strings.Builder,
+	list_items: ^[dynamic]Md_List_Item_Meta,
+	code_ranges: ^[dynamic]Md_Code_Range,
+	allocator := context.temp_allocator,
+) {
+	switch blk.kind {
+	case .Paragraph, .Heading:
+		for sp in blk.inlines {
+			if sp.is_break {
+				strings.write_byte(plain_b, '\n')
+			} else if len(sp.text) > 0 {
+				strings.write_string(plain_b, sp.text)
+			}
+		}
+
+	case .Code_Block:
+		c0 := u32(strings.builder_len(plain_b^))
+		strings.write_string(plain_b, blk.code)
+		c1 := u32(strings.builder_len(plain_b^))
+		if code_ranges != nil {
+			append(code_ranges, Md_Code_Range{
+				text_start = c0,
+				text_end   = c1,
+				language   = len(blk.language) > 0 ? strings.clone(blk.language, allocator) : "",
+			})
+		}
+
+	case .Block_Quote:
+		emitted_any := false
+		for &ch in blk.children {
+			before := strings.builder_len(plain_b^)
+			if emitted_any {
+				strings.write_string(plain_b, "\n\n")
+			}
+			after_sep := strings.builder_len(plain_b^)
+			md_block_build_plain_text(&ch, plain_b, list_items, code_ranges, allocator)
+			if strings.builder_len(plain_b^) == after_sep {
+				resize(&plain_b.buf, before)
+			} else {
+				emitted_any = true
+			}
+		}
+
+	case .List:
+		emitted_any := false
+		for &it, ii in blk.items {
+			before_item := strings.builder_len(plain_b^)
+			if emitted_any {
+				strings.write_byte(plain_b, '\n')
+			}
+			item_t0 := u32(strings.builder_len(plain_b^))
+			item_slot := -1
+			if list_items != nil {
+				item_slot = len(list_items^)
+				pref := blk.ordered ? fmt.aprintf("%d. ", blk.list_start + ii, allocator = allocator) : strings.clone("- ", allocator)
+				append(list_items, Md_List_Item_Meta{
+					text_start = item_t0,
+					text_end   = item_t0,
+					prefix     = pref,
+				})
+			}
+			item_emitted := false
+			for &ch in it.children {
+				before_ch := strings.builder_len(plain_b^)
+				if item_emitted {
+					strings.write_string(plain_b, ch.kind == .List ? "\n" : "\n\n")
+				}
+				after_ch_sep := strings.builder_len(plain_b^)
+				md_block_build_plain_text(&ch, plain_b, list_items, code_ranges, allocator)
+				if strings.builder_len(plain_b^) == after_ch_sep {
+					resize(&plain_b.buf, before_ch)
+				} else {
+					item_emitted = true
+				}
+			}
+			item_t1 := u32(strings.builder_len(plain_b^))
+			if !item_emitted {
+				resize(&plain_b.buf, before_item)
+				if list_items != nil && item_slot >= 0 && item_slot < len(list_items^) {
+					ordered_remove(list_items, item_slot)
+				}
+			} else {
+				emitted_any = true
+				if list_items != nil && item_slot >= 0 && item_slot < len(list_items^) {
+					list_items^[item_slot].text_end = item_t1
+				}
+			}
+		}
+
+	case .Thematic_Break:
+
+	case .Table:
+		num_cols := len(blk.table_aligns)
+		if num_cols <= 0 do return
+		total_rows := 1 + len(blk.table_rows)
+		for ri in 0 ..< total_rows {
+			if ri > 0 do strings.write_byte(plain_b, '\n')
+			row_ptr := ri == 0 ? &blk.table_head : &blk.table_rows[ri - 1]
+			for c in 0 ..< num_cols {
+				if c > 0 do strings.write_byte(plain_b, '\t')
+				if c < len(row_ptr.cells) {
+					for sp in row_ptr.cells[c].inlines {
+						if sp.is_break {
+							strings.write_byte(plain_b, '\n')
+						} else if len(sp.text) > 0 {
+							strings.write_string(plain_b, sp.text)
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 @(private)
@@ -5134,13 +5418,9 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 	hov_link_id: u32 = 0
 	hov_url := ""
 
-	// C9: Pointer over the floating Scroll-to-Bottom button must never hover or trigger links underneath.
-	pointer_over_stb := sh.transcript_stb_btn != nil &&
-	                    !(.Hidden in sh.transcript_stb_btn.flags) &&
-	                    !(.No_Touchy in sh.transcript_stb_btn.flags) &&
-	                    !rect_is_empty(sh.transcript_stb_btn.rect) &&
-	                    rect_contains(sh.transcript_stb_btn.rect, sh.ui.mouse)
-	if pointer_over_stb && sh.ui.mouse_pressed[1] {
+	// D3/C9: Shared occlusion check (overlays + Scroll-to-Bottom button) prevents links and tables
+	// underneath from hovering, scrolling, or activating.
+	if ui_point_occluded(&sh.ui, sh.ui.mouse, LAYER_MAIN, include_local_controls = true) && sh.ui.mouse_pressed[1] {
 		md_pressed_link_clear(&sh.md_pressed_link)
 	}
 
@@ -5149,6 +5429,9 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 		if body == nil || fd.cache == nil || (.Hidden in body.flags) do continue
 		vis_clip := rect_intersect(body.scissor_rect, body.rect)
 		if rect_is_empty(vis_clip) do continue
+
+		body_occluded_overlay := ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer)
+		body_occluded_ctrl := ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer, include_local_controls = true)
 
 		// C7: Accessible name is rendered plain text (no asterisks, backticks, or raw link URLs).
 		plain := ui_frame_string(&sh.ui, md_entry_cache_plain_text(fd.cache, context.temp_allocator))
@@ -5231,7 +5514,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 					if was_a11y_click {
 						shell_open_external(sh, lnk.url)
 					}
-					if sig.hovered && !pointer_over_stb && !sh.md_table_drag.active {
+					if sig.hovered && !body_occluded_ctrl && !sh.md_table_drag.active {
 						fd.hovered_block_idx = bi
 						fd.hovered_link_id = lnk.link_id
 						sh.ui.desired_cursor = .Pointer
@@ -5268,7 +5551,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 
 				if tb.has_hscroll {
 					// Horizontal wheel over the table (vertical wheel passes straight through to transcript!)
-					if !pointer_over_stb && rect_contains(rect_intersect(full_t_rect, vis_clip), sh.ui.mouse) && abs(sh.ui.wheel_delta.x) > 0.001 {
+					if !body_occluded_overlay && rect_contains(rect_intersect(full_t_rect, vis_clip), sh.ui.mouse) && abs(sh.ui.wheel_delta.x) > 0.001 {
 						new_sx := clamp(sx - sh.ui.wheel_delta.x * 28.0, 0.0, max_sx)
 						if abs(new_sx - sx) > 0.01 {
 							shell_set_table_scroll_x(sh, tkey, new_sx)
@@ -5285,7 +5568,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 					thumb_x0 := t_rect.x0 + travel * ratio
 					thumb_x1 := thumb_x0 + thumb_w
 
-					if !pointer_over_stb && sh.ui.scrollbar_drag_key.u64 == 0 && !rect_is_empty(track_hit) && rect_contains(track_hit, sh.ui.mouse) {
+					if !body_occluded_ctrl && sh.ui.scrollbar_drag_key.u64 == 0 && !rect_is_empty(track_hit) && rect_contains(track_hit, sh.ui.mouse) {
 						sh.ui.desired_cursor = .Pointer
 						if sh.ui.mouse_pressed[1] {
 							md_table_hscroll_drag_clear(&sh.md_table_drag)
@@ -5308,13 +5591,17 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 					}
 
 					if sh.md_table_drag.active && sh.md_table_drag.key == tkey && sh.ui.mouse_down[1] {
-						sh.ui.desired_cursor = .Pointer
-						new_r := clamp((sh.ui.mouse.x - sh.md_table_drag.grab_off_x - t_rect.x0) / travel, 0.0, 1.0)
-						new_sx := new_r * max_sx
-						if abs(new_sx - sx) > 0.01 {
-							sx = new_sx
-							shell_set_table_scroll_x(sh, tkey, sx)
-							sh.effects.dirty = true
+						if body_occluded_overlay {
+							md_table_hscroll_drag_clear(&sh.md_table_drag)
+						} else {
+							sh.ui.desired_cursor = .Pointer
+							new_r := clamp((sh.ui.mouse.x - sh.md_table_drag.grab_off_x - t_rect.x0) / travel, 0.0, 1.0)
+							new_sx := new_r * max_sx
+							if abs(new_sx - sx) > 0.01 {
+								sx = new_sx
+								shell_set_table_scroll_x(sh, tkey, sx)
+								sh.effects.dirty = true
+							}
 						}
 					}
 				}
@@ -5354,7 +5641,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 							if was_a11y_click {
 								shell_open_external(sh, lnk.url)
 							}
-							if sig.hovered && !pointer_over_stb && !sh.md_table_drag.active {
+							if sig.hovered && !body_occluded_ctrl && !sh.md_table_drag.active {
 								fd.hovered_block_idx = bi
 								fd.hovered_link_id = lnk.link_id
 								sh.ui.desired_cursor = .Pointer
@@ -5382,9 +5669,11 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 		ui_pop_parent(&sh.ui)
 	}
 
-	// Open link ONLY when pressed and released on the SAME link (possibly a different wrapped segment).
+	// Open link ONLY when pressed and released on the SAME link (possibly a different wrapped segment)
+	// AND the pointer did not transition into a text selection drag (D7).
 	if sh.ui.mouse_released[1] {
 		if sh.md_pressed_link.active &&
+		   !shell_selection_suppresses_link_click(sh) &&
 		   any_link_hovered &&
 		   md_pressed_link_matches(&sh.md_pressed_link, hov_entry, hov_block_idx, hov_link_id) {
 			url := len(sh.md_pressed_link.url) > 0 ? sh.md_pressed_link.url : hov_url
@@ -5507,10 +5796,17 @@ plain_wrap_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	tx := r.x0 + box.style.padding[0]
 	is_bold := fd.font.weight >= 600
 
+	sel_b0, sel_b1, has_sel := shell_selection_block_range(fd.sh, fd.entry_key, fd.entry_idx, fd.part, 0, len(fd.source_text))
+	sel_bg := has_sel ? selection_highlight_color(&fd.sh.theme, eff_op) : Color{}
+
 	for li := first; li < last; li += 1 {
 		sp := pc.lines[li]
+		line_y0 := content_y0 + f32(li) * pc.line_h
+		if has_sel {
+			sel_draw_plain_line_highlight(ctx, dl, fd.source_text, sp.start, sp.end, fd.font, tx, line_y0, line_y0 + pc.line_h, sel_b0, sel_b1, sel_bg, clip)
+		}
 		if sp.end <= sp.start || int(sp.end) > len(fd.source_text) do continue
-		ty := content_y0 + f32(li) * pc.line_h + half_leading - 0.25
+		ty := line_y0 + half_leading - 0.25
 		dl_push_text(dl, tx, ty, fd.source_text[sp.start:sp.end], fd.font.size_dp, col, fd.font.is_mono, clip, is_bold, fd.font.is_italic)
 	}
 	_ = ctx

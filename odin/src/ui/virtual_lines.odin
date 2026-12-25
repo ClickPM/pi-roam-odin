@@ -23,6 +23,7 @@ Virtual_Layout_Sig :: struct {
 
 Virtual_File_Line :: struct {
 	source_line: u32,  // 1-based source line number (shown only when `is_first` is true)
+	line_start:  u32,  // byte offset of the start of `source_line` in `content`
 	start:       u32,  // byte offset into `content`
 	end:         u32,  // byte offset into `content`
 	is_first:    bool, // true for the first wrapped visual row of a source line
@@ -158,6 +159,7 @@ virtual_file_cache_sync :: proc(
 		if len(line) == 0 {
 			append(&c.lines, Virtual_File_Line{
 				source_line = src_line,
+				line_start  = u32(pos),
 				start       = u32(pos),
 				end         = u32(line_end),
 				is_first    = true,
@@ -167,6 +169,7 @@ virtual_file_cache_sync :: proc(
 		} else if fits, is_ascii := ascii_line_fits_cached(ctx, line, clamped_w, &cache); is_ascii && fits {
 			append(&c.lines, Virtual_File_Line{
 				source_line = src_line,
+				line_start  = u32(pos),
 				start       = u32(pos),
 				end         = u32(line_end),
 				is_first    = true,
@@ -179,6 +182,7 @@ virtual_file_cache_sync :: proc(
 			for sp, si in spans {
 				append(&c.lines, Virtual_File_Line{
 					source_line = src_line,
+					line_start  = u32(pos),
 					start       = u32(pos) + sp.start,
 					end         = u32(pos) + sp.end,
 					is_first    = si == 0,
