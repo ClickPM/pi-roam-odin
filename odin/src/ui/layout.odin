@@ -166,6 +166,40 @@ ui_shift_scroll_children_y :: proc(sb: ^UI_Box, new_scroll_y: f32) {
 	}
 }
 
+// Shifts a horizontal scroll container's `scroll.x` to `new_scroll_x` (clamped) and translates all of
+// its already-laid-out descendant rects on the SAME frame (used by B2 horizontal tab-strip scrolling).
+ui_shift_scroll_children_x :: proc(sb: ^UI_Box, new_scroll_x: f32) {
+	if sb == nil do return
+	max_sx := max(0.0, sb.view_bounds.x - rect_w(sb.rect))
+	clamped := clamp(new_scroll_x, 0.0, max_sx)
+	dx := sb.scroll.x - clamped
+	sb.scroll.x = clamped
+	if abs(dx) < 1e-4 do return
+
+	shift_rec :: proc(box: ^UI_Box, dx: f32, parent_clip: Rect) {
+		box.rect.x0 += dx
+		box.rect.x1 += dx
+		box.scissor_rect = parent_clip
+		child_clip := parent_clip
+		if (.Clip in box.flags) && !(.No_Clip in box.flags) {
+			child_clip = rect_intersect(parent_clip, rect_expand_edges(box.rect, box.style.clip_overflow))
+		}
+		for c := box.first_child; c != nil; c = c.next {
+			if .Hidden in c.flags do continue
+			shift_rec(c, dx, child_clip)
+		}
+	}
+
+	sb_clip := sb.scissor_rect
+	if (.Clip in sb.flags) && !(.No_Clip in sb.flags) {
+		sb_clip = rect_intersect(sb_clip, rect_expand_edges(sb.rect, sb.style.clip_overflow))
+	}
+	for c := sb.first_child; c != nil; c = c.next {
+		if .Hidden in c.flags do continue
+		shift_rec(c, dx, sb_clip)
+	}
+}
+
 @(private)
 propagate_layers :: proc(box: ^UI_Box, inherited: i32) {
 	eff := max(inherited, box.style.layer_index)

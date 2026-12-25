@@ -396,6 +396,7 @@ Menu_State :: struct {
 	in_coding:                 bool,
 	can_zoom_pane:             bool,
 	can_close_pane:            bool,
+	rail_forced_mini:          bool,
 	open_panes:                bit_set[Pane_Kind],
 	add_view_has_target:       bool,
 	add_view_target_group:     int,
@@ -545,15 +546,8 @@ menu_open_quick :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = sub
-	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.open_panes, false, 0, m.has_selection_copy, m.has_selection_quote, m.has_editor_edit, m.editor_has_selection, m.editor_can_edit, m.editor_is_composer, m.editor_answer_req_id)
+	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, false, 0, m.has_selection_copy, m.has_selection_quote, m.has_editor_edit, m.editor_has_selection, m.editor_can_edit, m.editor_is_composer, m.editor_answer_req_id)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = with_search)
-}
-
-menu_has_addable_views :: proc(open_panes: bit_set[Pane_Kind]) -> bool {
-	for pk in ADD_VIEW_CANDIDATES {
-		if !(pk in open_panes) do return true
-	}
-	return false
 }
 
 menu_open_add_view :: proc(
@@ -569,7 +563,7 @@ menu_open_add_view :: proc(
 	target_group: int = -1,
 ) {
 	_ = menu_close(m)
-	if !menu_has_addable_views(m.open_panes) do return
+	if !panes_mask_has_addable_views(m.open_panes) do return
 	m.open = true
 	m.show_search = false
 	m.add_view_has_target = target_group >= 0
@@ -593,7 +587,7 @@ menu_open_add_view :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = .Root_Add_View
-	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.open_panes, m.add_view_has_target, m.add_view_target_group)
+	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = false, min_width_dp = MENU_ADD_VIEW_WIDTH_DP)
 }
 
@@ -634,7 +628,7 @@ menu_open_session_context :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = .Root_Session
-	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.open_panes)
+	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = false)
 }
 
@@ -662,7 +656,7 @@ menu_refresh_locale :: proc(
 	for li in 0 ..< MENU_MAX_LEVELS {
 		lvl := &m.levels[li]
 		if !lvl.open || lvl.sub_id == .None do continue
-		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.open_panes, m.add_view_has_target, m.add_view_target_group, m.has_selection_copy, m.has_selection_quote, m.has_editor_edit, m.editor_has_selection, m.editor_can_edit, m.editor_is_composer, m.editor_answer_req_id)
+		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group, m.has_selection_copy, m.has_selection_quote, m.has_editor_edit, m.editor_has_selection, m.editor_can_edit, m.editor_is_composer, m.editor_answer_req_id)
 	}
 }
 
@@ -699,7 +693,7 @@ menu_update_search_query :: proc(
 	if len(q) == 0 {
 		sub := m.root_sub_id != .None ? m.root_sub_id : Menu_Submenu_Id.Root_Board2
 		lvl.sub_id = sub
-		populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.open_panes, m.add_view_has_target, m.add_view_target_group)
+		populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group)
 	} else {
 		lq := strings.to_lower(q, context.temp_allocator)
 		clear_menu_level_items(lvl)
@@ -714,8 +708,8 @@ menu_update_search_query :: proc(
 		}
 		for sid in sub_pool {
 			if sid == .Sub_Split && !m.in_coding do continue
-			if sid == .Sub_Add_View && (!m.in_coding || !menu_has_addable_views(m.open_panes)) do continue
-			populate_submenu_items(&tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.open_panes, m.add_view_has_target, m.add_view_target_group)
+			if sid == .Sub_Add_View && (!m.in_coding || !panes_mask_has_addable_views(m.open_panes)) do continue
+			populate_submenu_items(&tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group)
 			for it in tmp.items {
 				if it.separator || it.submenu_id != .None do continue
 				ll := strings.to_lower(it.label, context.temp_allocator)
@@ -1148,7 +1142,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, i18n: ^I1
 				chev.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
 			} else if len(item.shortcut) > 0 {
 				sc := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "##msc_%d_%d", li, idx)
-				sc.text = ui_frame_string(ctx, menu_format_shortcut(m.platform, item.shortcut))
+				sc.text = ui_frame_string(ctx, item.shortcut)
 				sc.style.size = {ui_text_sz(2.0, 1.0), ui_px(MENU_ITEM_HEIGHT_DP, 1.0)}
 				sc.style.font = {size_dp = 9.5}
 				sc.style.text_color = theme.text_muted_color
@@ -1225,7 +1219,7 @@ sync_child_submenu :: proc(
 			clear_menu_level_items(&m.levels[k])
 		}
 		clear_menu_level_items(child)
-		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.open_panes, m.add_view_has_target, m.add_view_target_group)
+		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group)
 		child.open = true
 		child.items_id = key
 		child.sub_id = sub_id
@@ -1254,29 +1248,6 @@ sync_child_submenu :: proc(
 	parent.safe_tri.aim_timestamp_s = now_s
 }
 
-// Formats macOS-canonical shortcut labels in exact Windows `Ctrl+Alt+Shift+Key` order (D9).
-@(private)
-menu_format_shortcut :: proc(platform: proto.Platform_Kind, mac_shortcut: string, allocator := context.temp_allocator) -> string {
-	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
-	if is_mac || len(mac_shortcut) == 0 do return mac_shortcut
-	has_ctrl := strings.contains(mac_shortcut, "⌘")
-	has_alt := strings.contains(mac_shortcut, "⌥")
-	has_shift := strings.contains(mac_shortcut, "⇧")
-	if !has_ctrl && !has_alt && !has_shift {
-		return mac_shortcut
-	}
-	b: strings.Builder
-	strings.builder_init(&b, 0, len(mac_shortcut) + 12, allocator)
-	if has_ctrl do strings.write_string(&b, "Ctrl+")
-	if has_alt do strings.write_string(&b, "Alt+")
-	if has_shift do strings.write_string(&b, "Shift+")
-	for r in mac_shortcut {
-		if r == '⌘' || r == '⌥' || r == '⇧' do continue
-		strings.write_rune(&b, r)
-	}
-	return strings.to_string(b)
-}
-
 @(private)
 populate_submenu_items :: proc(
 	lvl: ^Menu_Level,
@@ -1292,6 +1263,7 @@ populate_submenu_items :: proc(
 	in_coding: bool = false,
 	can_zoom_pane: bool = false,
 	can_close_pane: bool = false,
+	rail_forced_mini: bool = false,
 	open_panes: bit_set[Pane_Kind] = {},
 	add_view_has_target: bool = false,
 	add_view_target_group: int = 0,
@@ -1307,6 +1279,9 @@ populate_submenu_items :: proc(
 	tr :: proc(i18n: ^I18n_State, key: I18n_Key) -> string {
 		if i18n == nil do return ""
 		return i18n_tr(i18n, key)
+	}
+	sc :: proc(platform: proto.Platform_Kind, cmd: Shortcut_Command) -> string {
+		return shortcut_format(platform, cmd, context.temp_allocator)
 	}
 	push :: proc(lvl: ^Menu_Level, item: Menu_Item) {
 		it := item
@@ -1334,59 +1309,59 @@ populate_submenu_items :: proc(
 		if has_editor_edit {
 			push(lvl, Menu_Item{
 				label    = tr(i18n, .Common_Cut),
-				shortcut = "⌘X",
+				shortcut = sc(platform, .Edit_Cut),
 				icon     = .Scissors,
 				disabled = !editor_has_selection || !editor_can_edit,
 				action   = {kind = .Edit_Cut, arg_bool = editor_is_composer, arg_str = editor_answer_req_id},
 			})
 			push(lvl, Menu_Item{
 				label    = tr(i18n, .Common_Copy),
-				shortcut = "⌘C",
+				shortcut = sc(platform, .Edit_Copy),
 				icon     = .Copy,
 				disabled = !editor_has_selection,
 				action   = {kind = .Edit_Copy, arg_bool = editor_is_composer, arg_str = editor_answer_req_id},
 			})
 			push(lvl, Menu_Item{
 				label    = tr(i18n, .Common_Paste),
-				shortcut = "⌘V",
+				shortcut = sc(platform, .Edit_Paste),
 				icon     = .Clipboard,
 				disabled = !editor_can_edit,
 				action   = {kind = .Edit_Paste, arg_bool = editor_is_composer, arg_str = editor_answer_req_id},
 			})
 			push(lvl, Menu_Item{separator = true})
 		} else if has_sel_copy {
-			push(lvl, Menu_Item{label = tr(i18n, .Common_Copy), shortcut = "⌘C", icon = .Copy, action = {kind = .Copy_Selection}})
+			push(lvl, Menu_Item{label = tr(i18n, .Common_Copy), shortcut = sc(platform, .Edit_Copy), icon = .Copy, action = {kind = .Copy_Selection}})
 			if has_sel_quote {
-				push(lvl, Menu_Item{label = tr(i18n, .Menu_Quote_In_Reply), shortcut = "⌥⌘Q", icon = .Quote, action = {kind = .Quote_Selection}})
+				push(lvl, Menu_Item{label = tr(i18n, .Menu_Quote_In_Reply), shortcut = sc(platform, .Quote_Reply), icon = .Quote, action = {kind = .Quote_Selection}})
 			}
 			push(lvl, Menu_Item{separator = true})
 		}
-		push(lvl, Menu_Item{label = tr(i18n, .Rail_New_Session), shortcut = "⌘N", icon = .Plus, action = {kind = .New_Session}})
-		push(lvl, Menu_Item{label = tr(i18n, .Palette_Title), shortcut = "⌘K", icon = .Command, action = {kind = .Open_Command_Palette}})
+		push(lvl, Menu_Item{label = tr(i18n, .Rail_New_Session), shortcut = sc(platform, .New_Session), icon = .Plus, action = {kind = .New_Session}})
+		push(lvl, Menu_Item{label = tr(i18n, .Palette_Title), shortcut = sc(platform, .Command_Menu), icon = .Command, action = {kind = .Open_Command_Palette}})
 		push(lvl, Menu_Item{separator = true})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
 		if in_coding {
 			push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
-			if menu_has_addable_views(open_panes) {
+			if panes_mask_has_addable_views(open_panes) {
 				push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
 			}
 		}
 		push(lvl, Menu_Item{separator = true})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Workspace_View), icon = .Panel_Left, submenu_id = .Sub_Workspace})
-		push(lvl, Menu_Item{label = tr(i18n, .Window_Engine_Switch_To_Classic), shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
+		push(lvl, Menu_Item{label = tr(i18n, .Window_Engine_Switch_To_Classic), shortcut = sc(platform, .Toggle_Engine), icon = .Globe, action = {kind = .Toggle_Classic}})
 
 	case .Root_Board2:
 		if in_coding {
 			push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
 		}
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
-		if in_coding && menu_has_addable_views(open_panes) {
+		if in_coding && panes_mask_has_addable_views(open_panes) {
 			push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
 		}
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
 		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = tr(i18n, .Classic_Open), shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
+		push(lvl, Menu_Item{label = tr(i18n, .Classic_Open), shortcut = sc(platform, .Toggle_Engine), icon = .Globe, action = {kind = .Toggle_Classic}})
 
 	case .Root_Add_View, .Sub_Add_View:
 		for pk in ADD_VIEW_CANDIDATES {
@@ -1410,10 +1385,10 @@ populate_submenu_items :: proc(
 			push(lvl, Menu_Item{separator = true})
 		}
 		if can_zoom_pane {
-			push(lvl, Menu_Item{label = tr(i18n, .Menu_Zoom_Pane), icon = .Maximize, action = {kind = .Toggle_Zoom_Pane}})
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Zoom_Pane), shortcut = sc(platform, .Zoom_Pane), icon = .Maximize, action = {kind = .Toggle_Zoom_Pane}})
 		}
 		if can_close_pane {
-			push(lvl, Menu_Item{label = tr(i18n, .Menu_Close_Pane), icon = .X, action = {kind = .Close_Active_Pane}})
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Close_Pane), shortcut = sc(platform, .Close_Pane), icon = .X, action = {kind = .Close_Active_Pane}})
 		}
 
 	case .Root_Session:
@@ -1476,10 +1451,12 @@ populate_submenu_items :: proc(
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop_Opaque), checked = backdrop == .None, radio = true, action = {kind = .Set_Backdrop, backdrop = .None}})
 
 	case .Sub_Workspace:
-		push(lvl, Menu_Item{label = rail_collapsed ? tr(i18n, .Rail_Expand) : tr(i18n, .Rail_Collapse), shortcut = "⌘B", icon = .Panel_Left, action = {kind = .Toggle_Rail}})
-		push(lvl, Menu_Item{label = tr(i18n, .Rail_Open_Inbox), icon = .Inbox, action = {kind = .Open_Inbox}})
+		if !rail_forced_mini {
+			push(lvl, Menu_Item{label = rail_collapsed ? tr(i18n, .Rail_Expand) : tr(i18n, .Rail_Collapse), shortcut = sc(platform, .Toggle_Sidebar), icon = .Panel_Left, action = {kind = .Toggle_Rail}})
+		}
+		push(lvl, Menu_Item{label = tr(i18n, .Rail_Open_Inbox), shortcut = sc(platform, .Open_Inbox), icon = .Inbox, action = {kind = .Open_Inbox}})
 		push(lvl, Menu_Item{label = tr(i18n, .Rail_Open_Home), icon = .Pi_Logo, action = {kind = .Open_Home}})
-		push(lvl, Menu_Item{label = tr(i18n, .Rail_Open_Settings), shortcut = "⌘,", icon = .Settings, action = {kind = .Open_Settings}})
+		push(lvl, Menu_Item{label = tr(i18n, .Rail_Open_Settings), shortcut = sc(platform, .Open_Settings), icon = .Settings, action = {kind = .Open_Settings}})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Open_Plugins), icon = .Puzzle, action = {kind = .Open_Plugins}})
 	}
 }
@@ -1793,7 +1770,7 @@ dropdown_populate_options :: proc(
 		fu_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up_Desc) : ""
 		chat_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat) : ""
 		chat_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat_Desc) : ""
-		fu_sc := menu_format_shortcut(dd.platform, "⌥Enter")
+		fu_sc := shortcut_format(dd.platform, .Send_Follow_Up)
 		dropdown_append_opt(dd, Dropdown_Option{label = steer_lbl, note = steer_desc, icon = .Send, selected = dd.active_mode == .Steer, identity_key = "mode:steer", action = {kind = .Set_Send_Mode, send_mode = .Steer}})
 		dropdown_append_opt(dd, Dropdown_Option{label = fu_lbl, note = fu_desc, shortcut = fu_sc, icon = .Clock, selected = dd.active_mode == .Follow_Up, identity_key = "mode:follow-up", action = {kind = .Set_Send_Mode, send_mode = .Follow_Up}})
 		dropdown_append_opt(dd, Dropdown_Option{label = chat_lbl, note = chat_desc, icon = .Users, selected = dd.active_mode == .Chat, identity_key = "mode:chat", action = {kind = .Set_Send_Mode, send_mode = .Chat}})
@@ -2401,6 +2378,16 @@ palette_page_label :: proc(pg: Palette_Page, i18n: ^I18n_State) -> string {
 	return ""
 }
 
+palette_can_change_model :: proc(store: ^proto.Stream_Store) -> bool {
+	return store != nil &&
+		store.route_kind == .Coding_Session &&
+		len(store.active_session_id) > 0 &&
+		proto.store_topic_showable(store, .Models_List) &&
+		store.models_session == store.active_session_id &&
+		store.models_state == .Normal &&
+		store.models_can_set
+}
+
 palette_page_is_param_input :: proc(pg: Palette_Page) -> bool {
 	return pg == .Compact_Context || pg == .Rename_Session
 }
@@ -2461,6 +2448,8 @@ Command_Palette :: struct {
 	rename_orig_title:    string,
 	rename_independent:   bool,
 	model_switch_pending: bool,
+	rail_collapsed:       bool,
+	rail_forced_mini:     bool,
 	saved_theme_id:       string,
 	previewing_theme:   bool,
 	built_locale:       Locale,
@@ -2873,18 +2862,18 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		}
 
 	case .Root:
+		plat := store != nil ? store.host_ctx.platform : proto.Platform_Kind.Unknown
+		sc :: proc(plat: proto.Platform_Kind, cmd: Shortcut_Command) -> string {
+			return shortcut_format(plat, cmd, context.temp_allocator)
+		}
 		cmd_grp := tr(i18n, .Palette_Group_Commands)
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_New_Session), shortcut = "⌘N", icon = .Plus, identity_key = "cmd:new", action = {kind = .Open_Start}})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Session), icon = .Message_Square, identity_key = "cmd:switch_session", subpage = .Switch_Session})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_New_Session), shortcut = sc(plat, .New_Session), icon = .Plus, identity_key = "cmd:new", action = {kind = .Open_Start}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Session), shortcut = sc(plat, .Switch_Session), icon = .Message_Square, identity_key = "cmd:switch_session", subpage = .Switch_Session})
 
 		in_coding_session := store != nil && store.route_kind == .Coding_Session && len(store.active_session_id) > 0
 		if in_coding_session {
-			can_change_model := proto.store_topic_showable(store, .Models_List) &&
-				store.models_session == store.active_session_id &&
-				store.models_state == .Normal &&
-				store.models_can_set
-			if can_change_model {
-				add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Change_Model), icon = .Cpu, disabled = p.model_switch_pending, identity_key = "cmd:change_model", subpage = .Change_Model})
+			if palette_can_change_model(store) {
+				add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Change_Model), shortcut = sc(plat, .Change_Model), icon = .Cpu, disabled = p.model_switch_pending, identity_key = "cmd:change_model", subpage = .Change_Model})
 				if models_thinking_levels_shown(store) {
 					add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Thinking_Level), icon = .Brain, disabled = p.model_switch_pending, identity_key = "cmd:thinking_level", subpage = .Thinking_Level})
 				}
@@ -2894,10 +2883,13 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		}
 
 		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Theme), icon = .Palette, identity_key = "cmd:switch_theme", subpage = .Switch_Theme})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Inbox), icon = .Inbox, identity_key = "cmd:inbox", action = {kind = .Open_Inbox}})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Settings), shortcut = "⌘,", icon = .Settings, identity_key = "cmd:settings", action = {kind = .Open_Settings}})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Window_Engine_Toggle), shortcut = "F5", icon = .Globe, identity_key = "cmd:classic", action = {kind = .Toggle_Classic}})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Hide), shortcut = "⌘B", icon = .Panel_Left, identity_key = "cmd:rail", action = {kind = .Toggle_Rail}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Inbox), shortcut = sc(plat, .Open_Inbox), icon = .Inbox, identity_key = "cmd:inbox", action = {kind = .Open_Inbox}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Settings), shortcut = sc(plat, .Open_Settings), icon = .Settings, identity_key = "cmd:settings", action = {kind = .Open_Settings}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Window_Engine_Toggle), shortcut = sc(plat, .Toggle_Engine), icon = .Globe, identity_key = "cmd:classic", action = {kind = .Toggle_Classic}})
+		if !p.rail_forced_mini {
+			rail_lbl := p.rail_collapsed ? tr(i18n, .Rail_Expand) : tr(i18n, .Rail_Collapse)
+			add_entry(p, q, Palette_Entry{group = cmd_grp, title = rail_lbl, shortcut = sc(plat, .Toggle_Sidebar), icon = .Panel_Left, identity_key = "cmd:rail", action = {kind = .Toggle_Rail}})
+		}
 
 		// Real non-archived sessions
 		sess_grp := tr(i18n, .Rail_Sessions)
@@ -3307,7 +3299,7 @@ palette_build_ui :: proc(
 				ck.style.size = {ui_px(16.0), ui_px(16.0)}
 			}
 			if len(ent.shortcut) > 0 {
-				_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_kbd_%d", i), format_shortcut(store.host_ctx.platform, ent.shortcut))
+				_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_kbd_%d", i), ent.shortcut)
 			}
 			if is_sel && ent.group == cmd_grp && ent.subpage != .Root {
 				mr := ui_make_box_f(ctx, {.No_Touchy}, "##pal_mr_%d", i)
@@ -3336,7 +3328,7 @@ palette_build_ui :: proc(
 		{"↑↓", .Common_Select},
 		{"Enter", .Common_Open},
 		{"Tab", .Palette_Hint_Subpage},
-		{format_shortcut(store.host_ctx.platform, "⌫"), .Palette_Hint_Back},
+		{shortcut_format(store.host_ctx.platform, .Palette_Back), .Palette_Hint_Back},
 	}
 	for h, hi in hints {
 		_ = ui_kbd_chip(ctx, theme, fmt.tprintf("##pal_fk_%d", hi), h.key)

@@ -621,6 +621,7 @@ view_set_focus :: proc(v: ^View, focused: bool) {
 			}
 		}
 	} else {
+		v.shell.chord_prefix_active = false
 		if v.shell.composer_focused {
 			v.shell.composer_focused = false
 			v.shell.composer_restore_focus = true

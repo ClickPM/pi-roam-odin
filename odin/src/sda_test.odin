@@ -58,25 +58,27 @@ test_sda_a1_titlebar_height_and_right_insets :: proc(t: ^testing.T) {
 	empty_areas := proto.Safe_Areas{}
 	testing.expect_value(t, ui.titlebar_compute_height(mac_ctx, empty_areas), f32(38.0))
 	testing.expect_value(t, ui.titlebar_compute_height(win_ctx, empty_areas), f32(48.0))
-	testing.expect_value(t, ui.titlebar_compute_windows_right_inset(1440.0, mac_ctx, empty_areas), f32(6.0))
-	testing.expect_value(t, ui.titlebar_compute_windows_right_inset(1440.0, win_ctx, empty_areas), f32(146.0))
+	testing.expect_value(t, ui.titlebar_compute_right_inset(1440.0, mac_ctx, empty_areas), f32(6.0))
+	testing.expect_value(t, ui.titlebar_compute_right_inset(1440.0, win_ctx, empty_areas), f32(146.0))
 
-	// 2. Normal safe areas
+	// 2. Normal safe areas (including B4: macOS native toolbar ending before win_w for Downloads button)
 	mac_norm := proto.Safe_Areas{titlebar_x = 76, titlebar_w = 1364, titlebar_h = 52, inset_left = 76, inset_right = 0, received = true}
+	mac_downloads := proto.Safe_Areas{titlebar_x = 76, titlebar_w = 1320, titlebar_h = 52, inset_left = 76, inset_right = 0, received = true}
 	win_norm_small := proto.Safe_Areas{titlebar_x = 0, titlebar_w = 1302, titlebar_h = 48, inset_right = 138, received = true}
 	win_norm_large := proto.Safe_Areas{titlebar_x = 0, titlebar_w = 1280, titlebar_h = 48, inset_right = 160, received = true}
 	testing.expect_value(t, ui.titlebar_compute_height(mac_ctx, mac_norm), f32(52.0))
 	testing.expect_value(t, ui.titlebar_compute_height(win_ctx, win_norm_small), f32(48.0))
-	testing.expect_value(t, ui.titlebar_compute_windows_right_inset(1440.0, mac_ctx, mac_norm), f32(6.0))
-	testing.expect_value(t, ui.titlebar_compute_windows_right_inset(1440.0, win_ctx, win_norm_small), f32(146.0))
-	testing.expect_value(t, ui.titlebar_compute_windows_right_inset(1440.0, win_ctx, win_norm_large), f32(160.0))
+	testing.expect_value(t, ui.titlebar_compute_right_inset(1440.0, mac_ctx, mac_norm), f32(6.0))
+	testing.expect_value(t, ui.titlebar_compute_right_inset(1440.0, mac_ctx, mac_downloads), f32(44.0))
+	testing.expect_value(t, ui.titlebar_compute_right_inset(1440.0, win_ctx, win_norm_small), f32(146.0))
+	testing.expect_value(t, ui.titlebar_compute_right_inset(1440.0, win_ctx, win_norm_large), f32(160.0))
 
 	// 3. Fullscreen (`titlebar_h == 0`): macOS -> 38, Windows -> 48 and drops 146 caption reserve!
 	fs_areas := proto.Safe_Areas{titlebar_x = 0, titlebar_w = 0, titlebar_h = 0, inset_right = 0, received = true}
 	testing.expect_value(t, ui.titlebar_compute_height(mac_ctx, fs_areas), f32(38.0))
 	testing.expect_value(t, ui.titlebar_compute_height(win_ctx, fs_areas), f32(48.0))
-	testing.expect_value(t, ui.titlebar_compute_windows_right_inset(1440.0, mac_ctx, fs_areas), f32(6.0))
-	testing.expect_value(t, ui.titlebar_compute_windows_right_inset(1440.0, win_ctx, fs_areas), f32(6.0))
+	testing.expect_value(t, ui.titlebar_compute_right_inset(1440.0, mac_ctx, fs_areas), f32(6.0))
+	testing.expect_value(t, ui.titlebar_compute_right_inset(1440.0, win_ctx, fs_areas), f32(6.0))
 
 	// Live view verification in Windows fullscreen: Account right edge aligns to `1440 - 6 = 1434`, Classic remains clickable.
 	hs: Mock_Host_State

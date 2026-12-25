@@ -225,13 +225,26 @@ draw_vector_icon :: proc(
 		line(dl, 17.0, 12.0, 14.0, 15.0, center, s, rotation_rad, sw, color, clip)
 
 	case .Settings:
-		dl_push_circle_stroke(dl, center, 4.0 * s, sw, color, clip)
-		for i in 0 ..< 8 {
-			a := f32(i) * (math.PI * 0.25) + rotation_rad
-			cs := math.cos_f32(a)
-			sn := math.sin_f32(a)
-			p0 := Vec2{center.x + cs * 6.2 * s, center.y + sn * 6.2 * s}
-			p1 := Vec2{center.x + cs * 9.0 * s, center.y + sn * 9.0 * s}
+		// Lucide 6-tooth gear silhouette (`Rail.dc.html`: `M12.22 2h-...` + `<circle cx="12" cy="12" r="3"/>`).
+		dl_push_circle_stroke(dl, center, 3.0 * s, sw, color, clip)
+		gear_pts: [24]Vec2
+		r_tip := f32(9.7) * s
+		r_root := f32(6.9) * s
+		a_tip := f32(10.5 * math.PI / 180.0)
+		a_root := f32(19.5 * math.PI / 180.0)
+		for k in 0 ..< 6 {
+			base := f32(k) * f32(math.PI / 3.0) - f32(math.PI * 0.5) + rotation_rad
+			angles := [4]f32{base - a_root, base - a_tip, base + a_tip, base + a_root}
+			radii := [4]f32{r_root, r_tip, r_tip, r_root}
+			for j in 0 ..< 4 {
+				a := angles[j]
+				r := radii[j]
+				gear_pts[k * 4 + j] = Vec2{center.x + math.cos_f32(a) * r, center.y + math.sin_f32(a) * r}
+			}
+		}
+		for i in 0 ..< 24 {
+			p0 := gear_pts[i]
+			p1 := gear_pts[(i + 1) % 24]
 			dl_push_stroke_segment(dl, p0, p1, sw, color, clip)
 		}
 

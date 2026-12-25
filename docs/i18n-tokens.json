@@ -673,6 +673,18 @@
       "en": "Open home",
       "zh-Hans": "打开主页"
     },
+    "rail.archive_empty": {
+      "en": "No archived sessions.",
+      "zh-Hans": "没有已归档的会话。"
+    },
+    "rail.archive_view_all_classic": {
+      "en": "View all in Classic",
+      "zh-Hans": "在经典模式查看全部"
+    },
+    "rail.archive_restore_and_open": {
+      "en": "Restore and open {title}",
+      "zh-Hans": "恢复并打开 {title}"
+    },
     "tab.chat": {
       "en": "Chat",
       "zh-Hans": "聊天"
@@ -2836,6 +2848,10 @@
     "account.keys.group.window": {
       "en": "Window",
       "zh-Hans": "窗口"
+    },
+    "account.keys.classic_hint": {
+      "en": "Customize or reset keyboard shortcuts in Classic.",
+      "zh-Hans": "如需自定义或重置快捷键，请在经典模式中设置。"
     },
     "account.keys.group.canvas": {
       "en": "Canvas",

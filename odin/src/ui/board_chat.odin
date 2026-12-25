@@ -57,16 +57,15 @@ ui_transcript_fade_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw
 }
 
 @(private)
-composer_current_width_dp :: proc(sh: ^Shell, wrap: ^UI_Box) -> f32 {
+composer_current_width_dp :: proc(sh: ^Shell, store: ^proto.Stream_Store, wrap: ^UI_Box) -> f32 {
 	// Derive current-frame Composer width directly from pane geometry so breakpoints match on frame 1 and during resize.
-	vp := panes_visible(&sh.panes, sh.win_w)
-	avail := max(0.0, sh.win_w - shell_effective_rail_width(sh) - PANE_MARGIN_DP)
+	vp := shell_panes_visible(sh, store)
+	avail := max(0.0, sh.win_w - shell_effective_rail_width(sh, store) - PANE_MARGIN_DP)
 	pane_w := avail
 	if vp.show_two {
-		inner := max(0.0, avail - PANE_MARGIN_DP)
-		left_weight := clamp(sh.panes.divider.ratio, 0.28, 0.72)
+		left_weight, bounds := shell_effective_split_weights(sh, store)
 		chat_in_group_1 := sh.panes.groups[1].active_tab == .Chat && sh.panes.groups[0].active_tab != .Chat
-		pane_w = chat_in_group_1 ? inner * (1.0 - left_weight) : inner * left_weight
+		pane_w = chat_in_group_1 ? bounds.avail_inner_w * (1.0 - left_weight) : bounds.avail_inner_w * left_weight
 	}
 	est := min(f32(760.0), max(f32(0.0), pane_w - 28.0))
 	if est > 0.0 do return est
@@ -1159,7 +1158,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		// Right group: Context button, Cache Hit Rate, Cost (only when committed `usage` is present for active session)
 		if store.transcript_has_usage && store.transcript_session == store.active_session_id {
 			usage := store.transcript_usage
-			comp_w := composer_current_width_dp(sh, wrap)
+			comp_w := composer_current_width_dp(sh, store, wrap)
 			show_cache := comp_w > 560.0
 			show_cost := comp_w > 430.0
 

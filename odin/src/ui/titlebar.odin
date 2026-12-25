@@ -44,9 +44,13 @@ titlebar_compute_height :: proc(host_ctx: proto.Host_Context, areas: proto.Safe_
 	return titlebar_is_macos(host_ctx) ? TITLEBAR_DEFAULT_H_DP : TITLEBAR_WINDOWS_DEFAULT_H_DP
 }
 
-titlebar_compute_windows_right_inset :: proc(win_w: f32, host_ctx: proto.Host_Context, areas: proto.Safe_Areas) -> f32 {
+titlebar_compute_right_inset :: proc(win_w: f32, host_ctx: proto.Host_Context, areas: proto.Safe_Areas) -> f32 {
 	if titlebar_is_macos(host_ctx) {
-		return max(MACOS_RIGHT_MARGIN_DP, areas.inset_right)
+		inset := max(MACOS_RIGHT_MARGIN_DP, areas.inset_right)
+		if areas.received && areas.titlebar_w > 0 && win_w > areas.titlebar_x + areas.titlebar_w {
+			inset = max(inset, win_w - (areas.titlebar_x + areas.titlebar_w))
+		}
+		return inset
 	}
 	// Windows fullscreen reports titlebar_h == 0 (no caption buttons): reserve only the standard right margin.
 	if areas.received && areas.titlebar_h <= 0.0 {
@@ -87,11 +91,15 @@ titlebar_measure_right_controls_width :: proc(
 	i18n: ^I18n_State,
 	user_name: string,
 	hide_user_name: bool,
+	classic_only: bool = false,
 ) -> f32 {
 	seg_font := UI_Font_Spec{size_dp = 10.0}
-	rem_w := ui_measure_text(ctx, i18n_tr(i18n, .Window_Engine_Remastered), seg_font) + 16.0
 	cls_w := ui_measure_text(ctx, i18n_tr(i18n, .Window_Engine_Classic), seg_font) + 16.0
-	seg_w := 4.0 + rem_w + cls_w
+	seg_w: f32 = 4.0 + cls_w
+	if !classic_only {
+		rem_w := ui_measure_text(ctx, i18n_tr(i18n, .Window_Engine_Remastered), seg_font) + 16.0
+		seg_w += rem_w
+	}
 
 	acct_w: f32 = 26.0
 	trimmed := strings.trim_space(user_name)
@@ -104,7 +112,8 @@ titlebar_measure_right_controls_width :: proc(
 }
 
 // Emits the right-side Titlebar Controls cluster (`WindowActions.dc.html`):
-// `[ Remastered | Classic ]` segmented engine toggle + Account capsule (avatar + name or User icon).
+// `[ Remastered | Classic ]` segmented engine toggle (or `[ Classic ]` when `classic_only`) +
+// Account capsule (avatar + name or User icon).
 titlebar_build_right_controls :: proc(
 	tb: ^Titlebar_State,
 	ctx: ^UI_Context,
@@ -112,6 +121,7 @@ titlebar_build_right_controls :: proc(
 	i18n: ^I18n_State,
 	user_name: string,
 	hide_user_name: bool = false,
+	classic_only: bool = false,
 ) -> (action: Titlebar_Action) {
 	_ = tb
 	cluster := ui_make_box_s(ctx, "##tb_right_cluster", {})
@@ -133,15 +143,17 @@ titlebar_build_right_controls :: proc(
 	eng_pill.style.background_color = color_with_alpha(theme.overlay_tint_color, theme.is_dark ? 0.06 : 0.05)
 
 	ui_push_parent(ctx, eng_pill)
-	rem_box := ui_make_box_s(ctx, "##tb_engine_rem", {.Draw_Background, .Draw_Text, .Titlebar_Control})
-	rem_box.text = ui_frame_string(ctx, i18n_tr(i18n, .Window_Engine_Remastered))
-	rem_box.style.size = {ui_text_sz(0, 1.0), ui_px(20.0, 1.0)}
-	rem_box.style.padding = {8.0, 0, 8.0, 0}
-	rem_box.style.border_radius = {4.0, 4.0, 4.0, 4.0}
-	rem_box.style.background_color = color_with_alpha(theme.overlay_tint_color, 0.14)
-	rem_box.style.font = {size_dp = 10.0}
-	rem_box.style.text_color = theme.text_color
-	rem_box.style.text_align = .Center
+	if !classic_only {
+		rem_box := ui_make_box_s(ctx, "##tb_engine_rem", {.Draw_Background, .Draw_Text, .Titlebar_Control})
+		rem_box.text = ui_frame_string(ctx, i18n_tr(i18n, .Window_Engine_Remastered))
+		rem_box.style.size = {ui_text_sz(0, 1.0), ui_px(20.0, 1.0)}
+		rem_box.style.padding = {8.0, 0, 8.0, 0}
+		rem_box.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+		rem_box.style.background_color = color_with_alpha(theme.overlay_tint_color, 0.14)
+		rem_box.style.font = {size_dp = 10.0}
+		rem_box.style.text_color = theme.text_color
+		rem_box.style.text_align = .Center
+	}
 
 	cls_box := ui_make_box_s(ctx, "##tb_engine_classic", {.Clickable, .Hoverable, .Draw_Background, .Draw_Text, .Titlebar_Control})
 	cls_box.text = ui_frame_string(ctx, i18n_tr(i18n, .Window_Engine_Classic))
@@ -240,7 +252,7 @@ titlebar_build :: proc(
 	rail_w_dp: f32 = 0.0,
 ) -> (action: Titlebar_Action) {
 	tb.height_dp = titlebar_compute_height(host_ctx, areas)
-	right_safe := titlebar_compute_windows_right_inset(ctx.win_w, host_ctx, areas)
+	right_safe := titlebar_compute_right_inset(ctx.win_w, host_ctx, areas)
 	mac_left := titlebar_compute_macos_left_inset(host_ctx, areas)
 	left_pad: f32 = 0.0
 	if titlebar_is_macos(host_ctx) {
@@ -249,16 +261,19 @@ titlebar_build :: proc(
 		left_pad = max(6.0, areas.inset_left)
 	}
 
-	right_w_full := titlebar_measure_right_controls_width(ctx, i18n, user_name, false)
-	right_w_avatar := titlebar_measure_right_controls_width(ctx, i18n, user_name, true)
+	right_w_full := titlebar_measure_right_controls_width(ctx, i18n, user_name, false, false)
+	right_w_avatar := titlebar_measure_right_controls_width(ctx, i18n, user_name, true, false)
+	right_w_classic := titlebar_measure_right_controls_width(ctx, i18n, user_name, true, true)
 	bar_w := max(0.0, ctx.win_w - (no_rail ? 0.0 : rail_w_dp))
 	avail_full := bar_w - left_pad - right_safe - right_w_full
 	avail_avatar := bar_w - left_pad - right_safe - right_w_avatar
+	avail_classic := bar_w - left_pad - right_safe - right_w_classic
 
 	title_font := UI_Font_Spec{size_dp = 11.5, weight = 600}
 	sub_font := UI_Font_Spec{size_dp = 11.5}
 	title_w := len(page_title) > 0 ? ui_measure_text(ctx, page_title, title_font) : f32(0.0)
 	sub_w := len(page_subtitle) > 0 ? ui_measure_text(ctx, page_subtitle, sub_font) : f32(0.0)
+	back_w := show_back_home ? (ui_measure_text(ctx, i18n_tr(i18n, .Account_Preferences_Home), UI_Font_Spec{size_dp = 10.5}) + 36.0) : f32(0.0)
 
 	hide_user_name := false
 	if len(strings.trim_space(user_name)) > 0 {
@@ -266,13 +281,16 @@ titlebar_build :: proc(
 			need_w := 12.0 + title_w + (len(page_subtitle) > 0 ? (8.0 + sub_w) : 0.0)
 			hide_user_name = need_w > avail_full
 		} else if show_back_home {
-			back_w := ui_measure_text(ctx, i18n_tr(i18n, .Account_Preferences_Home), UI_Font_Spec{size_dp = 10.5}) + 36.0
 			hide_user_name = back_w > avail_full
 		} else {
 			hide_user_name = avail_full < 0.0
 		}
 	}
-	avail_left := hide_user_name ? avail_avatar : avail_full
+	classic_only := avail_avatar < 0.0 || (show_back_home && back_w > avail_avatar) || (len(page_title) > 0 && avail_avatar < 48.0)
+	if classic_only {
+		hide_user_name = true
+	}
+	avail_left := classic_only ? avail_classic : (hide_user_name ? avail_avatar : avail_full)
 
 	row := ui_make_box_s(ctx, "##titlebar_row", {.Titlebar_Drag})
 	row.role = .Toolbar
@@ -330,7 +348,7 @@ titlebar_build :: proc(
 		spacer.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	}
 
-	ract := titlebar_build_right_controls(tb, ctx, theme, i18n, user_name, hide_user_name)
+	ract := titlebar_build_right_controls(tb, ctx, theme, i18n, user_name, hide_user_name, classic_only)
 	if ract != .None do action = ract
 
 	ui_pop_parent(ctx) // row

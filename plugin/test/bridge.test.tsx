@@ -460,6 +460,18 @@ describe("RemasteredProbe React component & async ticket flush", () => {
 		assert.equal(macNotCancelled, false, "macOS ⌥⌘G keydown must call preventDefault()");
 		assert.equal(sent.filter((m) => m.type === "toggle").length, togglesBeforeMacShortcut + 1);
 
+		// B8: Windows Ctrl+Alt+G must NOT fire on macOS host.
+		const winChordOnMac = new window.KeyboardEvent("keydown", {
+			key: "g",
+			code: "KeyG",
+			ctrlKey: true,
+			altKey: true,
+			cancelable: true,
+		});
+		const winChordOnMacNotCancelled = window.dispatchEvent(winChordOnMac);
+		assert.equal(winChordOnMacNotCancelled, true, "Windows Ctrl+Alt+G must be ignored on macOS host");
+		assert.equal(sent.filter((m) => m.type === "toggle").length, togglesBeforeMacShortcut + 1);
+
 		// Late-injection wakeup events (`pi-odin-ready` and `pi-odin-host-ready`) must re-sync
 		// `live`, `route`, `areas`, and `theme` cleanly even when `__piOdinHost` keeps the same identity.
 		const liveBeforeReady = sent.filter((m) => m.type === "live").length;
@@ -553,6 +565,103 @@ describe("RemasteredProbe React component & async ticket flush", () => {
 		await new Promise<void>((resolve) => setTimeout(resolve, 20));
 
 		assert.equal(sent.filter((m) => m.type === "ticket").length, 0, "Unmounted probe must not send late ticket");
+		assert.deepEqual(activePage.errors, []);
+	});
+
+	it("handles Windows Ctrl+Alt+G toggle while ignoring AltGraph, extra Shift, and key repeats (B8)", async () => {
+		const sent: Array<Record<string, unknown>> = [];
+
+		const hostInjectedFacet = defineFacet((host, self) => {
+			window.__piOdinHost = {
+				platform: "windows",
+				send: (payload) => {
+					sent.push(payload);
+				},
+			};
+			webFacet.setup(host, self);
+		});
+
+		const activePage = await pageStandIns(
+			{
+				serve: [
+					{
+						serve: (host) => {
+							host.serve(
+								OdinBridge,
+								() => ({ ticket: async () => ({ url: `${STREAM_ROUTE}?pi-roam-token=tok_win` }) }),
+								{
+									admit: (_params, principal) =>
+										constant(
+											principal.kind === "person"
+												? (allow({}) as Admission<Record<string, never>>)
+												: (deny("sign_in_required") as Admission<never>),
+										),
+								},
+							);
+						},
+					},
+				],
+				components: [componentOf(TitleBarItem, ({ children }) => <div>{children}</div>)],
+				facets: [{ name: "clickpm.odin", facet: hostInjectedFacet }],
+			},
+			context,
+		);
+		page = activePage;
+
+		activePage.render(<div />);
+		await waitFor(() => assert.ok(sent.some((m) => m.type === "live")));
+
+		const countToggles = () => sent.filter((m) => m.type === "toggle").length;
+		const base = countToggles();
+
+		// 1. Positive: exact Windows Ctrl+Alt+G fires once and calls preventDefault().
+		const okEv = new window.KeyboardEvent("keydown", {
+			key: "g",
+			code: "KeyG",
+			ctrlKey: true,
+			altKey: true,
+			cancelable: true,
+		});
+		assert.equal(window.dispatchEvent(okEv), false, "Windows Ctrl+Alt+G must call preventDefault()");
+		assert.equal(countToggles(), base + 1);
+
+		// 2. Negative: AltGraph (e.g. Hungarian AltGr+G -> ']') must NOT fire toggle or preventDefault().
+		const altGrEv = new window.KeyboardEvent("keydown", {
+			key: "]",
+			code: "KeyG",
+			ctrlKey: true,
+			altKey: true,
+			modifierAltGraph: true,
+			cancelable: true,
+		});
+		assert.equal(altGrEv.getModifierState("AltGraph"), true);
+		assert.equal(window.dispatchEvent(altGrEv), true, "AltGraph+G must NOT call preventDefault()");
+		assert.equal(countToggles(), base + 1);
+
+		// 3. Negative: Extra Shift modifier must NOT fire toggle.
+		const shiftEv = new window.KeyboardEvent("keydown", {
+			key: "G",
+			code: "KeyG",
+			ctrlKey: true,
+			altKey: true,
+			shiftKey: true,
+			cancelable: true,
+		});
+		assert.equal(window.dispatchEvent(shiftEv), true, "Ctrl+Alt+Shift+G must NOT call preventDefault()");
+		assert.equal(countToggles(), base + 1);
+
+		// 4. Negative: Key repeat still prevents default but must NOT emit another toggle.
+		const repeatEv = new window.KeyboardEvent("keydown", {
+			key: "g",
+			code: "KeyG",
+			ctrlKey: true,
+			altKey: true,
+			repeat: true,
+			cancelable: true,
+		});
+		assert.equal(window.dispatchEvent(repeatEv), false, "Repeated Ctrl+Alt+G still suppresses browser default");
+		assert.equal(countToggles(), base + 1, "Repeated Ctrl+Alt+G must NOT emit toggle");
+
 		assert.deepEqual(activePage.errors, []);
 	});
 });

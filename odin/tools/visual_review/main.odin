@@ -778,11 +778,11 @@ run_locale_suite :: proc(
 	}
 
 	// =========================================================================
-	// 10. 10-board6-settings-glass-dark
+	// 10. 10-board6-settings-glass-dark (B10: Settings defaults to Model Providers)
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ws_clickpm/settings"}`)
-		view.shell.settings_section = .Appearance
+		view.shell.settings_section = .Providers
 		view.shell.modal_open_time_s = 10.0
 		view.dirty = true
 
@@ -4128,7 +4128,255 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && geo_ok && no_name_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 109/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 109/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// SD-B Visual Review Scenarios (110–119)
+	// =========================================================================
+	// Restore user name for SD-B scenarios
+	send_stream_frame(view, `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Pi Roam · ClickPM","rootWorkspace":"ws_clickpm","userName":"Alice"}`)
+
+	// 110. 110-sdb-rail-archive-expanded (B1: Expanded Archive with real archived rows + View all in Classic)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		send_sub_snap(view, .Sessions_List, `{"kind":"snap","subId":"$SUB","topic":"sessions.list","data":{"projects":[{"id":"p_glass","name":"pi-roam-odin","archived":false}],"rows":[{"id":"ses_deploy","title":"Deploy visual review","projectId":"p_glass","projectName":"pi-roam-odin","pinned":true,"archived":false,"run":"idle","updatedAt":1776000500000},{"id":"ses_proto","title":"Protocol schema sync","projectId":"p_glass","projectName":"pi-roam-odin","pinned":false,"archived":false,"run":"idle","updatedAt":1776000400000},{"id":"ses_arch_1","title":"Old WebGPU probe notes","pinned":false,"archived":true,"run":"idle","updatedAt":1775950000000},{"id":"ses_arch_2","title":"Prototype layout spikes","pinned":false,"archived":true,"run":"idle","updatedAt":1775860000000}]}}`)
+		view.shell.archive_expanded = true
+		view.dirty = true
+
+		base := "110-sdb-rail-archive-expanded"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 111.20)
+		arch_ok := vr_find_box(view, "##rail_arch_item_2") != nil && vr_find_box(view, "##rail_arch_item_3") != nil && vr_find_box(view, "##rail_arch_classic") != nil
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && arch_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 110/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		view.shell.archive_expanded = false
+	}
+
+	// 111. 111-sdb-win-1000x800-split (B2: Windows 1000x800, expanded rail, two panes side-by-side)
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":854,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1000, 800, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.dirty = true
+
+		base := "111-sdb-win-1000x800-split"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 112.20)
+		vp := ui.shell_panes_visible(&view.shell, &view.store)
+		acct := vr_find_box(view, "##tb_acct_btn")
+		win_ok := vp.show_two && acct != nil && acct.rect.x1 <= 1000.0 - 146.0 + 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && win_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 111/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 112. 112-sdb-win-480x600 (B2: Windows 480x600 narrow window, forced mini rail, unclipped tabs & right controls)
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":334,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 480, 600, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.shell.panes.active_group = 1
+		view.dirty = true
+
+		base := "112-sdb-win-480x600"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 113.20)
+		acct := vr_find_box(view, "##tb_acct_btn")
+		cls := vr_find_box(view, "##tb_engine_classic")
+		n_ok := acct != nil && cls != nil && acct.rect.x1 <= 480.0 - 146.0 + 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && n_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 112/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 113. 113-sdb-mac-480x600-toolbar329 (B2: macOS 480x600 with 329dp native toolbar -> Classic-only + Row-2 tabs)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":329,"y":0,"w":151,"h":52},"insets":{"top":52,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 480, 600, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.shell.panes.active_group = 0
+		view.dirty = true
+
+		base := "113-sdb-mac-480x600-toolbar329"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 114.20)
+		acct := vr_find_box(view, "##tb_acct_btn")
+		cls := vr_find_box(view, "##tb_engine_classic")
+		m_ok := acct != nil && cls != nil && cls.rect.x0 >= 328.0 && acct.rect.x1 <= 480.0 - 6.0 + 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && m_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 113/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 114. 114-sdb-account-keys-macos (B9: Account -> Shortcuts on macOS)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1204,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1280, 840, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app&~account=1"}`)
+		view.shell.account_section = .Shortcuts
+		view.shell.modal_open_time_s = 115.0
+		view.dirty = true
+
+		base := "114-sdb-account-keys-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 115.25)
+		k_ok := view.store.route_kind == .Account_Modal && vr_find_box(view, "##akg_c_0") != nil && vr_find_box(view, "##akg_c_1") != nil && vr_find_box(view, "##akg_c_2") != nil
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && k_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 114/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 115. 115-sdb-account-keys-windows (B9: Account -> Shortcuts on Windows)
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1134,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1280, 840, 1.0)
+		view.shell.account_section = .Shortcuts
+		view.shell.modal_open_time_s = 116.0
+		view.dirty = true
+
+		base := "115-sdb-account-keys-windows"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 116.25)
+		k_ok := view.store.route_kind == .Account_Modal && vr_find_box(view, "##akg_c_0") != nil && vr_find_box(view, "##akg_c_2") != nil
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && k_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 115/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 116. 116-sdb-account-preferences-backdrop (B10: Account -> Preferences with Backdrop Material visible)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1204,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1280, 840, 1.0)
+		view.shell.account_section = .Preferences
+		view.shell.modal_open_time_s = 117.0
+		view.dirty = true
+
+		base := "116-sdb-account-preferences-backdrop"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 117.25)
+		p_ok := view.store.route_kind == .Account_Modal && vr_find_box(view, "##app_bd_row") != nil && vr_find_box(view, "##app_bd_2") != nil
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && p_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 116/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 117. 117-sdb-context-menu-macos (B6/B7: Context menu with macOS shortcut labels + Split submenu expanded)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1204,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1280, 800, 1.0)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 118.00)
+		_ = send_pointer(view, 1, 2, 720, 260, 118.02)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1280, 800, 118.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		view.dirty = true
+
+		base := "117-sdb-context-menu-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 118.25)
+		m_ok := view.shell.menu.open && view.shell.menu.levels[1].open
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && m_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 117/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		_ = ui.menu_close(&view.shell.menu)
+	}
+
+	// 118. 118-sdb-context-menu-windows (B6/B7: Context menu with Windows shortcut labels + Split submenu expanded)
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1134,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1280, 800, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 119.00)
+		_ = send_pointer(view, 1, 2, 720, 260, 119.02)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1280, 800, 119.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		view.dirty = true
+
+		base := "118-sdb-context-menu-windows"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 119.25)
+		m_ok := view.shell.menu.open && view.shell.menu.levels[1].open
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && m_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 118/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		_ = ui.menu_close(&view.shell.menu)
+	}
+
+	// 119. 119-sdb-settings-narrow-480x360 (B3: Settings modal at 480x360 with compact icon nav & close inside window)
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":334,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 480, 360, 1.0)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ws_clickpm/settings"}`)
+		view.shell.settings_section = .Providers
+		view.shell.modal_open_time_s = 120.0
+		view.dirty = true
+
+		base := "119-sdb-settings-narrow-480x360"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 120.25)
+		sc := vr_find_box(view, "##set_close")
+		s_ok := view.store.route_kind == .Settings_Center && sc != nil && sc.rect.x1 <= 480.0 && sc.rect.y1 <= 360.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && s_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 119/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

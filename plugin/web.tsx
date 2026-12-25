@@ -172,23 +172,33 @@ export function RemasteredProbe() {
 		};
 	}, [host]);
 
-	// Ensure unmodified F5 (and macOS ⌥⌘G) always call `preventDefault()` so the WebView never
-	// refreshes or misses engine toggle even when an overlay sheet suspends page-level command dispatch.
+	// Ensure unmodified F5, macOS ⌥⌘G, and Windows Ctrl+Alt+G (excluding AltGr) always call
+	// `preventDefault()` so the WebView never refreshes or misses engine toggle even when an overlay
+	// sheet suspends page-level command dispatch.
 	useEffect(() => {
 		if (host === undefined) return;
 		const onKeyDown = (event: KeyboardEvent) => {
+			const curHost = hostRef.current ?? host;
 			const isF5 = event.key === "F5" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
 			const isMacAltCmdG =
-				(hostRef.current ?? host).platform === "macos" &&
+				curHost.platform === "macos" &&
 				event.altKey &&
 				event.metaKey &&
 				!event.ctrlKey &&
 				!event.shiftKey &&
 				(event.code === "KeyG" || event.key.toLowerCase() === "g");
-			if (!isF5 && !isMacAltCmdG) return;
+			const isWinCtrlAltG =
+				curHost.platform === "windows" &&
+				event.ctrlKey &&
+				event.altKey &&
+				!event.shiftKey &&
+				!event.metaKey &&
+				event.code === "KeyG" &&
+				!event.getModifierState("AltGraph");
+			if (!isF5 && !isMacAltCmdG && !isWinCtrlAltG) return;
 			if (!event.defaultPrevented) {
 				event.preventDefault();
-				if (!event.repeat) (hostRef.current ?? host).send({ type: "toggle" });
+				if (!event.repeat) curHost.send({ type: "toggle" });
 			}
 		};
 		window.addEventListener("keydown", onKeyDown);

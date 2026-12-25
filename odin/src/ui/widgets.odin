@@ -443,28 +443,6 @@ ui_pill_badge :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string, tone: P
 	return box
 }
 
-// Formats macOS-style shortcut strings (`⌘N`, `⇧⌘F`, `⌥⌘Q`, `⌫`) for Windows (`Ctrl+N`, `Shift+Ctrl+F`, `Alt+Ctrl+Q`, `Bksp`).
-format_shortcut :: proc(platform: proto.Platform_Kind, mac_str: string, allocator := context.temp_allocator) -> string {
-	if len(mac_str) == 0 || platform == .MacOS {
-		return mac_str
-	}
-	if mac_str == "⌫" {
-		return "Bksp"
-	}
-	b: strings.Builder
-	strings.builder_init(&b, allocator)
-	for r in mac_str {
-		switch r {
-		case '⌥': strings.write_string(&b, "Alt+")
-		case '⇧': strings.write_string(&b, "Shift+")
-		case '⌘': strings.write_string(&b, "Ctrl+")
-		case '⌫': strings.write_string(&b, "Bksp")
-		case:     strings.write_rune(&b, r)
-		}
-	}
-	return strings.to_string(b)
-}
-
 @(private)
 kbd_chip_depth_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	_ = ctx

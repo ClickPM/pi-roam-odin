@@ -120,12 +120,10 @@ is_allowed_untranslated :: proc(s: string, catalog: ^ui.Theme_Catalog) -> bool {
 @(private)
 is_shortcut_key_string :: proc(s: string) -> bool {
 	switch s {
-	case "F5", "Esc", "Enter", "Tab", "Bksp", "Backspace", "⌫", "↑↓", "J", "K",
-	     "⌘K", "⌘N", "⌘B", "⌘,", "⌘C", "⌘X", "⌘V", "⌥⌘Q", "⌥Enter",
-	     "Ctrl+K", "Ctrl+N", "Ctrl+B", "Ctrl+,", "Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Alt+Q", "Alt+Enter":
+	case "Enter", "Tab", "↑↓":
 		return true
 	}
-	return false
+	return ui.shortcut_is_known_label(s)
 }
 
 @(private)
@@ -1104,6 +1102,14 @@ test_honesty_sda_shell_chrome_click_traversal :: proc(t: ^testing.T) {
 
 	testing.expect(t, click_box(&sh, &store, &tree, "##rail_archive", &now), "click ##rail_archive")
 	testing.expect(t, sh.archive_expanded, "Archive row must toggle archive_expanded")
+	// B1: Expanding Archive must render visible archive state (empty notice + "View all in Classic" button).
+	ui.shell_layout_and_build(&sh, &store, &tree, now)
+	arch_empty_b := find_box(&sh, "##rail_arch_empty")
+	arch_classic_b := find_box(&sh, "##rail_arch_classic")
+	testing.expect(t, arch_empty_b != nil && len(arch_empty_b.text) > 0, "Expanded empty Archive must render visible empty notice")
+	testing.expect(t, arch_classic_b != nil && len(arch_classic_b.text) > 0, "Expanded Archive must render View all in Classic row")
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_arch_classic", &now), "click ##rail_arch_classic")
+	testing.expect(t, drain_msgs(&sh) > 0, "View all in Classic must emit Classic toggle/navigation")
 
 	// 2. Expanded rail footer: Home, Inbox, Settings, Collapse
 	testing.expect(t, click_box(&sh, &store, &tree, "##rail_home_btn", &now), "click ##rail_home_btn")

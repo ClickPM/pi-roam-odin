@@ -196,56 +196,7 @@ Key_Input :: struct {
 	is_repeat: bool,
 }
 
-Key_Id :: enum u8 {
-	K, N, B, J, A, C, E, Q, V, X, Y, Z, Comma,
-	Enter, Numpad_Enter, Tab, Escape, Backspace, Delete, Space,
-	Left, Right, Up, Down, Page_Up, Page_Down, Home, End, F5,
-}
-
-// Hosts report native codes: `VK_*` on Windows, `kVK_*` on macOS. The two sets overlap (13 is Return on
-// Windows but `W` on macOS), so a code may only be read with the column of the platform that sent it.
-key_code_for :: proc(platform: proto.Platform_Kind, id: Key_Id) -> u32 {
-	Pair :: struct { win, mac: u32 }
-	@(static, rodata)
-	codes := [Key_Id]Pair{
-		.K            = {0x4B, 40},
-		.N            = {0x4E, 45},
-		.B            = {0x42, 11},
-		.J            = {0x4A, 38},
-		.A            = {0x41, 0},
-		.C            = {0x43, 8},
-		.E            = {0x45, 14},
-		.Q            = {0x51, 12},
-		.V            = {0x56, 9},
-		.X            = {0x58, 7},
-		.Y            = {0x59, 16},
-		.Z            = {0x5A, 6},
-		.Comma        = {0xBC, 43},
-		.Enter        = {0x0D, 36},
-		.Numpad_Enter = {0x0D, 76},
-		.Tab          = {0x09, 48},
-		.Escape       = {0x1B, 53},
-		.Backspace    = {0x08, 51},
-		.Delete       = {0x2E, 117},
-		.Space        = {0x20, 49},
-		.Left         = {0x25, 123},
-		.Right        = {0x27, 124},
-		.Up           = {0x26, 126},
-		.Down         = {0x28, 125},
-		.Page_Up      = {0x21, 116},
-		.Page_Down    = {0x22, 121},
-		.Home         = {0x24, 115},
-		.End          = {0x23, 119},
-		.F5           = {0x74, 96},
-	}
-	// Before the host context arrives, the build target says which host is sending.
-	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
-	return is_mac ? codes[id].mac : codes[id].win
-}
-
-key_is :: #force_inline proc(platform: proto.Platform_Kind, code: u32, id: Key_Id) -> bool {
-	return code == key_code_for(platform, id)
-}
+// `Key_Id`, `key_code_for`, `key_is`, and `SHORTCUT_TABLE` live in `shortcuts.odin`.
 
 Shell_Effects :: struct {
 	page_messages:      [dynamic]string,
@@ -313,9 +264,10 @@ Shell :: struct {
 	mention_popup:          Mention_Popup_State,
 	composer_card_box:      ^UI_Box,
 	composer_card_rect:     Rect,
-	// In-flight write call maps keyed by call_id -> session_id (kept separate so model switches, compactions, and stops can run concurrently).
+	// In-flight write call maps keyed by call_id -> session_id (kept separate so model switches, compactions, restores, and stops can run concurrently).
 	model_switch_calls:      map[string]string,
 	compact_calls:           map[string]string,
+	restore_session_calls:   map[string]string,
 	stop_calls:              map[string]Stop_Call_Info,
 	withdraw_calls:          [dynamic]Withdraw_Call_Info,
 	unconfirmed_withdrawals: [dynamic]Unconfirmed_Withdrawal,
@@ -421,9 +373,11 @@ Shell :: struct {
 	glyph_coding:        Pixel_Glyph_Draw,
 	glyph_around:        Pixel_Glyph_Draw,
 	safe_tri_draw:       Safe_Tri_Draw_Data,
-	pod_bridge_draws:    [2]Tab_Bridge_Draw,
-	pane_pod_boxes:      [2]^UI_Box, // D4: frame-only pointers synced to panes.groups[g].rect after ui_layout
-	last_reported_dark:  bool,
+	pod_bridge_draws:      [2]Tab_Bridge_Draw,
+	pane_pod_boxes:        [2]^UI_Box, // D4: frame-only pointers synced to panes.groups[g].rect after ui_layout
+	pane_tab_scroll_boxes: [2]^UI_Box, // B2: frame-only pointers synced after ui_layout to keep active tab visible
+	pane_active_tab_boxes: [2]^UI_Box,
+	last_reported_dark:    bool,
 	has_reported_dark:   bool,
 	last_modal_open:     bool,
 
@@ -439,6 +393,9 @@ Shell :: struct {
 	window_focused:         bool,
 	composer_focused:       bool,
 	composer_restore_focus: bool,
+	chord_prefix_active:    bool,
+	suppress_next_text_key: bool,
+	suppress_text_rune:     rune,
 	composer_editor:        Multiline_Editor_State,
 	live_caret:          ime.Caret_Rect,
 	last_caret:          ime.Caret_Rect,
@@ -488,8 +445,8 @@ shell_init :: proc(sh: ^Shell, w, h, scale: f32) {
 	sh.selected_file_name = ""
 	sh.git_scope = .Auto
 	sh.send_mode = .Steer
-	sh.settings_section = .Appearance
-	sh.account_section = .Shortcuts
+	sh.settings_section = .Providers
+	sh.account_section = .Preferences
 	sh.next_a11y_session_node = a11y.NODE_SESSION_BASE
 	sh.next_a11y_inbox_node = a11y.NODE_INBOX_REJECT_BASE
 }
@@ -524,6 +481,11 @@ shell_destroy :: proc(sh: ^Shell) {
 		delete(v)
 	}
 	delete(sh.compact_calls)
+	for k, v in sh.restore_session_calls {
+		delete(k)
+		delete(v)
+	}
+	delete(sh.restore_session_calls)
 	for k, &info in sh.stop_calls {
 		delete(k)
 		stop_call_info_destroy(&info)
@@ -2243,7 +2205,7 @@ shell_answer_request_valid_on_page :: proc(sh: ^Shell, store: ^proto.Stream_Stor
 	if page_kind == .Inbox {
 		visible = !sh.inbox_history_tab && sh.inbox_selected_id == item.id
 	} else if page_kind == .Coding_Session {
-		vp := panes_visible(&sh.panes, sh.win_w)
+		vp := shell_panes_visible(sh, store)
 		visible = (.Chat in vp.mask) && len(store.active_session_id) > 0 && item.has_anchor && item.anchor.session == store.active_session_id
 	}
 	if !visible do return nil, false
@@ -2281,7 +2243,7 @@ shell_composer_visible :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
 	if shell_has_blocking_overlay(sh, store) do return false
 	if store.route_kind == .Start_Project do return true
 	if store.route_kind == .Coding_Session {
-		vp := panes_visible(&sh.panes, sh.win_w)
+		vp := shell_panes_visible(sh, store)
 		return .Chat in vp.mask
 	}
 	return false
@@ -2652,12 +2614,25 @@ shell_sync_palette_pending :: proc(sh: ^Shell, store: ^proto.Stream_Store, rebui
 		sid = store.active_session_id
 	}
 	next_pending := shell_is_model_switch_pending(sh, sid)
-	changed := sh.palette.model_switch_pending != next_pending
+	next_forced := shell_rail_is_forced_mini(sh, store)
+	changed := sh.palette.model_switch_pending != next_pending ||
+		sh.palette.rail_collapsed != sh.rail_collapsed ||
+		sh.palette.rail_forced_mini != next_forced
 	sh.palette.model_switch_pending = next_pending
+	sh.palette.rail_collapsed = sh.rail_collapsed
+	sh.palette.rail_forced_mini = next_forced
 	if rebuild_if_open && changed && sh.palette.open && store != nil {
 		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
 	}
+}
+
+@(private)
+shell_open_palette :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64, initial_page: Palette_Page = .Root, session_id: string = "") {
+	sh.palette.rail_collapsed = sh.rail_collapsed
+	sh.palette.rail_forced_mini = shell_rail_is_forced_mini(sh, store)
+	sh.palette.model_switch_pending = shell_is_model_switch_pending(sh, len(session_id) > 0 ? session_id : (store != nil ? store.active_session_id : ""))
+	palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n, initial_page, session_id)
 }
 
 @(private)
@@ -2688,6 +2663,7 @@ shell_on_sessions_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 }
 
 shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	sh.chord_prefix_active = false
 	shell_sync_coding_session_state(sh, store)
 	shell_prune_transcript_caches(sh, store, prune_missing = false)
 	shell_sync_composer_draft(sh, store)
@@ -3022,6 +2998,14 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 			delete(v)
 		}
 		clear(&sh.compact_calls)
+		sh.effects.dirty = true
+	}
+	if len(sh.restore_session_calls) > 0 {
+		for k, v in sh.restore_session_calls {
+			delete(k)
+			delete(v)
+		}
+		clear(&sh.restore_session_calls)
 		sh.effects.dirty = true
 	}
 	// C4 / X2: Promote own queued messages from in-flight stop calls (preserving queue order and deduplicating
@@ -3402,6 +3386,16 @@ shell_handle_call_result :: proc(
 			delete(v)
 		}
 		sh.effects.dirty = true
+	} else if call_kind == .Archive_Session {
+		if k, sid := delete_key(&sh.restore_session_calls, call_id); len(k) > 0 {
+			sid_tmp := strings.clone(sid, context.temp_allocator)
+			delete(k)
+			delete(sid)
+			if len(sid_tmp) > 0 {
+				select_session_by_id(sh, store, sid_tmp)
+			}
+			sh.effects.dirty = true
+		}
 	} else if call_kind == .Transcript_Withdraw {
 		found_idx := -1
 		for w, idx in sh.withdraw_calls {
@@ -3602,6 +3596,14 @@ shell_handle_call_error :: proc(
 		sh.effects.dirty = true
 		return true
 	}
+	if call_kind == .Archive_Session {
+		if k, sid := delete_key(&sh.restore_session_calls, call_id); len(k) > 0 {
+			delete(k)
+			delete(sid)
+			sh.effects.dirty = true
+		}
+		return false
+	}
 	if call_kind == .Transcript_Withdraw {
 		orig_sid := call_target_id
 		for &w, idx in sh.withdraw_calls {
@@ -3726,8 +3728,35 @@ sync_menu_context :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	in_coding := store.route_kind == .Coding_Session
 	sh.menu.in_coding = in_coding
 	sh.menu.can_zoom_pane = in_coding && (sh.panes.split_count > 1 || sh.panes.zoomed)
-	sh.menu.can_close_pane = in_coding && panes_can_close_right(&sh.panes)
+	sh.menu.can_close_pane = in_coding && panes_can_close_active_tab(&sh.panes, shell_panes_visible(sh, store))
 	sh.menu.open_panes = panes_open_mask(&sh.panes)
+	sh.menu.rail_forced_mini = shell_rail_is_forced_mini(sh, store)
+}
+
+shell_is_session_restoring :: proc(sh: ^Shell, session_id: string) -> bool {
+	if len(session_id) == 0 do return false
+	for _, sid in sh.restore_session_calls {
+		if sid == session_id do return true
+	}
+	return false
+}
+
+@(private)
+shell_restore_archived_session :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id: string) -> bool {
+	if len(session_id) == 0 || shell_is_session_restoring(sh, session_id) do return false
+	if !shell_send_write_call(sh, store, Write_Call{
+		kind       = .Sessions_Archive,
+		session_id = session_id,
+		flag       = false,
+	}) {
+		return false
+	}
+	cid := proto.last_pending_call_id(store)
+	if len(cid) > 0 {
+		sh.restore_session_calls[strings.clone(cid)] = strings.clone(session_id)
+	}
+	sh.effects.dirty = true
+	return true
 }
 
 shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: ^a11y.Tree, now_s: f64, advance_clock: bool = true) {
@@ -3749,6 +3778,8 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	sh.files_tree.tree_scroll_box = nil
 	sh.files_tree.viewer_scroll_box = nil
 	sh.pane_pod_boxes = {}
+	sh.pane_tab_scroll_boxes = {}
+	sh.pane_active_tab_boxes = {}
 	sync_menu_context(sh, store)
 
 	// Craft: major route/mode transitions snap all continuous animation state 1:1 this frame.
@@ -3824,7 +3855,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	}
 	if sh.dropdown.open {
 		if sh.dropdown.kind == .Files_Path {
-			vp := panes_visible(&sh.panes, sh.win_w)
+			vp := shell_panes_visible(sh, store)
 			if store.route_kind != .Coding_Session || !(.Files in vp.mask) || !store.connected || !store.hello_valid || len(store.active_session_id) == 0 {
 				dropdown_close(&sh.dropdown)
 			}
@@ -3867,7 +3898,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	_, page_kind := proto.overlay_page_route(store, context.temp_allocator)
 
 	no_rail := page_kind == .Home_Launcher || page_kind == .Plugins_Page
-	cur_rail_w := no_rail ? f32(0.0) : shell_effective_rail_width(sh)
+	cur_rail_w := no_rail ? f32(0.0) : shell_effective_rail_width(sh, store)
 
 	// 1. Left L1 Translucent Sidebar Rail (hidden on Home Launcher & Plugins Page)
 	if !no_rail {
@@ -4082,6 +4113,9 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		sh.pane_pod_boxes[g] = nil
 	}
 
+	// B2: Keep the active pane tab 100% visible inside horizontally scrolling tab strips on the same frame.
+	shell_sync_pane_tab_scroll(sh)
+
 	// C8/C9/B7: Same-frame follow-bottom, reader-anchor preservation, 300ms glide, jump, and Scroll-to-Bottom button.
 	shell_sync_transcript_scroll(sh, store, now_s)
 
@@ -4202,13 +4236,114 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 // Real Multi-Pane Workspace Builder (Board 1 & Board 7)
 // ============================================================================
 
+// Single source of truth for forced-collapsed rail (B2):
+// forced when window < 540dp OR expanding the rail leaves less than 124dp for the tab strip.
+shell_rail_is_forced_mini :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
+	if sh == nil do return false
+	if sh.win_w < 540.0 do return true
+	if store == nil do return false
+	exp_rail_w := clamp(sh.rail_width, RAIL_MIN_W_DP, min(RAIL_MAX_W_DP, sh.win_w * 0.42))
+	left_total := exp_rail_w
+	if titlebar_is_macos(store.host_ctx) {
+		mac_left := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
+		left_total = max(exp_rail_w, mac_left)
+	}
+	right_safe := titlebar_compute_right_inset(sh.win_w, store.host_ctx, store.areas)
+	right_total := max(PANE_MARGIN_DP, right_safe)
+	right_w_classic := titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, true, true)
+	avail_tab_strip := sh.win_w - left_total - right_total - right_w_classic
+	return avail_tab_strip < TAB_STRIP_MIN_WIDTH_DP
+}
+
+shell_effective_rail_width :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> f32 {
+	mini := sh.rail_collapsed || shell_rail_is_forced_mini(sh, store)
+	return mini ? RAIL_COLLAPSED_W_DP : clamp(sh.rail_width, RAIL_MIN_W_DP, min(RAIL_MAX_W_DP, sh.win_w * 0.42))
+}
+
+Pane_Split_Bounds :: struct {
+	rail_w:        f32,
+	right_safe:    f32,
+	avail_inner_w: f32,
+	left_min_w:    f32,
+	right_min_w:   f32,
+	can_fit_two:   bool,
+}
+
+shell_pane_split_bounds :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> Pane_Split_Bounds {
+	b: Pane_Split_Bounds
+	if sh == nil do return b
+	b.rail_w = shell_effective_rail_width(sh, store)
+	b.avail_inner_w = max(0.0, sh.win_w - b.rail_w - PANE_MARGIN_DP * 2.0)
+	b.left_min_w = PANE_LEFT_MIN_WIDTH_DP
+	b.right_min_w = PANE_RIGHT_MIN_WIDTH_DP
+	if store != nil {
+		b.right_safe = titlebar_compute_right_inset(sh.win_w, store.host_ctx, store.areas)
+		right_w_classic := titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, true, true)
+		b.right_min_w = max(PANE_RIGHT_MIN_WIDTH_DP, b.right_safe + right_w_classic + TAB_STRIP_MIN_WIDTH_DP)
+		if titlebar_is_macos(store.host_ctx) {
+			mac_left := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
+			left_pad := max(0.0, mac_left - b.rail_w)
+			b.left_min_w = max(PANE_LEFT_MIN_WIDTH_DP, left_pad + TAB_STRIP_MIN_WIDTH_DP)
+		}
+	}
+	b.can_fit_two = sh.win_w >= PANE_SPLIT_MIN_WIDTH_DP && b.avail_inner_w >= b.left_min_w + b.right_min_w
+	return b
+}
+
+// Single source of truth for pane visibility used by rendering, subscriptions, selection, and shortcuts (B2).
+shell_panes_visible :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> Visible_Panes {
+	if sh == nil do return {}
+	b := shell_pane_split_bounds(sh, store)
+	return panes_visible(&sh.panes, sh.win_w, b.can_fit_two)
+}
+
+// Effective rendered split weights clamped to group lower bounds without mutating saved `divider.ratio` (B2).
+shell_effective_split_weights :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> (left_w_frac: f32, bounds: Pane_Split_Bounds) {
+	bounds = shell_pane_split_bounds(sh, store)
+	if bounds.avail_inner_w <= 1.0 {
+		return clamp(sh.panes.divider.ratio, 0.28, 0.72), bounds
+	}
+	desired := bounds.avail_inner_w * clamp(sh.panes.divider.ratio, 0.28, 0.72)
+	max_left := max(bounds.left_min_w, bounds.avail_inner_w - bounds.right_min_w)
+	clamped := clamp(desired, bounds.left_min_w, max_left)
+	return clamped / bounds.avail_inner_w, bounds
+}
+
+@(private)
+shell_sync_pane_tab_scroll :: proc(sh: ^Shell) {
+	for g in 0 ..< 2 {
+		sc := sh.pane_tab_scroll_boxes[g]
+		at := sh.pane_active_tab_boxes[g]
+		sh.pane_tab_scroll_boxes[g] = nil
+		sh.pane_active_tab_boxes[g] = nil
+		if sc == nil || at == nil || !(.Scroll_X in sc.flags) || rect_is_empty(sc.rect) || rect_is_empty(at.rect) {
+			continue
+		}
+		vw := rect_w(sc.rect)
+		max_sx := max(0.0, sc.view_bounds.x - vw)
+		tab_c0 := (at.rect.x0 - sc.rect.x0) + sc.scroll.x
+		tab_c1 := (at.rect.x1 - sc.rect.x0) + sc.scroll.x
+		sx := clamp(sc.scroll.x, 0.0, max_sx)
+		if tab_c0 < sx {
+			sx = tab_c0
+		} else if tab_c1 > sx + vw {
+			sx = tab_c1 - vw
+		}
+		sx = clamp(sx, 0.0, max_sx)
+		if abs(sx - sc.scroll.x) > 0.25 {
+			ui_shift_scroll_children_x(sc, sx)
+			sc.scroll_target.x = sx
+		}
+	}
+}
+
 @(private)
 build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	tb_h := titlebar_compute_height(store.host_ctx, store.areas)
 	sh.titlebar.height_dp = tb_h
-	right_safe := titlebar_compute_windows_right_inset(sh.win_w, store.host_ctx, store.areas)
+	right_safe := titlebar_compute_right_inset(sh.win_w, store.host_ctx, store.areas)
 
-	vp := panes_visible(&sh.panes, sh.win_w)
+	vp := shell_panes_visible(sh, store)
 	panes_row := ui_make_box_s(&sh.ui, "##panes_row", {})
 	panes_row.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
 	panes_row.style.direction = .X
@@ -4216,7 +4351,7 @@ build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	ui_push_parent(&sh.ui, panes_row)
 
 	if vp.show_two {
-		left_weight := clamp(sh.panes.divider.ratio, 0.28, 0.72)
+		left_weight, bounds := shell_effective_split_weights(sh, store)
 		build_pane_group_column(sh, store, 0, left_weight, tb_h, is_leftmost = true, merge_other_group = false, has_right_controls = false, right_safe = right_safe, now_s = now_s)
 
 		// Draggable `6dp` L1 Translucent Split Divider (`Pane_Divider`) — hit forgiveness:
@@ -4229,16 +4364,20 @@ build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 		sh.panes.divider.dragging = dsig.dragging
 		sh.panes.divider.rect = div.rect
 		div.style.background_color = (dsig.hovered || dsig.dragging) ? color_with_alpha(sh.theme.scrollbar_active_color, 0.40) : Color{}
-		if dsig.dragging {
-			avail_w := max(400.0, sh.win_w - shell_effective_rail_width(sh))
-			sh.panes.divider.ratio = clamp(sh.panes.divider.ratio + dsig.drag_delta.x / avail_w, 0.28, 0.72)
+		if dsig.dragging && bounds.avail_inner_w > 1.0 {
+			min_r := bounds.left_min_w / bounds.avail_inner_w
+			max_r := (bounds.avail_inner_w - bounds.right_min_w) / bounds.avail_inner_w
+			lo := min(max(f32(0.28), min_r), max_r)
+			hi := max(lo, min(f32(0.72), max_r))
+			cur_eff := clamp(sh.panes.divider.ratio, lo, hi)
+			sh.panes.divider.ratio = clamp(cur_eff + dsig.drag_delta.x / bounds.avail_inner_w, lo, hi)
 			sh.effects.dirty = true
 		}
 
 		// ---- Pane Group 1 (Right) ----
 		build_pane_group_column(sh, store, 1, 1.0 - left_weight, tb_h, is_leftmost = false, merge_other_group = false, has_right_controls = true, right_safe = right_safe, now_s = now_s)
 	} else {
-		// Single-pane mode (zoomed, narrow < 860dp, or unsplit): render the active pane group,
+		// Single-pane mode (zoomed, narrow, or unsplit): render the active pane group,
 		// and expose the other group's tabs in the strip whenever a second group exists so the user can switch back.
 		merge_other := sh.panes.split_count > 1 && len(sh.panes.groups[1].tabs) > 0
 		build_pane_group_column(sh, store, vp.primary_group, 1.0, tb_h, is_leftmost = true, merge_other_group = merge_other, has_right_controls = true, right_safe = right_safe, now_s = now_s)
@@ -4248,8 +4387,9 @@ build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 }
 
 Tab_Bridge_Draw :: struct {
-	tab_box: ^UI_Box,
-	bg:      Color,
+	tab_box:   ^UI_Box,
+	clip_box:  ^UI_Box,
+	bg:        Color,
 }
 
 @(private)
@@ -4263,9 +4403,16 @@ pane_pod_tab_bridge_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List)
 	if abs(tr.y1 - pod_r.y0) > 2.5 do return
 	bg := color_with_alpha(d.bg, d.bg.a * box.draw_opacity)
 
+	lim_x0 := pod_r.x0
+	lim_x1 := pod_r.x1
+	if d.clip_box != nil && !rect_is_empty(d.clip_box.rect) {
+		lim_x0 = max(lim_x0, d.clip_box.rect.x0)
+		lim_x1 = min(lim_x1, d.clip_box.rect.x1)
+	}
+
 	// Seamless solid overlap across the tab-bottom / pod-top seam.
-	x0 := max(pod_r.x0, tr.x0)
-	x1 := min(pod_r.x1, tr.x1)
+	x0 := max(lim_x0, tr.x0)
+	x1 := min(lim_x1, tr.x1)
 	if x1 > x0 {
 		dl_push_rect(dl, Rect{x0, pod_r.y0 - 0.5, x1, pod_r.y0 + 1.0}, bg, 0, NO_CLIP)
 	}
@@ -4273,24 +4420,18 @@ pane_pod_tab_bridge_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List)
 	// Analytical 6dp concave fillets (`Main.dc.html`, `CodingCompact.dc.html`):
 	// a full SDF ring with inner radius `R = 6` (`mid_r = 9`, `thickness = 6`) clipped to the 6x6 corner square.
 	R :: f32(6.0)
-	if tr.x1 + 0.5 < pod_r.x1 {
-		clip_r := Rect{tr.x1, tr.y1 - R, min(pod_r.x1, tr.x1 + R), tr.y1}
+	if tr.x1 + 0.5 < lim_x1 && tr.x1 > lim_x0 {
+		clip_r := Rect{tr.x1, tr.y1 - R, min(lim_x1, tr.x1 + R), tr.y1}
 		if rect_w(clip_r) > 0.5 && rect_h(clip_r) > 0.5 {
 			dl_push_arc_ring(dl, Vec2{tr.x1 + R, tr.y1 - R}, 9.0, 6.0, 0.0, f32(2.0 * math.PI), bg, clip_r)
 		}
 	}
-	if tr.x0 - pod_r.x0 >= 1.0 {
-		clip_l := Rect{max(pod_r.x0, tr.x0 - R), tr.y1 - R, tr.x0, tr.y1}
+	if tr.x0 - lim_x0 >= 1.0 && tr.x0 < lim_x1 {
+		clip_l := Rect{max(lim_x0, tr.x0 - R), tr.y1 - R, tr.x0, tr.y1}
 		if rect_w(clip_l) > 0.5 && rect_h(clip_l) > 0.5 {
 			dl_push_arc_ring(dl, Vec2{tr.x0 - R, tr.y1 - R}, 9.0, 6.0, 0.0, f32(2.0 * math.PI), bg, clip_l)
 		}
 	}
-}
-
-@(private)
-shell_effective_rail_width :: proc(sh: ^Shell) -> f32 {
-	mini := sh.rail_collapsed || sh.win_w < 540.0
-	return mini ? RAIL_COLLAPSED_W_DP : clamp(sh.rail_width, RAIL_MIN_W_DP, min(RAIL_MAX_W_DP, sh.win_w * 0.42))
 }
 
 @(private)
@@ -4313,28 +4454,26 @@ build_pane_group_column :: proc(
 	ui_push_parent(&sh.ui, col)
 
 	// Respect macOS left toolbar safe inset (76dp traffic lights or 329dp unified native toolbar) minus sidebar width.
-	rail_w := shell_effective_rail_width(sh)
+	rail_w := shell_effective_rail_width(sh, store)
 	mac_left_safe := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
 	left_pad: f32 = (is_leftmost && titlebar_is_macos(store.host_ctx)) ? max(0.0, mac_left_safe - rail_w) : 0.0
 	right_pad: f32 = has_right_controls ? max(0.0, right_safe - PANE_MARGIN_DP) : 0.0
 
-	vp_cur := panes_visible(&sh.panes, sh.win_w)
+	vp_cur := shell_panes_visible(sh, store)
 	split_gap: f32 = vp_cur.show_two ? PANE_MARGIN_DP : 0.0
 	est_pane_w := max(120.0, (sh.win_w - rail_w - PANE_MARGIN_DP - split_gap) * weight)
 
 	show_add_btn := panes_has_addable_views(&sh.panes)
-	right_w_full := has_right_controls ? titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, false) : f32(0.0)
-	right_w_avatar := has_right_controls ? titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, true) : f32(0.0)
+	right_w_full := has_right_controls ? titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, false, false) : f32(0.0)
+	right_w_avatar := has_right_controls ? titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, true, false) : f32(0.0)
+	right_w_classic := has_right_controls ? titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, true, true) : f32(0.0)
 	avail_full := est_pane_w - left_pad - right_pad - right_w_full
 	avail_avatar := est_pane_w - left_pad - right_pad - right_w_avatar
+	avail_classic := est_pane_w - left_pad - right_pad - right_w_classic
 
 	// In ultra-narrow macOS windows (`480–530dp` with `329dp` native toolbar), move tabs cleanly to Row 2.
-	tabs_on_row2 := is_leftmost && has_right_controls && avail_avatar < 96.0
+	tabs_on_row2 := is_leftmost && has_right_controls && avail_classic < TAB_STRIP_MIN_WIDTH_DP
 
-	// Measure actual tab strip widths to drive overflow shrinking in exact spec order (A3):
-	//   1) Collapse account user name -> avatar only
-	//   2) Collapse inactive non-Chat tabs -> icon only
-	//   3) Compress active tab label (`+` and close buttons never shrink)
 	changes_badge_count :: proc(store: ^proto.Stream_Store) -> int {
 		if proto.store_topic_status(store, .Git_Status) == .Ready &&
 		   len(store.active_session_id) > 0 &&
@@ -4343,6 +4482,29 @@ build_pane_group_column :: proc(
 			return changes_total_file_count(store)
 		}
 		return 0
+	}
+
+	active_tab_content_mins :: proc(sh: ^Shell, tk: Pane_Kind, ch_cnt: int) -> (no_text_w: f32, with_one_char_w: f32) {
+		if tk == .Chat {
+			return 64.0, 64.0
+		}
+		w := f32(12.0 + 8.0 + 14.0 + 7.0 + 18.0) // pad 12+8, icon 14, gap 7, close 18 = 59
+		if tk == .Changes && ch_cnt > 0 {
+			w += 7.0 + ui_measure_text(&sh.ui, fmt.tprintf("%d", ch_cnt), UI_Font_Spec{size_dp = 9.5})
+		}
+		first_rune_w := f32(8.0)
+		lbl_s := pane_kind_label(tk, &sh.i18n)
+		if len(lbl_s) > 0 {
+			first_end := len(lbl_s)
+			for _, bi in lbl_s {
+				if bi > 0 {
+					first_end = bi
+					break
+				}
+			}
+			first_rune_w = max(6.0, ui_measure_text(&sh.ui, lbl_s[:first_end], UI_Font_Spec{size_dp = 11.0}))
+		}
+		return w, w + 7.0 + first_rune_w
 	}
 
 	measure_tab_w :: proc(sh: ^Shell, tk: Pane_Kind, on: bool, compact_icon: bool, ch_cnt: int) -> f32 {
@@ -4364,7 +4526,12 @@ build_pane_group_column :: proc(
 		if tk != .Chat && on {
 			w += 7.0 + 18.0
 		}
-		return clamp(w, 64.0, 192.0)
+		min_w := f32(64.0)
+		if on && tk != .Chat {
+			nt, _ := active_tab_content_mins(sh, tk, ch_cnt)
+			min_w = max(min_w, nt)
+		}
+		return clamp(w, min_w, 192.0)
 	}
 
 	ch_cnt := changes_badge_count(store)
@@ -4372,6 +4539,7 @@ build_pane_group_column :: proc(
 	tabs_full_w: f32 = 0.0
 	tabs_compact_w: f32 = 0.0
 	active_tab_full_w: f32 = 0.0
+	active_tk := grp.active_tab
 	first_tab_is_active := false
 
 	if merge_other_group {
@@ -4384,7 +4552,10 @@ build_pane_group_column :: proc(
 				cw := measure_tab_w(sh, tk, on, true, ch_cnt)
 				tabs_full_w += fw
 				tabs_compact_w += cw
-				if on do active_tab_full_w = fw
+				if on {
+					active_tab_full_w = fw
+					active_tk = tk
+				}
 				tab_ord += 1
 			}
 		}
@@ -4397,7 +4568,10 @@ build_pane_group_column :: proc(
 			cw := measure_tab_w(sh, tk, on, true, ch_cnt)
 			tabs_full_w += fw
 			tabs_compact_w += cw
-			if on do active_tab_full_w = fw
+			if on {
+				active_tab_full_w = fw
+				active_tk = tk
+			}
 		}
 		total_tabs = len(grp.tabs)
 	}
@@ -4407,27 +4581,102 @@ build_pane_group_column :: proc(
 	tabs_full_w += tab_gaps_w + add_slot_w
 	tabs_compact_w += tab_gaps_w + add_slot_w
 
+	active_no_text_w, active_one_char_w := active_tab_content_mins(sh, active_tk, ch_cnt)
+	other_compact_w := max(0.0, tabs_compact_w - active_tab_full_w)
+	tabs_min_w := other_compact_w + active_no_text_w
+
+	// B2 shrink order:
+	//   1) Collapse account name -> avatar only
+	//   2) Collapse inactive non-Chat tabs -> icon only
+	//   3) Compress active tab down to content minimum (hide text if < 1 char fits; close button never clips)
+	//   4) Collapse [ Remastered | Classic ] -> [ Classic ] only
+	//   5) Horizontal scroll (.Scroll_X) on tabs with `+` outside right after it
 	hide_user_name := false
+	classic_only := false
 	icon_only_inactive := false
 	compress_active := false
-	active_min_w: f32 = 64.0
+	hide_active_label := false
+	need_tab_scroll := false
+	active_min_w: f32 = active_no_text_w
+	active_max_w: f32 = 192.0
+	has_user_name := len(strings.trim_space(store.user_name)) > 0
 
 	if tabs_on_row2 {
-		hide_user_name = has_right_controls && len(strings.trim_space(store.user_name)) > 0 && avail_full < 0.0
-		icon_only_inactive = tabs_full_w > est_pane_w
-		compress_active = icon_only_inactive && (tabs_compact_w > est_pane_w)
-		if compress_active {
-			other_w := tabs_compact_w - active_tab_full_w
-			active_min_w = clamp(est_pane_w - other_w, 36.0, 64.0)
+		row1_avail := max(0.0, est_pane_w - left_pad - right_pad)
+		hide_user_name = has_right_controls && has_user_name && right_w_full > row1_avail
+		classic_only = has_right_controls && right_w_avatar > row1_avail
+		if classic_only do hide_user_name = true
+
+		eff_avail := max(0.0, est_pane_w - 2.0)
+		icon_only_inactive = tabs_full_w > eff_avail
+		compress_active = icon_only_inactive && tabs_compact_w > eff_avail
+		need_tab_scroll = tabs_min_w > eff_avail
+		if need_tab_scroll {
+			scroll_vp_w := max(active_no_text_w, eff_avail - add_slot_w)
+			if active_tab_full_w <= scroll_vp_w {
+				compress_active = false
+				hide_active_label = false
+				active_min_w = active_no_text_w
+				active_max_w = 192.0
+			} else if active_tk == .Chat || scroll_vp_w >= active_one_char_w {
+				compress_active = true
+				hide_active_label = false
+				active_min_w = clamp(scroll_vp_w, active_tk == .Chat ? 64.0 : active_one_char_w, active_tab_full_w)
+				active_max_w = active_min_w
+			} else {
+				compress_active = true
+				hide_active_label = true
+				active_min_w = active_no_text_w
+				active_max_w = active_no_text_w
+			}
+		} else if compress_active {
+			budget := max(active_no_text_w, eff_avail - other_compact_w)
+			if active_tk != .Chat && budget < active_one_char_w {
+				hide_active_label = true
+				active_min_w = active_no_text_w
+			} else {
+				active_min_w = clamp(budget, active_tk == .Chat ? 64.0 : active_one_char_w, active_tab_full_w)
+			}
 		}
 	} else {
-		hide_user_name = has_right_controls && len(strings.trim_space(store.user_name)) > 0 && tabs_full_w > avail_full
-		eff_avail := hide_user_name ? avail_avatar : avail_full
+		hide_user_name = has_right_controls && has_user_name && tabs_full_w > avail_full - 2.0
+		eff_avail := (hide_user_name ? avail_avatar : avail_full) - 2.0
 		icon_only_inactive = tabs_full_w > eff_avail
-		compress_active = icon_only_inactive && (tabs_compact_w > eff_avail)
-		if compress_active {
-			other_w := tabs_compact_w - active_tab_full_w
-			active_min_w = clamp(eff_avail - other_w, 36.0, 64.0)
+		compress_active = icon_only_inactive && tabs_compact_w > eff_avail
+		if has_right_controls && (tabs_min_w > avail_avatar - 2.0 || avail_avatar < 0.0) {
+			classic_only = true
+			hide_user_name = true
+			eff_avail = avail_classic - 2.0
+			icon_only_inactive = tabs_full_w > eff_avail
+			compress_active = icon_only_inactive && tabs_compact_w > eff_avail
+		}
+		need_tab_scroll = tabs_min_w > eff_avail
+		if need_tab_scroll {
+			scroll_vp_w := max(active_no_text_w, eff_avail - add_slot_w)
+			if active_tab_full_w <= scroll_vp_w {
+				compress_active = false
+				hide_active_label = false
+				active_min_w = active_no_text_w
+				active_max_w = 192.0
+			} else if active_tk == .Chat || scroll_vp_w >= active_one_char_w {
+				compress_active = true
+				hide_active_label = false
+				active_min_w = clamp(scroll_vp_w, active_tk == .Chat ? 64.0 : active_one_char_w, active_tab_full_w)
+				active_max_w = active_min_w
+			} else {
+				compress_active = true
+				hide_active_label = true
+				active_min_w = active_no_text_w
+				active_max_w = active_no_text_w
+			}
+		} else if compress_active {
+			budget := max(active_no_text_w, eff_avail - other_compact_w)
+			if active_tk != .Chat && budget < active_one_char_w {
+				hide_active_label = true
+				active_min_w = active_no_text_w
+			} else {
+				active_min_w = clamp(budget, active_tk == .Chat ? 64.0 : active_one_char_w, active_tab_full_w)
+			}
 		}
 	}
 
@@ -4446,6 +4695,7 @@ build_pane_group_column :: proc(
 	ui_push_parent(&sh.ui, tbar)
 
 	active_tab_box: ^UI_Box = nil
+	tab_scroll_box: ^UI_Box = nil
 	close_tab_kind := Pane_Kind.Chat
 	close_tab_group := g_idx
 	want_close_tab := false
@@ -4460,7 +4710,10 @@ build_pane_group_column :: proc(
 		ctrl_flag: UI_Box_Flags,
 		icon_only_inactive: bool,
 		compress_active: bool,
+		hide_active_label: bool,
+		need_tab_scroll: bool,
 		active_min_w: f32,
+		active_max_w: f32,
 		ch_cnt: int,
 		active_tab_box: ^^UI_Box,
 		want_close_tab: ^bool,
@@ -4468,11 +4721,12 @@ build_pane_group_column :: proc(
 		close_tab_kind: ^Pane_Kind,
 	) {
 		compact_icon := icon_only_inactive && !on && tk != .Chat
+		omit_label := compact_icon || (on && hide_active_label && tk != .Chat)
 		tab := ui_make_box_f(&sh.ui, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} + ctrl_flag, "##ptab_%d_%d", tab_g, ti)
 		tab.role = .Tab
 		tab.aria.label = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
 		tab.aria.selected = on
-		tab_strict: f32 = (on && compress_active) ? 0.0 : 1.0
+		tab_strict: f32 = (on && compress_active && !need_tab_scroll && !omit_label) ? 0.0 : 1.0
 		tab.style.size = {UI_Size{kind = .Children_Sum, strictness = tab_strict}, ui_px(32.0, 1.0)}
 		if compact_icon {
 			tab.style.min_size = {34.0, 32.0}
@@ -4482,7 +4736,7 @@ build_pane_group_column :: proc(
 			tab.style.gap = 4.0
 		} else {
 			tab.style.min_size = {on ? active_min_w : 64.0, 32.0}
-			tab.style.max_size = {192.0, 32.0}
+			tab.style.max_size = {on ? active_max_w : 192.0, 32.0}
 			tab.style.align = {.Start, .Center}
 			tab.style.padding = {12.0, 0, 8.0, 0}
 			tab.style.gap = 7.0
@@ -4517,7 +4771,7 @@ build_pane_group_column :: proc(
 			ic.icon_color = ink
 			ic.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
 		}
-		if !compact_icon {
+		if !omit_label {
 			lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ptabl_%d_%d", tab_g, ti)
 			lbl.text = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
 			lbl.style.size = {UI_Size{kind = .Text_Content, value = 0, strictness = 0.0}, ui_px(22.0, 1.0)}
@@ -4564,32 +4818,57 @@ build_pane_group_column :: proc(
 		in_titlebar: bool,
 		icon_only_inactive: bool,
 		compress_active: bool,
+		hide_active_label: bool,
+		need_tab_scroll: bool,
 		active_min_w: f32,
+		active_max_w: f32,
 		ch_cnt: int,
 		show_add_btn: bool,
 		now_s: f64,
 		active_tab_box: ^^UI_Box,
+		tab_scroll_box: ^^UI_Box,
 		want_close_tab: ^bool,
 		close_tab_group: ^int,
 		close_tab_kind: ^Pane_Kind,
 	) {
 		ctrl_flag := in_titlebar ? UI_Box_Flags{.Titlebar_Control} : UI_Box_Flags{}
 
+		// Scrollable tab container: only activates `.Scroll_X` when compressed tabs still overflow (B2).
+		sc_flags := need_tab_scroll ? UI_Box_Flags{.Clip, .Scroll_X} : UI_Box_Flags{}
+		if in_titlebar && !need_tab_scroll {
+			sc_flags += {.Titlebar_Drag}
+		}
+		tscroll := ui_make_box_f(&sh.ui, sc_flags, "##pane_tscroll_%d", g_idx)
+		if need_tab_scroll {
+			tscroll.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
+			tscroll.style.edge_fade = {10.0, 0.0, 10.0, 0.0}
+		} else {
+			tscroll.style.size = {UI_Size{kind = .Children_Sum, strictness = compress_active ? 0.0 : 1.0}, ui_pct(1.0, 0.0)}
+			tscroll.scroll.x = 0.0
+			tscroll.scroll_target.x = 0.0
+		}
+		tscroll.style.direction = .X
+		tscroll.style.align = {.Start, .End}
+		tscroll.style.gap = 1.0
+		tab_scroll_box^ = tscroll
+
+		ui_push_parent(&sh.ui, tscroll)
 		if merge_other_group {
 			for tab_g in 0 ..< 2 {
 				for tk, ti in sh.panes.groups[tab_g].tabs {
 					on := tab_g == g_idx && tk == grp.active_tab
-					emit_single_pane_tab(sh, store, tab_g, ti, tk, on, ctrl_flag, icon_only_inactive, compress_active, active_min_w, ch_cnt, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
+					emit_single_pane_tab(sh, store, tab_g, ti, tk, on, ctrl_flag, icon_only_inactive, compress_active, hide_active_label, need_tab_scroll, active_min_w, active_max_w, ch_cnt, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
 				}
 			}
 		} else {
 			for tk, ti in grp.tabs {
 				on := tk == grp.active_tab
-				emit_single_pane_tab(sh, store, g_idx, ti, tk, on, ctrl_flag, icon_only_inactive, compress_active, active_min_w, ch_cnt, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
+				emit_single_pane_tab(sh, store, g_idx, ti, tk, on, ctrl_flag, icon_only_inactive, compress_active, hide_active_label, need_tab_scroll, active_min_w, active_max_w, ch_cnt, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
 			}
 		}
+		ui_pop_parent(&sh.ui) // tscroll
 
-		// `+` Add View trigger (`26x26`, `r=6`, `16dp` icon, `2dp` from last tab, `3dp` above titlebar bottom).
+		// `+` Add View trigger sits OUTSIDE the horizontal scroll container right after it (`B2`).
 		// Hidden when all 5 optional views are already open across groups (`A4`).
 		if show_add_btn {
 			add_wrap := ui_make_box_f(&sh.ui, {}, "##pane_add_wrap_%d", g_idx)
@@ -4632,15 +4911,17 @@ build_pane_group_column :: proc(
 	tstrip.style.gap = 1.0
 	ui_push_parent(&sh.ui, tstrip)
 	if !tabs_on_row2 {
-		emit_pane_tab_strip_contents(sh, store, grp, g_idx, merge_other_group, true, icon_only_inactive, compress_active, active_min_w, ch_cnt, show_add_btn, now_s, &active_tab_box, &want_close_tab, &close_tab_group, &close_tab_kind)
+		emit_pane_tab_strip_contents(sh, store, grp, g_idx, merge_other_group, true, icon_only_inactive, compress_active, hide_active_label, need_tab_scroll, active_min_w, active_max_w, ch_cnt, show_add_btn, now_s, &active_tab_box, &tab_scroll_box, &want_close_tab, &close_tab_group, &close_tab_kind)
 	}
-	sp := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_sp_%d", g_idx)
-	sp.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
+	if tabs_on_row2 || !need_tab_scroll {
+		sp := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_sp_%d", g_idx)
+		sp.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
+	}
 	ui_pop_parent(&sh.ui) // tstrip
 
 	// Rightmost group gets Titlebar right controls (`WindowActions.dc.html`)
 	if has_right_controls {
-		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.user_name, hide_user_name)
+		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.user_name, hide_user_name, classic_only)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 	}
 	ui_pop_parent(&sh.ui) // tbar
@@ -4653,19 +4934,23 @@ build_pane_group_column :: proc(
 		r2.style.align = {.Start, .End}
 		r2.style.gap = 1.0
 		ui_push_parent(&sh.ui, r2)
-		emit_pane_tab_strip_contents(sh, store, grp, g_idx, merge_other_group, false, icon_only_inactive, compress_active, active_min_w, ch_cnt, show_add_btn, now_s, &active_tab_box, &want_close_tab, &close_tab_group, &close_tab_kind)
+		emit_pane_tab_strip_contents(sh, store, grp, g_idx, merge_other_group, false, icon_only_inactive, compress_active, hide_active_label, need_tab_scroll, active_min_w, active_max_w, ch_cnt, show_add_btn, now_s, &active_tab_box, &tab_scroll_box, &want_close_tab, &close_tab_group, &close_tab_kind)
 		ui_pop_parent(&sh.ui)
 	}
 
+	sh.pane_tab_scroll_boxes[g_idx] = tab_scroll_box
+	sh.pane_active_tab_boxes[g_idx] = active_tab_box
+
 	if want_close_tab {
 		panes_close_tab(&sh.panes, close_tab_group, close_tab_kind)
+		shell_sync_composer_visibility(sh, store)
 		sh.effects.dirty = true
 	}
 
 	// L2 Solid `6dp` Rounded Reading Pod — borderless (`Main.dc.html`, `CodingCompact.dc.html`).
 	// Top-left corner is square (`0`) ONLY when the active tab's left edge aligns with the pod's left edge.
 	strip_left_pad := tabs_on_row2 ? f32(0.0) : left_pad
-	active_flush_left := first_tab_is_active && strip_left_pad < 1.0
+	active_flush_left := first_tab_is_active && strip_left_pad < 1.0 && (!need_tab_scroll || (tab_scroll_box != nil && tab_scroll_box.scroll.x < 0.5))
 	pod := ui_make_box_f(&sh.ui, {.Clip, .Draw_Background, .Clickable}, "##pane_pod_%d", g_idx)
 	pod.role = .Group
 	if is_leftmost {
@@ -4677,7 +4962,7 @@ build_pane_group_column :: proc(
 	pod.style.background_color = sh.theme.background
 	pod.style.border_radius = {active_flush_left ? 0.0 : PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
 	pod.style.clip_overflow = {1.0, 1.0, 1.0, 1.0}
-	sh.pod_bridge_draws[g_idx] = Tab_Bridge_Draw{tab_box = active_tab_box, bg = sh.theme.background}
+	sh.pod_bridge_draws[g_idx] = Tab_Bridge_Draw{tab_box = active_tab_box, clip_box = need_tab_scroll ? tab_scroll_box : nil, bg = sh.theme.background}
 	pod.custom_draw = pane_pod_tab_bridge_draw
 	pod.custom_user = &sh.pod_bridge_draws[g_idx]
 	psig := ui_signal_from_box(&sh.ui, pod)
@@ -4741,7 +5026,7 @@ build_single_pod_wrapper :: proc(
 
 @(private)
 build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	forced_mini := sh.win_w < 540.0
+	forced_mini := shell_rail_is_forced_mini(sh, store)
 	mini := sh.rail_collapsed || forced_mini
 	rail_w := mini ? RAIL_COLLAPSED_W_DP : clamp(sh.rail_width, RAIL_MIN_W_DP, min(RAIL_MAX_W_DP, sh.win_w * 0.42))
 	tb_h := titlebar_compute_height(store.host_ctx, store.areas)
@@ -4761,7 +5046,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		box.icon_size = 16.0
 		box.role = .Button
 		box.aria.label = ui_frame_string(&sh.ui, aria_label)
-		box.aria.expanded = active
+		box.aria.selected = active
 		box.a11y_id = a11y_id
 		box.style.size = {ui_px(size_dp, 1.0), ui_px(size_dp, 1.0)}
 		box.style.border_radius = {6.0, 6.0, 6.0, 6.0}
@@ -4891,7 +5176,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		srow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, max(0.06 * srow.hot_t, 0.16 * srow.active_t))
 		if ssig.clicked {
 			shell_cancel_ime_composition(sh)
-			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
+			shell_open_palette(sh, store, now_s)
 			sh.effects.dirty = true
 		}
 		ui_push_parent(&sh.ui, srow)
@@ -4908,7 +5193,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		slbl.style.text_color = search_ink
 		slbl.style.text_align = .Center_Left
 		skbd := ui_make_box_s(&sh.ui, "##rail_skbd", {.Draw_Text, .No_Touchy})
-		skbd.text = ui_frame_string(&sh.ui, format_shortcut(store.host_ctx.platform, "⌘K"))
+		skbd.text = ui_frame_string(&sh.ui, shortcut_format(store.host_ctx.platform, .Command_Menu))
 		skbd.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
 		skbd.style.font = {size_dp = 10.0}
 		skbd.style.text_color = sh.theme.l1_dim_color
@@ -5142,6 +5427,89 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		ach.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
 		ui_pop_parent(&sh.ui)
 
+		// B1: Expanded archived sessions list (plugin order, click = restore & open, no context menu) + "View all in Classic"
+		if sh.archive_expanded {
+			arch_count := 0
+			for row, idx in store.sessions {
+				if !row.archived do continue
+				arch_count += 1
+				restoring := shell_is_session_restoring(sh, row.id)
+				title := session_display_title(row, &sh.i18n)
+				aria_lbl := shell_tr_fmt(sh, .Rail_Archive_Restore_And_Open, {{key = "title", value = title}})
+				row_flags := restoring ? UI_Box_Flags{.Draw_Background, .Disabled} : UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background}
+				arow := ui_make_box_f(&sh.ui, row_flags, "##rail_arch_item_%d", idx)
+				arow.role = .Button
+				arow.aria.label = ui_frame_string(&sh.ui, aria_lbl)
+				arow.aria.disabled = restoring
+				arow.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
+				arow.style.direction = .X
+				arow.style.align = {.Start, .Center}
+				arow.style.padding = {32.0, 0, 8.0, 0}
+				arow.style.gap = 8.0
+				arow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+				arow.style.cursor = restoring ? .Default : .Pointer
+				arsig := ui_signal_from_box(&sh.ui, arow)
+				arow.style.background_color = restoring ? Color{} : color_with_alpha(sh.theme.overlay_tint_color, max(0.06 * arow.hot_t, 0.16 * arow.active_t))
+				if arsig.clicked && !restoring {
+					_ = shell_restore_archived_session(sh, store, row.id)
+				}
+				ui_push_parent(&sh.ui, arow)
+				txt_ink := restoring ? sh.theme.l1_dim_color : color_lerp(sh.theme.l1_muted_color, sh.theme.text_color, arow.hot_t)
+				al := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##rail_arch_lbl_%d", idx)
+				al.text = ui_frame_string(&sh.ui, title)
+				al.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
+				al.style.font = {size_dp = 11.5}
+				al.style.text_color = txt_ink
+				al.style.text_align = .Center_Left
+
+				if arsig.hovered && !restoring {
+					ric := ui_make_box_f(&sh.ui, {.No_Touchy}, "##rail_arch_ric_%d", idx)
+					ric.icon = .Rotate_CCW
+					ric.icon_size = 14.0
+					ric.icon_color = sh.theme.l1_muted_color
+					ric.style.size = {ui_px(16.0, 1.0), ui_px(16.0, 1.0)}
+				} else {
+					ts := shell_format_time(sh, row.updated_at_ms)
+					if len(ts) > 0 {
+						ats := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##rail_arch_ts_%d", idx)
+						ats.text = ui_frame_string(&sh.ui, ts)
+						ats.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
+						ats.style.font = {size_dp = 10.0}
+						ats.style.text_color = sh.theme.l1_dim_color
+						ats.style.text_align = .Center_Right
+					}
+				}
+				ui_pop_parent(&sh.ui)
+			}
+
+			if arch_count == 0 {
+				aempty := ui_make_box_s(&sh.ui, "##rail_arch_empty", {.Draw_Text, .Text_Wrap, .No_Touchy})
+				aempty.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Archive_Empty))
+				aempty.style.size = {ui_pct(1.0, 0.0), ui_text_sz(8.0, 1.0)}
+				aempty.style.padding = {32.0, 4.0, 8.0, 4.0}
+				aempty.style.font = {size_dp = 11.0}
+				aempty.style.text_color = sh.theme.l1_dim_color
+			}
+
+			acls := ui_make_box_s(&sh.ui, "##rail_arch_classic", {.Clickable, .Hoverable, .Draw_Background, .Draw_Text, .Text_Truncate})
+			acls.role = .Button
+			acls.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Archive_View_All_Classic))
+			acls.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Archive_View_All_Classic))
+			acls.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
+			acls.style.padding = {32.0, 0, 8.0, 0}
+			acls.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+			acls.style.font = {size_dp = 11.0}
+			acls.style.text_align = .Center_Left
+			acls.style.cursor = .Pointer
+			acsig := ui_signal_from_box(&sh.ui, acls)
+			acls.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, max(0.06 * acls.hot_t, 0.16 * acls.active_t))
+			acls.style.text_color = color_lerp(sh.theme.l1_dim_color, sh.theme.text_color, acls.hot_t)
+			if acsig.clicked {
+				open_in_classic(sh, store, len(store.route) > 0 ? store.route : proto.route_home())
+				sh.effects.dirty = true
+			}
+		}
+
 		ui_scroll_end(&sh.ui)
 
 		// Expanded Rail Footer (`44dp`, padding `0 8 6 8`, gap `2`, `28dp` buttons):
@@ -5200,7 +5568,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		s_search := rail_l1_icon_btn(sh, "##mini_search", .Search, shell_tr(sh, .Palette_Search_Label), 32.0, false, false, a11y.NODE_BTN_SIDEBAR_SEARCH)
 		if s_search.clicked {
 			shell_cancel_ime_composition(sh)
-			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
+			shell_open_palette(sh, store, now_s)
 			sh.effects.dirty = true
 		}
 		ui_pop_parent(&sh.ui)
@@ -5454,6 +5822,9 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 	p := Vec2{ev.x, ev.y}
 	now_s := ev.timestamp_s > 0 ? ev.timestamp_s : sh.last_now_s
 	if now_s > sh.last_now_s do sh.last_now_s = now_s
+	if ev.phase == 1 {
+		sh.chord_prefix_active = false
+	}
 
 	ui_feed_pointer(&sh.ui, ev)
 	shell_sync_overlay_blockers(sh, store)
@@ -5513,7 +5884,7 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 	// and scrollbars) makes it the active pane group without altering text-input focus, split divider
 	// dragging, tab bar dragging, or context menus. Ignored when covered by a menu, modal, dropdown, or toast.
 	if ev.phase == 1 && ev.button == 1 && store != nil && store.route_kind == .Coding_Session && !ui_point_occluded(&sh.ui, p, LAYER_MAIN) {
-		vp := panes_visible(&sh.panes, sh.win_w)
+		vp := shell_panes_visible(sh, store)
 		if vp.show_two {
 			div_r := sh.panes.divider.rect
 			on_divider := !rect_is_empty(div_r) && rect_contains(Rect{div_r.x0 - 3.0, div_r.y0, div_r.x1 + 3.0, div_r.y1}, p)
@@ -5656,27 +6027,30 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 }
 
 shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) -> bool {
-	if ev.phase != 1 do return false
+	if ev.phase != 1 {
+		if ev.phase == 2 {
+			sh.suppress_next_text_key = false
+			sh.suppress_text_rune = 0
+		}
+		return false
+	}
+	sh.suppress_next_text_key = false
+	sh.suppress_text_rune = 0
+
 	shell_sync_ime_target(sh, store)
 	defer shell_sync_ime_target(sh, store)
 	now_s := sh.last_now_s
-	ctrl := (ev.modifiers & 2) != 0
-	meta := (ev.modifiers & 8) != 0
-	primary_mod := ctrl || meta
 
 	platform := store.host_ctx.platform
-	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
-	is_k := key_is(platform, ev.key_code, .K)
-	is_n := key_is(platform, ev.key_code, .N)
-	is_b := key_is(platform, ev.key_code, .B)
-	is_j := key_is(platform, ev.key_code, .J)
+	is_mac := shortcut_is_macos(platform)
+	mods := ev.modifiers & KEY_MOD_MASK
+	composing := shell_is_ime_composing(sh)
+
 	is_c := key_is(platform, ev.key_code, .C)
 	is_a := key_is(platform, ev.key_code, .A)
-	is_q := key_is(platform, ev.key_code, .Q)
-	exact_copy := (is_mac && ev.modifiers == 8 && is_c) || (!is_mac && ev.modifiers == 2 && is_c)
-	exact_select_all := (is_mac && ev.modifiers == 8 && is_a) || (!is_mac && ev.modifiers == 2 && is_a)
-	exact_quote := (is_mac && ev.modifiers == (4 | 8) && is_q) || (!is_mac && ev.modifiers == (2 | 4) && is_q)
-	is_comma := key_is(platform, ev.key_code, .Comma)
+	exact_copy := (is_mac && mods == KEY_MOD_META && is_c) || (!is_mac && mods == KEY_MOD_CTRL && is_c)
+	exact_select_all := (is_mac && mods == KEY_MOD_META && is_a) || (!is_mac && mods == KEY_MOD_CTRL && is_a)
+	exact_quote := shortcut_matches_first(platform, ev, .Quote_Reply)
 	is_enter := key_is(platform, ev.key_code, .Enter) || key_is(platform, ev.key_code, .Numpad_Enter)
 	is_tab := key_is(platform, ev.key_code, .Tab)
 	is_esc := key_is(platform, ev.key_code, .Escape)
@@ -5689,7 +6063,6 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	is_pgdn := key_is(platform, ev.key_code, .Page_Down)
 	is_home := key_is(platform, ev.key_code, .Home)
 	is_end := key_is(platform, ev.key_code, .End)
-	is_f5 := key_is(platform, ev.key_code, .F5)
 	is_space := key_is(platform, ev.key_code, .Space)
 
 	// Focus etiquette: directional / Tab navigation reveals keyboard focus rings
@@ -5698,13 +6071,18 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		sh.ui.using_keyboard_navigation = true
 	}
 
-	if is_f5 {
-		emit_page_msg(sh, proto.build_page_toggle())
+	// B6 / B8: Engine toggle (`F5` unmodified, `⌥⌘G` on macOS, `Ctrl+Alt+G` on Windows) works even over modals.
+	if shortcut_matches_first(platform, ev, .Toggle_Engine) || shortcut_matches_first(platform, ev, .Toggle_Engine_Alt) {
+		sh.chord_prefix_active = false
+		if !ev.is_repeat {
+			emit_page_msg(sh, proto.build_page_toggle())
+		}
 		return true
 	}
 
 	// Modal confirmation: owns every key while open, so global shortcuts cannot navigate away underneath it.
 	if sh.plugin_confirm_disable_self {
+		sh.chord_prefix_active = false
 		if is_esc {
 			sh.plugin_confirm_disable_self = false
 			sh.effects.dirty = true
@@ -5722,7 +6100,31 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		return true
 	}
 
-	if primary_mod && is_k {
+	// B7: Two-step chord completion (`⌘; Z` / `Ctrl+; Z`).
+	// Esc only clears the prefix; matching Z executes zoom and suppresses any follow-up text event for 'z';
+	// any other key clears the prefix and falls through normally.
+	if sh.chord_prefix_active {
+		sh.chord_prefix_active = false
+		if is_esc && mods == KEY_MOD_NONE {
+			return true
+		}
+		if !composing &&
+		   store.route_kind == .Coding_Session &&
+		   !shell_has_blocking_overlay(sh, store) &&
+		   !sh.mention_popup.open &&
+		   shortcut_matches_second(platform, ev, .Zoom_Pane) {
+			if sh.panes.split_count > 1 || sh.panes.zoomed {
+				panes_toggle_zoom(&sh.panes)
+				shell_sync_composer_visibility(sh, store)
+				sh.effects.dirty = true
+			}
+			sh.suppress_next_text_key = true
+			sh.suppress_text_rune = 'z'
+			return true
+		}
+	}
+
+	if shortcut_matches_first(platform, ev, .Command_Menu) {
 		restore := menu_close(&sh.menu)
 		if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
 		dropdown_close(&sh.dropdown)
@@ -5732,31 +6134,98 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
 			shell_sync_composer_visibility(sh, store)
 		} else {
-			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
+			shell_open_palette(sh, store, now_s)
 			shell_sync_composer_visibility(sh, store)
 		}
 		sh.effects.dirty = true
 		return true
 	}
 
-	if primary_mod && is_comma {
+	if shortcut_matches_first(platform, ev, .Open_Settings) {
 		navigate_to_settings(sh, store, now_s)
 		sh.effects.dirty = true
 		return true
 	}
 
-	if primary_mod && is_b && !sh.palette.open {
-		if sh.win_w >= 540.0 {
+	if shortcut_matches_first(platform, ev, .Toggle_Sidebar) && !sh.palette.open {
+		if !shell_rail_is_forced_mini(sh, store) {
 			sh.rail_collapsed = !sh.rail_collapsed
 			sh.effects.dirty = true
+			return true
 		}
-		return true
+		return false
 	}
 
-	if primary_mod && is_n && !sh.palette.open {
+	if shortcut_matches_first(platform, ev, .New_Session) && !sh.palette.open {
 		open_new_session_page(sh, store)
 		sh.effects.dirty = true
 		return true
+	}
+
+	if !composing && shortcut_matches_first(platform, ev, .Switch_Session) {
+		restore := menu_close(&sh.menu)
+		if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
+		dropdown_close(&sh.dropdown)
+		shell_cancel_ime_composition(sh)
+		shell_open_palette(sh, store, now_s, .Switch_Session)
+		shell_sync_composer_visibility(sh, store)
+		sh.effects.dirty = true
+		return true
+	}
+
+	if !composing && shortcut_matches_first(platform, ev, .Change_Model) {
+		if palette_can_change_model(store) {
+			restore := menu_close(&sh.menu)
+			if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
+			dropdown_close(&sh.dropdown)
+			shell_cancel_ime_composition(sh)
+			shell_open_palette(sh, store, now_s, .Change_Model, store.active_session_id)
+			shell_sync_composer_visibility(sh, store)
+			sh.effects.dirty = true
+			return true
+		}
+		return false
+	}
+
+	if !composing && shortcut_matches_first(platform, ev, .Open_Inbox) {
+		restore := menu_close(&sh.menu)
+		if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
+		dropdown_close(&sh.dropdown)
+		if sh.palette.open {
+			shell_close_palette(sh, store)
+		}
+		shell_cancel_ime_composition(sh)
+		navigate_to_route(sh, store, proto.route_inbox())
+		sh.effects.dirty = true
+		return true
+	}
+
+	// B7: Pane shortcuts (Coding page only, no overlays, no mention popup, not IME composing).
+	if !composing && store.route_kind == .Coding_Session && !shell_has_blocking_overlay(sh, store) && !sh.mention_popup.open {
+		if shortcut_matches_first(platform, ev, .Zoom_Pane) {
+			if !ev.is_repeat {
+				sh.chord_prefix_active = true
+			}
+			// Do NOT mark dirty: waiting for the second key must request zero idle frames (B11).
+			return true
+		}
+		if shortcut_matches_first(platform, ev, .Close_Pane) {
+			vp := shell_panes_visible(sh, store)
+			if panes_close_active_tab(&sh.panes, vp) {
+				shell_sync_composer_visibility(sh, store)
+				sh.effects.dirty = true
+				return true
+			}
+			return false
+		}
+		if shortcut_matches_first(platform, ev, .Next_Tab) {
+			vp := shell_panes_visible(sh, store)
+			if panes_next_tab(&sh.panes, vp) {
+				shell_sync_composer_visibility(sh, store)
+				sh.effects.dirty = true
+			}
+			return true
+		}
 	}
 
 	if is_esc {
@@ -5979,18 +6448,20 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		return false
 	}
 
-	// Inbox J / K navigation when not typing (operates by id on active Waiting / History list)
-	if store.route_kind == .Inbox && !primary_mod {
+	// Inbox J / K navigation when not typing (requires exact zero modifiers per B6)
+	if store.route_kind == .Inbox && !composing {
+		is_inbox_next := shortcut_matches_first(platform, ev, .Inbox_Next)
+		is_inbox_prev := shortcut_matches_first(platform, ev, .Inbox_Previous)
 		if sh.inbox_history_tab {
 			n := len(store.inbox_history)
 			cur := shell_find_inbox_history_idx(store, sh.inbox_selected_id)
-			if is_j && n > 0 {
+			if is_inbox_next && n > 0 {
 				next_i := cur < 0 ? 0 : min(cur + 1, n - 1)
 				shell_set_inbox_selected_id(sh, store.inbox_history[next_i].id)
 				sh.effects.dirty = true
 				return true
 			}
-			if is_k && cur > 0 {
+			if is_inbox_prev && cur > 0 {
 				shell_set_inbox_selected_id(sh, store.inbox_history[cur - 1].id)
 				sh.effects.dirty = true
 				return true
@@ -5998,13 +6469,13 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		} else {
 			n := len(store.inbox_waiting)
 			cur := shell_find_inbox_waiting_idx(store, sh.inbox_selected_id)
-			if is_j && n > 0 {
+			if is_inbox_next && n > 0 {
 				next_i := cur < 0 ? 0 : min(cur + 1, n - 1)
 				shell_set_inbox_selected_id(sh, store.inbox_waiting[next_i].id)
 				sh.effects.dirty = true
 				return true
 			}
-			if is_k && cur > 0 {
+			if is_inbox_prev && cur > 0 {
 				shell_set_inbox_selected_id(sh, store.inbox_waiting[cur - 1].id)
 				sh.effects.dirty = true
 				return true
@@ -6063,8 +6534,8 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 				return true
 			}
 			// B6: Exact Alt+Enter / ⌥Enter queues as follow-up without changing selected send mode.
-			// AltGr (Ctrl+Alt = 6) does not match `mods == 4`. Cmd+Enter / Ctrl+Enter stays unhandled.
-			if mods == 4 {
+			// AltGr (Ctrl+Alt = 6) does not match `KEY_MOD_ALT`. Cmd+Enter / Ctrl+Enter stays unhandled.
+			if shortcut_matches_first(platform, ev, .Send_Follow_Up) {
 				submit_composer(sh, store, now_s, use_mode_override = true, mode_override = .Follow_Up)
 				sh.effects.dirty = true
 				return true
@@ -6839,6 +7310,19 @@ sanitize_single_line_text :: proc(s: string, allocator := context.temp_allocator
 
 shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: string, source: ime.Edit_Source = .Typing) {
 	if len(utf8_text) == 0 do return
+	// B7: Swallow any follow-up text event emitted by the host for a consumed two-step chord key (e.g. `Z`).
+	if sh.suppress_next_text_key {
+		sh.suppress_next_text_key = false
+		expected := sh.suppress_text_rune
+		sh.suppress_text_rune = 0
+		if source == .Typing && len(utf8_text) == 1 {
+			ch := utf8_text[0]
+			if ch >= 'A' && ch <= 'Z' do ch += 'a' - 'A'
+			if rune(ch) == expected {
+				return
+			}
+		}
+	}
 	shell_sync_ime_target(sh, store)
 	switch shell_active_text_target(sh, store) {
 	case .Menu_Search:
@@ -6907,6 +7391,7 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 }
 
 shell_ime_compose :: proc(sh: ^Shell, store: ^proto.Stream_Store, marked_utf8: string, sel_start, sel_len: i32) {
+	sh.chord_prefix_active = false
 	shell_sync_ime_target(sh, store)
 	if shell_active_text_target(sh, store) == .None {
 		ime.composition_destroy(&sh.ime_comp)
@@ -7017,13 +7502,13 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 	case a11y.NODE_BTN_FALLBACK_CLASSIC:
 		open_in_classic(sh, store, store.route)
 	case a11y.NODE_BTN_SEARCH_TOP, a11y.NODE_BTN_SIDEBAR_SEARCH:
-		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
+		shell_open_palette(sh, store, now_s)
 	case a11y.NODE_BTN_SIDEBAR_INBOX:
 		navigate_to_route(sh, store, proto.route_inbox())
 	case a11y.NODE_BTN_NEW_SESSION:
 		open_new_session_page(sh, store)
 	case a11y.NODE_BTN_TOGGLE_RAIL:
-		if sh.win_w >= 540.0 {
+		if !shell_rail_is_forced_mini(sh, store) {
 			sh.rail_collapsed = !sh.rail_collapsed
 		}
 	case a11y.NODE_BTN_BACKDROP:
@@ -7118,7 +7603,7 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		open_new_session_page(sh, store)
 	case .Open_Command_Palette:
 		shell_cancel_ime_composition(sh)
-		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
+		shell_open_palette(sh, store, now_s)
 	case .Open_Inbox:
 		navigate_to_route(sh, store, proto.route_inbox())
 	case .Open_Home:
@@ -7137,7 +7622,7 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 	case .Open_Plugins:
 		navigate_to_route(sh, store, proto.route_plugins())
 	case .Toggle_Rail:
-		if sh.win_w >= 540.0 {
+		if !shell_rail_is_forced_mini(sh, store) {
 			sh.rail_collapsed = !sh.rail_collapsed
 		}
 	case .Set_Theme:
@@ -7240,7 +7725,7 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		}
 	case .Close_Active_Pane:
 		if store.route_kind == .Coding_Session {
-			_ = panes_close_right_pane(&sh.panes)
+			_ = panes_close_active_tab(&sh.panes, shell_panes_visible(sh, store))
 			shell_sync_composer_visibility(sh, store)
 		}
 	case .Pin_Session:

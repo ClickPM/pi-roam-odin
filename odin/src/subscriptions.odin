@@ -178,7 +178,7 @@ derive_desired_subscriptions :: proc(
 	}
 
 	if base_kind == .Coding_Session && has_session {
-		vp := ui.panes_visible(&sh.panes, sh.win_w)
+		vp := ui.shell_panes_visible(sh, store)
 		if (.Files in vp.mask) && (.Files_Tree in enabled) {
 			desired[.Files_Tree] = Desired_Topic{
 				wanted = true,

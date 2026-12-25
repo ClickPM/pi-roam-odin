@@ -649,7 +649,7 @@ sel_diff_row_on_side :: #force_inline proc(r: proto.Diff_Row, side: Diff_Side) -
 // In Split layout, selects the currently active/clicked side, defaulting to `.Right` (new side) if unclicked.
 shell_select_all_in_diff_section :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
 	if sh == nil || store == nil || store.route_kind != .Coding_Session do return false
-	vp := panes_visible(&sh.panes, sh.win_w)
+	vp := shell_panes_visible(sh, store)
 	if !(.Changes in vp.mask) do return false
 
 	target_path := ""

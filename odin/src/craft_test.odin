@@ -156,8 +156,8 @@ test_craft_scroll_easing_and_resize_snap :: proc(t: ^testing.T) {
 	defer a11y.tree_destroy(&tree)
 
 	// Open Settings Appearance (43 real built-in palettes) so its scroll view overflows honestly.
-	store.route_kind = .Settings_Center
-	sh.settings_section = .Appearance
+	store.route_kind = .Account_Modal
+	sh.account_section = .Preferences
 	ui.shell_layout_and_build(&sh, &store, &tree, 2.0)
 	ui.shell_layout_and_build(&sh, &store, &tree, 2.016)
 
@@ -407,8 +407,8 @@ test_craft_edge_fade_only_when_overflowing :: proc(t: ^testing.T) {
 	tree: a11y.Tree
 	defer a11y.tree_destroy(&tree)
 
-	store.route_kind = .Settings_Center
-	sh.settings_section = .Appearance
+	store.route_kind = .Account_Modal
+	sh.account_section = .Preferences
 	ui.shell_layout_and_build(&sh, &store, &tree, 8.0)
 
 	count_gradient_quads :: proc(sh: ^ui.Shell) -> int {

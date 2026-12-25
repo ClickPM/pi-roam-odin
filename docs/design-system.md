@@ -604,14 +604,15 @@ Merino 两套主题的窗格内次级文字也在原型中略有加强（深色 
 
 **三键颜色**（已实现，关闭键的红色由系统绘制，其余由宿主设置）：图标深色主题为白、浅色主题为黑，失焦时 `50%`；悬停底色深色 `白 8%`、浅色 `黑 6%`，按下分别为 `13%` 与 `11%`；关闭键悬停为 `#c42b1c` 配白色图标。
 
-**快捷键写法**
+**快捷键写法**（统一由 `odin/src/ui/shortcuts.odin` 格式化与匹配）
 
 | | macOS | Windows |
 | :--- | :--- | :--- |
 | 修饰键顺序 | `⌃⌥⇧⌘`，直接相连 | `Ctrl`、`Alt`、`Shift`，用 `+` 连接 |
-| 示例 | `⇧⌘F`、`⌥⌘Q` | `Ctrl+Shift+F`、`Ctrl+Alt+Q` |
-| 按键名 | `⏎`、`⌫` | `Enter`、`Backspace` |
-| 切换重制与经典 | `F5`、`⌥⌘G` | `F5`、`Ctrl+Alt+G` |
+| 示例 | `⇧⌘M`、`⇧⌘I`、`⌥⌘Q`、`⌥Enter`、`⌃Tab` | `Ctrl+Shift+M`、`Ctrl+Shift+I`、`Ctrl+Alt+Q`、`Alt+Enter`、`Ctrl+Tab` |
+| 按键名 | `Enter`、`Tab`、`Esc`、`⌫` | `Enter`、`Tab`、`Esc`、`Backspace` |
+| 两步键 | `⌘; Z`（Shortcuts 页拆为两枚键帽） | `Ctrl+; Z`（Shortcuts 页拆为两枚键帽） |
+| 切换重制与经典 | `F5`、`⌥⌘G` | `F5`、`Ctrl+Alt+G`（排除 `AltGr`） |
 
 菜单里的快捷键较长时面板按内容加宽，例如 `Split Pane` 子菜单由 `188 dp` 变为 `194.75 dp`。
 
@@ -631,5 +632,6 @@ Merino 两套主题的窗格内次级文字也在原型中略有加强（深色 
 - `odin/src/gpu/pipeline_glass.odin` + `shaders/glass_blur.wgsl`（三张离屏纹理 `scene_color_tex` / `blur_src_tex` / `blur_temp_tex` + `R_Backdrop_Part` 三步无阴影污染分割）
 - `odin/src/ui/theme.odin`（加载 `docs/design-tokens.json` 令牌与 OKLab+WCAG 派生器）
 - `odin/src/ui/anim.odin`（11 条缓动曲线、`eval_popup_reveal` 与单帧脏唤醒调度）
+- `odin/src/ui/shortcuts.odin`（跨平台快捷键单一真相源、精确修饰键匹配与格式化）
 - `odin/src/ui/menu.odin`（`(level, items_id)` 键控多级子菜单、`update_menu_safe_triangle` 与内置搜索过滤）
 - `odin/src/ui/widgets.odin`（对接 `docs/design/prototype/index.html` 的全量 7 大核心页面组件）

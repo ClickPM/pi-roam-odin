@@ -205,8 +205,9 @@ test_classic_mode_zero_gpu_and_ondemand_frames :: proc(t: ^testing.T) {
 	pi_odin_view_resize(view, 1280, 800, 1.0)
 	_ = pi_odin_view_frame(view, 2.0)
 
-	key_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .K), modifiers = 2}
-	testing.expect(t, pi_odin_view_key(view, &key_k), "Ctrl+K should open command palette")
+	kb_k := ui.shortcut_binding_for(view.store.host_ctx.platform, .Command_Menu).first
+	key_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, kb_k.key), modifiers = kb_k.mods}
+	testing.expect(t, pi_odin_view_key(view, &key_k), "Command_Menu shortcut should open command palette")
 	testing.expect(t, view.shell.palette.open, "palette should be open")
 
 	// During 100ms reveal (`2.033s`): frame returns true (next vsync needed)
@@ -855,10 +856,10 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	}
 	testing.expect(t, emitted_light, "switching to light theme must emit host theme sync message")
 
-	// 5. M-34: Deterministic modal button hit-testing — child buttons inside Settings `.Mouse_Sink` dialog MUST always win clicks!
+	// 5. M-34 / B10: Deterministic modal button hit-testing — child buttons inside Account Preferences `.Mouse_Sink` dialog MUST always win clicks!
 	store.host_ctx = proto.Host_Context{platform = .MacOS, dark = true, backdrop = .Vibrancy, received = true}
-	store.route_kind = .Settings_Center
-	sh.settings_section = .Appearance
+	store.route_kind = .Account_Modal
+	sh.account_section = .Preferences
 	ui.shell_layout_and_build(&sh, &store, &tree, 2.0)
 
 	// Locate Acrylic (`##app_bd_1`) and Opaque (`##app_bd_3`) buttons and click them across repeated rounds
@@ -962,17 +963,29 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	//    - W-NEW-05: `cycle_backdrop` skips non-native backdrop kinds on Windows & macOS!
 	//    - M-43: Settings nav rows & palette cards expose semantic A11y nodes!
 	store.route_kind = .Settings_Center
-	sh.settings_section = .Appearance
+	sh.settings_section = .Providers
 	ui.shell_layout_and_build(&sh, &store, &tree, 5.0)
 	testing.expect_value(t, len(sh.titlebar_rects), 0)
 	found_nav_a11y := false
-	found_pal_a11y := false
 	for n in tree.nodes {
 		if n.name == "Model Providers" && n.role == .List_Item do found_nav_a11y = true
-		if n.name == "Merino Dark" && n.role == .Button do found_pal_a11y = true
 	}
 	testing.expect(t, found_nav_a11y, "Settings nav rows must expose A11y nodes (M-43)")
-	testing.expect(t, found_pal_a11y, "Settings palette cards must expose A11y button nodes (M-43)")
+
+	// Palette cards now live in Account -> Preferences (B10) and must still expose A11y button nodes!
+	store.route_kind = .Account_Modal
+	sh.account_section = .Preferences
+	ui.shell_layout_and_build(&sh, &store, &tree, 5.02)
+	testing.expect_value(t, len(sh.titlebar_rects), 0)
+	found_pal_a11y := false
+	for n in tree.nodes {
+		if n.name == "Merino Dark" && n.role == .Button do found_pal_a11y = true
+	}
+	testing.expect(t, found_pal_a11y, "Account Preferences palette cards must expose A11y button nodes (M-43/B10)")
+
+	store.route_kind = .Settings_Center
+	sh.settings_section = .Providers
+	ui.shell_layout_and_build(&sh, &store, &tree, 5.03)
 
 	// Outside click dismisses Settings (no return route & no active session -> falls back to Home) without leaking click to underlying sidebar!
 	_ = ui.shell_handle_pointer(&sh, &store, &tree, ui.Pointer_Input{phase = 1, button = 1, x = 20, y = 20, timestamp_s = 5.05})
@@ -2620,8 +2633,9 @@ test_c0_1_new_session_entries_open_start_route :: proc(t: ^testing.T) {
 	route_p := `{"type":"route","entry":"/at/w/ses_p?app=pi.coding.app"}`
 	pi_odin_view_page_message(view, string_to_str(route_p))
 	clear_msgs(&mock)
-	key_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .N), modifiers = 2}
-	testing.expect(t, pi_odin_view_key(view, &key_n), "Ctrl+N must be handled")
+	kb_n := ui.shortcut_binding_for(view.store.host_ctx.platform, .New_Session).first
+	key_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, kb_n.key), modifiers = kb_n.mods}
+	testing.expect(t, pi_odin_view_key(view, &key_n), "New_Session shortcut must be handled")
 	testing.expect(t, !has_create_call(mock.transport_sends[:]), "Ctrl+N must not send sessions.create immediately")
 	testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Start_Project)
 	testing.expect_value(t, view.store.route, "/at/w/ws_root/-/~new/proj_a?app=pi.coding.app")
@@ -3452,8 +3466,12 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 		testing.expect(t, false, "Chat dock must render Share button for active session")
 	}
 
-	// 5. Split menu `Close pane` closes the entire right pane when split (D6), and static view settles to zero idle frames.
+	// 5. Split menu `Close pane` closes the active tab (B7); when right group has a single tab it collapses the split, and static view settles to zero idle frames.
 	ui.panes_split_right(&view.shell.panes, .Files)
+	clear(&view.shell.panes.groups[1].tabs)
+	append(&view.shell.panes.groups[1].tabs, ui.Pane_Kind.Files)
+	view.shell.panes.groups[1].active_tab = .Files
+	view.shell.panes.active_group = 1
 	testing.expect_value(t, view.shell.panes.split_count, 2)
 	view.shell.menu.in_coding = true
 	view.shell.menu.can_zoom_pane = true
@@ -4166,13 +4184,14 @@ test_d6_pane_menu_visibility_and_close_right_pane :: proc(t: ^testing.T) {
 	_ = ui.menu_close(&view.shell.menu)
 
 	// 2. Coding route, Right Pane focused with multiple tabs (Changes, Files, Terminals):
-	//    Close the pane closes the ENTIRE right pane (not just active tab).
+	//    Close the pane closes ONLY the active tab (B7); closing the last tab in group 1 collapses the split.
 	coding_route := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
 	pi_odin_view_page_message(view, string_to_str(coding_route))
 	view.shell.panes.split_count = 2
 	view.shell.panes.active_group = 1
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
-	testing.expect(t, len(view.shell.panes.groups[1].tabs) >= 2, "precondition: right pane has multiple tabs")
+	tabs_before := len(view.shell.panes.groups[1].tabs)
+	testing.expect(t, tabs_before >= 2, "precondition: right pane has multiple tabs")
 
 	rclick_right := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 1000, y = 400, timestamp_sec = t_now}
 	_ = pi_odin_view_pointer(view, &rclick_right)
@@ -4180,37 +4199,38 @@ test_d6_pane_menu_visibility_and_close_right_pane :: proc(t: ^testing.T) {
 	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split must expand on Coding")
 	testing.expect(t, has_action_in_lvl1(&view.shell.menu, .Toggle_Zoom_Pane) >= 0, "Zoom must appear when split")
 	close_idx := has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane)
-	testing.expect(t, close_idx >= 0, "Close pane must appear when right pane exists")
+	testing.expect(t, close_idx >= 0, "Close pane must appear when active tab is closable")
 	if close_idx >= 0 {
 		lvl1 := view.shell.menu.levels[1].rect
 		cy := ui.menu_item_center_y(&view.shell.menu, 1, close_idx)
 		click_at(view, (lvl1.x0 + lvl1.x1) * 0.5, cy, t_now); t_now += 0.05
-		testing.expect_value(t, view.shell.panes.split_count, 1)
-		testing.expect_value(t, view.shell.panes.active_group, 0)
+		testing.expect_value(t, view.shell.panes.split_count, 2)
+		testing.expect_value(t, len(view.shell.panes.groups[1].tabs), tabs_before - 1)
 	}
 
-	// 3. Coding route, Chat only (split_count == 1): Close pane must NOT appear (cannot execute).
+	// Close remaining tabs in group 1 until it collapses to single pane.
+	for view.shell.panes.split_count == 2 {
+		_ = ui.panes_close_active_tab(&view.shell.panes, ui.shell_panes_visible(&view.shell, &view.store))
+	}
+	testing.expect_value(t, view.shell.panes.split_count, 1)
+	testing.expect_value(t, view.shell.panes.active_group, 0)
+
+	// 3. Coding route, Chat only (split_count == 1): Close pane must NOT appear (Chat cannot be closed).
 	rclick_chat_single := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 500, y = 400, timestamp_sec = t_now}
 	_ = pi_odin_view_pointer(view, &rclick_chat_single)
 	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split still allows Split Right when single pane")
-	testing.expect(t, has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane) < 0, "Close pane must NOT appear when there is no right pane to close")
+	testing.expect(t, has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane) < 0, "Close pane must NOT appear when active tab is Chat")
 	_ = ui.menu_close(&view.shell.menu)
 
-	// 4. Coding route, split again and focused on Chat (active_group == 0): Close pane closes right pane cleanly!
+	// 4. Coding route, split again and focused on Chat (active_group == 0): Chat is unclosable so Close pane must NOT appear (B7)!
 	ui.panes_split_right(&view.shell.panes, .Files)
 	view.shell.panes.active_group = 0
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
 	rclick_chat_split := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 420, y = 400, timestamp_sec = t_now}
 	_ = pi_odin_view_pointer(view, &rclick_chat_split)
 	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split must expand from Chat")
-	close_idx2 := has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane)
-	testing.expect(t, close_idx2 >= 0, "Close pane must appear from Chat when right pane is open")
-	if close_idx2 >= 0 {
-		lvl1 := view.shell.menu.levels[1].rect
-		cy := ui.menu_item_center_y(&view.shell.menu, 1, close_idx2)
-		click_at(view, (lvl1.x0 + lvl1.x1) * 0.5, cy, t_now); t_now += 0.05
-		testing.expect_value(t, view.shell.panes.split_count, 1)
-	}
+	testing.expect(t, has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane) < 0, "Close pane must NOT appear when active tab is Chat even when split")
+	_ = ui.menu_close(&view.shell.menu)
 }
 
 // ============================================================================
@@ -5796,7 +5816,7 @@ test_h3_hidden_chat_blocks_input_and_narrow_create_shows_chat :: proc(t: ^testin
 		pi_odin_view_transport_recv(v, raw_data(res), c.size_t(len(res)), true)
 		_ = pi_odin_view_frame(v, 1.1)
 
-		vp := ui.panes_visible(&v.shell.panes, v.shell.win_w)
+		vp := ui.shell_panes_visible(&v.shell, &v.store)
 		testing.expect(t, .Chat in vp.mask, "creating session in narrow window must show Chat pane, not previous Files pane")
 		testing.expect_value(t, v.shell.panes.active_group, 0)
 	}
@@ -8802,14 +8822,14 @@ test_m5_account_preferences_theme_and_language :: proc(t: ^testing.T) {
 	pi_odin_view_transport_closed(v, 1006)
 	testing.expect(t, !v.shell.pref_lang_saving, "Disconnect must clear pref_lang_saving")
 
-	// 9. Theme change in Account Preferences stays 100% synced with Settings Appearance
+	// 9. Theme change in Account Preferences persists across Settings -> Your Settings navigation (B10)
 	if len(v.shell.catalog.palettes) >= 2 {
 		target_pal := v.shell.catalog.palettes[1]
 		ui.shell_apply_theme(&v.shell, target_pal)
 		testing.expect_value(t, v.shell.theme.id, target_pal.id)
 		pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ws_root/settings"}`))
-		v.shell.settings_section = .Appearance
 		_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+		testing.expect_value(t, v.shell.settings_section, ui.Settings_Section.Providers)
 		testing.expect_value(t, v.shell.theme.id, target_pal.id)
 	}
 }
