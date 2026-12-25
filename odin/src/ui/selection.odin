@@ -3,7 +3,6 @@ package pi_odin_ui
 import "core:fmt"
 import "core:math"
 import "core:strings"
-import "core:unicode"
 import "core:unicode/utf8"
 import ime "../ime"
 import proto "../proto"
@@ -233,16 +232,16 @@ shell_clear_selection :: proc(sh: ^Shell, keep_caret: bool = false) {
 
 shell_clear_text_input_selections :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if ime.text_buffer_has_selection(&sh.composer) {
-		sh.composer.anchor = sh.composer.cursor
+		ime.text_buffer_clear_selection(&sh.composer)
 		sh.effects.dirty = true
 	}
 	if ime.text_buffer_has_selection(&sh.palette.query) {
-		sh.palette.query.anchor = sh.palette.query.cursor
+		ime.text_buffer_clear_selection(&sh.palette.query)
 		sh.effects.dirty = true
 	}
 	if store != nil {
 		if draft, ok := shell_focused_answer_draft(sh, store); ok && ime.text_buffer_has_selection(&draft.text) {
-			draft.text.anchor = draft.text.cursor
+			ime.text_buffer_clear_selection(&draft.text)
 			sh.effects.dirty = true
 		}
 	}
@@ -1020,111 +1019,11 @@ shell_point_in_selection_region :: proc(sh: ^Shell, pos: Vec2) -> bool {
 }
 
 // ============================================================================
-// Word & Paragraph/Line Expansion (D7)
+// Word & Paragraph/Line Expansion (D7 — delegates to shared `ime` word rules)
 // ============================================================================
 
-@(private)
-Sel_Char_Class :: enum u8 {
-	Whitespace = 0,
-	Word_Ascii,
-	CJK,
-	Punct,
-}
-
-@(private)
-sel_is_cjk_word_rune :: proc(r: rune) -> bool {
-	// CJK ideographs, Hiragana, Katakana, Hangul, Bopomofo (excluding CJK punctuation 0x3000..0x303F, FF00..FF60).
-	if (r >= 0x4E00 && r <= 0x9FFF) ||
-	   (r >= 0x3400 && r <= 0x4DBF) ||
-	   (r >= 0xF900 && r <= 0xFAFF) ||
-	   (r >= 0x20000 && r <= 0x2FA1F) ||
-	   (r >= 0x3040 && r <= 0x309F) ||
-	   (r >= 0x30A0 && r <= 0x30FF) ||
-	   (r >= 0x31F0 && r <= 0x31FF) ||
-	   (r >= 0xAC00 && r <= 0xD7AF) ||
-	   (r >= 0x1100 && r <= 0x11FF) ||
-	   (r >= 0x3130 && r <= 0x318F) ||
-	   (r >= 0x3100 && r <= 0x312F) {
-		return true
-	}
-	return false
-}
-
-@(private)
-sel_classify_rune :: proc(r: rune) -> Sel_Char_Class {
-	if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == 0x00A0 || r == 0x3000 {
-		return .Whitespace
-	}
-	if sel_is_cjk_word_rune(r) {
-		return .CJK
-	}
-	if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-		return .Word_Ascii
-	}
-	if r >= 0x80 && (unicode.is_letter(r) || unicode.is_digit(r)) {
-		return .Word_Ascii
-	}
-	return .Punct
-}
-
-@(private)
-sel_prev_rune_in_string :: proc(s: string, offset: int) -> (r: rune, start: int) {
-	if offset <= 0 || len(s) == 0 do return 0, 0
-	i := min(offset, len(s)) - 1
-	for i > 0 && (s[i] & 0xC0) == 0x80 {
-		i -= 1
-	}
-	rr, _ := utf8.decode_rune_in_string(s[i:])
-	return rr, i
-}
-
-// D7 double-click word boundary rules:
-// - Contiguous ASCII/Latin letters, digits, and `_` form one word;
-// - Contiguous CJK text forms one segment until punctuation or whitespace;
-// - Punctuation selects a single rune.
-sel_word_bounds_in_text :: proc(text: string, byte_off: int) -> (lo, hi: int) {
-	if len(text) == 0 do return 0, 0
-	off := clamp(byte_off, 0, len(text))
-	// Snap `off` to a valid rune boundary
-	for off > 0 && off < len(text) && (text[off] & 0xC0) == 0x80 {
-		off -= 1
-	}
-	// If clicking right at the end (or on '\n'), look at the preceding rune if on the same line.
-	r: rune
-	rlen: int
-	r_start := off
-	if off >= len(text) || text[off] == '\n' {
-		if off > 0 && text[off - 1] != '\n' {
-			r, r_start = sel_prev_rune_in_string(text, off)
-			rlen = off - r_start
-		} else {
-			return off, off
-		}
-	} else {
-		r, rlen = utf8.decode_rune_in_string(text[off:])
-		if rlen <= 0 do rlen = 1
-	}
-	r_end := min(len(text), r_start + rlen)
-	cls := sel_classify_rune(r)
-
-	if cls == .Punct {
-		return r_start, r_end
-	}
-
-	lo = r_start
-	for lo > 0 {
-		pr, pstart := sel_prev_rune_in_string(text, lo)
-		if pr == '\n' || sel_classify_rune(pr) != cls do break
-		lo = pstart
-	}
-	hi = r_end
-	for hi < len(text) {
-		nr, nlen := utf8.decode_rune_in_string(text[hi:])
-		if nlen <= 0 do break
-		if nr == '\n' || sel_classify_rune(nr) != cls do break
-		hi += nlen
-	}
-	return lo, hi
+sel_word_bounds_in_text :: #force_inline proc(text: string, byte_off: int) -> (lo, hi: int) {
+	return ime.word_bounds_in_text(text, byte_off)
 }
 
 @(private)

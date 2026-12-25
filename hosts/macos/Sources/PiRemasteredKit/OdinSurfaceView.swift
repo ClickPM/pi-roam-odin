@@ -137,6 +137,10 @@ final class OdinSurfaceNSView: NSView {
 	var imeCaretCSS: CGRect?
 	var markedText: String?
 	var markedSelection: NSRange = NSRange(location: 0, length: 0)
+	private var imeCallbackDepth = 0
+	var suppressingImeCancel = false
+	private var pendingDeferredImeDiscard = false
+	var discardMarkedTextHandler: (() -> Void)?
 	private var currentCursor: OdinCursor = .default
 	private var engineActive = false
 	private var lastWindowShown: Bool?
@@ -445,6 +449,49 @@ final class OdinSurfaceNSView: NSView {
 		cursorValue(currentCursor).set()
 	}
 
+	func beginImeCallback() {
+		imeCallbackDepth += 1
+	}
+
+	func endImeCallback() {
+		imeCallbackDepth = max(0, imeCallbackDepth - 1)
+	}
+
+	func clearPendingDeferredImeDiscard() {
+		pendingDeferredImeDiscard = false
+	}
+
+	func cancelImeComposition() {
+		markedText = nil
+		markedSelection = NSRange(location: 0, length: 0)
+		if imeCallbackDepth > 0 {
+			pendingDeferredImeDiscard = true
+			DispatchQueue.main.async { [weak self] in
+				self?.flushDeferredImeDiscard()
+			}
+			return
+		}
+		pendingDeferredImeDiscard = false
+		performDiscardMarkedText()
+	}
+
+	func flushDeferredImeDiscard() {
+		guard pendingDeferredImeDiscard else { return }
+		pendingDeferredImeDiscard = false
+		performDiscardMarkedText()
+	}
+
+	private func performDiscardMarkedText() {
+		guard !suppressingImeCancel else { return }
+		suppressingImeCancel = true
+		defer { suppressingImeCancel = false }
+		if let handler = discardMarkedTextHandler {
+			handler()
+		} else {
+			inputContext?.discardMarkedText()
+		}
+	}
+
 	func screenRect(forCSSRect rect: CGRect) -> CGRect {
 		let local = CGRect(
 			x: rect.minX,
@@ -526,6 +573,10 @@ extension OdinSurfaceNSView: OdinViewDelegate {
 	func imeCaret(_ rect: CGRect, for view: any OdinViewAPI) {
 		imeCaretCSS = rect.height > 0.1 ? rect : nil
 		inputContext?.invalidateCharacterCoordinates()
+	}
+
+	func imeCancel(for view: any OdinViewAPI) {
+		cancelImeComposition()
 	}
 
 	func a11yChanged(for view: any OdinViewAPI) {

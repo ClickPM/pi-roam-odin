@@ -91,10 +91,13 @@ static bool shim_in_control(shim_view *view, float x, float y) {
 uint32_t pi_odin_abi_version(void) { return PI_ODIN_ABI_VERSION; }
 
 pi_odin_engine *pi_odin_engine_create(const pi_odin_host *host) {
-	if (host == NULL || host->struct_size < sizeof(pi_odin_host)) return NULL;
+	const size_t min_size = offsetof(pi_odin_host, ime_cancel);
+	if (host == NULL || host->struct_size < min_size) return NULL;
 	shim_engine *engine = calloc(1, sizeof(shim_engine));
 	if (!engine) return NULL;
-	engine->host = *host;
+	size_t copy_len = host->struct_size < sizeof(pi_odin_host) ? host->struct_size : sizeof(pi_odin_host);
+	memcpy(&engine->host, host, copy_len);
+	engine->host.struct_size = (uint32_t)sizeof(pi_odin_host);
 	shim_log(engine, 1, "pi_odin shim engine (ABI v1)");
 	return (pi_odin_engine *)engine;
 }

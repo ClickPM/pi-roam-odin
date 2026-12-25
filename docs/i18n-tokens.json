@@ -1345,6 +1345,10 @@
       "en": "Compacting context…",
       "zh-Hans": "正在压缩上下文…"
     },
+    "composer.paste_too_large": {
+      "en": "The clipboard text is too long to paste.",
+      "zh-Hans": "剪贴板内容太长，没有粘贴。"
+    },
     "transcript.thinking": {
       "en": "Thinking…",
       "zh-Hans": "思考中…"

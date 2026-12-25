@@ -66,7 +66,7 @@ static unsafe partial class OdinNative
 	}
 
 	/// <summary>
-	/// Mirrors `struct pi_odin_host` (`104` bytes on 64-bit). Unmanaged function pointers use `byte`
+	/// Mirrors `struct pi_odin_host` (`112` bytes on 64-bit). Unmanaged function pointers use `byte`
 	/// for C `_Bool` parameters to stay 100% blittable and Native AOT clean.
 	/// </summary>
 	[StructLayout(LayoutKind.Sequential)]
@@ -85,6 +85,7 @@ static unsafe partial class OdinNative
 		public delegate* unmanaged[Cdecl]<nint, PiOdinStr, void> OpenExternal;
 		public delegate* unmanaged[Cdecl]<nint, nint, void> A11yChanged;
 		public delegate* unmanaged[Cdecl]<nint, int, PiOdinStr, void> Log;
+		public delegate* unmanaged[Cdecl]<nint, nint, void> ImeCancel;
 	}
 
 	[StructLayout(LayoutKind.Sequential)]
@@ -119,7 +120,7 @@ static unsafe partial class OdinNative
 		sizeof(PiOdinStr) == 16 &&
 		sizeof(PiOdinRect) == 16 &&
 		sizeof(SurfaceDesc) == 32 &&
-		sizeof(PiOdinHost) == 104 &&
+		sizeof(PiOdinHost) == 112 &&
 		sizeof(PiOdinPointer) == 56 &&
 		sizeof(PiOdinKey) == 24;
 

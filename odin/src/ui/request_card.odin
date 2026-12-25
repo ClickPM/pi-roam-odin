@@ -26,8 +26,7 @@ Request_Card_Scope :: enum u8 {
 Request_Draft :: struct {
 	selected_choice: string,
 	text:            ime.Text_Buffer,
-	scroll_x:        f32,
-	draw_data:       Text_Input_Draw_Data,
+	editor:          Multiline_Editor_State,
 	submit_state:    Request_Submit_State,
 	error_msg:       string,
 	accepted_sig:    u64,
@@ -40,6 +39,7 @@ request_draft_destroy :: proc(d: ^Request_Draft) {
 		d.selected_choice = ""
 	}
 	ime.text_buffer_destroy(&d.text)
+	multiline_editor_destroy(&d.editor)
 	if len(d.error_msg) > 0 {
 		delete(d.error_msg)
 		d.error_msg = ""
@@ -461,9 +461,11 @@ build_request_card :: proc(
 				}
 				ui_pop_parent(&sh.ui)
 			} else {
-				// Free-text single-line answer input (S6 upgrades to multi-line together with Composer)
+				// S6-A A3: Multi-line answer input (min 2 lines = 56dp, max 180dp / 40% short pane, padding 8x10).
 				is_focused := !locked && shell_is_inbox_answer_focused(sh, store, item.id)
-				ed_flags := UI_Box_Flags{.Text_Input, .Clickable, .Focusable, .Clip, .Draw_Background, .Draw_Border}
+				pane_h := max(160.0, sh.win_h - sh.titlebar.height_dp - PANE_MARGIN_DP * 2.0)
+				max_ed_h := editor_max_height_for_pane(pane_h)
+				ed_flags := UI_Box_Flags{.Text_Input, .Clickable, .Focusable, .Scroll_Y, .Clip, .Draw_Background, .Draw_Border}
 				if locked do ed_flags += {.Disabled}
 				ed := ui_make_box_f(&sh.ui, ed_flags, "##%s_%s_input", pfx, item.id)
 				ed.role = .Textbox
@@ -471,7 +473,10 @@ build_request_card :: proc(
 				ed.aria.value_text = ui_frame_string(&sh.ui, ime.text_buffer_string(&draft.text))
 				ed.aria.disabled = locked
 				ed.a11y_focus_req_id = ui_frame_string(&sh.ui, item.id)
-				ed.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
+				ed.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+				ed.style.min_size = {0, ANSWER_MIN_H_DP}
+				ed.style.max_size = {0, max_ed_h}
+				ed.style.direction = .Y
 				ed.style.padding = {10.0, 8.0, 10.0, 8.0}
 				ed.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 				ed.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, locked ? 0.03 : 0.05)
@@ -479,39 +484,41 @@ build_request_card :: proc(
 				ed.style.border_width = 1.0
 				ed.style.cursor = locked ? .Default : .IBeam
 
+				if draft.editor.restore_scroll_y || ed.first_frame_touched == sh.ui.frame_index {
+					ed.scroll.y = draft.editor.scroll_y
+					ed.scroll_target.y = draft.editor.scroll_y
+					draft.editor.restore_scroll_y = false
+				}
+
+				ui_push_parent(&sh.ui, ed)
+				ed_sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##%s_%s_input_sp", pfx, item.id)
+				ed_sp.style.size = {ui_px(1.0, 1.0), ui_px(EDITOR_LINE_H_DP * 2.0, 1.0)}
+				ui_pop_parent(&sh.ui)
+
 				esig := ui_signal_from_box(&sh.ui, ed)
-				if !locked && esig.pressed {
-					shell_focus_inbox_answer(sh, item.id)
-					if !rect_is_empty(ed.rect) && (sh.ui.mouse_pressed[1] || sh.ui.mouse_down[1]) {
-						local_x := sh.ui.mouse.x - (ed.rect.x0 + ed.style.padding[0]) + draft.scroll_x
-						hit_off := ui_text_input_hit_byte_offset(&sh.ui, ime.text_buffer_string(&draft.text), UI_Font_Spec{size_dp = 12.0}, local_x)
-						if sh.ui.mouse_pressed[1] {
-							ime.composition_destroy(&sh.ime_comp)
-							draft.text.cursor = hit_off
-							draft.text.anchor = hit_off
-						} else if sh.ui.mouse_down[1] {
-							draft.text.cursor = hit_off
-						}
-					}
-					sh.effects.dirty = true
+				if !locked && esig.pressed && sh.ui.mouse_pressed[1] {
+					shell_handle_editor_press(sh, store, &draft.editor, &draft.text, ed, is_composer = false, answer_req_id = item.id)
 					is_focused = shell_is_inbox_answer_focused(sh, store, item.id)
 				}
 				if is_focused {
 					sh.ui.focus_key = ed.key
 				}
 
-				draft.draw_data = Text_Input_Draw_Data{
+				draft.editor.draw_data = Multiline_Editor_Draw_Data{
+					state       = &draft.editor,
 					buf         = &draft.text,
 					comp        = is_focused ? &sh.ime_comp : nil,
 					theme       = &sh.theme,
 					placeholder = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Question_Placeholder)),
-					font_size   = 12.0,
+					font_size   = EDITOR_FONT_SIZE_DP,
 					focused     = is_focused,
 					caret_out   = is_focused ? &sh.live_caret : nil,
-					scroll_x    = &draft.scroll_x,
 				}
-				ed.custom_draw = ui_text_input_custom_draw
-				ed.custom_user = &draft.draw_data
+				ed.measure_height = ui_multiline_editor_measure_height
+				ed.measure_user = &draft.editor.draw_data
+				ed.custom_draw = ui_multiline_editor_custom_draw
+				ed.custom_user = &draft.editor.draw_data
+				draft.editor.last_box = ed
 			}
 		}
 

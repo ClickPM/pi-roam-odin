@@ -328,5 +328,123 @@ extension OnScreen {
 		#expect(fake.actions.map(\.1) == [1, 1, 1, 2, 3, 6])
 	}
 
+	@Test func imeCancelSuppressesReentryAndDefersInsideImeCallback() {
+		let fake = FakeOdinView()
+		let surface = OdinSurfaceNSView(link: nil) { _, _, _ in fake }
+		let window = surfaceInWindow(surface)
+		defer { window.orderOut(nil) }
+
+		// 1. Direct cancel outside IME callback: clears markedText, ignores synchronous unmarkText/insertText/setMarkedText.
+		surface.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+		#expect(surface.hasMarkedText())
+		fake.composed.removeAll()
+		fake.committed.removeAll()
+		fake.texts.removeAll()
+
+		var discardCalls = 0
+		surface.discardMarkedTextHandler = { [weak surface] in
+			discardCalls += 1
+			// Simulate AppKit synchronously invoking NSTextInputClient methods during discardMarkedText().
+			surface?.unmarkText()
+			surface?.insertText("ni", replacementRange: NSRange(location: NSNotFound, length: 0))
+			surface?.setMarkedText("stale", selectedRange: NSRange(location: 0, length: 5), replacementRange: NSRange(location: NSNotFound, length: 0))
+		}
+
+		surface.imeCancel(for: fake)
+		#expect(discardCalls == 1)
+		#expect(!surface.hasMarkedText())
+		#expect(fake.committed.isEmpty, "imeCancel must not commit old preedit")
+		#expect(fake.texts.isEmpty, "imeCancel must not forward synchronous insertText")
+		#expect(fake.composed.isEmpty, "imeCancel must not re-enter imeCompose")
+
+		// 2. Cancel triggered synchronously INSIDE setMarkedText: clears markedText immediately,
+		// defers discardMarkedText until after setMarkedText returns!
+		discardCalls = 0
+		var calledDiscardDuringCompose = false
+		surface.discardMarkedTextHandler = {
+			discardCalls += 1
+		}
+		final class ReentrantCancelView: OdinViewAPI {
+			weak var surface: OdinSurfaceNSView?
+			var onCompose: (() -> Void)?
+			func resize(width: Float, height: Float, scale: Float) {}
+			func setActive(_ active: Bool) {}
+			func setLiveResize(_ active: Bool) {}
+			func frame(now: Double) -> Bool { false }
+			func pageMessage(_ json: String) {}
+			func transportOpen() {}
+			func transportRecv(_ data: Data, isText: Bool) {}
+			func transportClosed(_ code: Int32) {}
+			func pointer(_ event: OdinPointerEvent) -> Bool { false }
+			func key(_ event: OdinKeyEvent) -> Bool { false }
+			func text(_ utf8: String) {}
+			func imeCompose(marked: String, selStart: Int32, selLen: Int32) {
+				onCompose?()
+				surface?.imeCancel(for: self)
+			}
+			func imeCommit(_ committed: String) {}
+			func focus(_ focused: Bool) {}
+			func hitTest(x: Float, y: Float) -> OdinHit { .control }
+			func a11ySnapshot() -> Data { Data() }
+			func a11yAction(node: UInt64, action: Int32) {}
+		}
+
+		let reentrant = ReentrantCancelView()
+		let s2 = OdinSurfaceNSView(link: nil) { _, _, _ in reentrant }
+		reentrant.surface = s2
+		let w2 = surfaceInWindow(s2)
+		defer { w2.orderOut(nil) }
+		s2.discardMarkedTextHandler = {
+			discardCalls += 1
+		}
+		reentrant.onCompose = {
+			if discardCalls > 0 { calledDiscardDuringCompose = true }
+		}
+		s2.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+		#expect(!s2.hasMarkedText(), "markedText must be cleared immediately when Odin cancels")
+		#expect(!calledDiscardDuringCompose, "discardMarkedText must NOT run synchronously inside setMarkedText")
+		#expect(discardCalls == 0, "discardMarkedText must wait until after IME callback returns")
+		s2.flushDeferredImeDiscard()
+		#expect(discardCalls == 1, "deferred discardMarkedText must execute once flushed")
+	}
+
+	@Test func utf16ToUnicodeScalarRangeMappingHandlesEmojiAndExtB() {
+		// "😀a𠀀b": 😀 = 2 UTF-16 units (1 scalar), a = 1 (1), 𠀀 (U+20000) = 2 (1), b = 1 (1)
+		let text = "😀a\u{20000}b"
+		#expect(text.utf16.count == 6)
+		#expect(text.unicodeScalars.count == 4)
+
+		let r0 = OdinTextInputMapping.utf16RangeToScalarRange(text, utf16Range: NSRange(location: 0, length: 2))
+		#expect(r0.start == 0 && r0.length == 1)
+
+		let r1 = OdinTextInputMapping.utf16RangeToScalarRange(text, utf16Range: NSRange(location: 2, length: 1))
+		#expect(r1.start == 1 && r1.length == 1)
+
+		let r2 = OdinTextInputMapping.utf16RangeToScalarRange(text, utf16Range: NSRange(location: 3, length: 2))
+		#expect(r2.start == 2 && r2.length == 1)
+
+		let r3 = OdinTextInputMapping.utf16RangeToScalarRange(text, utf16Range: NSRange(location: 5, length: 1))
+		#expect(r3.start == 3 && r3.length == 1)
+
+		let rEnd = OdinTextInputMapping.utf16RangeToScalarRange(text, utf16Range: NSRange(location: 6, length: 0))
+		#expect(rEnd.start == 4 && rEnd.length == 0)
+
+		let rNotFound = OdinTextInputMapping.utf16RangeToScalarRange(text, utf16Range: NSRange(location: NSNotFound, length: 0))
+		#expect(rNotFound.start == 0 && rNotFound.length == 0)
+
+		// Verify setMarkedText forwards scalar offsets (not UTF-16 offsets) to Odin.
+		let fake = FakeOdinView()
+		let surface = OdinSurfaceNSView(link: nil) { _, _, _ in fake }
+		let window = surfaceInWindow(surface)
+		defer { window.orderOut(nil) }
+		surface.setMarkedText(text, selectedRange: NSRange(location: 5, length: 1), replacementRange: NSRange(location: NSNotFound, length: 0))
+		#expect(fake.composed.count == 1)
+		#expect(fake.composed.first?.1 == 3)
+		#expect(fake.composed.first?.2 == 1)
+		// NSTextInputClient.markedRange() and selectedRange() remain in UTF-16 units for AppKit.
+		#expect(surface.markedRange() == NSRange(location: 0, length: 6))
+		#expect(surface.selectedRange() == NSRange(location: 5, length: 1))
+	}
+
 	}
 }

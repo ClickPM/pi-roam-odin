@@ -65,6 +65,8 @@ sealed partial class OdinLayer : IOdinHostSink
 	readonly Stopwatch clock = Stopwatch.StartNew();
 	readonly OdinClickTracker clickTracker = new();
 	readonly OdinWheelTracker wheelTracker = new();
+	readonly OdinSurrogateAccumulator charAccumulator = new();
+	bool suppressingImeCancel;
 
 	GCHandle subclassHandle;
 	bool subclassInstalled;
@@ -126,7 +128,8 @@ sealed partial class OdinLayer : IOdinHostSink
 		{
 			clickTracker.Reset();
 			wheelTracker.Reset();
-			OdinImeBridge.CancelComposition(hwnd);
+			charAccumulator.Reset();
+			CancelImeCompositionSuppressed();
 			bridge?.DispatchImeCompose("", 0, 0);
 			bridge?.SetFocus(false, hwnd);
 		};
@@ -270,6 +273,26 @@ sealed partial class OdinLayer : IOdinHostSink
 			(int)Math.Round(Math.Max(16f, caret.H) * cssToPx));
 	}
 
+	void CancelImeCompositionSuppressed()
+	{
+		if (suppressingImeCancel) return;
+		suppressingImeCancel = true;
+		try
+		{
+			OdinImeBridge.CancelComposition(hwnd);
+		}
+		finally
+		{
+			suppressingImeCancel = false;
+		}
+	}
+
+	public void OnImeCancel()
+	{
+		if (closed) return;
+		CancelImeCompositionSuppressed();
+	}
+
 	public void OnA11yChanged() => focusHost.NotifyA11yStructureChanged();
 
 	// -------------------------------------------------------------------------
@@ -369,7 +392,8 @@ sealed partial class OdinLayer : IOdinHostSink
 		wakeupTimer.Stop();
 		clickTracker.Reset();
 		wheelTracker.Reset();
-		OdinImeBridge.CancelComposition(hwnd);
+		charAccumulator.Reset();
+		CancelImeCompositionSuppressed();
 		bridge?.DispatchImeCompose("", 0, 0);
 		remasteredShown = false;
 		UnhookRendering();
@@ -1003,8 +1027,13 @@ sealed partial class OdinLayer : IOdinHostSink
 	{
 		if (!remasteredShown || bridge is null) return;
 		char ch = args.Character;
-		if (ch < 0x20 || ch == 0x7F) return;
-		bridge.DispatchText(ch.ToString());
+		if (char.IsSurrogate(ch))
+		{
+			args.Handled = true;
+		}
+		string? text = charAccumulator.Feed(ch);
+		if (text is null) return;
+		bridge.DispatchText(text);
 		args.Handled = true;
 	}
 
@@ -1030,6 +1059,7 @@ sealed partial class OdinLayer : IOdinHostSink
 		{
 			clickTracker.Reset();
 			wheelTracker.Reset();
+			charAccumulator.Reset();
 		}
 		SyncF5HotKey();
 	}
@@ -1100,10 +1130,13 @@ sealed partial class OdinLayer : IOdinHostSink
 			{
 				if (message == OdinImeBridge.WM_IME_STARTCOMPOSITION)
 				{
-					self.OnImeCaret(self.lastImeCaret);
+					if (!self.suppressingImeCancel)
+						self.OnImeCaret(self.lastImeCaret);
 				}
 				else if (message == OdinImeBridge.WM_IME_COMPOSITION)
 				{
+					if (self.suppressingImeCancel)
+						return 0;
 					if (lParam == 0)
 					{
 						self.bridge.DispatchImeCompose("", 0, 0);
@@ -1120,7 +1153,8 @@ sealed partial class OdinLayer : IOdinHostSink
 				}
 				else if (message == OdinImeBridge.WM_IME_ENDCOMPOSITION)
 				{
-					self.bridge.DispatchImeCompose("", 0, 0);
+					if (!self.suppressingImeCancel)
+						self.bridge.DispatchImeCompose("", 0, 0);
 				}
 			}
 		}

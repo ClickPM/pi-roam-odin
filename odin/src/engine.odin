@@ -286,6 +286,7 @@ view_handle_page_message :: proc(v: ^View, msg_json: string) {
 			}
 		}
 		ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+		flush_ime_cancel(v)
 		sync_subscriptions(v)
 		view_mark_dirty(v)
 
@@ -396,6 +397,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		}
 		sync_subscriptions(v)
 		ui.shell_on_sessions_updated(&v.shell, &v.store)
+		flush_ime_cancel(v)
 		if v.shell.palette.open {
 			ui.palette_rebuild_entries(&v.shell.palette, &v.store, &v.shell.catalog, &v.shell.i18n)
 		}
@@ -403,6 +405,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 
 	case .Inbox_Updated:
 		ui.shell_on_inbox_updated(&v.shell, &v.store, ev.is_snapshot)
+		flush_ime_cancel(v)
 		view_mark_dirty(v)
 
 	case .Git_Updated:
@@ -476,6 +479,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 				ui.panes_open_tab(&v.shell.panes, .Chat, 0)
 				proto.store_set_active_session(&v.store, ev.created_id)
 				ui.shell_on_route_or_session_changed(&v.shell, &v.store)
+				flush_ime_cancel(v)
 				sync_subscriptions(v)
 			}
 		}
@@ -631,6 +635,16 @@ view_a11y_action :: proc(v: ^View, node_id: u64, action: c.int32_t) {
 // ============================================================================
 
 @(private)
+flush_ime_cancel :: proc(v: ^View) {
+	if v.shell.effects.ime_cancel {
+		v.shell.effects.ime_cancel = false
+		if v.engine.host.ime_cancel != nil {
+			v.engine.host.ime_cancel(v.engine.host.user_data, v)
+		}
+	}
+}
+
+@(private)
 flush_shell_effects :: proc(v: ^View) {
 	fx := &v.shell.effects
 
@@ -643,6 +657,7 @@ flush_shell_effects :: proc(v: ^View) {
 	if fx.titlebar_changed {
 		report_titlebar_controls(v)
 	}
+	flush_ime_cancel(v)
 	if fx.caret_changed && v.engine.host.ime_caret != nil {
 		v.engine.host.ime_caret(v.engine.host.user_data, v, Rect{
 			x = fx.caret_rect.x,
@@ -676,12 +691,15 @@ flush_shell_effects :: proc(v: ^View) {
 
 	if want_paste && v.engine.host.clipboard_get != nil {
 		needed := v.engine.host.clipboard_get(v.engine.host.user_data, nil, 0)
-		if needed > 0 && needed < 1024 * 1024 {
+		if needed > 1024 * 1024 {
+			ui.shell_show_toast(&v.shell, ui.shell_tr(&v.shell, .Composer_Paste_Too_Large))
+			want_dirty = true
+		} else if needed > 0 {
 			buf := make([]u8, int(needed), context.temp_allocator)
 			got := v.engine.host.clipboard_get(v.engine.host.user_data, raw_data(buf), needed)
 			if got > 0 {
 				clamped := min(int(got), len(buf))
-				ui.shell_insert_text(&v.shell, &v.store, string(buf[:clamped]))
+				ui.shell_insert_text(&v.shell, &v.store, string(buf[:clamped]), .Paste)
 				want_dirty = true
 			}
 		}

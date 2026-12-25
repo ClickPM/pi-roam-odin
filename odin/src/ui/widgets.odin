@@ -3,6 +3,7 @@ package pi_odin_ui
 import "core:fmt"
 import "core:math"
 import "core:strings"
+import "core:unicode/utf8"
 import ime "../ime"
 import proto "../proto"
 
@@ -783,4 +784,617 @@ dl_push_highlighted_text :: proc(
 		}
 	}
 	dl_push_text(dl, x, y, text, font_size_dp, text_color, false, clip, is_bold)
+}
+
+// ============================================================================
+// Unified Multi-Line Text Editor Engine (S6-A: A2, A3, A5, A7)
+// Single wrap cache shared across measure_height, drawing, click/drag hit-testing,
+// vertical/line keyboard navigation, and IME candidate caret placement.
+// ============================================================================
+
+EDITOR_FONT_SIZE_DP          :: f32(12.0)
+EDITOR_LINE_H_DP             :: f32(20.0)
+EDITOR_MAX_H_DP              :: f32(180.0)
+EDITOR_SHORT_PANE_MIN_MAX_H  :: f32(64.0)
+COMPOSER_MIN_H_DP            :: f32(24.0) // 1 line (20dp) + top 2dp + bottom 2dp
+ANSWER_MIN_H_DP              :: f32(56.0) // 2 lines (40dp) + top 8dp + bottom 8dp
+EDITOR_HARD_NL_SEL_W_DP      :: f32(6.0)
+
+Editor_Caret_Affinity :: enum u8 {
+	Downstream = 0, // at soft-wrap boundary: start of next visual line
+	Upstream,       // at soft-wrap boundary: end of previous visual line
+}
+
+Editor_Drag_Granularity :: enum u8 {
+	Char = 0,
+	Word,
+	Paragraph,
+}
+
+Editor_Visual_Line :: struct {
+	start:      u32,  // byte offset in `display_text`
+	end:        u32,  // byte offset in `display_text` (includes trailing spaces/tabs before soft wrap)
+	hard_break: bool, // true when followed by '\n' in `display_text`
+	width_dp:   f32,  // measured visual width of `display_text[start:end]` (tabs = 4 spaces)
+}
+
+Editor_Wrap_Cache :: struct {
+	valid:            bool,
+	buf_version:      u64,
+	comp_active:      bool,
+	comp_cursor_byte: int,
+	comp_marked:      string, // owned
+	comp_sel_start:   i32,
+	comp_sel_len:     i32,
+	avail_w:          f32,
+	font_size:        f32,
+	dpi_scale:        f32,
+
+	display_text:     string, // owned
+	preedit_start:    int,
+	preedit_end:      int,
+	caret_byte:       int,
+
+	lines:            [dynamic]Editor_Visual_Line,
+	tab_w:            f32,
+
+	// Incremented ONLY when wrapping actually recomputes (0 on idle frames).
+	wrap_count:       u64,
+}
+
+Multiline_Editor_Draw_Data :: struct {
+	state:       ^Multiline_Editor_State,
+	buf:         ^ime.Text_Buffer,
+	comp:        ^ime.Composition,
+	theme:       ^Theme,
+	placeholder: string,
+	font_size:   f32,
+	focused:     bool,
+	caret_out:   ^ime.Caret_Rect,
+}
+
+Multiline_Editor_State :: struct {
+	wrap:                    Editor_Wrap_Cache,
+	affinity:                Editor_Caret_Affinity,
+	has_goal_x:              bool,
+	goal_x:                  f32,
+
+	scroll_y:                f32,
+	scroll_sync_valid:       bool,
+	scroll_sync_version:     u64,
+	scroll_sync_cursor:      int,
+	scroll_sync_affinity:    Editor_Caret_Affinity,
+	scroll_sync_comp_active: bool,
+	scroll_sync_comp_caret:  int,
+	reveal_caret_pending:    bool,
+	restore_scroll_y:        bool,
+
+	dragging:                bool,
+	drag_granularity:        Editor_Drag_Granularity,
+	drag_anchor_lo:          int,
+	drag_anchor_hi:          int,
+	autoscroll_active:       bool,
+	autoscroll_last_s:       f64,
+
+	last_box:                ^UI_Box,
+	draw_data:               Multiline_Editor_Draw_Data,
+}
+
+editor_wrap_cache_destroy :: proc(c: ^Editor_Wrap_Cache) {
+	if len(c.comp_marked) > 0 {
+		delete(c.comp_marked)
+		c.comp_marked = ""
+	}
+	if len(c.display_text) > 0 {
+		delete(c.display_text)
+		c.display_text = ""
+	}
+	delete(c.lines)
+	c^ = {}
+}
+
+multiline_editor_destroy :: proc(ed: ^Multiline_Editor_State) {
+	editor_wrap_cache_destroy(&ed.wrap)
+	ed^ = {}
+}
+
+editor_max_height_for_pane :: proc(pane_h: f32) -> f32 {
+	if pane_h <= 0 do return EDITOR_MAX_H_DP
+	return clamp(math.floor(pane_h * 0.40), EDITOR_SHORT_PANE_MIN_MAX_H, EDITOR_MAX_H_DP)
+}
+
+editor_measure_prefix :: proc(ctx: ^UI_Context, line_str: string, rel_byte: int, font: UI_Font_Spec, tab_w: f32) -> f32 {
+	if len(line_str) == 0 || rel_byte <= 0 do return 0
+	clamped := ime.snap_rune_boundary(line_str, rel_byte)
+	sub := line_str[:clamped]
+	if strings.index_byte(sub, '\t') < 0 {
+		return ui_measure_text(ctx, sub, font)
+	}
+	total: f32 = 0
+	p := 0
+	for p < len(sub) {
+		rel := strings.index_byte(sub[p:], '\t')
+		if rel < 0 {
+			total += ui_measure_text(ctx, sub[p:], font)
+			break
+		}
+		if rel > 0 {
+			total += ui_measure_text(ctx, sub[p : p + rel], font)
+		}
+		total += tab_w
+		p += rel + 1
+	}
+	return total
+}
+
+@(private)
+editor_draw_line_text :: proc(
+	ctx: ^UI_Context,
+	dl: ^Draw_List,
+	x0, y: f32,
+	line_str: string,
+	font: UI_Font_Spec,
+	col: Color,
+	clip: Rect,
+	tab_w: f32,
+) {
+	if len(line_str) == 0 do return
+	if strings.index_byte(line_str, '\t') < 0 {
+		dl_push_text(dl, x0, y, line_str, font.size_dp, col, font.is_mono, clip)
+		return
+	}
+	x := x0
+	p := 0
+	for p < len(line_str) {
+		rel := strings.index_byte(line_str[p:], '\t')
+		if rel < 0 {
+			dl_push_text(dl, x, y, line_str[p:], font.size_dp, col, font.is_mono, clip)
+			break
+		}
+		if rel > 0 {
+			seg := line_str[p : p + rel]
+			dl_push_text(dl, x, y, seg, font.size_dp, col, font.is_mono, clip)
+			x += ui_measure_text(ctx, seg, font)
+		}
+		x += tab_w
+		p += rel + 1
+	}
+}
+
+editor_hit_byte_in_line :: proc(ctx: ^UI_Context, line_str: string, local_x: f32, font: UI_Font_Spec, tab_w: f32) -> int {
+	if len(line_str) == 0 || local_x <= 0 do return 0
+	prev_x: f32 = 0
+	prev_bi := 0
+	seg_start := 0
+	seg_base_x: f32 = 0
+	i := 0
+	for i < len(line_str) {
+		r, rlen := utf8.decode_rune_in_string(line_str[i:])
+		if rlen <= 0 do rlen = 1
+		next_i := min(len(line_str), i + rlen)
+		next_x: f32
+		if r == '\t' {
+			if i > seg_start {
+				seg_base_x += ui_measure_text(ctx, line_str[seg_start:i], font)
+			}
+			seg_base_x += tab_w
+			seg_start = next_i
+			next_x = seg_base_x
+		} else {
+			next_x = seg_base_x + ui_measure_text(ctx, line_str[seg_start:next_i], font)
+		}
+		if local_x < (prev_x + next_x) * 0.5 {
+			return prev_bi
+		}
+		prev_x = next_x
+		prev_bi = next_i
+		i = next_i
+	}
+	return len(line_str)
+}
+
+// Recomputes wrapped visual lines ONLY when buffer version, active preedit, width, font size, or DPI changed.
+editor_sync_wrap_cache :: proc(
+	ctx: ^UI_Context,
+	cache: ^Editor_Wrap_Cache,
+	buf: ^ime.Text_Buffer,
+	comp: ^ime.Composition,
+	avail_w_in: f32,
+	font_size: f32,
+) {
+	if cache == nil || buf == nil do return
+	avail_w := max(avail_w_in, 48.0)
+	comp_active := comp != nil && comp.active && len(comp.marked) > 0
+	dpi := ctx != nil && ctx.dpi_scale > 0 ? ctx.dpi_scale : f32(1.0)
+
+	if cache.valid &&
+	   cache.buf_version == buf.version &&
+	   cache.comp_active == comp_active &&
+	   abs(cache.avail_w - avail_w) < 0.25 &&
+	   abs(cache.font_size - font_size) < 0.01 &&
+	   abs(cache.dpi_scale - dpi) < 0.01 {
+		if !comp_active {
+			cache.caret_byte = clamp(buf.cursor, 0, len(cache.display_text))
+			cache.preedit_start = cache.caret_byte
+			cache.preedit_end = cache.caret_byte
+			return
+		}
+		if cache.comp_cursor_byte == buf.cursor &&
+		   cache.comp_marked == comp.marked &&
+		   cache.comp_sel_start == comp.sel_start &&
+		   cache.comp_sel_len == comp.sel_len {
+			return
+		}
+	}
+
+	cache.wrap_count += 1
+
+	empty_comp: ime.Composition
+	comp_ptr := comp_active ? comp : &empty_comp
+	disp := ime.build_display_text(buf, comp_ptr, context.temp_allocator)
+
+	if len(cache.comp_marked) > 0 {
+		delete(cache.comp_marked)
+		cache.comp_marked = ""
+	}
+	if comp_active {
+		cache.comp_marked = strings.clone(comp.marked)
+	}
+	if len(cache.display_text) > 0 {
+		delete(cache.display_text)
+		cache.display_text = ""
+	}
+	if len(disp.full_text) > 0 {
+		cache.display_text = strings.clone(disp.full_text)
+	}
+
+	cache.valid = true
+	cache.buf_version = buf.version
+	cache.comp_active = comp_active
+	cache.comp_cursor_byte = buf.cursor
+	cache.comp_sel_start = comp_active ? comp.sel_start : 0
+	cache.comp_sel_len = comp_active ? comp.sel_len : 0
+	cache.avail_w = avail_w
+	cache.font_size = font_size
+	cache.dpi_scale = dpi
+	cache.preedit_start = disp.preedit_start
+	cache.preedit_end = disp.preedit_end
+	cache.caret_byte = disp.caret_byte
+
+	font := UI_Font_Spec{size_dp = font_size}
+	tab_w := ui_measure_text(ctx, "    ", font)
+	if tab_w <= 0 do tab_w = font_size * 2.0
+	cache.tab_w = tab_w
+
+	clear(&cache.lines)
+	text := cache.display_text
+	if len(text) == 0 {
+		append(&cache.lines, Editor_Visual_Line{start = 0, end = 0, hard_break = false, width_dp = 0})
+		return
+	}
+
+	rune_cache: UI_Rune_Width_Cache
+	ui_rune_width_cache_init(&rune_cache, font, context.temp_allocator)
+	// Ensure tabs wrap at 4-space width inside `ui_wrap_para_spans`.
+	rune_cache.ascii_has['\t'] = true
+	rune_cache.ascii_w['\t'] = tab_w
+
+	spans := make([dynamic]UI_Wrap_Span, context.temp_allocator)
+	p := 0
+	for {
+		nl_rel := strings.index_byte(text[p:], '\n')
+		para_end := nl_rel >= 0 ? (p + nl_rel) : len(text)
+		has_nl := nl_rel >= 0
+		para := text[p:para_end]
+		if len(para) == 0 {
+			append(&cache.lines, Editor_Visual_Line{
+				start      = u32(p),
+				end        = u32(p),
+				hard_break = has_nl,
+				width_dp   = 0,
+			})
+		} else {
+			clear(&spans)
+			ui_wrap_para_spans(ctx, para, avail_w, font, &rune_cache, &spans)
+			if len(spans) == 0 {
+				append(&spans, UI_Wrap_Span{0, u32(len(para))})
+			}
+			for sp, si in spans {
+				// Re-attach trailing spaces/tabs trimmed by `ui_wrap_para_spans` to the end of this visual line
+				// so every byte is addressable and the caret can sit inside trailing whitespace.
+				ls := p + int(sp.start)
+				le := (si + 1 < len(spans)) ? (p + int(spans[si + 1].start)) : para_end
+				append(&cache.lines, Editor_Visual_Line{
+					start      = u32(ls),
+					end        = u32(le),
+					hard_break = has_nl && (si == len(spans) - 1),
+					width_dp   = editor_measure_prefix(ctx, text[ls:le], le - ls, font, tab_w),
+				})
+			}
+		}
+		if !has_nl do break
+		p = para_end + 1
+	}
+	if len(cache.lines) == 0 {
+		append(&cache.lines, Editor_Visual_Line{start = 0, end = 0, hard_break = false, width_dp = 0})
+	}
+}
+
+// Maps `(byte_off, affinity)` in `cache.display_text` to `(line_idx, rel_x)` (clamped within visible width).
+editor_caret_line_and_x :: proc(
+	ctx: ^UI_Context,
+	cache: ^Editor_Wrap_Cache,
+	byte_off_in: int,
+	affinity: Editor_Caret_Affinity,
+) -> (line_idx: int, rel_x: f32) {
+	if cache == nil || len(cache.lines) == 0 do return 0, 0
+	text := cache.display_text
+	byte_off := clamp(byte_off_in, 0, len(text))
+	font := UI_Font_Spec{size_dp = cache.font_size > 0 ? cache.font_size : EDITOR_FONT_SIZE_DP}
+	max_vis_x := max(0.0, cache.avail_w - 2.0)
+
+	for ln, i in cache.lines {
+		s := int(ln.start)
+		e := int(ln.end)
+		if byte_off >= s && byte_off <= e {
+			if byte_off == e && !ln.hard_break && i + 1 < len(cache.lines) && int(cache.lines[i + 1].start) == byte_off {
+				if affinity == .Upstream {
+					rx := editor_measure_prefix(ctx, text[s:e], byte_off - s, font, cache.tab_w)
+					return i, min(rx, max_vis_x)
+				}
+				continue
+			}
+			rx := editor_measure_prefix(ctx, text[s:e], byte_off - s, font, cache.tab_w)
+			return i, min(rx, max_vis_x)
+		}
+	}
+	last := len(cache.lines) - 1
+	ln := cache.lines[last]
+	return last, min(ln.width_dp, max_vis_x)
+}
+
+// Maps local `(x, y)` (relative to content top-left, already accounting for `scroll.y`) to `(byte_off, affinity, line_idx)`.
+editor_hit_test_local :: proc(
+	ctx: ^UI_Context,
+	cache: ^Editor_Wrap_Cache,
+	local_x, local_y: f32,
+) -> (byte_off: int, affinity: Editor_Caret_Affinity, line_idx: int) {
+	if cache == nil || len(cache.lines) == 0 do return 0, .Downstream, 0
+	li := int(math.floor(local_y / EDITOR_LINE_H_DP))
+	li = clamp(li, 0, len(cache.lines) - 1)
+	ln := cache.lines[li]
+	s := int(ln.start)
+	e := int(ln.end)
+	font := UI_Font_Spec{size_dp = cache.font_size > 0 ? cache.font_size : EDITOR_FONT_SIZE_DP}
+	rel := editor_hit_byte_in_line(ctx, cache.display_text[s:e], local_x, font, cache.tab_w)
+	off := s + rel
+	aff: Editor_Caret_Affinity = .Downstream
+	if off == e && !ln.hard_break && li + 1 < len(cache.lines) && int(cache.lines[li + 1].start) == off {
+		aff = .Upstream
+	}
+	return off, aff, li
+}
+
+// `UI_Measure_Height_Proc` hook run during `layout_wrap_text_pass` once live X width is known.
+// Updates `cache` in-place and sets the inner spacer child's height so `.Scroll_Y` `view_bounds.y` is exact!
+ui_multiline_editor_measure_height :: proc(ctx: ^UI_Context, box: ^UI_Box, avail_w: f32) -> f32 {
+	d := (^Multiline_Editor_Draw_Data)(box.measure_user)
+	if d == nil || d.state == nil || d.buf == nil do return EDITOR_LINE_H_DP
+	font_sz := d.font_size > 0 ? d.font_size : EDITOR_FONT_SIZE_DP
+	editor_sync_wrap_cache(ctx, &d.state.wrap, d.buf, d.comp, avail_w, font_sz)
+	total_h := f32(max(len(d.state.wrap.lines), 1)) * EDITOR_LINE_H_DP
+	if box.first_child != nil {
+		box.first_child.computed_size[1] = total_h
+	}
+	return total_h
+}
+
+// Checks whether a screen point lands inside an overflowing box's vertical scrollbar gutter.
+ui_box_point_in_vscrollbar :: proc(box: ^UI_Box, pos: Vec2) -> bool {
+	if box == nil || rect_is_empty(box.rect) do return false
+	if !(.Scroll_Y in box.flags) || box.view_bounds.y <= rect_h(box.rect) + 2.0 do return false
+	return pos.x >= box.rect.x1 - SCROLLBAR_GUTTER_DP && pos.x <= box.rect.x1 && pos.y >= box.rect.y0 && pos.y <= box.rect.y1
+}
+
+// Ensures caret is scrolled into view ONLY when text, cursor, affinity, or IME preedit changed
+// (or explicitly requested). Never overrides manual wheel / scrollbar scrolling!
+editor_sync_scroll_to_caret :: proc(
+	ctx: ^UI_Context,
+	ed: ^Multiline_Editor_State,
+	buf: ^ime.Text_Buffer,
+	comp: ^ime.Composition,
+) {
+	if ed == nil || buf == nil || ed.last_box == nil do return
+	box := ed.last_box
+	if rect_is_empty(box.rect) do return
+
+	comp_active := comp != nil && comp.active && len(comp.marked) > 0
+	pad_x := box.style.padding[0] + box.style.padding[2]
+	pad_y := box.style.padding[1] + box.style.padding[3]
+	avail_w := max(48.0, rect_w(box.rect) - pad_x)
+	font_sz := ed.draw_data.font_size > 0 ? ed.draw_data.font_size : EDITOR_FONT_SIZE_DP
+	editor_sync_wrap_cache(ctx, &ed.wrap, buf, comp, avail_w, font_sz)
+
+	cur_caret := comp_active ? ed.wrap.caret_byte : clamp(buf.cursor, 0, len(ed.wrap.display_text))
+	if !ed.scroll_sync_valid {
+		ed.scroll_sync_valid = true
+		ed.scroll_sync_version = buf.version
+		ed.scroll_sync_cursor = buf.cursor
+		ed.scroll_sync_affinity = ed.affinity
+		ed.scroll_sync_comp_active = comp_active
+		ed.scroll_sync_comp_caret = cur_caret
+		if !ed.reveal_caret_pending {
+			ed.scroll_y = box.scroll.y
+			return
+		}
+	}
+
+	changed := ed.reveal_caret_pending ||
+	           ed.scroll_sync_version != buf.version ||
+	           ed.scroll_sync_cursor != buf.cursor ||
+	           ed.scroll_sync_affinity != ed.affinity ||
+	           ed.scroll_sync_comp_active != comp_active ||
+	           (comp_active && ed.scroll_sync_comp_caret != cur_caret)
+
+	ed.scroll_sync_version = buf.version
+	ed.scroll_sync_cursor = buf.cursor
+	ed.scroll_sync_affinity = ed.affinity
+	ed.scroll_sync_comp_active = comp_active
+	ed.scroll_sync_comp_caret = cur_caret
+	ed.reveal_caret_pending = false
+
+	dragging_sb := ctx != nil && box.key.u64 != 0 && ui_key_eq(ctx.scrollbar_drag_key, box.key)
+	if changed && !dragging_sb && !ed.autoscroll_active {
+		eff_aff := comp_active ? Editor_Caret_Affinity.Downstream : ed.affinity
+		caret_line, _ := editor_caret_line_and_x(ctx, &ed.wrap, cur_caret, eff_aff)
+		caret_top := f32(caret_line) * EDITOR_LINE_H_DP
+		caret_bot := caret_top + EDITOR_LINE_H_DP
+		vis_h := max(EDITOR_LINE_H_DP, rect_h(box.rect) - pad_y)
+		max_sy := max(0.0, box.view_bounds.y - rect_h(box.rect))
+		sy := clamp(box.scroll_target.y, 0.0, max_sy)
+		if caret_top < sy {
+			sy = caret_top
+		} else if caret_bot > sy + vis_h {
+			sy = caret_bot - vis_h
+		}
+		sy = clamp(sy, 0.0, max_sy)
+		if abs(sy - box.scroll.y) > 0.01 || abs(sy - box.scroll_target.y) > 0.01 {
+			box.scroll.y = sy
+			box.scroll_target.y = sy
+		}
+	}
+	ed.scroll_y = box.scroll.y
+}
+
+ui_multiline_editor_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	d := (^Multiline_Editor_Draw_Data)(box.custom_user)
+	if d == nil || d.state == nil || d.buf == nil || d.theme == nil do return
+
+	r := box.draw_rect
+	pad_l := box.style.padding[0]
+	pad_t := box.style.padding[1]
+	pad_r := box.style.padding[2]
+	pad_b := box.style.padding[3]
+	content_x0 := r.x0 + pad_l
+	content_x1 := max(content_x0 + 1.0, r.x1 - pad_r)
+	content_y0 := r.y0 + pad_t
+	content_y1 := max(content_y0 + 1.0, r.y1 - pad_b)
+	avail_w := max(48.0, content_x1 - content_x0)
+	font_sz := d.font_size > 0 ? d.font_size : EDITOR_FONT_SIZE_DP
+	font := UI_Font_Spec{size_dp = font_sz}
+	line_h := EDITOR_LINE_H_DP
+	half_leading := max(0.0, (line_h - font_sz) * 0.5)
+
+	clip := rect_intersect(box.scissor_rect, Rect{r.x0 + 1.0, r.y0 + 1.0, r.x1 - 1.0, r.y1 - 1.0})
+	if rect_is_empty(clip) do return
+
+	comp_active := d.comp != nil && d.comp.active && len(d.comp.marked) > 0
+	cache := &d.state.wrap
+	editor_sync_wrap_cache(ctx, cache, d.buf, d.comp, avail_w, font_sz)
+
+	scroll_y := box.scroll.y
+	text := cache.display_text
+	op := box.draw_opacity
+
+	if len(text) == 0 {
+		if len(d.placeholder) > 0 {
+			ph_x := d.focused ? (content_x0 + 5.5) : content_x0
+			ty := content_y0 + half_leading - 0.25 - scroll_y
+			dl_push_text(dl, ph_x, ty, d.placeholder, font_sz, color_with_alpha(d.theme.text_muted_color, op), false, clip)
+		}
+	} else {
+		has_sel := !comp_active && ime.text_buffer_has_selection(d.buf)
+		sel_lo, sel_hi := 0, 0
+		if has_sel {
+			sel_lo, sel_hi = ime.text_buffer_selection_range(d.buf)
+		}
+		sel_col := color_with_alpha(d.theme.selection_background, op)
+		txt_col := color_with_alpha(d.theme.text_color, op)
+		pre_col := color_with_alpha(d.theme.accent_color, op)
+
+		// Visible line range culling (only draw lines intersecting the clip rect).
+		first_vis := max(0, int(math.floor((clip.y0 - content_y0 + scroll_y) / line_h)))
+		last_vis := min(len(cache.lines) - 1, int(math.floor((clip.y1 - content_y0 + scroll_y) / line_h)) + 1)
+
+		for li := first_vis; li <= last_vis; li += 1 {
+			ln := cache.lines[li]
+			s := int(ln.start)
+			e := int(ln.end)
+			line_str := text[s:e]
+			line_y := content_y0 + f32(li) * line_h - scroll_y
+			ty := line_y + half_leading - 0.25
+
+			// 1. Selection highlight behind text (with extra stub for selected hard newline).
+			if has_sel && sel_lo < sel_hi {
+				ov_lo := max(sel_lo, s)
+				ov_hi := min(sel_hi, e)
+				nl_selected := ln.hard_break && sel_lo <= e && sel_hi > e
+				if ov_lo < ov_hi || nl_selected {
+					hx0 := content_x0 + editor_measure_prefix(ctx, line_str, max(0, ov_lo - s), font, cache.tab_w)
+					hx1 := content_x0 + editor_measure_prefix(ctx, line_str, max(0, ov_hi - s), font, cache.tab_w)
+					if nl_selected {
+						hx1 += EDITOR_HARD_NL_SEL_W_DP
+					}
+					hx0 = min(hx0, content_x1)
+					hx1 = min(max(hx0 + 2.0, hx1), content_x1)
+					dl_push_rect(dl, Rect{hx0, line_y + 1.0, hx1, line_y + line_h - 1.0}, sel_col, 2.0, clip)
+				}
+			}
+
+			// 2. Line text (with 4-space tab expansion).
+			editor_draw_line_text(ctx, dl, content_x0, ty, line_str, font, txt_col, clip, cache.tab_w)
+
+			// 3. Segmented IME preedit underline across every wrapped line touched by marked text.
+			if comp_active && cache.preedit_end > cache.preedit_start {
+				p_lo := max(cache.preedit_start, s)
+				p_hi := min(cache.preedit_end, e)
+				if p_hi > p_lo {
+					px0 := content_x0 + editor_measure_prefix(ctx, line_str, p_lo - s, font, cache.tab_w)
+					px1 := content_x0 + editor_measure_prefix(ctx, line_str, p_hi - s, font, cache.tab_w)
+					dl_push_rect(dl, Rect{px0, ty + font_sz + 2.5, max(px0 + 4.0, min(px1, content_x1)), ty + font_sz + 4.5}, pre_col, 1.0, clip)
+				}
+			}
+		}
+	}
+
+	if d.focused {
+		eff_aff := comp_active ? Editor_Caret_Affinity.Downstream : d.state.affinity
+		caret_line, caret_rel_x := editor_caret_line_and_x(ctx, cache, cache.caret_byte, eff_aff)
+		line_y := content_y0 + f32(caret_line) * line_h - scroll_y
+		ty := line_y + half_leading - 0.25
+		cx := clamp(content_x0 + caret_rel_x, content_x0, max(content_x0, content_x1 - 1.8))
+
+		// Draw caret only when its line is inside clip.
+		if line_y + line_h >= clip.y0 && line_y <= clip.y1 {
+			dl_push_rect(dl, Rect{cx, ty - 0.5, cx + 1.8, ty + font_sz + 2.5}, color_with_alpha(d.theme.accent_color, op), 1.0, clip)
+		}
+
+		// A7: Report `ime_caret` on the caret's current visual line; when preedit spans lines,
+		// anchor X at the start of the preedit segment on that line; clamp into visible text area.
+		if d.caret_out != nil {
+			ime_x := cx
+			ime_w: f32 = 2.0
+			if comp_active && cache.preedit_end > cache.preedit_start && caret_line >= 0 && caret_line < len(cache.lines) {
+				ln := cache.lines[caret_line]
+				s := int(ln.start)
+				e := int(ln.end)
+				p_lo := max(cache.preedit_start, s)
+				p_hi := min(cache.preedit_end, e)
+				if p_lo <= e {
+					line_str := text[s:e]
+					px0 := content_x0 + editor_measure_prefix(ctx, line_str, p_lo - s, font, cache.tab_w)
+					px1 := content_x0 + editor_measure_prefix(ctx, line_str, max(p_lo, p_hi) - s, font, cache.tab_w)
+					ime_x = clamp(px0, content_x0, max(content_x0, content_x1 - 2.0))
+					ime_w = min(max(2.0, px1 - px0), max(2.0, content_x1 - ime_x))
+				}
+			}
+			clamped_y := clamp(line_y, content_y0, max(content_y0, content_y1 - line_h))
+			d.caret_out^ = ime.Caret_Rect{
+				x = ime_x,
+				y = clamped_y,
+				w = ime_w,
+				h = line_h,
+			}
+		}
+	}
 }

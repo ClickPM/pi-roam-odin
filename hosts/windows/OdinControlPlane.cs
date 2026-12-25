@@ -644,3 +644,40 @@ static class OdinKeyForwarding
 			or 0x5Au;      // Z
 	}
 }
+
+/// <summary>
+/// Reassembles UTF-16 surrogate pairs delivered one `char` at a time by WinUI 3
+/// `UIElement.CharacterReceived` (e.g. Windows emoji panel, CJK Extension B) into valid UTF-16
+/// strings before UTF-8 conversion, discarding control characters and unpaired surrogates.
+/// </summary>
+sealed class OdinSurrogateAccumulator
+{
+	char pendingHighSurrogate;
+
+	public string? Feed(char ch)
+	{
+		if (char.IsHighSurrogate(ch))
+		{
+			pendingHighSurrogate = ch;
+			return null;
+		}
+		if (char.IsLowSurrogate(ch))
+		{
+			if (pendingHighSurrogate == '\0')
+				return null;
+			char high = pendingHighSurrogate;
+			pendingHighSurrogate = '\0';
+			ReadOnlySpan<char> pair = [high, ch];
+			return new string(pair);
+		}
+		pendingHighSurrogate = '\0';
+		if (ch < 0x20 || ch == 0x7F)
+			return null;
+		return ch.ToString();
+	}
+
+	public void Reset()
+	{
+		pendingHighSurrogate = '\0';
+	}
+}

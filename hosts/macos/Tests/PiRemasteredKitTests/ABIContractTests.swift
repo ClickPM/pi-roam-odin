@@ -85,17 +85,27 @@ import CPiOdin
 	@Test func versionAndStructSizesMatchABI() {
 		#expect(pi_odin_abi_version() == PI_ODIN_ABI_VERSION)
 		#expect(pi_odin_sizeof_host() == UInt32(MemoryLayout<pi_odin_host>.stride))
+		#expect(pi_odin_sizeof_host() == 112)
+		#expect(MemoryLayout<pi_odin_host>.offset(of: \.log) == 96)
+		#expect(MemoryLayout<pi_odin_host>.offset(of: \.ime_cancel) == 104)
 		#expect(pi_odin_sizeof_surface_desc() == UInt32(MemoryLayout<pi_odin_surface_desc>.stride))
 		#expect(pi_odin_sizeof_pointer() == UInt32(MemoryLayout<pi_odin_pointer>.stride))
 		#expect(pi_odin_sizeof_key() == UInt32(MemoryLayout<pi_odin_key>.stride))
 	}
 
-	@Test func createGuardsRejectNullAndShortStructs() {
+	@Test func createGuardsRejectNullAndShortStructsAndAcceptLegacyHost() {
 		#expect(pi_odin_engine_create(nil) == nil)
 		let recorder = Recorder()
 		var host = makeHost(recorder)
 		host.struct_size = 1
 		#expect(pi_odin_engine_create(&host) == nil)
+		// Forward-compatibility: original v1 host without trailing `ime_cancel` (104 bytes) must succeed.
+		host.struct_size = UInt32(MemoryLayout<pi_odin_host>.offset(of: \.ime_cancel)!)
+		let legacyEngine = pi_odin_engine_create(&host)
+		#expect(legacyEngine != nil)
+		if let legacyEngine {
+			pi_odin_engine_destroy(legacyEngine)
+		}
 		host.struct_size = pi_odin_sizeof_host()
 		let engine = pi_odin_engine_create(&host)
 		#expect(engine != nil)

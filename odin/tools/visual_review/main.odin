@@ -2396,6 +2396,168 @@ run_locale_suite :: proc(
 		_ = ui.menu_close(&view.shell.menu)
 	}
 
+	// =========================================================================
+	// 74. 74-s6a-composer-multiline-sel-dark (A9: Dark, 5-line mixed CJK/English Composer with wrap & selection)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		ui.shell_blur_inbox_answer(&view.shell)
+		view.shell.composer_focused = true
+		ime.text_buffer_clear(&view.shell.composer)
+		sample := "第 1 行：检查多行 Composer 在中英混排时的自动折行与高度联动效果，确保对话保持在底部；这段文字足够长以便在 760dp 宽度下自然折成两行，清晰呈现软折行与硬换行的排版层次。\n第 2 行：Verify wrapped line selection highlight and hard-newline tail.\n第 3 行：\t制表符按 4 个空格宽对齐\n第 4 行：最后一行展示选区跨行与光标定位。"
+		pi.view_insert_text(view, sample)
+		// Select across lines 2 and 3 (including the hard newline between them)
+		sel_a := strings.index(sample, "wrapped")
+		sel_b := strings.index(sample, "对齐")
+		if sel_a >= 0 && sel_b > sel_a {
+			ime.text_buffer_set_selection(&view.shell.composer, sel_a, sel_b)
+		}
+		view.dirty = true
+		for step in 1 ..= 6 {
+			_ = pi.pi_odin_view_frame(view, 75.0 + f64(step) * 0.04)
+		}
+		view.dirty = true
+
+		base := "74-s6a-composer-multiline-sel-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 75.50)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		ed_h := ui.rect_h(view.shell.composer_text_rect)
+		sr.assertions_passed = ok && view.shell.theme.is_dark && len(view.shell.composer_editor.wrap.lines) >= 5 && ed_h >= 100.0 && ed_h <= 180.5 && ime.text_buffer_has_selection(&view.shell.composer) && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 74/77] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 75. 75-s6a-composer-scroll-split-light (A9: Light split pane, >180dp overflow scrolled to middle)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.50
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 0
+		view.shell.composer_focused = true
+		ime.text_buffer_clear(&view.shell.composer)
+		long_b: strings.Builder
+		strings.builder_init(&long_b, context.temp_allocator)
+		for li in 1 ..= 20 {
+			if li > 1 do strings.write_byte(&long_b, '\n')
+			fmt.sbprintf(&long_b, "Line %02d — 多行滚动检查与 180dp 上限校验 (item %d)", li, li)
+		}
+		pi.view_insert_text(view, strings.to_string(long_b))
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 76.0)
+		// Scroll composer to the middle via wheel / scroll offset and verify it stays there on subsequent frames.
+		if ed_box := view.shell.composer_editor.last_box; ed_box != nil {
+			max_sy := max(0.0, ed_box.view_bounds.y - ui.rect_h(ed_box.rect))
+			mid_sy := max_sy * 0.5
+			ed_box.scroll.y = mid_sy
+			ed_box.scroll_target.y = mid_sy
+			view.shell.composer_editor.scroll_y = mid_sy
+		}
+		view.dirty = true
+		for step in 1 ..= 6 {
+			_ = pi.pi_odin_view_frame(view, 76.1 + f64(step) * 0.04)
+		}
+		view.dirty = true
+
+		base := "75-s6a-composer-scroll-split-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 76.60)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		ed_h := ui.rect_h(view.shell.composer_text_rect)
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.panes.split_count == 2 && abs(ed_h - 180.0) <= 1.0 && view.shell.composer_editor.scroll_y > 40.0 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 75/77] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 76. 76-s6a-answer-multiline-dark (A9: Dark, Inbox request answer box with 4 lines)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.active_group = 0
+		ime.text_buffer_clear(&view.shell.composer)
+		send_sub_snap(view, .Inbox_List, `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"req_s6a_ml","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.question","title":"Provide release checklist notes","question":"List the manual checks to run before tagging v1.11.0.","why":"Release pipeline waits for sign-off notes.","asker":"Release Bot","canAnswer":true,"createdAt":1766563600000}],"history":[]}}`)
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = false
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s6a_ml")
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 77.0)
+		ui.shell_focus_inbox_answer(&view.shell, "req_s6a_ml")
+		pi.view_insert_text(view, "1. 验证 macOS 与 Windows 中文输入法候选框位置\n2. 核对 200 行粘贴一次撤销\n3. 检查分屏窄窗格与短窗格上限\n4. 确认静止后 0 帧空闲")
+		view.dirty = true
+		for step in 1 ..= 6 {
+			_ = pi.pi_odin_view_frame(view, 77.1 + f64(step) * 0.04)
+		}
+		view.dirty = true
+
+		base := "76-s6a-answer-multiline-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 77.60)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		ans_d := ui.shell_get_request_draft(&view.shell, "req_s6a_ml")
+		ans_lines := ans_d != nil ? len(ans_d.editor.wrap.lines) : 0
+		sr.assertions_passed = ok && view.shell.theme.is_dark && ans_lines >= 4 && view.shell.focused_answer_request_id == "req_s6a_ml" && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 76/77] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 77. 77-s6a-ime-wrap-underline-dark (A9: Dark, active IME preedit wrapping across 2 lines with split underline)
+	// =========================================================================
+	{
+		ui.shell_blur_inbox_answer(&view.shell)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.42
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 0
+		view.shell.composer_focused = true
+		ime.text_buffer_clear(&view.shell.composer)
+		pi.view_insert_text(view, "测试在自动折行边界处开始输入中文拼音，观察组字文字跨行：")
+		pi.view_set_ime_composition(view, "shu ru fa zu zi kua er hang xian shi xia hua xian", 32, 0)
+		view.dirty = true
+		for step in 1 ..= 6 {
+			_ = pi.pi_odin_view_frame(view, 78.0 + f64(step) * 0.04)
+		}
+		view.dirty = true
+
+		base := "77-s6a-ime-wrap-underline-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 78.60)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		wc := &view.shell.composer_editor.wrap
+		pre_lines := 0
+		for ln in wc.lines {
+			if max(wc.preedit_start, int(ln.start)) < min(wc.preedit_end, int(ln.end)) {
+				pre_lines += 1
+			}
+		}
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.ime_comp.active && pre_lines >= 2 && sr.has_ime_caret && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 77/77] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+
+		ime.composition_destroy(&view.shell.ime_comp)
+		ime.text_buffer_clear(&view.shell.composer)
+	}
+
 	return all_passed
 }
 

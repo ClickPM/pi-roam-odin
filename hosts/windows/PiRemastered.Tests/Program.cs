@@ -41,9 +41,17 @@ Check("ABI struct sizes match odin/abi/pi_odin.h on 64-bit", () =>
 		Assert(sizeof(OdinNative.PiOdinStr) == 16, $"PiOdinStr={sizeof(OdinNative.PiOdinStr)}");
 		Assert(sizeof(OdinNative.PiOdinRect) == 16, $"PiOdinRect={sizeof(OdinNative.PiOdinRect)}");
 		Assert(sizeof(OdinNative.SurfaceDesc) == 32, $"SurfaceDesc={sizeof(OdinNative.SurfaceDesc)}");
-		Assert(sizeof(OdinNative.PiOdinHost) == 104, $"PiOdinHost={sizeof(OdinNative.PiOdinHost)}");
+		Assert(sizeof(OdinNative.PiOdinHost) == 112, $"PiOdinHost={sizeof(OdinNative.PiOdinHost)}");
 		Assert(sizeof(OdinNative.PiOdinPointer) == 56, $"PiOdinPointer={sizeof(OdinNative.PiOdinPointer)}");
 		Assert(sizeof(OdinNative.PiOdinKey) == 24, $"PiOdinKey={sizeof(OdinNative.PiOdinKey)}");
+
+		OdinNative.PiOdinHost sample = default;
+		byte* basePtr = (byte*)&sample;
+		Assert((byte*)&sample.UserData - basePtr == 8, "UserData offset != 8");
+		Assert((byte*)&sample.RequestFrame - basePtr == 16, "RequestFrame offset != 16");
+		Assert((byte*)&sample.ImeCaret - basePtr == 56, "ImeCaret offset != 56");
+		Assert((byte*)&sample.Log - basePtr == 96, "Log offset != 96");
+		Assert((byte*)&sample.ImeCancel - basePtr == 104, "ImeCancel offset != 104");
 	}
 	Assert(
 		OdinNative.SwapChainPanelNativeIid == new Guid("63AAD0B8-7C24-40FF-85A8-640D944CC325"),
@@ -177,6 +185,45 @@ Check("Windows AltGr modifier stripping (D10: Polish ń/ć, German @, US Ctrl+Al
 	Assert(OdinKeyForwarding.StripAltGrModifiers(ctrl, 1, "c".AsSpan()) == ctrl, "Ctrl-only must stay intact");
 	Assert(OdinKeyForwarding.StripAltGrModifiers(alt, 1, "@".AsSpan()) == alt, "Alt-only must stay intact");
 	Assert(OdinKeyForwarding.StripAltGrModifiers(shift, 1, "A".AsSpan()) == shift, "Shift-only must stay intact");
+});
+
+Check("Windows UTF-16 surrogate pair reassembly (A7: emoji, CJK Ext B, unpaired surrogates)", () =>
+{
+	var acc = new OdinSurrogateAccumulator();
+
+	// Normal BMP characters pass through; control chars are dropped.
+	Assert(acc.Feed('A') == "A", "ASCII A failed");
+	Assert(acc.Feed('中') == "中", "CJK BMP char failed");
+	Assert(acc.Feed('\r') is null, "CR must be dropped");
+	Assert(acc.Feed('\x7F') is null, "DEL must be dropped");
+
+	// Emoji 😀 (U+1F600 = 0xD83D + 0xDE00) arrives as two char events -> combined valid UTF-8.
+	Assert(acc.Feed('\uD83D') is null, "High surrogate alone must buffer");
+	string? emoji = acc.Feed('\uDE00');
+	Assert(emoji == "😀", $"Expected 😀, got {emoji}");
+	Assert(Encoding.UTF8.GetBytes(emoji!).SequenceEqual(new byte[] { 0xF0, 0x9F, 0x98, 0x80 }), "UTF-8 encoding must not produce U+FFFD");
+
+	// CJK Extension B 𠀀 (U+20000 = 0xD840 + 0xDC00).
+	Assert(acc.Feed('\uD840') is null, "Ext B high surrogate must buffer");
+	Assert(acc.Feed('\uDC00') == "\U00020000", "Ext B surrogate pair failed");
+
+	// Unpaired low surrogate is discarded cleanly.
+	Assert(acc.Feed('\uDE00') is null, "Unpaired low surrogate must be discarded");
+
+	// Unpaired high surrogate followed by normal char discards the high surrogate and emits the normal char.
+	Assert(acc.Feed('\uD83D') is null, "High surrogate must buffer");
+	Assert(acc.Feed('x') == "x", "Normal char after unpaired high surrogate failed");
+	Assert(acc.Feed('\uDE00') is null, "Subsequent low surrogate must not pair with cleared high");
+
+	// Two consecutive high surrogates followed by low surrogate pairs with the second high.
+	Assert(acc.Feed('\uD83D') is null, "First high must buffer");
+	Assert(acc.Feed('\uD840') is null, "Second high replaces first");
+	Assert(acc.Feed('\uDC00') == "\U00020000", "Low pairs with latest high");
+
+	// Reset discards buffered high surrogate.
+	Assert(acc.Feed('\uD83D') is null, "High before reset must buffer");
+	acc.Reset();
+	Assert(acc.Feed('\uDE00') is null, "Low after Reset must be discarded");
 });
 
 Check("Theme/backdrop & Odin -> Host §1.4 control-plane round-trips", () =>
@@ -371,6 +418,7 @@ if (!string.IsNullOrWhiteSpace(dllDir) && File.Exists(Path.Combine(dllDir, "pi_o
 				PageSend = &TestCallbacks.OnPageSend,
 				TitlebarControls = &TestCallbacks.OnTitlebarControls,
 				Log = &TestCallbacks.OnLog,
+				ImeCancel = &TestCallbacks.OnImeCancel,
 			};
 			nint eng = OdinNative.pi_odin_engine_create(in host);
 			Assert(eng != 0, "pi_odin_engine_create returned 0");
@@ -508,4 +556,7 @@ static unsafe class TestCallbacks
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
 	public static void OnLog(nint u, int lvl, OdinNative.PiOdinStr msg) { }
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+	public static void OnImeCancel(nint u, nint v) { }
 }

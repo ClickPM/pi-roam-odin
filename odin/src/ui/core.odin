@@ -876,11 +876,13 @@ ui_signal_from_box :: proc(ctx: ^UI_Context, box: ^UI_Box) -> UI_Signal {
 		}
 	}
 
-	// Scroll wheel routing for scroll containers (when wheel delta is present, mouse is inside container rect, and not occluded by an overlay)
+	// Scroll wheel routing for scroll containers (when wheel delta is present, mouse is inside container rect,
+	// not occluded by an overlay, and not claimed by an inner overflowing scrollable text input).
 	if (abs(ctx.wheel_delta.y) > 0.001 || abs(ctx.wheel_delta.x) > 0.001) &&
 	   ((.Scroll_Y in box.flags) || (.Scroll_X in box.flags)) &&
 	   !rect_is_empty(box.rect) && rect_contains(box.rect, ctx.mouse) &&
-	   !ui_point_occluded(ctx, ctx.mouse, box_layer) {
+	   !ui_point_occluded(ctx, ctx.mouse, box_layer) &&
+	   !ui_has_scrollable_input_at(ctx, box, ctx.mouse) {
 		sig.scroll_delta = ctx.wheel_delta
 		// Wheel input accumulates into `scroll_target`; the layout pass eases the
 		// visible `scroll` offset toward it with exponential damping (instant when
@@ -1030,6 +1032,27 @@ ui_find_hover_key_prev_frame :: proc(ctx: ^UI_Context, pos: Vec2) -> UI_Key {
 		}
 	}
 	return best_key
+}
+
+ui_has_scrollable_input_at :: proc(ctx: ^UI_Context, outer: ^UI_Box, pos: Vec2) -> bool {
+	if ctx == nil || outer == nil do return false
+	if .Text_Input in outer.flags do return false
+	ref_frame := ctx.layout_done_frame
+	if ref_frame == 0 {
+		ref_frame = ctx.frame_index > 0 ? ctx.frame_index - 1 : 0
+	}
+	outer_layer := max(outer.style.layer_index, outer.effective_layer)
+	for _, b in ctx.box_cache {
+		if b == outer || b.last_frame_touched != ref_frame do continue
+		if (.Hidden in b.flags) || (.Disabled in b.flags) do continue
+		if !((.Text_Input in b.flags) && (.Scroll_Y in b.flags)) do continue
+		if b.effective_layer != outer_layer do continue
+		if rect_is_empty(b.rect) || !rect_contains(b.rect, pos) do continue
+		if b.view_bounds.y > rect_h(b.rect) + 1.0 {
+			return true
+		}
+	}
+	return false
 }
 
 ui_measure_text :: proc(ctx: ^UI_Context, text: string, font: UI_Font_Spec) -> f32 {

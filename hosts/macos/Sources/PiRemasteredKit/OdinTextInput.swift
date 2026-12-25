@@ -3,27 +3,69 @@
 import AppKit
 import Foundation
 
+enum OdinTextInputMapping {
+	/// Converts a UTF-16 `NSRange` (used by AppKit `NSTextInputClient`) into Unicode scalar
+	/// `(start, length)` counts expected by Odin's `pi_odin_view_ime_compose`.
+	static func utf16RangeToScalarRange(_ text: String, utf16Range: NSRange) -> (start: Int32, length: Int32) {
+		let totalUtf16 = text.utf16.count
+		guard utf16Range.location != NSNotFound, totalUtf16 > 0 else {
+			return (0, 0)
+		}
+		let loc = min(max(0, utf16Range.location), totalUtf16)
+		let end = min(max(loc, loc + max(0, utf16Range.length)), totalUtf16)
+		var scalarStart: Int32 = 0
+		var scalarEnd: Int32 = 0
+		var utf16Pos = 0
+		for scalar in text.unicodeScalars {
+			let units = scalar.utf16.count
+			if utf16Pos < loc {
+				scalarStart += 1
+			}
+			if utf16Pos < end {
+				scalarEnd += 1
+			} else {
+				break
+			}
+			utf16Pos += units
+		}
+		return (scalarStart, max(0, scalarEnd - scalarStart))
+	}
+}
+
 extension OdinSurfaceNSView: NSTextInputClient {
 	func insertText(_ string: Any, replacementRange: NSRange) {
+		if suppressingImeCancel { return }
+		beginImeCallback()
+		defer { endImeCallback() }
 		let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
 		if markedText != nil {
-			odinView?.imeCommit(text)
 			markedText = nil
+			markedSelection = NSRange(location: 0, length: 0)
+			odinView?.imeCommit(text)
 		} else {
 			odinView?.text(text)
 		}
 	}
 
 	func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+		if suppressingImeCancel { return }
+		beginImeCallback()
+		defer { endImeCallback() }
+		clearPendingDeferredImeDiscard()
 		let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
 		markedText = text.isEmpty ? nil : text
 		markedSelection = selectedRange
-		odinView?.imeCompose(marked: text, selStart: Int32(selectedRange.location), selLen: Int32(selectedRange.length))
+		let (selStart, selLen) = OdinTextInputMapping.utf16RangeToScalarRange(text, utf16Range: selectedRange)
+		odinView?.imeCompose(marked: text, selStart: selStart, selLen: selLen)
 	}
 
 	func unmarkText() {
+		if suppressingImeCancel { return }
 		guard let marked = markedText else { return }
+		beginImeCallback()
+		defer { endImeCallback() }
 		markedText = nil
+		markedSelection = NSRange(location: 0, length: 0)
 		odinView?.imeCommit(marked)
 	}
 

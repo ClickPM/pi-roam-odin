@@ -93,7 +93,8 @@ Composer_Draft :: struct {
 	text:          string,
 	cursor:        int,
 	anchor:        int,
-	scroll_x:      f32,
+	scroll_y:      f32,
+	history:       ime.Undo_History,
 	restored:      [dynamic]Restored_Send,
 	next_send_seq: u64,
 }
@@ -190,7 +191,7 @@ Key_Input :: struct {
 }
 
 Key_Id :: enum u8 {
-	K, N, B, J, A, C, Q, V, Comma,
+	K, N, B, J, A, C, E, Q, V, X, Y, Z, Comma,
 	Enter, Numpad_Enter, Tab, Escape, Backspace, Delete, Space,
 	Left, Right, Up, Down, Home, End, F5,
 }
@@ -207,8 +208,12 @@ key_code_for :: proc(platform: proto.Platform_Kind, id: Key_Id) -> u32 {
 		.J            = {0x4A, 38},
 		.A            = {0x41, 0},
 		.C            = {0x43, 8},
+		.E            = {0x45, 14},
 		.Q            = {0x51, 12},
 		.V            = {0x56, 9},
+		.X            = {0x58, 7},
+		.Y            = {0x59, 16},
+		.Z            = {0x5A, 6},
 		.Comma        = {0xBC, 43},
 		.Enter        = {0x0D, 36},
 		.Numpad_Enter = {0x0D, 76},
@@ -239,6 +244,7 @@ Shell_Effects :: struct {
 	transport_messages: [dynamic]string,
 	retry_topics:       proto.Topic_Set,
 	titlebar_changed:   bool,
+	ime_cancel:         bool,
 	caret_changed:      bool,
 	caret_rect:         ime.Caret_Rect,
 	cursor_changed:     bool,
@@ -365,7 +371,6 @@ Shell :: struct {
 	// Per-target Composer draft store (D2, replaces `saved_drafts`)
 	drafts:                  map[string]Composer_Draft,
 	active_draft_key:        string,
-	composer_scroll_x:       f32,
 
 	// Board 6 Settings / Account / Plugins state (M4, M5)
 	settings_section:            Settings_Section,
@@ -406,7 +411,7 @@ Shell :: struct {
 	window_focused:         bool,
 	composer_focused:       bool,
 	composer_restore_focus: bool,
-	composer_draw:          Text_Input_Draw_Data,
+	composer_editor:        Multiline_Editor_State,
 	live_caret:          ime.Caret_Rect,
 	last_caret:          ime.Caret_Rect,
 	last_cursor:         Ui_Cursor_Kind,
@@ -559,16 +564,13 @@ shell_destroy :: proc(sh: ^Shell) {
 	for _, v in sh.a11y_inbox_by_node do delete(v)
 	delete(sh.a11y_inbox_by_node)
 	for k, &d in sh.drafts {
-		if len(d.text) > 0 do delete(d.text)
-		for r in d.restored {
-			if len(r.text) > 0 do delete(r.text)
-		}
-		delete(d.restored)
+		draft_destroy_entry(&d)
 		delete(k)
 	}
 	delete(sh.drafts)
 	if len(sh.active_draft_key) > 0 do delete(sh.active_draft_key)
 	ime.text_buffer_destroy(&sh.composer)
+	multiline_editor_destroy(&sh.composer_editor)
 	ime.composition_destroy(&sh.ime_comp)
 	if len(sh.ime_target_id) > 0 do delete(sh.ime_target_id)
 	if len(sh.toast_msg) > 0 do delete(sh.toast_msg)
@@ -597,6 +599,7 @@ shell_effects_clear :: proc(fx: ^Shell_Effects) {
 	}
 	fx.retry_topics = {}
 	fx.titlebar_changed = false
+	fx.ime_cancel = false
 	fx.caret_changed = false
 	fx.cursor_changed = false
 	fx.a11y_changed = false
@@ -920,17 +923,19 @@ draft_destroy_entry :: proc(d: ^Composer_Draft) {
 		delete(d.text)
 		d.text = ""
 	}
+	ime.undo_history_destroy(&d.history)
 	draft_clear_restored(d)
 	delete(d.restored)
 }
 
 // Migrates `old_key` into `new_key`, preserving BOTH sides (joined with '\n') when both have text.
+// Preserves undo history when moving a single draft; clears history when two non-empty drafts merge (A1).
 shell_migrate_draft_key :: proc(sh: ^Shell, old_key, new_key: string) {
 	if len(old_key) == 0 || len(new_key) == 0 || old_key == new_key do return
 	was_on_old := sh.active_draft_key == old_key
 	was_on_new := sh.active_draft_key == new_key
 	if was_on_old || was_on_new {
-		save_live_composer_to_draft(sh)
+		save_live_composer_to_draft(sh, move_history = true)
 	}
 	if was_on_old {
 		delete(sh.active_draft_key)
@@ -940,7 +945,14 @@ shell_migrate_draft_key :: proc(sh: ^Shell, old_key, new_key: string) {
 			sh.ime_target_id = strings.clone(new_key)
 		}
 	}
-	if _, exists := sh.drafts[old_key]; !exists do return
+	if _, exists := sh.drafts[old_key]; !exists {
+		if was_on_new {
+			if dst_same, ok := &sh.drafts[new_key]; ok {
+				load_draft_to_live_composer(sh, dst_same, move_history = true)
+			}
+		}
+		return
+	}
 	k_owned, old_val := delete_key(&sh.drafts, old_key)
 	delete(k_owned)
 	if dst, has_dst := &sh.drafts[new_key]; has_dst {
@@ -951,7 +963,8 @@ shell_migrate_draft_key :: proc(sh: ^Shell, old_key, new_key: string) {
 			dst.text = merged
 			dst.cursor = len(dst.text)
 			dst.anchor = len(dst.text)
-			dst.scroll_x = 0
+			dst.scroll_y = 0
+			ime.undo_history_clear(&dst.history)
 			draft_clear_restored(dst)
 			draft_destroy_entry(&old_val)
 		} else if len(dst.text) == 0 && len(old_val.text) > 0 {
@@ -961,14 +974,14 @@ shell_migrate_draft_key :: proc(sh: ^Shell, old_key, new_key: string) {
 			draft_destroy_entry(&old_val)
 		}
 		if sh.active_draft_key == new_key {
-			load_draft_to_live_composer(sh, dst)
+			load_draft_to_live_composer(sh, dst, move_history = true)
 			sh.effects.dirty = true
 		}
 	} else {
 		sh.drafts[strings.clone(new_key)] = old_val
 		if sh.active_draft_key == new_key {
 			if dst_new, ok := &sh.drafts[new_key]; ok {
-				load_draft_to_live_composer(sh, dst_new)
+				load_draft_to_live_composer(sh, dst_new, move_history = true)
 				sh.effects.dirty = true
 			}
 		}
@@ -1004,7 +1017,7 @@ shell_on_hello_received :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 }
 
 @(private)
-save_live_composer_to_draft :: proc(sh: ^Shell) {
+save_live_composer_to_draft :: proc(sh: ^Shell, move_history: bool = false) {
 	if len(sh.active_draft_key) == 0 do return
 	d := draft_get_or_create(sh, sh.active_draft_key)
 	live := ime.text_buffer_string(&sh.composer)
@@ -1019,25 +1032,36 @@ save_live_composer_to_draft :: proc(sh: ^Shell) {
 	}
 	d.cursor = clamp(sh.composer.cursor, 0, len(sh.composer.data))
 	d.anchor = clamp(sh.composer.anchor, 0, len(sh.composer.data))
-	d.scroll_x = sh.composer_scroll_x
+	d.scroll_y = sh.composer_editor.scroll_y
+	if move_history {
+		ime.undo_history_move(&d.history, &sh.composer.history)
+	}
 }
 
 @(private)
-load_draft_to_live_composer :: proc(sh: ^Shell, d: ^Composer_Draft) {
+load_draft_to_live_composer :: proc(sh: ^Shell, d: ^Composer_Draft, move_history: bool = false) {
 	ime.text_buffer_clear(&sh.composer)
-	if d != nil && len(d.text) > 0 {
-		ime.text_buffer_insert(&sh.composer, d.text)
-		sh.composer.cursor = clamp(d.cursor, 0, len(sh.composer.data))
-		sh.composer.anchor = clamp(d.anchor, 0, len(sh.composer.data))
-		sh.composer_scroll_x = d.scroll_x
+	if d != nil {
+		ime.text_buffer_load_raw(&sh.composer, d.text, d.cursor, d.anchor)
+		if move_history {
+			ime.undo_history_move(&sh.composer.history, &d.history)
+		}
+		sh.composer_editor.scroll_y = d.scroll_y
 	} else {
-		sh.composer_scroll_x = 0
+		sh.composer_editor.scroll_y = 0
 	}
+	sh.composer_editor.restore_scroll_y = true
+	sh.composer_editor.affinity = .Downstream
+	sh.composer_editor.has_goal_x = false
+	sh.composer_editor.scroll_sync_valid = false
+	sh.composer_editor.dragging = false
+	sh.composer_editor.autoscroll_active = false
+	sh.composer_editor.autoscroll_last_s = 0
 }
 
 // Synchronizes live `sh.composer` with the active session or `~new/<workspace>` target.
 // Modals (Settings / Account) sit on top of the active workspace and do NOT switch draft targets.
-// Saves current text + cursor + scroll on switch, cancels any active IME composition,
+// Saves current text + cursor + scroll + undo history on switch, cancels any active IME composition,
 // and restores the new target's saved draft.
 shell_sync_composer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if store.route_kind == .Settings_Center || store.route_kind == .Account_Modal {
@@ -1046,11 +1070,11 @@ shell_sync_composer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	next_key := current_draft_key(store, context.temp_allocator)
 	if next_key == sh.active_draft_key do return
 
-	// Cancel in-progress IME preedit when leaving a target (D2).
-	ime.composition_destroy(&sh.ime_comp)
+	// Cancel in-progress IME preedit when leaving a target (D2 + A6).
+	shell_cancel_ime_composition(sh)
 
-	// Persist current composer state into its target slot before switching away.
-	save_live_composer_to_draft(sh)
+	// Persist current composer state & undo history into its target slot before switching away.
+	save_live_composer_to_draft(sh, move_history = true)
 
 	if len(sh.active_draft_key) > 0 {
 		delete(sh.active_draft_key)
@@ -1062,12 +1086,12 @@ shell_sync_composer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 
 	if len(sh.active_draft_key) > 0 {
 		if d, ok := &sh.drafts[sh.active_draft_key]; ok {
-			load_draft_to_live_composer(sh, d)
+			load_draft_to_live_composer(sh, d, move_history = true)
 		} else {
-			load_draft_to_live_composer(sh, nil)
+			load_draft_to_live_composer(sh, nil, move_history = false)
 		}
 	} else {
-		load_draft_to_live_composer(sh, nil)
+		load_draft_to_live_composer(sh, nil, move_history = false)
 	}
 	sh.effects.dirty = true
 }
@@ -1183,13 +1207,26 @@ shell_put_back_draft :: proc(
 	}
 
 	if is_current {
-		load_draft_to_live_composer(sh, d)
+		// Apply via undo-tracked `text_buffer_replace_range` so prior undo entries remain valid (A1).
+		_ = ime.text_buffer_replace_range(&sh.composer, 0, len(sh.composer.data), d.text, .Atomic)
+		ime.text_buffer_set_selection(&sh.composer, d.anchor, d.cursor)
+		if len(sh.composer.history.undo_stack) > 0 {
+			top := &sh.composer.history.undo_stack[len(sh.composer.history.undo_stack) - 1]
+			top.after_cursor = sh.composer.cursor
+			top.after_anchor = sh.composer.anchor
+		}
+		sh.composer_editor.affinity = .Downstream
+		sh.composer_editor.has_goal_x = false
+		sh.composer_editor.reveal_caret_pending = true
 		shell_sync_answer_focus(sh, store)
 		// X3: Never steal focus or disturb IME composition while a request answer input holds focus.
 		if focus_composer && len(sh.focused_answer_request_id) == 0 && shell_composer_visible(sh, store) && !shell_has_blocking_overlay(sh, store) {
 			shell_focus_composer_or_arm_restore(sh, store)
 		}
 		sh.effects.dirty = true
+	} else {
+		// Off-screen draft bytes shifted; clear stale history offsets so undo cannot corrupt text.
+		ime.undo_history_clear(&d.history)
 	}
 }
 
@@ -1978,10 +2015,24 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	}
 }
 
+// A6: Single entry point whenever Odin actively discards an in-progress IME composition.
+// Clears Odin's preedit state and requests the host to cancel the OS IME without committing.
+shell_cancel_ime_composition :: proc(sh: ^Shell, notify_host: bool = true) -> bool {
+	was_composing := shell_is_ime_composing(sh)
+	ime.composition_destroy(&sh.ime_comp)
+	if was_composing {
+		if notify_host {
+			sh.effects.ime_cancel = true
+		}
+		sh.effects.dirty = true
+	}
+	return was_composing
+}
+
 shell_focus_inbox_answer :: proc(sh: ^Shell, req_id: string) {
 	if len(req_id) == 0 do return
 	if sh.focused_answer_request_id != req_id {
-		ime.composition_destroy(&sh.ime_comp)
+		shell_cancel_ime_composition(sh)
 		if len(sh.focused_answer_request_id) > 0 do delete(sh.focused_answer_request_id)
 		sh.focused_answer_request_id = strings.clone(req_id)
 	}
@@ -1994,7 +2045,7 @@ shell_blur_inbox_answer :: proc(sh: ^Shell) {
 	if len(sh.focused_answer_request_id) == 0 do return
 	delete(sh.focused_answer_request_id)
 	sh.focused_answer_request_id = ""
-	ime.composition_destroy(&sh.ime_comp)
+	shell_cancel_ime_composition(sh)
 	sh.effects.dirty = true
 }
 
@@ -2155,8 +2206,7 @@ shell_sync_ime_target :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> (change
 	}
 	had_comp := shell_is_ime_composing(sh)
 	if had_comp {
-		ime.composition_destroy(&sh.ime_comp)
-		sh.effects.dirty = true
+		shell_cancel_ime_composition(sh)
 	}
 	sh.ime_target_kind = next_kind
 	if len(sh.ime_target_id) > 0 {
@@ -2386,7 +2436,7 @@ shell_session_exists_in_list :: proc(store: ^proto.Stream_Store, session_id: str
 @(private)
 shell_close_palette :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if !sh.palette.open do return
-	ime.composition_destroy(&sh.ime_comp)
+	shell_cancel_ime_composition(sh)
 	restore_id := palette_close(&sh.palette)
 	if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
 	shell_sync_composer_visibility(sh, store)
@@ -2503,7 +2553,7 @@ shell_on_models_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if sh.palette.open {
 		shell_sync_palette_pending(sh, store)
 		if palette_refresh_models(&sh.palette, store, &sh.catalog, &sh.i18n) {
-			ime.composition_destroy(&sh.ime_comp)
+			shell_cancel_ime_composition(sh)
 			shell_sync_composer_visibility(sh, store)
 		}
 	}
@@ -3461,6 +3511,10 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	sh.transcript_scroll_box = nil
 	sh.transcript_stb_btn = nil
 	sh.pending_jump_target_box = nil
+	sh.composer_editor.last_box = nil
+	for _, rd in sh.request_drafts {
+		if rd != nil do rd.editor.last_box = nil
+	}
 	clear(&sh.md_frame_bodies)
 	clear(&sh.sel_targets)
 	clear(&sh.transcript_placeholders)
@@ -3544,13 +3598,13 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	if sh.palette.open {
 		activated, pact, hov_changed, dismissed := palette_build_ui(&sh.palette, &sh.ui, &sh.theme, store, &sh.catalog, &sh.i18n, &sh.ime_comp, &sh.live_caret)
 		if dismissed {
-			ime.composition_destroy(&sh.ime_comp)
+			shell_cancel_ime_composition(sh)
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
 			shell_sync_composer_visibility(sh, store)
 			sh.effects.dirty = true
 		} else if activated {
-			ime.composition_destroy(&sh.ime_comp)
+			shell_cancel_ime_composition(sh)
 			shell_sync_composer_visibility(sh, store)
 			execute_menu_action(sh, store, pact, now_s)
 			sh.effects.dirty = true
@@ -3635,6 +3689,9 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	// D6/D7/E2: Update text selection drag, multi-click, time-based edge auto-scroll, and IBeam cursor
 	// using finalized post-layout rects before emitting the draw list.
 	shell_update_selection(sh, store, now_s, advance_clock)
+
+	// S6-A A3/A5: Update multiline editor drag selection, time-based edge auto-scroll, and scroll-to-caret.
+	shell_update_editor_interactions(sh, store, now_s, advance_clock)
 
 	// 5. Reset Draw_List with L1 premultiplied translucent clear (`theme.background * 0.50`)
 	l1_alpha: f32 = sh.backdrop == .None ? 1.0 : sh.theme.background_opacity
@@ -4110,7 +4167,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		btn_flags := in_titlebar ? UI_Box_Flags{.Titlebar_Control} : UI_Box_Flags{}
 		s_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_top_search", .Search, shell_tr(sh, .Palette_Search_Label), 24.0, false, false, btn_flags, a11y.NODE_BTN_SIDEBAR_SEARCH)
 		if s_sig.clicked {
-			ime.composition_destroy(&sh.ime_comp)
+			shell_cancel_ime_composition(sh)
 			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 			sh.effects.dirty = true
 		}
@@ -4674,7 +4731,7 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 	// B7/C8/C9/D3: User scroll or pointer press inside the transcript updates follow-bottom, glide,
 	// and pending jump ONLY when the pointer is not occluded by an overlay.
 	if sb := sh.transcript_scroll_box; sb != nil && !rect_is_empty(sb.rect) && rect_contains(sb.rect, p) {
-		if ev.phase == 4 && !ui_point_occluded(&sh.ui, p, sb.effective_layer) {
+		if ev.phase == 4 && !ui_point_occluded(&sh.ui, p, sb.effective_layer) && !ui_has_scrollable_input_at(&sh.ui, sb, p) {
 			if sh.pending_jump.active && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001) {
 				shell_clear_transcript_jump(sh)
 			}
@@ -4781,7 +4838,6 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	shell_sync_ime_target(sh, store)
 	defer shell_sync_ime_target(sh, store)
 	now_s := sh.last_now_s
-	shift := (ev.modifiers & 1) != 0
 	ctrl := (ev.modifiers & 2) != 0
 	meta := (ev.modifiers & 8) != 0
 	primary_mod := ctrl || meta
@@ -4792,10 +4848,8 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	is_n := key_is(platform, ev.key_code, .N)
 	is_b := key_is(platform, ev.key_code, .B)
 	is_j := key_is(platform, ev.key_code, .J)
-	is_a := key_is(platform, ev.key_code, .A)
 	is_c := key_is(platform, ev.key_code, .C)
 	is_q := key_is(platform, ev.key_code, .Q)
-	is_v := key_is(platform, ev.key_code, .V)
 	exact_copy := (is_mac && ev.modifiers == 8 && is_c) || (!is_mac && ev.modifiers == 2 && is_c)
 	exact_quote := (is_mac && ev.modifiers == (4 | 8) && is_q) || (!is_mac && ev.modifiers == (2 | 4) && is_q)
 	is_comma := key_is(platform, ev.key_code, .Comma)
@@ -4803,7 +4857,6 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	is_tab := key_is(platform, ev.key_code, .Tab)
 	is_esc := key_is(platform, ev.key_code, .Escape)
 	is_bs := key_is(platform, ev.key_code, .Backspace)
-	is_del := key_is(platform, ev.key_code, .Delete)
 	is_left := key_is(platform, ev.key_code, .Left)
 	is_right := key_is(platform, ev.key_code, .Right)
 	is_up := key_is(platform, ev.key_code, .Up)
@@ -4847,7 +4900,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		restore := menu_close(&sh.menu)
 		if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
 		dropdown_close(&sh.dropdown)
-		ime.composition_destroy(&sh.ime_comp)
+		shell_cancel_ime_composition(sh)
 		if sh.palette.open {
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
@@ -4891,7 +4944,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			return true
 		}
 		if sh.palette.open {
-			ime.composition_destroy(&sh.ime_comp)
+			shell_cancel_ime_composition(sh)
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
 			shell_sync_composer_visibility(sh, store)
@@ -5038,85 +5091,52 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			sh.effects.dirty = true
 			return true
 		}
-		if primary_mod && is_a {
-			ime.text_buffer_select_all(&sh.palette.query)
-			if ime.text_buffer_has_selection(&sh.palette.query) {
-				shell_clear_selection(sh)
-			}
-			sh.effects.dirty = true
-			return true
-		}
-		if exact_copy {
-			sel := ime.text_buffer_selected_string(&sh.palette.query)
-			if len(sel) > 0 {
-				if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
-				sh.effects.clipboard_set = strings.clone(sel)
-			}
-			return true
-		}
-		if primary_mod && is_v {
-			sh.effects.request_paste = true
-			return true
-		}
-		if is_left {
-			ime.text_buffer_move_left(&sh.palette.query, shift)
-			if ime.text_buffer_has_selection(&sh.palette.query) do shell_clear_selection(sh)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_right {
-			ime.text_buffer_move_right(&sh.palette.query, shift)
-			if ime.text_buffer_has_selection(&sh.palette.query) do shell_clear_selection(sh)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_home {
-			ime.text_buffer_move_home(&sh.palette.query, shift)
-			if ime.text_buffer_has_selection(&sh.palette.query) do shell_clear_selection(sh)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_end {
-			ime.text_buffer_move_end(&sh.palette.query, shift)
-			if ime.text_buffer_has_selection(&sh.palette.query) do shell_clear_selection(sh)
-			sh.effects.dirty = true
-			return true
-		}
-		if is_del {
-			if ime.text_buffer_delete_forward(&sh.palette.query) {
-				palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
+		if is_bs && (ev.modifiers & 0xF) == 0 && len(ime.text_buffer_string(&sh.palette.query)) == 0 && len(sh.palette.page_stack) > 0 {
+			if !shell_is_ime_composing(sh) && palette_pop_page(&sh.palette, store, &sh.catalog, &sh.i18n) {
 				sh.effects.dirty = true
 			}
 			return true
 		}
-		if is_bs {
-			if len(ime.text_buffer_string(&sh.palette.query)) == 0 && len(sh.palette.page_stack) > 0 {
-				if palette_pop_page(&sh.palette, store, &sh.catalog, &sh.i18n) {
-					sh.effects.dirty = true
-				}
-				return true
-			}
-			if ime.text_buffer_backspace(&sh.palette.query) {
+		before_ver := sh.palette.query.version
+		if handle_text_buffer_edit_key(sh, store, &sh.palette.query, nil, platform, ev, now_s) {
+			if sh.palette.query.version != before_ver {
 				palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
-				sh.effects.dirty = true
 			}
 			return true
 		}
 		return false
 	}
 
-	// B2/B4: Focused request answer text input (shares editing keys with Composer; Enter submits; J/K type text).
+	// B2/B4/S6-A A4: Focused multi-line request answer input:
+	// Enter / Numpad_Enter inserts newline; Cmd+Enter (macOS) / Ctrl+Enter (Windows) submits.
 	shell_sync_answer_focus(sh, store)
 	if answer_draft, answer_focused := shell_focused_answer_draft(sh, store); answer_focused {
+		mods := ev.modifiers & 0xF
 		if is_enter {
-			if sh.ime_comp.active || len(sh.ime_comp.marked) > 0 {
+			if shell_is_ime_composing(sh) {
 				return true
 			}
-			_ = shell_submit_inbox_answer(sh, store, sh.focused_answer_request_id)
-			return true
+			exact_submit := (is_mac && mods == 8) || (!is_mac && mods == 2)
+			if exact_submit {
+				_ = shell_submit_inbox_answer(sh, store, sh.focused_answer_request_id)
+				return true
+			}
+			if mods == 0 || mods == 1 {
+				ime.text_buffer_insert(&answer_draft.text, "\n", .Typing)
+				answer_draft.editor.affinity = .Downstream
+				answer_draft.editor.has_goal_x = false
+				answer_draft.editor.reveal_caret_pending = true
+				request_draft_set_error(answer_draft, "")
+				sh.effects.dirty = true
+				return true
+			}
+			return false
 		}
-		if handle_text_buffer_edit_key(sh, store, &answer_draft.text, platform, ev, now_s) {
-			request_draft_set_error(answer_draft, "")
+		before_ver := answer_draft.text.version
+		if handle_text_buffer_edit_key(sh, store, &answer_draft.text, &answer_draft.editor, platform, ev, now_s) {
+			if answer_draft.text.version != before_ver {
+				request_draft_set_error(answer_draft, "")
+			}
 			return true
 		}
 		return false
@@ -5157,19 +5177,27 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 
 	shell_sync_composer_visibility(sh, store)
 	if sh.composer_focused && shell_composer_visible(sh, store) {
+		mods := ev.modifiers & 0xF
 		if is_enter {
 			if shell_is_composer_composing(sh, store) {
 				return true
 			}
-			if shift {
-				ime.text_buffer_insert(&sh.composer, "\n")
-			} else {
-				submit_composer(sh, store, now_s)
+			if mods == 1 {
+				ime.text_buffer_insert(&sh.composer, "\n", .Typing)
+				sh.composer_editor.affinity = .Downstream
+				sh.composer_editor.has_goal_x = false
+				sh.composer_editor.reveal_caret_pending = true
+				sh.effects.dirty = true
+				return true
 			}
-			sh.effects.dirty = true
-			return true
+			if mods == 0 {
+				submit_composer(sh, store, now_s)
+				sh.effects.dirty = true
+				return true
+			}
+			return false
 		}
-		if handle_text_buffer_edit_key(sh, store, &sh.composer, platform, ev, now_s) {
+		if handle_text_buffer_edit_key(sh, store, &sh.composer, &sh.composer_editor, platform, ev, now_s) {
 			return true
 		}
 	}
@@ -5184,90 +5212,668 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	return false
 }
 
-// Shared text-editing key handler for Composer and Request Answer input (B2 + D8).
-@(private)
-handle_text_buffer_edit_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, buf: ^ime.Text_Buffer, platform: proto.Platform_Kind, ev: Key_Input, now_s: f64) -> bool {
-	shift := (ev.modifiers & 1) != 0
-	ctrl := (ev.modifiers & 2) != 0
-	meta := (ev.modifiers & 8) != 0
-	primary_mod := ctrl || meta
-	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
-	exact_copy := (is_mac && ev.modifiers == 8 && key_is(platform, ev.key_code, .C)) ||
-	              (!is_mac && ev.modifiers == 2 && key_is(platform, ev.key_code, .C))
+// A5 / A6: Unified mouse press handler for Composer and multi-line Request Answer input.
+shell_handle_editor_press :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	ed: ^Multiline_Editor_State,
+	buf: ^ime.Text_Buffer,
+	box: ^UI_Box,
+	is_composer: bool,
+	answer_req_id: string,
+) {
+	if sh == nil || ed == nil || buf == nil || box == nil do return
+	if ui_box_point_in_vscrollbar(box, sh.ui.mouse) do return
 
-	if primary_mod && key_is(platform, ev.key_code, .A) {
+	was_composing_here := false
+	if shell_is_ime_composing(sh) {
+		cur_target := shell_active_text_target(sh, store)
+		if is_composer {
+			was_composing_here = cur_target == .Composer
+		} else {
+			was_composing_here = cur_target == .Inbox_Answer && sh.focused_answer_request_id == answer_req_id
+		}
+	}
+
+	if is_composer {
+		shell_blur_inbox_answer(sh)
+		sh.composer_focused = true
+		sh.composer_restore_focus = false
+	} else {
+		shell_focus_inbox_answer(sh, answer_req_id)
+	}
+
+	// A6: Clicking inside an actively composing input keeps the marked text in place (undoable),
+	// notifies the host to cancel OS IME, then repositions the caret onto the updated text.
+	if was_composing_here {
+		marked_clean := sanitize_multiline_text(sh.ime_comp.marked, context.temp_allocator)
+		if len(marked_clean) > 0 {
+			ime.text_buffer_insert(buf, marked_clean, .Ime_Commit)
+		}
+		shell_cancel_ime_composition(sh)
+	}
+
+	if !rect_is_empty(box.rect) {
+		pad_l := box.style.padding[0]
+		pad_t := box.style.padding[1]
+		pad_r := box.style.padding[2]
+		avail_w := max(48.0, rect_w(box.rect) - pad_l - pad_r)
+		editor_sync_wrap_cache(&sh.ui, &ed.wrap, buf, nil, avail_w, EDITOR_FONT_SIZE_DP)
+
+		local_x := sh.ui.mouse.x - (box.rect.x0 + pad_l)
+		local_y := sh.ui.mouse.y - (box.rect.y0 + pad_t) + box.scroll.y
+		hit_byte, hit_aff, _ := editor_hit_test_local(&sh.ui, &ed.wrap, local_x, local_y)
+
+		src := ime.text_buffer_string(buf)
+		clicks := sh.ui.mouse_click_count
+		shift := (sh.ui.mouse_modifiers & 1) != 0
+
+		if clicks >= 3 {
+			p_lo, p_hi := ime.paragraph_bounds_in_text(src, hit_byte)
+			ime.text_buffer_set_selection(buf, p_lo, p_hi)
+			ed.affinity = .Downstream
+			ed.dragging = true
+			ed.drag_granularity = .Paragraph
+			ed.drag_anchor_lo = p_lo
+			ed.drag_anchor_hi = p_hi
+		} else if clicks == 2 {
+			w_lo, w_hi := ime.word_bounds_in_text(src, hit_byte)
+			ime.text_buffer_set_selection(buf, w_lo, w_hi)
+			ed.affinity = .Downstream
+			ed.dragging = true
+			ed.drag_granularity = .Word
+			ed.drag_anchor_lo = w_lo
+			ed.drag_anchor_hi = w_hi
+		} else if shift {
+			ime.text_buffer_set_cursor(buf, hit_byte, extend_sel = true)
+			ed.affinity = hit_aff
+			ed.dragging = true
+			ed.drag_granularity = .Char
+		} else {
+			ime.text_buffer_set_cursor(buf, hit_byte, extend_sel = false)
+			ed.affinity = hit_aff
+			ed.dragging = true
+			ed.drag_granularity = .Char
+		}
+	}
+
+	ed.has_goal_x = false
+	ed.autoscroll_active = false
+	ed.autoscroll_last_s = 0
+	ed.reveal_caret_pending = true
+	shell_clear_selection(sh)
+	sh.effects.dirty = true
+}
+
+// A3 / A5: Post-layout drag selection update, time-based edge auto-scroll (same E2 clock rule),
+// and scroll-to-caret sync for all visible multi-line editors.
+shell_update_editor_interactions :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64, advance_clock: bool) {
+	update_one :: proc(
+		sh: ^Shell,
+		ed: ^Multiline_Editor_State,
+		buf: ^ime.Text_Buffer,
+		comp: ^ime.Composition,
+		now_s: f64,
+		advance_clock: bool,
+	) {
+		box := ed.last_box
+		if box == nil || rect_is_empty(box.rect) {
+			ed.dragging = false
+			ed.autoscroll_active = false
+			ed.autoscroll_last_s = 0
+			return
+		}
+
+		if ed.dragging {
+			if !sh.ui.mouse_down[1] {
+				ed.dragging = false
+				ed.autoscroll_active = false
+				ed.autoscroll_last_s = 0
+			} else {
+				mouse := sh.ui.mouse
+				in_edge := false
+				vh := rect_h(box.rect)
+				max_sy := max(0.0, box.view_bounds.y - vh)
+				if max_sy > 0.5 && (mouse.y < box.rect.y0 || mouse.y > box.rect.y1) {
+					above := mouse.y < box.rect.y0
+					can_scroll := above ? (box.scroll.y > 0.01) : (box.scroll.y < max_sy - 0.01)
+					if can_scroll {
+						in_edge = true
+						if !ed.autoscroll_active {
+							ed.autoscroll_active = true
+							ed.autoscroll_last_s = now_s
+						}
+						if advance_clock {
+							elapsed := now_s > ed.autoscroll_last_s ? (now_s - ed.autoscroll_last_s) : 0.0
+							ed.autoscroll_last_s = now_s
+							dt := clamp(f32(elapsed), f32(0.0), f32(0.1))
+							if dt > 0.0 {
+								dist := above ? (box.rect.y0 - mouse.y) : (mouse.y - box.rect.y1)
+								speed := clamp(SEL_AUTOSCROLL_MIN_V + dist * SEL_AUTOSCROLL_GAIN, SEL_AUTOSCROLL_MIN_V, SEL_AUTOSCROLL_MAX_V)
+								new_sy := clamp(above ? (box.scroll.y - speed * dt) : (box.scroll.y + speed * dt), 0.0, max_sy)
+								if abs(new_sy - box.scroll.y) > 0.01 {
+									box.scroll.y = new_sy
+									box.scroll_target.y = new_sy
+									ed.scroll_y = new_sy
+									sh.effects.dirty = true
+								}
+							}
+						}
+						still_can := above ? (box.scroll.y > 0.01) : (box.scroll.y < max_sy - 0.01)
+						if still_can {
+							sh.ui.animating = true
+						}
+					}
+				}
+				if !in_edge {
+					ed.autoscroll_active = false
+					ed.autoscroll_last_s = 0
+				}
+
+				pad_l := box.style.padding[0]
+				pad_t := box.style.padding[1]
+				pad_r := box.style.padding[2]
+				avail_w := max(48.0, rect_w(box.rect) - pad_l - pad_r)
+				editor_sync_wrap_cache(&sh.ui, &ed.wrap, buf, nil, avail_w, EDITOR_FONT_SIZE_DP)
+				local_x := mouse.x - (box.rect.x0 + pad_l)
+				local_y := clamp(mouse.y, box.rect.y0, box.rect.y1) - (box.rect.y0 + pad_t) + box.scroll.y
+				hit_byte, hit_aff, _ := editor_hit_test_local(&sh.ui, &ed.wrap, local_x, local_y)
+				src := ime.text_buffer_string(buf)
+
+				switch ed.drag_granularity {
+				case .Char:
+					if hit_byte != buf.cursor || hit_aff != ed.affinity {
+						ime.text_buffer_set_cursor(buf, hit_byte, extend_sel = true)
+						ed.affinity = hit_aff
+						sh.effects.dirty = true
+					}
+				case .Word:
+					w_lo, w_hi := ime.word_bounds_in_text(src, hit_byte)
+					new_a, new_c: int
+					if w_lo < ed.drag_anchor_lo {
+						new_a, new_c = ed.drag_anchor_hi, w_lo
+					} else if w_hi > ed.drag_anchor_hi {
+						new_a, new_c = ed.drag_anchor_lo, w_hi
+					} else {
+						new_a, new_c = ed.drag_anchor_lo, ed.drag_anchor_hi
+					}
+					if new_a != buf.anchor || new_c != buf.cursor {
+						ime.text_buffer_set_selection(buf, new_a, new_c)
+						ed.affinity = .Downstream
+						sh.effects.dirty = true
+					}
+				case .Paragraph:
+					p_lo, p_hi := ime.paragraph_bounds_in_text(src, hit_byte)
+					new_a, new_c: int
+					if p_lo < ed.drag_anchor_lo {
+						new_a, new_c = ed.drag_anchor_hi, p_lo
+					} else if p_hi > ed.drag_anchor_hi {
+						new_a, new_c = ed.drag_anchor_lo, p_hi
+					} else {
+						new_a, new_c = ed.drag_anchor_lo, ed.drag_anchor_hi
+					}
+					if new_a != buf.anchor || new_c != buf.cursor {
+						ime.text_buffer_set_selection(buf, new_a, new_c)
+						ed.affinity = .Downstream
+						sh.effects.dirty = true
+					}
+				}
+				if ime.text_buffer_has_selection(buf) {
+					shell_clear_selection(sh)
+				}
+			}
+		}
+
+		editor_sync_scroll_to_caret(&sh.ui, ed, buf, comp)
+	}
+
+	if sh.composer_editor.last_box != nil {
+		sh.composer_text_rect = sh.composer_editor.last_box.rect
+		comp_ptr := shell_is_composer_composing(sh, store) ? &sh.ime_comp : nil
+		update_one(sh, &sh.composer_editor, &sh.composer, comp_ptr, now_s, advance_clock)
+	} else {
+		sh.composer_editor.dragging = false
+		sh.composer_editor.autoscroll_active = false
+	}
+
+	for req_id, rd in sh.request_drafts {
+		if rd == nil do continue
+		if rd.editor.last_box != nil {
+			comp_ptr := shell_is_inbox_answer_composing(sh, store, req_id) ? &sh.ime_comp : nil
+			update_one(sh, &rd.editor, &rd.text, comp_ptr, now_s, advance_clock)
+		} else {
+			rd.editor.dragging = false
+			rd.editor.autoscroll_active = false
+		}
+	}
+}
+
+@(private)
+ensure_editor_wrap_for_key :: proc(sh: ^Shell, ed: ^Multiline_Editor_State, buf: ^ime.Text_Buffer) {
+	if ed == nil do return
+	avail_w: f32 = ed.wrap.avail_w > 0 ? ed.wrap.avail_w : 600.0
+	if ed.last_box != nil && !rect_is_empty(ed.last_box.rect) {
+		avail_w = max(48.0, rect_w(ed.last_box.rect) - ed.last_box.style.padding[0] - ed.last_box.style.padding[2])
+	}
+	editor_sync_wrap_cache(&sh.ui, &ed.wrap, buf, nil, avail_w, EDITOR_FONT_SIZE_DP)
+}
+
+// Shared text-editing key handler for Composer, Request Answer input, and Command Palette (S6-A A4).
+// Uses exact modifier matching so Windows AltGr (`Ctrl+Alt`) never misfires editing shortcuts.
+@(private)
+handle_text_buffer_edit_key :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	buf: ^ime.Text_Buffer,
+	ed: ^Multiline_Editor_State,
+	platform: proto.Platform_Kind,
+	ev: Key_Input,
+	now_s: f64,
+) -> bool {
+	// A4: While IME composition is active, all editing/navigation/undo keys belong to the IME.
+	if shell_is_ime_composing(sh) {
+		return false
+	}
+
+	MOD_SHIFT :: u32(1)
+	MOD_CTRL  :: u32(2)
+	MOD_ALT   :: u32(4)
+	MOD_META  :: u32(8)
+
+	mods := ev.modifiers & 0xF
+	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
+	pri_mod: u32 = is_mac ? MOD_META : MOD_CTRL
+	shift := (mods & MOD_SHIFT) != 0
+	non_shift := mods & ~MOD_SHIFT
+
+	// 1. Select All: ⌘A (macOS) / Ctrl+A (Windows). Note: ⌃A on macOS is Line Start!
+	if mods == pri_mod && key_is(platform, ev.key_code, .A) {
 		ime.text_buffer_select_all(buf)
+		if ed != nil {
+			ed.affinity = .Downstream
+			ed.has_goal_x = false
+		}
 		if ime.text_buffer_has_selection(buf) {
 			shell_clear_selection(sh)
 		}
 		sh.effects.dirty = true
 		return true
 	}
-	if exact_copy {
+
+	// 2. Copy: ⌘C (macOS) / Ctrl+C (Windows)
+	if mods == pri_mod && key_is(platform, ev.key_code, .C) {
 		sel := ime.text_buffer_selected_string(buf)
 		if len(sel) > 0 {
 			if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
 			sh.effects.clipboard_set = strings.clone(sel)
 			return true
 		}
-		// D8: With no input selection, copy active content selection (if any) without clobbering
-		// the clipboard when neither target has a selection.
+		// D8: With no input selection, copy active content selection (if any) without clobbering clipboard.
 		if shell_copy_content_selection(sh, store, now_s) {
 			return true
 		}
 		return true
 	}
-	if primary_mod && key_is(platform, ev.key_code, .V) {
+
+	// 3. Cut: ⌘X (macOS) / Ctrl+X (Windows) — no-op on clipboard when no selection
+	if mods == pri_mod && key_is(platform, ev.key_code, .X) {
+		if cut_txt, ok := ime.text_buffer_cut(buf, context.temp_allocator); ok {
+			if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
+			sh.effects.clipboard_set = strings.clone(cut_txt)
+			if ed != nil {
+				ed.affinity = .Downstream
+				ed.has_goal_x = false
+				ed.reveal_caret_pending = true
+			}
+			sh.effects.dirty = true
+		}
+		return true
+	}
+
+	// 4. Paste: ⌘V (macOS) / Ctrl+V (Windows)
+	if mods == pri_mod && key_is(platform, ev.key_code, .V) {
 		sh.effects.request_paste = true
 		return true
 	}
-	if key_is(platform, ev.key_code, .Backspace) {
-		ime.text_buffer_backspace(buf)
-		sh.effects.dirty = true
+
+	// 5. Undo: ⌘Z (macOS) / Ctrl+Z (Windows)
+	if mods == pri_mod && key_is(platform, ev.key_code, .Z) {
+		if ime.text_buffer_undo(buf) {
+			if ed != nil {
+				ed.affinity = .Downstream
+				ed.has_goal_x = false
+				ed.reveal_caret_pending = true
+			}
+			if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+			sh.effects.dirty = true
+		}
 		return true
 	}
-	if key_is(platform, ev.key_code, .Delete) {
-		ime.text_buffer_delete_forward(buf)
-		sh.effects.dirty = true
+
+	// 6. Redo: ⇧⌘Z (macOS) / Ctrl+Y or Ctrl+Shift+Z (Windows)
+	is_redo := (is_mac && mods == (MOD_META | MOD_SHIFT) && key_is(platform, ev.key_code, .Z)) ||
+	           (!is_mac && ((mods == MOD_CTRL && key_is(platform, ev.key_code, .Y)) ||
+	                        (mods == (MOD_CTRL | MOD_SHIFT) && key_is(platform, ev.key_code, .Z))))
+	if is_redo {
+		if ime.text_buffer_redo(buf) {
+			if ed != nil {
+				ed.affinity = .Downstream
+				ed.has_goal_x = false
+				ed.reveal_caret_pending = true
+			}
+			if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+			sh.effects.dirty = true
+		}
 		return true
 	}
-	if key_is(platform, ev.key_code, .Left) {
-		ime.text_buffer_move_left(buf, shift)
-		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
-		sh.effects.dirty = true
+
+	// 7. Delete to Line Start: macOS ⌘⌫ only
+	if is_mac && mods == MOD_META && key_is(platform, ev.key_code, .Backspace) {
+		line_start := 0
+		if ed != nil {
+			ensure_editor_wrap_for_key(sh, ed, buf)
+			li, _ := editor_caret_line_and_x(&sh.ui, &ed.wrap, buf.cursor, ed.affinity)
+			if li >= 0 && li < len(ed.wrap.lines) {
+				line_start = int(ed.wrap.lines[li].start)
+			}
+		}
+		if ime.text_buffer_delete_to_line_start(buf, line_start) {
+			if ed != nil {
+				ed.affinity = .Downstream
+				ed.has_goal_x = false
+				ed.reveal_caret_pending = true
+			}
+			sh.effects.dirty = true
+		}
 		return true
 	}
-	if key_is(platform, ev.key_code, .Right) {
-		ime.text_buffer_move_right(buf, shift)
-		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
-		sh.effects.dirty = true
+
+	// 8. Delete Word Backward: ⌥⌫ (macOS) / Ctrl+Backspace (Windows)
+	word_del_mod: u32 = is_mac ? MOD_ALT : MOD_CTRL
+	if mods == word_del_mod && key_is(platform, ev.key_code, .Backspace) {
+		if ime.text_buffer_delete_word_backward(buf) {
+			if ed != nil {
+				ed.affinity = .Downstream
+				ed.has_goal_x = false
+				ed.reveal_caret_pending = true
+			}
+			sh.effects.dirty = true
+		}
 		return true
 	}
-	if key_is(platform, ev.key_code, .Home) {
+
+	// 9. Delete Word Forward: ⌥⌦ (macOS) / Ctrl+Delete (Windows)
+	if mods == word_del_mod && key_is(platform, ev.key_code, .Delete) {
+		if ime.text_buffer_delete_word_forward(buf, to_next_word_start = !is_mac) {
+			if ed != nil {
+				ed.affinity = .Downstream
+				ed.has_goal_x = false
+				ed.reveal_caret_pending = true
+			}
+			sh.effects.dirty = true
+		}
+		return true
+	}
+
+	// 10. Plain Backspace / Delete (unmodified or Shift)
+	if (mods == 0 || mods == MOD_SHIFT) && key_is(platform, ev.key_code, .Backspace) {
+		if ime.text_buffer_backspace(buf) {
+			if ed != nil {
+				ed.affinity = .Downstream
+				ed.has_goal_x = false
+				ed.reveal_caret_pending = true
+			}
+			sh.effects.dirty = true
+		}
+		return true
+	}
+	if (mods == 0 || mods == MOD_SHIFT) && key_is(platform, ev.key_code, .Delete) {
+		if ime.text_buffer_delete_forward(buf) {
+			if ed != nil {
+				ed.affinity = .Downstream
+				ed.has_goal_x = false
+				ed.reveal_caret_pending = true
+			}
+			sh.effects.dirty = true
+		}
+		return true
+	}
+
+	// 11. Document Start / End: ⌘↑ / ⌘↓ (macOS), Ctrl+Home / Ctrl+End (Windows), + Shift to select
+	is_doc_start := (is_mac && non_shift == MOD_META && key_is(platform, ev.key_code, .Up)) ||
+	                (!is_mac && non_shift == MOD_CTRL && key_is(platform, ev.key_code, .Home))
+	if is_doc_start {
 		ime.text_buffer_move_home(buf, shift)
+		if ed != nil {
+			ed.affinity = .Downstream
+			ed.has_goal_x = false
+			ed.reveal_caret_pending = true
+		}
 		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
 		sh.effects.dirty = true
 		return true
 	}
-	if key_is(platform, ev.key_code, .End) {
+
+	is_doc_end := (is_mac && non_shift == MOD_META && key_is(platform, ev.key_code, .Down)) ||
+	              (!is_mac && non_shift == MOD_CTRL && key_is(platform, ev.key_code, .End))
+	if is_doc_end {
 		ime.text_buffer_move_end(buf, shift)
+		if ed != nil {
+			ed.affinity = .Downstream
+			ed.has_goal_x = false
+			ed.reveal_caret_pending = true
+		}
 		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
 		sh.effects.dirty = true
 		return true
 	}
+
+	// 12. Visual Line Start / End:
+	// macOS: ⌘← / ⌘→, Home / End, ⌃A / ⌃E (+ Shift); Windows: Home / End (+ Shift)
+	is_line_start := (non_shift == 0 && key_is(platform, ev.key_code, .Home)) ||
+	                 (is_mac && non_shift == MOD_META && key_is(platform, ev.key_code, .Left)) ||
+	                 (is_mac && non_shift == MOD_CTRL && key_is(platform, ev.key_code, .A))
+	if is_line_start {
+		if ed != nil {
+			ensure_editor_wrap_for_key(sh, ed, buf)
+			li, _ := editor_caret_line_and_x(&sh.ui, &ed.wrap, buf.cursor, ed.affinity)
+			target := (li >= 0 && li < len(ed.wrap.lines)) ? int(ed.wrap.lines[li].start) : 0
+			ime.text_buffer_set_cursor(buf, target, shift)
+			ed.affinity = .Downstream
+			ed.has_goal_x = false
+			ed.reveal_caret_pending = true
+		} else {
+			ime.text_buffer_move_home(buf, shift)
+		}
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+		sh.effects.dirty = true
+		return true
+	}
+
+	is_line_end := (non_shift == 0 && key_is(platform, ev.key_code, .End)) ||
+	               (is_mac && non_shift == MOD_META && key_is(platform, ev.key_code, .Right)) ||
+	               (is_mac && non_shift == MOD_CTRL && key_is(platform, ev.key_code, .E))
+	if is_line_end {
+		if ed != nil {
+			ensure_editor_wrap_for_key(sh, ed, buf)
+			li, _ := editor_caret_line_and_x(&sh.ui, &ed.wrap, buf.cursor, ed.affinity)
+			if li >= 0 && li < len(ed.wrap.lines) {
+				ln := ed.wrap.lines[li]
+				target := int(ln.end)
+				ime.text_buffer_set_cursor(buf, target, shift)
+				// Stay at end of this visual line on soft-wrap boundaries!
+				if !ln.hard_break && li + 1 < len(ed.wrap.lines) && int(ed.wrap.lines[li + 1].start) == target {
+					ed.affinity = .Upstream
+				} else {
+					ed.affinity = .Downstream
+				}
+			} else {
+				ime.text_buffer_move_end(buf, shift)
+				ed.affinity = .Downstream
+			}
+			ed.has_goal_x = false
+			ed.reveal_caret_pending = true
+		} else {
+			ime.text_buffer_move_end(buf, shift)
+		}
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+		sh.effects.dirty = true
+		return true
+	}
+
+	// 13. Word Left / Right: ⌥← / ⌥→ (macOS, word end) vs Ctrl+← / Ctrl+→ (Windows, next word start)
+	if non_shift == word_del_mod && key_is(platform, ev.key_code, .Left) {
+		ime.text_buffer_move_word_left(buf, shift)
+		if ed != nil {
+			ed.affinity = .Downstream
+			ed.has_goal_x = false
+			ed.reveal_caret_pending = true
+		}
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+		sh.effects.dirty = true
+		return true
+	}
+	if non_shift == word_del_mod && key_is(platform, ev.key_code, .Right) {
+		ime.text_buffer_move_word_right(buf, shift, to_next_word_start = !is_mac)
+		if ed != nil {
+			ed.affinity = .Downstream
+			ed.has_goal_x = false
+			ed.reveal_caret_pending = true
+		}
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+		sh.effects.dirty = true
+		return true
+	}
+
+	// 14. Vertical Visual-Line Navigation: ↑ / ↓ (+ Shift) for multi-line editors only
+	if ed != nil && non_shift == 0 && (key_is(platform, ev.key_code, .Up) || key_is(platform, ev.key_code, .Down)) {
+		going_up := key_is(platform, ev.key_code, .Up)
+		ensure_editor_wrap_for_key(sh, ed, buf)
+		cur_line, cur_x := editor_caret_line_and_x(&sh.ui, &ed.wrap, buf.cursor, ed.affinity)
+		if !ed.has_goal_x {
+			ed.goal_x = cur_x
+			ed.has_goal_x = true
+		}
+		if going_up {
+			if cur_line <= 0 {
+				ime.text_buffer_move_home(buf, shift)
+				ed.affinity = .Downstream
+			} else {
+				target_li := cur_line - 1
+				hit_byte, hit_aff, _ := editor_hit_test_local(&sh.ui, &ed.wrap, ed.goal_x, f32(target_li) * EDITOR_LINE_H_DP + EDITOR_LINE_H_DP * 0.5)
+				ime.text_buffer_set_cursor(buf, hit_byte, shift)
+				ed.affinity = hit_aff
+			}
+		} else {
+			if cur_line >= len(ed.wrap.lines) - 1 {
+				ime.text_buffer_move_end(buf, shift)
+				ed.affinity = .Downstream
+			} else {
+				target_li := cur_line + 1
+				hit_byte, hit_aff, _ := editor_hit_test_local(&sh.ui, &ed.wrap, ed.goal_x, f32(target_li) * EDITOR_LINE_H_DP + EDITOR_LINE_H_DP * 0.5)
+				ime.text_buffer_set_cursor(buf, hit_byte, shift)
+				ed.affinity = hit_aff
+			}
+		}
+		ed.reveal_caret_pending = true
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+		sh.effects.dirty = true
+		return true
+	}
+
+	// 15. Character Left / Right: ← / → (+ Shift)
+	if non_shift == 0 && key_is(platform, ev.key_code, .Left) {
+		ime.text_buffer_move_left(buf, shift)
+		if ed != nil {
+			ed.affinity = .Downstream
+			ed.has_goal_x = false
+			ed.reveal_caret_pending = true
+		}
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+		sh.effects.dirty = true
+		return true
+	}
+	if non_shift == 0 && key_is(platform, ev.key_code, .Right) {
+		ime.text_buffer_move_right(buf, shift)
+		if ed != nil {
+			ed.affinity = .Downstream
+			ed.has_goal_x = false
+			ed.reveal_caret_pending = true
+		}
+		if ime.text_buffer_has_selection(buf) do shell_clear_selection(sh)
+		sh.effects.dirty = true
+		return true
+	}
+
 	return false
 }
 
-// V7: Single-line text inputs replace `\r\n`, `\n`, and `\r` with a single ASCII space each.
-sanitize_single_line_text :: proc(s: string, allocator := context.temp_allocator) -> string {
-	has_nl := false
-	for i := 0; i < len(s); i += 1 {
-		if s[i] == '\n' || s[i] == '\r' {
-			has_nl = true
+// A8: Multi-line text inputs normalize `\r\n` and standalone `\r` to `\n`,
+// keep `\n` and `\t`, and strip all other ASCII/C1 control characters.
+sanitize_multiline_text :: proc(s: string, allocator := context.temp_allocator) -> string {
+	needs_clean := false
+	for r in s {
+		if r == '\r' || (r < 0x20 && r != '\n' && r != '\t') || r == 0x7F || (r >= 0x80 && r <= 0x9F) {
+			needs_clean = true
 			break
 		}
 	}
-	if !has_nl do return s
+	if !needs_clean do return s
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	i := 0
+	for i < len(s) {
+		ch := s[i]
+		if ch == '\r' {
+			strings.write_byte(&b, '\n')
+			if i + 1 < len(s) && s[i + 1] == '\n' {
+				i += 2
+			} else {
+				i += 1
+			}
+			continue
+		}
+		if ch < 0x80 {
+			if ch == '\n' || ch == '\t' || (ch >= 0x20 && ch != 0x7F) {
+				strings.write_byte(&b, ch)
+			}
+			i += 1
+			continue
+		}
+		// Decode multi-byte UTF-8 rune
+		r: rune
+		for dec in s[i:] {
+			r = dec
+			break
+		}
+		rlen := 1
+		if ch >= 0xF0 {
+			rlen = min(4, len(s) - i)
+		} else if ch >= 0xE0 {
+			rlen = min(3, len(s) - i)
+		} else if ch >= 0xC0 {
+			rlen = min(2, len(s) - i)
+		}
+		if !(r >= 0x80 && r <= 0x9F) {
+			strings.write_string(&b, s[i : i + rlen])
+		}
+		i += rlen
+	}
+	return strings.to_string(b)
+}
+
+// V7: Single-line text inputs (Command Palette, Menu Search) replace `\r\n`, `\n`, `\r` with a space
+// and strip other control characters.
+sanitize_single_line_text :: proc(s: string, allocator := context.temp_allocator) -> string {
+	needs_clean := false
+	for i := 0; i < len(s); i += 1 {
+		ch := s[i]
+		if ch < 0x20 || ch == 0x7F {
+			needs_clean = true
+			break
+		}
+	}
+	if !needs_clean do return s
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	for i := 0; i < len(s); i += 1 {
@@ -5279,14 +5885,14 @@ sanitize_single_line_text :: proc(s: string, allocator := context.temp_allocator
 			}
 		} else if ch == '\n' {
 			strings.write_byte(&b, ' ')
-		} else {
+		} else if ch >= 0x20 && ch != 0x7F {
 			strings.write_byte(&b, ch)
 		}
 	}
 	return strings.to_string(b)
 }
 
-shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: string) {
+shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: string, source: ime.Edit_Source = .Typing) {
 	if len(utf8_text) == 0 do return
 	shell_sync_ime_target(sh, store)
 	switch shell_active_text_target(sh, store) {
@@ -5297,15 +5903,22 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 		sh.effects.dirty = true
 	case .Palette:
 		clean := sanitize_single_line_text(utf8_text)
-		ime.text_buffer_insert(&sh.palette.query, clean)
-		palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
-		sh.effects.dirty = true
+		if len(clean) > 0 {
+			ime.text_buffer_insert(&sh.palette.query, clean, source)
+			palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
+			sh.effects.dirty = true
+		}
 	case .Inbox_Answer:
 		if draft, ok := shell_focused_answer_draft(sh, store); ok {
-			clean := sanitize_single_line_text(utf8_text)
-			ime.text_buffer_insert(&draft.text, clean)
-			request_draft_set_error(draft, "")
-			sh.effects.dirty = true
+			clean := sanitize_multiline_text(utf8_text)
+			if len(clean) > 0 {
+				ime.text_buffer_insert(&draft.text, clean, source)
+				draft.editor.affinity = .Downstream
+				draft.editor.has_goal_x = false
+				draft.editor.reveal_caret_pending = true
+				request_draft_set_error(draft, "")
+				sh.effects.dirty = true
+			}
 		}
 	case .Composer:
 		shell_sync_composer_draft(sh, store)
@@ -5313,8 +5926,14 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 			sh.composer_focused = true
 			sh.composer_restore_focus = false
 		}
-		ime.text_buffer_insert(&sh.composer, utf8_text)
-		sh.effects.dirty = true
+		clean := sanitize_multiline_text(utf8_text)
+		if len(clean) > 0 {
+			ime.text_buffer_insert(&sh.composer, clean, source)
+			sh.composer_editor.affinity = .Downstream
+			sh.composer_editor.has_goal_x = false
+			sh.composer_editor.reveal_caret_pending = true
+			sh.effects.dirty = true
+		}
 	case .None:
 	}
 }
@@ -5323,6 +5942,11 @@ shell_ime_compose :: proc(sh: ^Shell, store: ^proto.Stream_Store, marked_utf8: s
 	shell_sync_ime_target(sh, store)
 	if shell_active_text_target(sh, store) == .None {
 		ime.composition_destroy(&sh.ime_comp)
+		// A6: Non-empty composition arriving when no text input accepts text must tell host to cancel OS IME.
+		if len(marked_utf8) > 0 {
+			sh.effects.ime_cancel = true
+			sh.effects.dirty = true
+		}
 		return
 	}
 	ime.composition_set(&sh.ime_comp, marked_utf8, sel_start, sel_len)
@@ -5350,8 +5974,11 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 		sh.effects.dirty = true
 	case .Inbox_Answer:
 		if draft, ok := shell_focused_answer_draft(sh, store); ok {
-			clean := sanitize_single_line_text(committed_utf8)
+			clean := sanitize_multiline_text(committed_utf8)
 			ime.composition_commit(&sh.ime_comp, &draft.text, clean)
+			draft.editor.affinity = .Downstream
+			draft.editor.has_goal_x = false
+			draft.editor.reveal_caret_pending = true
 			request_draft_set_error(draft, "")
 			sh.effects.dirty = true
 		} else {
@@ -5363,7 +5990,11 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 			sh.composer_focused = true
 			sh.composer_restore_focus = false
 		}
-		ime.composition_commit(&sh.ime_comp, &sh.composer, committed_utf8)
+		clean := sanitize_multiline_text(committed_utf8)
+		ime.composition_commit(&sh.ime_comp, &sh.composer, clean)
+		sh.composer_editor.affinity = .Downstream
+		sh.composer_editor.has_goal_x = false
+		sh.composer_editor.reveal_caret_pending = true
 		sh.effects.dirty = true
 	case .None:
 		ime.composition_destroy(&sh.ime_comp)
@@ -5508,7 +6139,7 @@ handle_titlebar_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Titl
 		}
 		sh.effects.dirty = true
 	case .Open_Palette:
-		ime.composition_destroy(&sh.ime_comp)
+		shell_cancel_ime_composition(sh)
 		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 		sh.effects.dirty = true
 	case .Toggle_Rail:
@@ -5535,7 +6166,7 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 	case .New_Session:
 		open_new_session_page(sh, store)
 	case .Open_Command_Palette:
-		ime.composition_destroy(&sh.ime_comp)
+		shell_cancel_ime_composition(sh)
 		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 	case .Open_Inbox:
 		navigate_to_route(sh, store, proto.route_inbox())
@@ -5633,7 +6264,7 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		restore := menu_close(&sh.menu)
 		if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
 		dropdown_close(&sh.dropdown)
-		ime.composition_destroy(&sh.ime_comp)
+		shell_cancel_ime_composition(sh)
 		palette_open_rename(&sh.palette, now_s, sh.theme.id, sid, store, &sh.catalog, &sh.i18n)
 		shell_sync_composer_visibility(sh, store)
 	case .Open_Pane_View:
@@ -5987,9 +6618,13 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	if sent {
 		ime.text_buffer_clear(&sh.composer)
 		if shell_active_text_target(sh, store) == .Composer {
-			ime.composition_destroy(&sh.ime_comp)
+			shell_cancel_ime_composition(sh)
 		}
-		sh.composer_scroll_x = 0
+		sh.composer_editor.scroll_y = 0
+		sh.composer_editor.restore_scroll_y = true
+		sh.composer_editor.affinity = .Downstream
+		sh.composer_editor.has_goal_x = false
+		sh.composer_editor.scroll_sync_valid = false
 		if len(target_key) > 0 {
 			if d, ok := &sh.drafts[target_key]; ok {
 				if len(d.text) > 0 {
@@ -5998,7 +6633,8 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 				}
 				d.cursor = 0
 				d.anchor = 0
-				d.scroll_x = 0
+				d.scroll_y = 0
+				ime.undo_history_clear(&d.history)
 				draft_clear_restored(d)
 			}
 		}

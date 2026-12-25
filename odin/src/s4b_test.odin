@@ -796,17 +796,18 @@ test_s4b_b4_answer_focus_ime_jk_esc_and_composer_isolation :: proc(t: ^testing.T
 	testing.expect_value(t, v.shell.focused_answer_request_id, "req_1")
 	testing.expect(t, !v.shell.composer_focused)
 
-	// V7 newline sanitization on insert & IME commit
+	// S6-A A8: Multi-line answer input preserves newlines (normalizing \r\n -> \n).
 	view_insert_text(v, "line1\r\nline2\n")
 	draft1 := ui.shell_get_request_draft(&v.shell, "req_1")
-	testing.expect_value(t, ime.text_buffer_string(&draft1.text), "line1 line2 ")
+	testing.expect_value(t, ime.text_buffer_string(&draft1.text), "line1\nline2\n")
 
-	// IME composition active -> Enter must NOT submit
+	// IME composition active -> Cmd/Ctrl+Enter must NOT submit
+	submit_mod: u32 = (v.store.host_ctx.platform == .MacOS || (v.store.host_ctx.platform == .Unknown && ODIN_OS == .Darwin)) ? 8 : 2
 	view_set_ime_composition(v, "zhong", 0, 5)
 	s4a_clear_mock(&mock)
-	_ = s4a_send_key(v, .Enter)
+	_ = s4a_send_key(v, .Enter, submit_mod)
 	_, _, sent_ime := s4a_extract_last_call(&mock, "inbox.respond")
-	testing.expect(t, !sent_ime, "B4: Enter during active IME composition must NOT submit")
+	testing.expect(t, !sent_ime, "B4: Cmd/Ctrl+Enter during active IME composition must NOT submit")
 
 	// Esc blurs answer input and cancels active IME composition
 	_ = s4a_send_key(v, .Escape)
@@ -821,16 +822,16 @@ test_s4b_b4_answer_focus_ime_jk_esc_and_composer_isolation :: proc(t: ^testing.T
 	testing.expect(t, !s4a_send_key(v, .J), "B4: J must not navigate Inbox while answer box is focused")
 	testing.expect_value(t, v.shell.inbox_selected_id, "req_1")
 	view_insert_text(v, "j")
-	testing.expect_value(t, ime.text_buffer_string(&draft1.text), "line1 line2 j")
+	testing.expect_value(t, ime.text_buffer_string(&draft1.text), "line1\nline2\nj")
 
-	// IME commit + Enter submits cleanly!
+	// IME commit + Cmd/Ctrl+Enter submits cleanly!
 	view_set_ime_composition(v, "wen", 0, 3)
 	view_commit_ime_text(v, "文\n字")
-	testing.expect_value(t, ime.text_buffer_string(&draft1.text), "line1 line2 j文 字")
+	testing.expect_value(t, ime.text_buffer_string(&draft1.text), "line1\nline2\nj文\n字")
 	s4a_clear_mock(&mock)
-	_ = s4a_send_key(v, .Enter)
+	_ = s4a_send_key(v, .Enter, submit_mod)
 	_, payload, sent_enter := s4a_extract_last_call(&mock, "inbox.respond")
-	testing.expect(t, sent_enter && strings.contains(payload, `"note":"line1 line2 j文 字"`), "B4: Enter must submit valid answer")
+	testing.expect(t, sent_enter && strings.contains(payload, `"note":"line1\nline2\nj文\n字"`), "B4/S6-A: Cmd/Ctrl+Enter must submit valid answer")
 	testing.expect_value(t, v.shell.focused_answer_request_id, "")
 
 	// Unfocused J now navigates to req_2, and static UI settles to zero idle frames

@@ -2,6 +2,7 @@ package pi_odin
 
 import "base:runtime"
 import "core:c"
+import "core:mem"
 
 // C ABI v1 bindings matching `odin/abi/pi_odin.h` (Frozen Contract Baseline 529b6c6).
 // Every struct layout, enum size, and exported symbol is 1:1 binary compatible with C11 / C++20.
@@ -63,6 +64,7 @@ Host_Callbacks :: struct {
 	open_external:     proc "c" (user_data: rawptr, url: Str),
 	a11y_changed:      proc "c" (user_data: rawptr, view: ^View),
 	log:               proc "c" (user_data: rawptr, level: c.int32_t, msg: Str),
+	ime_cancel:        proc "c" (user_data: rawptr, view: ^View),
 }
 
 Pointer_Event :: struct {
@@ -99,10 +101,11 @@ when size_of(rawptr) == 8 {
 	#assert(size_of(Surface_Desc) == 32)
 	#assert(offset_of(Surface_Desc, native_handle) == 8)
 	#assert(offset_of(Surface_Desc, width) == 16)
-	#assert(size_of(Host_Callbacks) == 104)
+	#assert(size_of(Host_Callbacks) == 112)
 	#assert(offset_of(Host_Callbacks, user_data) == 8)
 	#assert(offset_of(Host_Callbacks, request_frame) == 16)
 	#assert(offset_of(Host_Callbacks, log) == 96)
+	#assert(offset_of(Host_Callbacks, ime_cancel) == 104)
 	#assert(size_of(Pointer_Event) == 56)
 	#assert(offset_of(Pointer_Event, timestamp_sec) == 48)
 	#assert(size_of(Key_Event) == 24)
@@ -114,13 +117,20 @@ pi_odin_abi_version :: proc "c" () -> u32 {
 	return ABI_VERSION
 }
 
+// Minimum v1 host struct size (original ABI v1 layout prior to trailing optional callbacks).
+HOST_CALLBACKS_MIN_SIZE :: u32(offset_of(Host_Callbacks, ime_cancel))
+
 @(export, link_name = "pi_odin_engine_create")
 pi_odin_engine_create :: proc "c" (host: ^Host_Callbacks) -> ^Engine {
 	context = runtime.default_context()
-	if host == nil || host.struct_size < size_of(Host_Callbacks) {
+	if host == nil || host.struct_size < HOST_CALLBACKS_MIN_SIZE {
 		return nil
 	}
-	return engine_create(host^)
+	copied: Host_Callbacks
+	copy_len := min(int(host.struct_size), size_of(Host_Callbacks))
+	mem.copy(&copied, host, copy_len)
+	copied.struct_size = u32(size_of(Host_Callbacks))
+	return engine_create(copied)
 }
 
 @(export, link_name = "pi_odin_engine_destroy")

@@ -25,6 +25,7 @@ interface IOdinHostSink
 	void OnTitlebarControls(OdinCssRect[] rects);
 	void OnSetCursor(OdinNative.CursorKind cursor);
 	void OnImeCaret(OdinCssRect caret);
+	void OnImeCancel();
 	void OnA11yChanged();
 }
 
@@ -297,6 +298,7 @@ sealed partial class OdinBridge : IDisposable
 				OpenExternal = &OnOpenExternalNative,
 				A11yChanged = &OnA11yChangedNative,
 				Log = &OnLogNative,
+				ImeCancel = &OnImeCancelNative,
 			};
 			nint created = OdinNative.pi_odin_engine_create(in host);
 			if (created != 0)
@@ -520,6 +522,16 @@ sealed partial class OdinBridge : IDisposable
 	{
 		string tag = level switch { 0 => "DBG", 1 => "INF", 2 => "WRN", 3 => "ERR", _ => "LOG" };
 		OdinLayer.LogDiag($"[native:{tag}] {ReadUtf8(msg)}");
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+	static void OnImeCancelNative(nint _userData, nint viewHandle)
+	{
+		if (Lookup(viewHandle) is not { } bridge) return;
+		bridge.sink.Dispatcher.TryEnqueue(() =>
+		{
+			if (!bridge.disposed) bridge.sink.OnImeCancel();
+		});
 	}
 
 	[LibraryImport("user32.dll")]

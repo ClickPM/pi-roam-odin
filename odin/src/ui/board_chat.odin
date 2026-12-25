@@ -484,45 +484,51 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	comp_card := ui_make_box_s(&sh.ui, "##composer_card", {.Clickable, .Draw_Background, .Draw_Border})
 	comp_card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	comp_card.style.direction = .Y
-	comp_card.style.padding = {12.0, 9.0, 9.0, 8.0}
+	comp_card.style.padding = {12.0, 10.0, 8.0, 8.0}
 	comp_card.style.gap = 6.0
 	comp_card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
 	comp_card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.05)
 	comp_card.style.border_color = comp_active ? sh.theme.outline_color : sh.theme.divider_color
 	comp_card.style.border_width = 1.0
 	csig := ui_signal_from_box(&sh.ui, comp_card)
-	if csig.pressed {
+	if csig.pressed && sh.ui.mouse_pressed[1] {
 		shell_blur_inbox_answer(sh)
 		sh.composer_focused = true
+		sh.composer_restore_focus = false
 		sh.effects.dirty = true
 	}
 	ui_push_parent(&sh.ui, comp_card)
 
-	// Editable text input with native CJK IME pre-edit & live caret reporting
-	ed := ui_make_box_s(&sh.ui, "##composer_input", {.Text_Input, .Clickable, .Focusable, .Clip})
+	// S6-A A3: Multi-line editable text input (24dp single-line .. 180dp max / 40% short pane >= 64dp)
+	pane_h := max(160.0, sh.win_h - sh.titlebar.height_dp - PANE_MARGIN_DP * 2.0)
+	max_ed_h := editor_max_height_for_pane(pane_h)
+	ed := ui_make_box_s(&sh.ui, "##composer_input", {.Text_Input, .Clickable, .Focusable, .Scroll_Y, .Clip})
 	ed.role = .Textbox
 	ed.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Composer_Message_Label))
 	ed.aria.value_text = ui_frame_string(&sh.ui, ime.text_buffer_string(&sh.composer))
 	ed.a11y_id = a11y.NODE_COMPOSER_INPUT
-	ed.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
-	ed.style.padding = {2.0, 4.0, 2.0, 4.0}
+	ed.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+	ed.style.min_size = {0, COMPOSER_MIN_H_DP}
+	ed.style.max_size = {0, max_ed_h}
+	ed.style.direction = .Y
+	ed.style.padding = {0.0, 2.0, 10.0, 2.0}
 	ed.style.cursor = .IBeam
+
+	if sh.composer_editor.restore_scroll_y || ed.first_frame_touched == sh.ui.frame_index {
+		ed.scroll.y = sh.composer_editor.scroll_y
+		ed.scroll_target.y = sh.composer_editor.scroll_y
+		sh.composer_editor.restore_scroll_y = false
+	}
+
+	ui_push_parent(&sh.ui, ed)
+	ed_sp := ui_make_box_s(&sh.ui, "##composer_input_sp", {.No_Touchy})
+	ed_sp.style.size = {ui_px(1.0, 1.0), ui_px(EDITOR_LINE_H_DP, 1.0)}
+	ui_pop_parent(&sh.ui)
+
 	esig := ui_signal_from_box(&sh.ui, ed)
-	if esig.pressed {
-		shell_blur_inbox_answer(sh)
-		sh.composer_focused = true
-		if !rect_is_empty(ed.rect) {
-			local_x := sh.ui.mouse.x - (ed.rect.x0 + ed.style.padding[0]) + sh.composer_scroll_x
-			hit_off := ui_text_input_hit_byte_offset(&sh.ui, ime.text_buffer_string(&sh.composer), UI_Font_Spec{size_dp = 12.0}, local_x)
-			if sh.ui.mouse_pressed[1] {
-				ime.composition_destroy(&sh.ime_comp)
-				sh.composer.cursor = hit_off
-				sh.composer.anchor = hit_off
-			} else if sh.ui.mouse_down[1] {
-				sh.composer.cursor = hit_off
-			}
-			sh.effects.dirty = true
-		}
+	if esig.pressed && sh.ui.mouse_pressed[1] {
+		shell_handle_editor_press(sh, store, &sh.composer_editor, &sh.composer, ed, is_composer = true, answer_req_id = "")
+		comp_active = sh.composer_focused && !has_modal
 	}
 	if comp_active {
 		sh.ui.focus_key = ed.key
@@ -538,18 +544,21 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		placeholder = shell_tr(sh, .Composer_Placeholder)
 	}
 
-	sh.composer_draw = Text_Input_Draw_Data{
+	sh.composer_editor.draw_data = Multiline_Editor_Draw_Data{
+		state       = &sh.composer_editor,
 		buf         = &sh.composer,
-		comp        = has_modal ? nil : &sh.ime_comp,
+		comp        = comp_active ? &sh.ime_comp : nil,
 		theme       = &sh.theme,
 		placeholder = ui_frame_string(&sh.ui, placeholder),
-		font_size   = 12.0,
+		font_size   = EDITOR_FONT_SIZE_DP,
 		focused     = comp_active,
-		caret_out   = has_modal ? nil : &sh.live_caret,
-		scroll_x    = &sh.composer_scroll_x,
+		caret_out   = comp_active ? &sh.live_caret : nil,
 	}
-	ed.custom_draw = ui_text_input_custom_draw
-	ed.custom_user = &sh.composer_draw
+	ed.measure_height = ui_multiline_editor_measure_height
+	ed.measure_user = &sh.composer_editor.draw_data
+	ed.custom_draw = ui_multiline_editor_custom_draw
+	ed.custom_user = &sh.composer_editor.draw_data
+	sh.composer_editor.last_box = ed
 	sh.composer_text_rect = ed.rect
 
 	// Composer Action Bar (spacer, Stop when busy, Send / Send Mode split button)
@@ -972,6 +981,7 @@ shell_quote_text_into_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, t
 	if len(text) == 0 do return
 	shell_blur_inbox_answer(sh)
 	shell_sync_composer_draft(sh, store)
+	shell_cancel_ime_composition(sh)
 	quoted := build_quoted_reply(text)
 	cur_txt := ime.text_buffer_string(&sh.composer)
 	lo, _ := ime.text_buffer_selection_range(&sh.composer)
@@ -981,7 +991,7 @@ shell_quote_text_into_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, t
 	}
 	sh.composer_focused = true
 	sh.composer_restore_focus = false
-	shell_insert_text(sh, store, to_insert)
+	shell_insert_text(sh, store, to_insert, .Quote)
 	sh.effects.dirty = true
 }
 

@@ -112,6 +112,9 @@ typedef struct pi_odin_host {
 
 	/* Structured diagnostic logging (`0=debug, 1=info, 2=warn, 3=error`). */
 	void (*log)(void *user_data, int32_t level, pi_odin_str msg);
+
+	/* Notifies the host that Odin discarded active IME composition so OS IME cancels without committing. */
+	void (*ime_cancel)(void *user_data, pi_odin_view *view);
 } pi_odin_host;
 
 typedef struct pi_odin_pointer {

@@ -25,6 +25,7 @@ protocol OdinViewDelegate: AnyObject {
 	func titlebarControls(_ rects: [CGRect], for view: any OdinViewAPI)
 	func setCursor(_ cursor: OdinCursor, for view: any OdinViewAPI)
 	func imeCaret(_ rect: CGRect, for view: any OdinViewAPI)
+	func imeCancel(for view: any OdinViewAPI)
 	func a11yChanged(for view: any OdinViewAPI)
 }
 
@@ -189,6 +190,11 @@ final class OdinEngine {
 				case 2: log.warning("\(text, privacy: .public)")
 				case 3: log.error("\(text, privacy: .public)")
 				default: log.info("\(text, privacy: .public)")
+				}
+			}
+			host.ime_cancel = { _, view in
+				MainActor.assumeIsolated {
+					OdinEngine.route(view) { delegate, api in delegate.imeCancel(for: api) }
 				}
 			}
 			handle = pi_odin_engine_create(&host)

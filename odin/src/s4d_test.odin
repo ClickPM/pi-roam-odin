@@ -31,13 +31,14 @@ test_s4d_x1_voluntary_leave_vs_passive_loss_answer_focus :: proc(t: ^testing.T) 
 	}`)
 	_ = view_render_frame(v, 1.0)
 
-	// 1. Voluntary leave via Submit in Chat (Enter AND clicking Submit button) -> Composer immediately gets focus
+	// 1. Voluntary leave via Submit in Chat (Cmd/Ctrl+Enter AND clicking Submit button) -> Composer immediately gets focus
+	submit_mod: u32 = (v.store.host_ctx.platform == .MacOS || (v.store.host_ctx.platform == .Unknown && ODIN_OS == .Darwin)) ? 8 : 2
 	ui.shell_focus_inbox_answer(&v.shell, "req_sub")
 	view_insert_text(v, "my answer")
 	s4a_clear_mock(&mock)
-	_ = s4a_send_key(v, .Enter)
+	_ = s4a_send_key(v, .Enter, submit_mod)
 	_, _, sent_ans := s4a_extract_last_call(&mock, "inbox.respond")
-	testing.expect(t, sent_ans, "X1: Enter must submit answer")
+	testing.expect(t, sent_ans, "X1/S6-A: Cmd/Ctrl+Enter must submit answer")
 	testing.expect_value(t, v.shell.focused_answer_request_id, "")
 	testing.expect(t, v.shell.composer_focused, "X1: submitting answer in Chat must return focus to Composer")
 	view_insert_text(v, "after submit")
@@ -99,7 +100,7 @@ test_s4d_x1_voluntary_leave_vs_passive_loss_answer_focus :: proc(t: ^testing.T) 
 	_ = view_render_frame(v, 1.2)
 	ui.shell_focus_inbox_answer(&v.shell, "req_esc")
 	view_insert_text(v, "inbox reply")
-	_ = s4a_send_key(v, .Enter)
+	_ = s4a_send_key(v, .Enter, submit_mod)
 	testing.expect_value(t, v.shell.focused_answer_request_id, "")
 	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`)
 	_ = view_render_frame(v, 1.25)
@@ -654,7 +655,7 @@ test_s4d_y1_window_blur_preserves_composer_ime_and_unfocused_style :: proc(t: ^t
 	if comp_card != nil {
 		testing.expect_value(t, comp_card.style.border_color, v.shell.theme.divider_color)
 	}
-	testing.expect(t, !v.shell.composer_draw.focused, "Y1: caret and focus ring must render unfocused while window is blurred")
+	testing.expect(t, !v.shell.composer_editor.draw_data.focused, "Y1: caret and focus ring must render unfocused while window is blurred")
 	testing.expect(t, !more_blur, "Y1: blurred frame must stay idle")
 	testing.expect(t, v.shell.ime_comp.active && v.shell.ime_comp.marked == "pin", "Y1: rendering while blurred must preserve IME preedit")
 
@@ -668,7 +669,7 @@ test_s4d_y1_window_blur_preserves_composer_ime_and_unfocused_style :: proc(t: ^t
 	if comp_card != nil {
 		testing.expect_value(t, comp_card.style.border_color, v.shell.theme.divider_color)
 	}
-	testing.expect(t, !v.shell.composer_draw.focused, "Y1: caret must stay hidden after commit while window is still blurred")
+	testing.expect(t, !v.shell.composer_editor.draw_data.focused, "Y1: caret must stay hidden after commit while window is still blurred")
 	testing.expect(t, !more_after_commit, "Y1: blurred commit frame must stay idle")
 
 	view_set_focus(v, true)
@@ -681,7 +682,7 @@ test_s4d_y1_window_blur_preserves_composer_ime_and_unfocused_style :: proc(t: ^t
 	if comp_card != nil {
 		testing.expect_value(t, comp_card.style.border_color, v.shell.theme.outline_color)
 	}
-	testing.expect(t, v.shell.composer_draw.focused, "Y1: refocusing window must restore focused border and caret")
+	testing.expect(t, v.shell.composer_editor.draw_data.focused, "Y1: refocusing window must restore focused border and caret")
 	testing.expect(t, !more_refocus, "Y1: refocused frame must stay idle")
 
 	// 2. Windows LostFocus sequence: host cancels composition first, then blurs -> composition cleared, refocus resumes typing.
