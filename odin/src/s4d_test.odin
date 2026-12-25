@@ -605,3 +605,271 @@ test_s4d_x2_stop_disconnect_unconfirmed_dedup_order_and_cleanup :: proc(t: ^test
 	s4b_send_transcript_snap(v, `{"session":"ses_1","conversation":"c1","run":"stopped","entries":[{"id":"e1","role":"user","text":"Start"}],"queue":[]}`)
 	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "already withdrawn\nunconfirmed by stop")
 }
+
+// ============================================================================
+// S4 Closure Round 2 Regression Tests (Y1–Y3)
+// ============================================================================
+
+@(test)
+test_s4d_y1_window_blur_preserves_composer_ime_and_unfocused_style :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	eng, v := s4a_setup_two_sessions(&mock)
+	defer view_destroy(v)
+	defer engine_destroy(eng)
+
+	s4b_send_transcript_snap(v, `{"session":"ses_1","conversation":"c1","run":"idle","entries":[{"id":"e1","role":"user","text":"Hi"}]}`)
+	s4b_send_inbox_snap(v, `{
+		"unreadCount": 1,
+		"waiting": [{
+			"id": "req_y1",
+			"sessionId": "ses_1",
+			"sessionTitle": "Alpha Session",
+			"kind": "pi.things.question",
+			"title": "Q Y1",
+			"question": "Q Y1",
+			"canAnswer": true,
+			"anchor": {"session":"ses_1","conversation":"c1","entryId":"e1"},
+			"createdAt": 1766563500000
+		}],
+		"history": []
+	}`)
+	_ = view_render_frame(v, 6.0)
+
+	// 1. macOS sequence: Composer has focus & active IME preedit -> window blurs (didResignKey + resignFirstResponder)
+	//    -> IME preedit survives, committed text enters Composer, unfocused border/caret remain unfocused -> refocus continues typing.
+	testing.expect(t, v.shell.composer_focused)
+	view_insert_text(v, "ab")
+	view_set_ime_composition(v, "pin", 0, 3)
+	testing.expect(t, v.shell.ime_comp.active && v.shell.ime_comp.marked == "pin")
+
+	view_set_focus(v, false)
+	view_set_focus(v, false)
+	testing.expect(t, !v.shell.composer_focused, "Y1: Composer must report unfocused while window is blurred")
+	testing.expect(t, v.shell.ime_comp.active && v.shell.ime_comp.marked == "pin", "Y1: window blur must not cancel Composer IME preedit")
+
+	more_blur := view_render_frame(v, 6.05)
+	comp_card := s4a_find_box(v, "##composer_card")
+	testing.expect(t, comp_card != nil)
+	if comp_card != nil {
+		testing.expect_value(t, comp_card.style.border_color, v.shell.theme.divider_color)
+	}
+	testing.expect(t, !v.shell.composer_draw.focused, "Y1: caret and focus ring must render unfocused while window is blurred")
+	testing.expect(t, !more_blur, "Y1: blurred frame must stay idle")
+	testing.expect(t, v.shell.ime_comp.active && v.shell.ime_comp.marked == "pin", "Y1: rendering while blurred must preserve IME preedit")
+
+	view_commit_ime_text(v, "拼")
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "ab拼")
+	testing.expect(t, !v.shell.ime_comp.active && len(v.shell.ime_comp.marked) == 0)
+	testing.expect(t, !v.shell.composer_focused, "Y1: IME commit while window is blurred must keep Composer visually unfocused")
+
+	more_after_commit := view_render_frame(v, 6.10)
+	comp_card = s4a_find_box(v, "##composer_card")
+	if comp_card != nil {
+		testing.expect_value(t, comp_card.style.border_color, v.shell.theme.divider_color)
+	}
+	testing.expect(t, !v.shell.composer_draw.focused, "Y1: caret must stay hidden after commit while window is still blurred")
+	testing.expect(t, !more_after_commit, "Y1: blurred commit frame must stay idle")
+
+	view_set_focus(v, true)
+	testing.expect(t, v.shell.composer_focused, "Y1: refocusing window must restore Composer focus")
+	view_insert_text(v, "c")
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "ab拼c")
+
+	more_refocus := view_render_frame(v, 6.15)
+	comp_card = s4a_find_box(v, "##composer_card")
+	if comp_card != nil {
+		testing.expect_value(t, comp_card.style.border_color, v.shell.theme.outline_color)
+	}
+	testing.expect(t, v.shell.composer_draw.focused, "Y1: refocusing window must restore focused border and caret")
+	testing.expect(t, !more_refocus, "Y1: refocused frame must stay idle")
+
+	// 2. Windows LostFocus sequence: host cancels composition first, then blurs -> composition cleared, refocus resumes typing.
+	ime.text_buffer_clear(&v.shell.composer)
+	view_insert_text(v, "ab")
+	view_set_ime_composition(v, "pin", 0, 3)
+	view_set_ime_composition(v, "", 0, 0)
+	view_set_focus(v, false)
+	testing.expect(t, !v.shell.ime_comp.active && len(v.shell.ime_comp.marked) == 0)
+	view_set_focus(v, true)
+	view_insert_text(v, "c")
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "abc")
+
+	// 3. Answer box behavior remains unchanged across blur + commit + refocus.
+	ui.shell_focus_inbox_answer(&v.shell, "req_y1")
+	view_insert_text(v, "ab")
+	view_set_ime_composition(v, "pin", 0, 3)
+	view_set_focus(v, false)
+	testing.expect(t, v.shell.ime_comp.active && v.shell.ime_comp.marked == "pin")
+	view_commit_ime_text(v, "拼")
+	view_set_focus(v, true)
+	view_insert_text(v, "c")
+	dr := ui.shell_get_request_draft(&v.shell, "req_y1")
+	testing.expect(t, dr != nil)
+	if dr != nil {
+		testing.expect_value(t, ime.text_buffer_string(&dr.text), "ab拼c")
+	}
+	testing.expect_value(t, v.shell.focused_answer_request_id, "req_y1")
+
+	// 4. Passive loss MUST NOT become editable across blur/commit/refocus.
+	ime.text_buffer_clear(&v.shell.composer)
+	ime.text_buffer_insert(&v.shell.composer, "kept")
+	s4b_send_inbox_ops(v, `[{"op":"remove_inbox","id":"req_y1","unreadCount":0}]`)
+	_ = view_render_frame(v, 6.20)
+	testing.expect_value(t, v.shell.focused_answer_request_id, "")
+	testing.expect(t, !v.shell.composer_focused)
+
+	view_set_focus(v, false)
+	view_commit_ime_text(v, "dropped_blur")
+	view_insert_text(v, "dropped_blur_text")
+	view_set_focus(v, true)
+	testing.expect(t, !v.shell.composer_focused, "Y1: passive loss must stay unfocused after window blur+refocus")
+	view_insert_text(v, "dropped_refocus")
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "kept")
+	s4a_clear_mock(&mock)
+	_ = s4a_send_key(v, .Enter)
+	_, _, sent_after_passive := s4a_extract_last_call(&mock, "transcript.send")
+	testing.expect(t, !sent_after_passive, "Y1: Enter after passive loss + window switch must NOT send")
+}
+
+@(test)
+test_s4d_y2_page_or_session_change_clears_passive_loss_overlays_do_not :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	eng, v := s4a_setup_two_sessions(&mock)
+	defer view_destroy(v)
+	defer engine_destroy(eng)
+
+	s4b_send_transcript_snap(v, `{"session":"ses_1","conversation":"c1","run":"idle","entries":[{"id":"e1","role":"user","text":"Hi"}]}`)
+	s4b_send_inbox_snap(v, `{
+		"unreadCount": 3,
+		"waiting": [
+			{"id":"req_y2_a","sessionId":"ses_1","sessionTitle":"Alpha Session","kind":"pi.things.question","title":"Q A","question":"Q A","canAnswer":true,"anchor":{"session":"ses_1","conversation":"c1","entryId":"e1"},"createdAt":1766563500000},
+			{"id":"req_y2_b","sessionId":"ses_1","sessionTitle":"Alpha Session","kind":"pi.things.question","title":"Q B","question":"Q B","canAnswer":true,"anchor":{"session":"ses_1","conversation":"c1","entryId":"e1"},"createdAt":1766563510000},
+			{"id":"req_y2_c","sessionId":"ses_1","sessionTitle":"Alpha Session","kind":"pi.things.question","title":"Q C","question":"Q C","canAnswer":true,"anchor":{"session":"ses_1","conversation":"c1","entryId":"e1"},"createdAt":1766563520000}
+		],
+		"history": []
+	}`)
+	_ = view_render_frame(v, 7.0)
+
+	// 1. Passive loss on ses_1: overlays (Palette, Settings, Account) and window switch MUST NOT clear passive loss.
+	ime.text_buffer_clear(&v.shell.composer)
+	ime.text_buffer_insert(&v.shell.composer, "kept")
+	ui.shell_focus_inbox_answer(&v.shell, "req_y2_a")
+	s4b_send_inbox_ops(v, `[{"op":"remove_inbox","id":"req_y2_a","unreadCount":2}]`)
+	_ = view_render_frame(v, 7.05)
+	testing.expect(t, !v.shell.composer_focused)
+
+	// Palette open + close
+	_ = s4a_send_key(v, .K, 8)
+	_ = view_render_frame(v, 7.08)
+	_ = s4a_send_key(v, .Escape)
+	_ = view_render_frame(v, 7.10)
+	testing.expect(t, !v.shell.composer_focused, "Y2: Palette open/close must not clear passive loss")
+
+	// Settings open + close
+	_ = s4a_send_key(v, .Comma, 8)
+	_ = view_render_frame(v, 7.12)
+	testing.expect_value(t, v.store.route_kind, proto.Route_Kind.Settings_Center)
+	_ = s4a_send_key(v, .Escape)
+	_ = view_render_frame(v, 7.14)
+	testing.expect_value(t, v.store.route_kind, proto.Route_Kind.Coding_Session)
+	testing.expect(t, !v.shell.composer_focused, "Y2: Settings open/close must not clear passive loss")
+
+	// Account modal open + close
+	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app&modal=pi.chrome.me"}`)
+	_ = view_render_frame(v, 7.16)
+	testing.expect_value(t, v.store.route_kind, proto.Route_Kind.Account_Modal)
+	_ = s4a_send_key(v, .Escape)
+	_ = view_render_frame(v, 7.18)
+	testing.expect_value(t, v.store.route_kind, proto.Route_Kind.Coding_Session)
+	testing.expect(t, !v.shell.composer_focused, "Y2: Account modal open/close must not clear passive loss")
+
+	// Window blur + refocus
+	view_set_focus(v, false)
+	view_set_focus(v, true)
+	testing.expect(t, !v.shell.composer_focused, "Y2: window switch must not clear passive loss")
+	view_insert_text(v, "nope")
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "kept")
+	s4a_clear_mock(&mock)
+	_ = s4a_send_key(v, .Enter)
+	_, _, sent_same := s4a_extract_last_call(&mock, "transcript.send")
+	testing.expect(t, !sent_same, "Y2: Enter on same session after overlays/blur must still NOT send")
+
+	// 2. Switching to ses_2 clears passive loss and focuses ses_2 Composer immediately.
+	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`)
+	_ = view_render_frame(v, 7.20)
+	testing.expect(t, v.shell.composer_focused, "Y2: switching to another session must clear passive loss and focus Composer")
+	view_insert_text(v, "hello ses2")
+	testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "hello ses2")
+
+	// 3. Passive loss via canAnswer=false on ses_1 -> switch to Inbox (Composer hidden) -> return to ses_1 -> Composer gets focus.
+	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`)
+	_ = view_render_frame(v, 7.25)
+	ui.shell_focus_inbox_answer(&v.shell, "req_y2_b")
+	s4b_send_inbox_ops(v, `[{"op":"upsert_inbox","unreadCount":2,"item":{"id":"req_y2_b","sessionId":"ses_1","sessionTitle":"Alpha Session","kind":"pi.things.question","title":"Q B","question":"Q B","canAnswer":false,"anchor":{"session":"ses_1","conversation":"c1","entryId":"e1"},"createdAt":1766563510000}}]`)
+	_ = view_render_frame(v, 7.30)
+	testing.expect(t, !v.shell.composer_focused)
+
+	view_handle_page_message(v, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+	_ = view_render_frame(v, 7.35)
+	testing.expect(t, !v.shell.composer_focused)
+
+	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`)
+	_ = view_render_frame(v, 7.40)
+	testing.expect(t, v.shell.composer_focused, "Y2: leaving page for Inbox and returning must restore Composer focus")
+
+	// 4. Passive loss on Inbox -> navigate to ses_2 -> Composer gets focus.
+	view_handle_page_message(v, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+	ui.shell_set_inbox_selected_id(&v.shell, "req_y2_c")
+	_ = view_render_frame(v, 7.45)
+	ui.shell_focus_inbox_answer(&v.shell, "req_y2_c")
+	s4b_send_inbox_ops(v, `[{"op":"remove_inbox","id":"req_y2_c","unreadCount":1}]`)
+	_ = view_render_frame(v, 7.50)
+	testing.expect_value(t, v.shell.focused_answer_request_id, "")
+	testing.expect(t, !v.shell.composer_focused)
+
+	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`)
+	_ = view_render_frame(v, 7.55)
+	testing.expect(t, v.shell.composer_focused, "Y2: leaving Inbox after passive loss for Coding must focus Composer")
+
+	// 5. Passive loss on ses_1 -> switch to ses_2 while Composer is hidden (narrow Files pane) ->
+	//    arms restore so Composer gets focus once Chat becomes visible; switching panes on the SAME session does not.
+	s4b_send_inbox_snap(v, `{
+		"unreadCount": 1,
+		"waiting": [{
+			"id": "req_y2_d",
+			"sessionId": "ses_1",
+			"sessionTitle": "Alpha Session",
+			"kind": "pi.things.question",
+			"title": "Q D",
+			"question": "Q D",
+			"canAnswer": true,
+			"anchor": {"session":"ses_1","conversation":"c1","entryId":"e1"},
+			"createdAt": 1766563530000
+		}],
+		"history": []
+	}`)
+	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`)
+	_ = view_render_frame(v, 7.60)
+	ui.shell_focus_inbox_answer(&v.shell, "req_y2_d")
+	s4b_send_inbox_ops(v, `[{"op":"remove_inbox","id":"req_y2_d","unreadCount":0}]`)
+	_ = view_render_frame(v, 7.65)
+	testing.expect(t, !v.shell.composer_focused)
+
+	view_resize(v, 760, 800, 1.0)
+	ui.panes_open_tab(&v.shell.panes, .Files)
+	_ = view_render_frame(v, 7.70)
+	ui.panes_open_tab(&v.shell.panes, .Chat, 0)
+	_ = view_render_frame(v, 7.75)
+	testing.expect(t, !v.shell.composer_focused, "Y2: toggling panes on the same session must not clear passive loss")
+
+	ui.panes_open_tab(&v.shell.panes, .Files)
+	_ = view_render_frame(v, 7.80)
+	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`)
+	_ = view_render_frame(v, 7.85)
+	testing.expect(t, !v.shell.composer_focused, "Y2: Composer hidden in narrow Files pane must not focus immediately")
+	ui.panes_open_tab(&v.shell.panes, .Chat, 0)
+	_ = view_render_frame(v, 7.90)
+	testing.expect(t, v.shell.composer_focused, "Y2: Composer must get focus once Chat becomes visible on the new session")
+}

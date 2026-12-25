@@ -1097,8 +1097,7 @@ shell_put_back_draft :: proc(
 		shell_sync_answer_focus(sh, store)
 		// X3: Never steal focus or disturb IME composition while a request answer input holds focus.
 		if focus_composer && len(sh.focused_answer_request_id) == 0 && shell_composer_visible(sh, store) && !shell_has_blocking_overlay(sh, store) {
-			sh.composer_focused = true
-			sh.composer_restore_focus = false
+			shell_focus_composer_or_arm_restore(sh, store)
 		}
 		sh.effects.dirty = true
 	}
@@ -1437,12 +1436,8 @@ shell_blur_inbox_answer :: proc(sh: ^Shell) {
 	sh.effects.dirty = true
 }
 
-// X1 / X5: User voluntarily leaves a focused answer input (submit, Esc, option click, Decline, or page/session switch).
-// Hands focus to Composer when visible, or arms `composer_restore_focus` until Composer becomes visible.
-// No-op when no answer input currently holds focus so passive-loss state is never disturbed.
-shell_leave_inbox_answer :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
-	if len(sh.focused_answer_request_id) == 0 do return
-	shell_blur_inbox_answer(sh)
+@(private)
+shell_focus_composer_or_arm_restore :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if sh.window_focused && shell_composer_visible(sh, store) {
 		sh.composer_focused = true
 		sh.composer_restore_focus = false
@@ -1450,6 +1445,15 @@ shell_leave_inbox_answer :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		sh.composer_focused = false
 		sh.composer_restore_focus = true
 	}
+}
+
+// X1 / X5: User voluntarily leaves a focused answer input (submit, Esc, option click, Decline, or page/session switch).
+// Hands focus to Composer when visible, or arms `composer_restore_focus` until Composer becomes visible.
+// No-op when no answer input currently holds focus so passive-loss state is never disturbed.
+shell_leave_inbox_answer :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if len(sh.focused_answer_request_id) == 0 do return
+	shell_blur_inbox_answer(sh)
+	shell_focus_composer_or_arm_restore(sh, store)
 }
 
 shell_has_blocking_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
@@ -1535,7 +1539,9 @@ shell_active_text_target :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> Acti
 	if sh.palette.open do return .Palette
 	if shell_has_blocking_overlay(sh, store) do return .None
 	if _, ok := shell_focused_answer_draft(sh, store); ok do return .Inbox_Answer
-	if sh.composer_focused && shell_composer_visible(sh, store) do return .Composer
+	// Y1: Window blur is not a text-input switch; keep Composer as the IME target while unfocused
+	// when Composer held focus (`composer_restore_focus`) so late host commits still land in Composer.
+	if (sh.composer_focused || (!sh.window_focused && sh.composer_restore_focus)) && shell_composer_visible(sh, store) do return .Composer
 	return .None
 }
 
@@ -1820,6 +1826,10 @@ shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store
 	if page_kind != sh.last_answer_page_kind || page_session != sh.last_answer_page_session {
 		if len(sh.focused_answer_request_id) > 0 {
 			shell_leave_inbox_answer(sh, store)
+		} else if !sh.composer_focused && !sh.composer_restore_focus {
+			// Y2: Passive unfocused state only applies to the current page/session;
+			// navigating to a different underlying page or session restores Composer focus when visible.
+			shell_focus_composer_or_arm_restore(sh, store)
 		}
 		sh.last_answer_page_kind = page_kind
 		if len(sh.last_answer_page_session) > 0 {
@@ -4612,8 +4622,10 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 		}
 	case .Composer:
 		shell_sync_composer_draft(sh, store)
-		sh.composer_focused = true
-		sh.composer_restore_focus = false
+		if sh.window_focused {
+			sh.composer_focused = true
+			sh.composer_restore_focus = false
+		}
 		ime.text_buffer_insert(&sh.composer, utf8_text)
 		sh.effects.dirty = true
 	case .None:
@@ -4660,8 +4672,10 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 		}
 	case .Composer:
 		shell_sync_composer_draft(sh, store)
-		sh.composer_focused = true
-		sh.composer_restore_focus = false
+		if sh.window_focused {
+			sh.composer_focused = true
+			sh.composer_restore_focus = false
+		}
 		ime.composition_commit(&sh.ime_comp, &sh.composer, committed_utf8)
 		sh.effects.dirty = true
 	case .None:

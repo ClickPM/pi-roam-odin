@@ -582,6 +582,7 @@ view_commit_ime_text :: proc(v: ^View, text: string) {
 view_set_focus :: proc(v: ^View, focused: bool) {
 	v.focused = focused
 	v.shell.window_focused = focused
+	ui.shell_sync_answer_focus(&v.shell, &v.store)
 	if focused {
 		if len(v.shell.focused_answer_request_id) > 0 {
 			v.shell.composer_focused = false
@@ -604,6 +605,7 @@ view_set_focus :: proc(v: ^View, focused: bool) {
 		}
 	}
 	ui.shell_sync_ime_target(&v.shell, &v.store)
+	flush_shell_effects(v)
 	view_mark_dirty(v)
 }
 

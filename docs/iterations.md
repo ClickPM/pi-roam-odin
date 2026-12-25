@@ -954,13 +954,13 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 来自审查 `7eea7fc`，都已用探针复现，并与 `fc1708f` 对比确认是 S4-C 引入的。
 
-- [ ] **Y1 切到别的程序时，Composer 里没选完的拼音丢了** — `shell_active_text_target`、`view_set_focus`、`shell_sync_ime_target`
+- [x] **Y1 切到别的程序时，Composer 里没选完的拼音丢了** — `shell_active_text_target`、`view_set_focus`、`shell_sync_ime_target`
   - 复现：Composer 组字期间窗口失去焦点，再收到上屏的文字，结果是 `abc`；`fc1708f` 与现在的答复框都是 `ab拼c`。macOS 宿主先发失去焦点，AppKit 再让输入法上屏，这次上屏被丢掉。
   - 窗口失去焦点不算换输入框：组字保留，此时上屏的文字进原来的输入框，Composer 与答复框一致。窗口重新获得焦点后继续输入。Windows 宿主会先主动取消组字，行为不变。
-- [ ] **Y2 被动失去焦点后换会话，打字没有反应** — `shell_on_route_or_session_changed`
+- [x] **Y2 被动失去焦点后换会话，打字没有反应** — `shell_on_route_or_session_changed`
   - 复现：正在答复时请求被别人处理，然后打开另一个会话打字，没有输入框收到，要点一下 Composer 才行。
   - "被动失去后不交给 Composer"只管当前页面。用户换到别的页面或会话之后，Composer 可见就得到焦点，不可见就等可见时得到。在原页面上仍按 X1，切换窗口、开关弹层都不算换页面。
-- [ ] **Y3 测试**：Y1、Y2 各有回归测试，先确认在修复前会失败；X1、X4 的现有断言不变。
+- [x] **Y3 测试**：Y1、Y2 各有回归测试，先确认在修复前会失败；X1、X4 的现有断言不变。
 
 **完成标准**
 1. 切换模型后，经典模式显示相同模型，下一次运行确由新模型执行。
