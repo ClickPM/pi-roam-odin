@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（T1–T5）的代码已完成。S1 与 S2 仅差真机验收。
-> **基线**：代码基于 `df6c1e5`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（`e69cd87`）的代码已完成。S1–S3 仅差真机验收。S4 未开始。
+> **基线**：代码基于 `e69cd87`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -104,7 +104,7 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 | 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 50 / 50（39 项服务端/适配器/fixture/真实 Pi + 11 项页面，覆盖 23 份跨端共享 fixture，含 8 项真实 Pi 测试与 T1–T5/R1–R3 并发时序、参数边界与引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（13 suites，链接当日重编的静态库） |
 | `visual-review` | 78 / 78 帧通过（en / zh-Hans 各 39 帧；场景 38–39 改由重试加新 `snap` 恢复就绪态，4 张截图均已重新核验） |
-| CI（`.github/workflows/ci.yml`） | `a0823f5`（S3-3）：Windows、插件（含真实 Pi 测试）、零分叉通过；macOS 没有分到 runner。S3 收尾提交的结果见下次更新 |
+| CI（`.github/workflows/ci.yml`） | `e69cd87`（S3 收尾）：四个任务全部通过，无跳过。Windows（Odin 100 / 100，宿主 `PiRemastered.Tests` 9 / 9）、macOS（Odin 100 / 100，`swift test` 63 / 63）、插件（50 / 50，含真实 Pi 测试）、零分叉 |
 | 插件在 1.10.0 的包上 | 类型检查通过，`npm test` 50 / 50（含 8 项真实 Pi 测试） |
 | 真机界面操作 | 未验证（Windows 与 macOS 的真机交互） |
 
@@ -728,7 +728,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 **目标**：切模型、回答提问、管理排队消息都不用切到经典模式。三条线可并行。
 
 - [ ] **U1 S3 收尾遗留**（读代码发现，目前走不到）— `plugin/stream.ts`
-  - `subscribeModelsList` 等 `complete` 的 `Promise` 里，提前结束的分支会在 `const timer` 声明之前调用 `finish()`，一旦走到就抛 `ReferenceError`。外层已有同样的判断，删掉这个分支即可。
+  - `subscribeModelsList` 等 `complete` 的 `Promise` 里，提前结束的分支会在 `const timer` 声明之前调用 `finish()`，一旦走到就抛 `ReferenceError`。外层已有同样的判断，删掉这个分支即可。`settings.apply_plugins` 等 `ApplyRecord` 的地方是同样的写法，一起改。
 - 开工时先把 `models.list` 加入 `ENABLED_TOPICS`；四个方法的结果不直接改 store，选中态、队列与标题都以 topic 推送为准。
 
 - [ ] **S4-A 模型** — `menu.odin`、`board_coding.odin` 底栏：模型与思考深度由 `models.list` 驱动；`reasoning` 为 `false` 时不显示思考深度；收到 `result` 后才更新选中态，失败时显示后端原因。加入 `Compact` 与重命名。
