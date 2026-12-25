@@ -61,6 +61,12 @@ Mention_Trigger :: struct {
 	query:         string, // slice into source text
 }
 
+Mention_Sync_Reason :: enum u8 {
+	Auto,          // generic state change (cursor move, drag, click, delete, undo, paste, put-back, draft switch, layout)
+	Typing_Commit, // user typed text or committed IME text (may open popup inside/after a recognized mention per D3)
+	Force_Open,    // `@` button (clears dismissed trigger and opens popup)
+}
+
 Mention_Popup_State :: struct {
 	open:                    bool,
 	open_time_s:             f64,
@@ -68,6 +74,16 @@ Mention_Popup_State :: struct {
 	trigger_end:             int,
 	has_dismissed_trigger:   bool,
 	dismissed_trigger_start: int,
+
+	// D1: Unified sync snapshot ("content version + cursor + selection + session + eligibility + IME")
+	// so idle frames do O(1) zero work and any path modifying Composer re-syncs automatically.
+	sync_valid:              bool,
+	synced_buf_version:      u64,
+	synced_cursor:           int,
+	synced_anchor:           int,
+	synced_session_id:       string, // owned
+	synced_eligible:         bool,
+	synced_composing:        bool,
 
 	session_id:              string, // owned
 	latest_call_id:          string, // owned
@@ -206,6 +222,10 @@ mention_popup_close :: proc(p: ^Mention_Popup_State, dismiss_trigger: bool = fal
 
 mention_popup_destroy :: proc(p: ^Mention_Popup_State) {
 	mention_popup_close(p, dismiss_trigger = false)
+	if len(p.synced_session_id) > 0 {
+		delete(p.synced_session_id)
+		p.synced_session_id = ""
+	}
 	delete(p.items)
 	p^ = {}
 }
@@ -674,7 +694,53 @@ shell_remember_session_mention :: proc(sh: ^Shell, session_id, label, machine, p
 	session_mentions_remember(sm, label, machine, path)
 }
 
-shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, force_open: bool = false) {
+@(private)
+mention_popup_record_sync :: proc(
+	p: ^Mention_Popup_State,
+	sh: ^Shell,
+	cur_sid: string,
+	eligible: bool,
+	composing: bool,
+) {
+	p.sync_valid = true
+	p.synced_buf_version = sh.composer.version
+	p.synced_cursor = sh.composer.cursor
+	p.synced_anchor = sh.composer.anchor
+	p.synced_eligible = eligible
+	p.synced_composing = composing
+	if p.synced_session_id != cur_sid {
+		if len(p.synced_session_id) > 0 {
+			delete(p.synced_session_id)
+			p.synced_session_id = ""
+		}
+		if len(cur_sid) > 0 {
+			p.synced_session_id = strings.clone(cur_sid)
+		}
+	}
+}
+
+// D3: Reuses `mention_find_matches` via `composer_mention_cache` (single source of truth)
+// to test whether `cursor` sits inside or immediately after an already-recognized mention.
+@(private)
+mention_cursor_in_recognized_match :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	src: string,
+	cursor: int,
+) -> bool {
+	if sh == nil || store == nil || len(store.active_session_id) == 0 do return false
+	sm := shell_get_session_mentions(sh, store.active_session_id)
+	if sm == nil || len(sm.items) == 0 do return false
+	mention_highlight_cache_sync(&sh.composer_mention_cache, src, sh.composer.version, store.active_session_id, sm)
+	for m in sh.composer_mention_cache.matches {
+		if cursor > m.byte_start && cursor <= m.byte_end {
+			return true
+		}
+	}
+	return false
+}
+
+shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, reason: Mention_Sync_Reason = .Auto) {
 	if sh == nil do return
 	p := &sh.mention_popup
 	eligible := store != nil &&
@@ -685,20 +751,45 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, force
 		shell_composer_visible(sh, store) &&
 		sh.composer_focused &&
 		!shell_has_blocking_overlay(sh, store)
+	cur_sid := eligible ? store.active_session_id : ""
+	composing := shell_is_ime_composing(sh)
+
+	// D1: Single-place guard on (content version, cursor, anchor, eligibility, session, IME).
+	// On idle frames nothing changed -> O(1) return, zero recomputation, zero dirty frames.
+	changed := !p.sync_valid ||
+		p.synced_buf_version != sh.composer.version ||
+		p.synced_cursor != sh.composer.cursor ||
+		p.synced_anchor != sh.composer.anchor ||
+		p.synced_eligible != eligible ||
+		p.synced_composing != composing ||
+		p.synced_session_id != cur_sid
+	if reason == .Auto && !changed {
+		return
+	}
+	mention_popup_record_sync(p, sh, cur_sid, eligible, composing)
+
 	if !eligible {
 		if p.open {
 			mention_popup_close(p, dismiss_trigger = false)
 			sh.effects.dirty = true
 		}
-		p.has_dismissed_trigger = false
+		if store == nil || store.route_kind != .Coding_Session || len(store.active_session_id) == 0 {
+			p.has_dismissed_trigger = false
+		}
 		return
 	}
 
 	// Never search or open while IME composition is active (S6-C C6).
-	if shell_is_ime_composing(sh) {
+	// D5: Starting IME composition invalidates any pending Enter/Tab pick waiting for results.
+	if composing {
+		if p.pending_pick_on_load {
+			p.pending_pick_on_load = false
+			sh.effects.dirty = true
+		}
 		return
 	}
 
+	// D2: Any active selection in Composer must close the mention popup (including while dragging).
 	if ime.text_buffer_has_selection(&sh.composer) {
 		if p.open {
 			mention_popup_close(p, dismiss_trigger = false)
@@ -708,7 +799,8 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, force
 		return
 	}
 
-	trig := mention_find_active_trigger(ime.text_buffer_string(&sh.composer), sh.composer.cursor)
+	src := ime.text_buffer_string(&sh.composer)
+	trig := mention_find_active_trigger(src, sh.composer.cursor)
 	if !trig.active {
 		p.has_dismissed_trigger = false
 		if p.open {
@@ -718,7 +810,7 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, force
 		return
 	}
 
-	if force_open {
+	if reason == .Force_Open {
 		p.has_dismissed_trigger = false
 	}
 	if p.has_dismissed_trigger {
@@ -726,6 +818,12 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, force
 			return
 		}
 		p.has_dismissed_trigger = false
+	}
+
+	// D3: Only restrict *opening* the popup when cursor is inside or immediately after a recognized mention.
+	// Typing, IME commit, `@` button, unrecognized `@query`, and an already-open popup behave as before.
+	if !p.open && reason == .Auto && mention_cursor_in_recognized_match(sh, store, src, sh.composer.cursor) {
+		return
 	}
 
 	was_open := p.open
@@ -762,8 +860,9 @@ shell_sync_mention_trigger :: proc(sh: ^Shell, store: ^proto.Stream_Store, force
 	}
 }
 
-// S6-C C7: `@` button inserts `@` (prepending a space if preceding char fails C5 boundary),
+// S6-C C7 / D6: `@` button inserts `@` (prepending a space if preceding char fails C5 boundary),
 // keeps focus in Composer, and opens the search list immediately.
+// D6: When caret is already immediately after a valid trigger `@` / `＠` with empty query, just reopens the list.
 shell_trigger_mention_button :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if sh == nil || store == nil do return
 	if store.route_kind != .Coding_Session || len(store.active_session_id) == 0 do return
@@ -773,6 +872,15 @@ shell_trigger_mention_button :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	shell_cancel_ime_composition(sh)
 	sh.composer_focused = true
 	sh.composer_restore_focus = false
+
+	if !ime.text_buffer_has_selection(&sh.composer) {
+		trig := mention_find_active_trigger(ime.text_buffer_string(&sh.composer), sh.composer.cursor)
+		if trig.active && len(trig.query) == 0 {
+			shell_sync_mention_trigger(sh, store, .Force_Open)
+			sh.effects.dirty = true
+			return
+		}
+	}
 
 	src := ime.text_buffer_string(&sh.composer)
 	lo, _ := ime.text_buffer_selection_range(&sh.composer)
@@ -784,20 +892,43 @@ shell_trigger_mention_button :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	sh.composer_editor.affinity = .Downstream
 	sh.composer_editor.has_goal_x = false
 	sh.composer_editor.reveal_caret_pending = true
-	shell_sync_mention_trigger(sh, store, force_open = true)
+	shell_sync_mention_trigger(sh, store, .Force_Open)
 	sh.effects.dirty = true
 }
 
-// S6-C C6: Replaces `@query` with `@label` (appending a space when not already followed by whitespace)
-// in one atomic undo step and remembers `{label, machine, path}` for this session.
+// S6-C C6 / D1 / D4 / D5: Re-locates the active `@query` from live Composer text and replaces it with
+// `@label` in one atomic undo step, remembering `{label, machine, path}` for this session.
 shell_pick_mention_item :: proc(sh: ^Shell, store: ^proto.Stream_Store, idx: int) {
 	if sh == nil || store == nil do return
 	p := &sh.mention_popup
 	if !p.open || idx < 0 || idx >= len(p.items) do return
 	sid := store.active_session_id
-	if len(sid) == 0 || p.session_id != sid {
+	if store.route_kind != .Coding_Session || len(sid) == 0 || p.session_id != sid {
 		mention_popup_close(p, dismiss_trigger = false)
+		sh.effects.dirty = true
 		return
+	}
+
+	// D1: Always re-locate `@` from live text & cursor; close without editing if selection exists,
+	// no active trigger is found, or its query no longer matches the popup's query.
+	if ime.text_buffer_has_selection(&sh.composer) {
+		mention_popup_close(p, dismiss_trigger = false)
+		mention_popup_record_sync(p, sh, sid, true, shell_is_ime_composing(sh))
+		sh.effects.dirty = true
+		return
+	}
+	src := ime.text_buffer_string(&sh.composer)
+	trig := mention_find_active_trigger(src, sh.composer.cursor)
+	if !trig.active || !p.has_sent_query || trig.query != p.last_query {
+		mention_popup_close(p, dismiss_trigger = false)
+		mention_popup_record_sync(p, sh, sid, true, shell_is_ime_composing(sh))
+		sh.effects.dirty = true
+		return
+	}
+
+	// D5: Cancel any active OS IME composition before replacing so uncommitted preedit is discarded.
+	if shell_is_ime_composing(sh) {
+		shell_cancel_ime_composition(sh)
 	}
 
 	item := p.items[idx]
@@ -806,20 +937,23 @@ shell_pick_mention_item :: proc(sh: ^Shell, store: ^proto.Stream_Store, idx: int
 	path := strings.clone(item.path, context.temp_allocator)
 	shell_remember_session_mention(sh, sid, label, machine, path)
 
-	src := ime.text_buffer_string(&sh.composer)
-	trig_lo := clamp(p.trigger_start, 0, len(src))
-	trig_hi := clamp(sh.composer.cursor, trig_lo, len(src))
+	trig_lo := trig.trigger_start
+	trig_hi := trig.trigger_end
 
-	// Append a trailing space unless the character immediately after the trigger is already whitespace.
-	need_space := true
-	if trig_hi < len(src) {
-		r, rlen := utf8.decode_rune_in_string(src[trig_hi:])
-		if rlen > 0 && unicode.is_white_space(r) {
-			need_space = false
+	// D4: If immediately followed by ASCII space or tab, skip adding a duplicate space and move
+	// caret past that space/tab; if followed by newline or anything else, append a trailing space.
+	advance_past_ws := trig_hi < len(src) && (src[trig_hi] == ' ' || src[trig_hi] == '\t')
+	replacement := advance_past_ws ? fmt.tprintf("@%s", label) : fmt.tprintf("@%s ", label)
+	_ = ime.text_buffer_replace_range(&sh.composer, trig_lo, trig_hi, replacement, .Atomic)
+	if advance_past_ws {
+		new_cursor := min(sh.composer.cursor + 1, len(sh.composer.data))
+		ime.text_buffer_set_cursor(&sh.composer, new_cursor, false)
+		if len(sh.composer.history.undo_stack) > 0 {
+			top := &sh.composer.history.undo_stack[len(sh.composer.history.undo_stack) - 1]
+			top.after_cursor = sh.composer.cursor
+			top.after_anchor = sh.composer.anchor
 		}
 	}
-	replacement := need_space ? fmt.tprintf("@%s ", label) : fmt.tprintf("@%s", label)
-	_ = ime.text_buffer_replace_range(&sh.composer, trig_lo, trig_hi, replacement, .Atomic)
 
 	mention_popup_close(p, dismiss_trigger = false)
 	p.has_dismissed_trigger = false
@@ -828,6 +962,7 @@ shell_pick_mention_item :: proc(sh: ^Shell, store: ^proto.Stream_Store, idx: int
 	sh.composer_editor.affinity = .Downstream
 	sh.composer_editor.has_goal_x = false
 	sh.composer_editor.reveal_caret_pending = true
+	mention_popup_record_sync(p, sh, sid, true, false)
 	sh.effects.dirty = true
 }
 
@@ -863,7 +998,7 @@ shell_handle_files_search_result :: proc(
 
 	if p.pending_pick_on_load {
 		p.pending_pick_on_load = false
-		if len(p.items) > 0 {
+		if !shell_is_ime_composing(sh) && len(p.items) > 0 {
 			shell_pick_mention_item(sh, store, 0)
 			return
 		}

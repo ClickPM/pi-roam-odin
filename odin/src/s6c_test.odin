@@ -768,3 +768,718 @@ test_s6c_c8_unread_mentions_warning_and_offscreen_height :: proc(t: ^testing.T) 
 		testing.expect(t, s6c_draw_list_contains_text(&v.shell.draw_list, "Pi 未能读取 a.md、b.md"), "C8 zh-Hans: expected 'Pi 未能读取 a.md、b.md'")
 	}
 }
+
+// ============================================================================
+// S6 收尾 Verification Suite (D1–D6, D8):
+// - D1: Put-back (taken-back, failed send, pending_pick_on_load) never eats text; stale/mismatched pick closes safely;
+//       Esc-dismissed `@` shifts on put-back and does not reopen; idle 0 frames & 0 recomputes
+// - D2: Drag selection closes open mention popup immediately during drag (before release)
+// - D3: Cursor entering/landing on recognized mention via arrows/click/delete/undo/paste does not open popup;
+//       typing/IME commit, already-open popup, and plain unrecognized `@query` keep existing behavior
+// - D4: Trailing space/tab advances caret past it without duplicating; trailing newline appends space; single undo
+// - D5: Starting IME cancels pending_pick_on_load; clicking popup item while composing cancels OS IME via
+//       `shell_cancel_ime_composition` and discards uncommitted preedit
+// - D6: `@` button reopens popup without duplicating `@` when caret is right after an empty valid `@`/`＠` trigger
+// - D8: 5,000-step deterministic random test verifying exact pick invariant across mixed edits/drag/IME/put-back
+// ============================================================================
+
+@(private = "file")
+S6D_Ime_Mock :: struct {
+	base:             Mock_Host_State,
+	ime_cancel_count: int,
+}
+
+@(private = "file")
+s6d_setup_ime_coding_view :: proc(mock: ^S6D_Ime_Mock, platform: proto.Platform_Kind) -> (eng: ^Engine, v: ^View) {
+	cb := make_mock_callbacks(&mock.base)
+	cb.user_data = mock
+	cb.ime_cancel = proc "c" (ud: rawptr, _view: ^View) {
+		st := (^S6D_Ime_Mock)(ud)
+		st.ime_cancel_count += 1
+	}
+	eng = engine_create(cb)
+	v = view_create(eng, Surface_Desc{struct_size = size_of(Surface_Desc), width = 1280, height = 800, scale = 2.0})
+	view_set_active(v, true)
+	view_set_focus(v, true)
+	view_set_language_pref(v, .En)
+	plat_str := platform == .Windows ? "windows" : "macos"
+	view_handle_page_message(v, tjson_id(`{"type":"host","platform":"%s","dark":true,"backdrop":"none"}`, plat_str))
+	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1"}`)
+	view_handle_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.x","piName":"Demo","rootWorkspace":"ws_root","userName":"Ann"}`
+	view_handle_transport_frame(v, transmute([]u8)hello, true)
+
+	sess_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List), context.temp_allocator)
+	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"Main Session","run":"idle","updatedAt":1766563100000,"mainConversation":"1"}]}}`, sess_sub)
+	view_handle_transport_frame(v, transmute([]u8)sess_snap, true)
+
+	tr_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Transcript_Entries), context.temp_allocator)
+	tr_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"transcript.entries","data":{"session":"ses_1","conversation":"1","run":"idle","entries":[{"id":"e1","role":"assistant","text":"Hello!","createdAt":1766563100000}]}}`, tr_sub)
+	view_handle_transport_frame(v, transmute([]u8)tr_snap, true)
+
+	v.dirty = true
+	_ = view_render_frame(v, 1.0)
+	return eng, v
+}
+
+@(private = "file")
+s6d_deliver_search :: proc(v: ^View, call_id: string, files_json: string) {
+	frame := strings.concatenate({`{"kind":"result","callId":"`, call_id, `","data":{"files":`, files_json, `}}`}, context.temp_allocator)
+	view_handle_transport_frame(v, transmute([]u8)frame, true)
+}
+
+@(test)
+test_s6c_d1_putback_and_stale_pick :: proc(t: ^testing.T) {
+	platforms := [?]proto.Platform_Kind{.MacOS, .Windows}
+	for plat in platforms {
+		eng, v, hs, _, _ := s6c_setup_coding_view(plat, .En)
+		defer s6c_teardown(eng, v, hs)
+
+		// 1a. Popup open with results -> queued message put back -> Enter picks ONLY `@src`, keeping all text!
+		view_insert_text(v, "hey @src")
+		testing.expect(t, v.shell.mention_popup.open)
+		cid1 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid1, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		testing.expect(t, v.shell.mention_popup.open)
+
+		ui.shell_record_taken_back_draft(&v.shell, &v.store, "ses_1", "queued long message text", focus_composer = true)
+		flush_shell_effects(v)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "queued long message text\nhey @src")
+		testing.expect(t, v.shell.mention_popup.open, "D1: popup stays open after put-back with same query")
+
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect(t, !v.shell.mention_popup.open)
+		expected_1a := "queued long message text\nhey @src/a.md "
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), expected_1a)
+		testing.expect_value(t, v.shell.composer.cursor, len(expected_1a))
+
+		// Submit and verify `transcript.send` carries full text + exact UTF-16 mention offset.
+		_ = s6c_press_key(v, plat, .Enter)
+		send_frame, ok_send := s6c_last_transport_method(hs, "transcript.send")
+		testing.expect(t, ok_send)
+		if ok_send {
+			parsed, err := json.parse_string(send_frame, parse_integers = true)
+			defer json.destroy_value(parsed)
+			testing.expect(t, err == .None)
+			if err == .None {
+				params := parsed.(json.Object)["params"].(json.Object)
+				sent_text := string(params["text"].(json.String))
+				testing.expect_value(t, sent_text, "queued long message text\nhey @src/a.md")
+				ms := params["mentions"].(json.Array)
+				testing.expect_value(t, len(ms), 1)
+				if len(ms) == 1 {
+					m0 := ms[0].(json.Object)
+					testing.expect_value(t, int(m0["at"].(json.Integer)), strings.index(sent_text, "@src/a.md"))
+					testing.expect_value(t, string(m0["label"].(json.String)), "src/a.md")
+				}
+			}
+		}
+
+		// 1b. Failed send put back while popup is open -> Enter picks cleanly without eating text.
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "hey @src")
+		cid2 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid2, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		ui.shell_record_failed_draft(&v.shell, &v.store, false, "ses_1", "earlier failed prompt", send_seq = 1)
+		flush_shell_effects(v)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "earlier failed prompt\nhey @src")
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect(t, !v.shell.mention_popup.open)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "earlier failed prompt\nhey @src/a.md ")
+
+		// 1c. Enter pressed while loading (`pending_pick_on_load`), THEN put-back arrives, THEN search result arrives!
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "hey @src")
+		cid3 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		testing.expect(t, v.shell.mention_popup.open && v.shell.mention_popup.loading)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect(t, v.shell.mention_popup.pending_pick_on_load)
+		ui.shell_record_taken_back_draft(&v.shell, &v.store, "ses_1", "queued while loading", focus_composer = false)
+		flush_shell_effects(v)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "queued while loading\nhey @src")
+		s6d_deliver_search(v, cid3, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		testing.expect(t, !v.shell.mention_popup.open)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "queued while loading\nhey @src/a.md ")
+
+		// 1d. Stale / mismatched query at pick time -> closes popup, modifies ZERO bytes!
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "hey @src")
+		cid4 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid4, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		testing.expect(t, v.shell.mention_popup.open)
+		// Mutate Composer directly to a different query without re-syncing, then pick:
+		ime.text_buffer_load_raw(&v.shell.composer, "hey @other", 10, 10)
+		ui.shell_pick_mention_item(&v.shell, &v.store, 0)
+		testing.expect(t, !v.shell.mention_popup.open, "D1: mismatched query pick must close popup")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "hey @other")
+		// Also when no active `@` trigger exists at all:
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "hey @src")
+		cid5 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid5, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		ime.text_buffer_load_raw(&v.shell.composer, "plain text", 10, 10)
+		ui.shell_pick_mention_item(&v.shell, &v.store, 0)
+		testing.expect(t, !v.shell.mention_popup.open, "D1: missing trigger pick must close popup")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "plain text")
+
+		// 1e. Esc-dismissed `@` followed by put-back (even twice!) must stay dismissed, and typing more keeps it closed!
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "hey @src")
+		testing.expect(t, v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Escape)
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		ui.shell_record_taken_back_draft(&v.shell, &v.store, "ses_1", "queued long message text", focus_composer = true)
+		flush_shell_effects(v)
+		testing.expect(t, !v.shell.mention_popup.open, "D1: Esc-dismissed @ must NOT reopen after put-back")
+
+		ui.shell_record_taken_back_draft(&v.shell, &v.store, "ses_1", "second queued line", focus_composer = false)
+		flush_shell_effects(v)
+		testing.expect(t, !v.shell.mention_popup.open, "D1: Esc-dismissed @ must stay closed after second put-back")
+
+		view_insert_text(v, "2")
+		testing.expect(t, !v.shell.mention_popup.open, "D1: typing more on shifted dismissed @ must stay closed")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "queued long message text\nsecond queued line\nhey @src2")
+
+		// 1f. Idle zero frames after settled state.
+		v.dirty = true
+		_ = view_render_frame(v, 3.0)
+		_ = view_render_frame(v, 3.15)
+		frames_before := v.frames_rendered
+		recomp_before := v.shell.composer_mention_cache.recompute_count
+		for k in 1 ..= 5 {
+			more := view_render_frame(v, 3.15 + f64(k) * 0.1)
+			testing.expect(t, !more, "D1: settled idle frames must return false")
+		}
+		testing.expect_value(t, v.frames_rendered, frames_before)
+		testing.expect_value(t, v.shell.composer_mention_cache.recompute_count, recomp_before)
+	}
+}
+
+@(test)
+test_s6c_d2_drag_selection_closes_popup :: proc(t: ^testing.T) {
+	platforms := [?]proto.Platform_Kind{.MacOS, .Windows}
+	for plat in platforms {
+		eng, v, hs, _, _ := s6c_setup_coding_view(plat, .En)
+		defer s6c_teardown(eng, v, hs)
+
+		view_insert_text(v, "hello world @src")
+		cid := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		v.dirty = true
+		_ = view_render_frame(v, 2.0)
+		testing.expect(t, v.shell.mention_popup.open)
+
+		ed_r := v.shell.composer_text_rect
+		testing.expect(t, ui.rect_w(ed_r) > 100.0)
+		y_mid := ed_r.y0 + 12.0
+
+		// Press near right end of `"hello world @src"`, then drag left while button is still held down.
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 1, x = ed_r.x1 - 12.0, y = y_mid, click_count = 1, timestamp_sec = 2.1})
+		testing.expect(t, v.shell.composer_editor.dragging)
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, button = 1, x = ed_r.x0 + 40.0, y = y_mid, click_count = 0, timestamp_sec = 2.15})
+
+		// Popup MUST be closed already DURING the drag (while mouse button is still pressed)!
+		testing.expect(t, ime.text_buffer_has_selection(&v.shell.composer), "D2: drag must create selection")
+		testing.expect(t, !v.shell.mention_popup.open, "D2: popup must close while dragging a selection")
+
+		// Release mouse; popup stays closed and Enter sends plain text instead of picking `@src/a.md`.
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = ed_r.x0 + 40.0, y = y_mid, click_count = 1, timestamp_sec = 2.2})
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		send_before := s6c_count_transport_method(hs, "transcript.send")
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, s6c_count_transport_method(hs, "transcript.send"), send_before + 1)
+		send_frame, ok_send := s6c_last_transport_method(hs, "transcript.send")
+		testing.expect(t, ok_send && strings.contains(send_frame, `"text":"hello world @src"`))
+	}
+}
+
+@(test)
+test_s6c_d3_recognized_mention_no_auto_reopen :: proc(t: ^testing.T) {
+	platforms := [?]proto.Platform_Kind{.MacOS, .Windows}
+	for plat in platforms {
+		eng, v, hs, _, _ := s6c_setup_coding_view(plat, .En)
+		defer s6c_teardown(eng, v, hs)
+		pri: u32 = plat == .MacOS ? 8 : 2
+
+		// Pick `@src/a.md` on line 2 so `src/a.md` is recognized.
+		view_insert_text(v, "line1\n@s")
+		cid1 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid1, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect(t, !v.shell.mention_popup.open)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "line1\n@src/a.md ")
+		searches_before := s6c_count_transport_method(hs, "files.search")
+
+		// 1. Press Left (`←`) so caret lands immediately after `@src/a.md` -> popup must NOT open!
+		_ = s6c_press_key(v, plat, .Left)
+		testing.expect_value(t, v.shell.composer.cursor, len("line1\n@src/a.md"))
+		testing.expect(t, !v.shell.mention_popup.open, "D3: Left onto recognized mention end must not open popup")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before)
+
+		// 2. Press Up (`↑`) -> moves caret to line 1 (not hijacked by popup)!
+		v.dirty = true
+		_ = view_render_frame(v, 2.0)
+		_ = s6c_press_key(v, plat, .Up)
+		testing.expect(t, v.shell.composer.cursor <= len("line1"), "D3: Up must move cursor to line 1")
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		// 3. Move back down onto `@src/a.md`, click inside it -> popup must NOT open!
+		_ = s6c_press_key(v, plat, .Down)
+		testing.expect(t, !v.shell.mention_popup.open, "D3: Down onto recognized mention must not open popup")
+		ed_r := v.shell.composer_text_rect
+		// Click inside `@src/a.md` on line 2 (around x0 + 36dp, y0 + 26dp).
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 1, x = ed_r.x0 + 36.0, y = ed_r.y0 + 26.0, click_count = 1, timestamp_sec = 2.1})
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = ed_r.x0 + 36.0, y = ed_r.y0 + 26.0, click_count = 1, timestamp_sec = 2.12})
+		testing.expect(t, v.shell.composer.cursor > len("line1\n") && v.shell.composer.cursor <= len("line1\n@src/a.md"))
+		testing.expect(t, !v.shell.mention_popup.open, "D3: clicking inside recognized mention must not open popup")
+
+		// 4. Backspace the trailing space after `@src/a.md ` -> lands right after `@src/a.md`, popup must NOT open!
+		ime.text_buffer_set_cursor(&v.shell.composer, len("line1\n@src/a.md "), false)
+		_ = s6c_press_key(v, plat, .Backspace)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "line1\n@src/a.md")
+		testing.expect(t, !v.shell.mention_popup.open, "D3: Backspace deleting space after mention must not open popup")
+
+		// 5. Atomic Backspace removes `@src/a.md`, then Undo restores it -> popup must NOT open!
+		_ = s6c_press_key(v, plat, .Backspace)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "line1\n")
+		_ = s6c_press_key(v, plat, .Z, pri)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "line1\n@src/a.md")
+		testing.expect(t, !v.shell.mention_popup.open, "D3: Undo restoring recognized mention must not open popup")
+
+		// 6. Enter right after `@src/a.md` sends the message with mention payload!
+		send_before := s6c_count_transport_method(hs, "transcript.send")
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, s6c_count_transport_method(hs, "transcript.send"), send_before + 1)
+		send_frame, ok_send := s6c_last_transport_method(hs, "transcript.send")
+		testing.expect(t, ok_send && strings.contains(send_frame, `"label":"src/a.md"`))
+
+		// 7. Pasting a recognized `@src/a.md` does NOT open popup!
+		if len(hs.clipboard) > 0 do delete(hs.clipboard)
+		hs.clipboard = strings.clone("@src/a.md")
+		_ = s6c_press_key(v, plat, .V, pri)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/a.md")
+		testing.expect(t, !v.shell.mention_popup.open, "D3: pasting recognized mention must not open popup")
+
+		// 8. Typing or IME commit inside/after recognized mention DOES open popup!
+		view_insert_text(v, "x")
+		testing.expect(t, v.shell.mention_popup.open, "D3: typing after recognized mention must open popup")
+		_ = s6c_press_key(v, plat, .Escape)
+
+		ime.text_buffer_clear(&v.shell.composer)
+		ui.shell_insert_text(&v.shell, &v.store, "@src/a.md", .Paste)
+		flush_shell_effects(v)
+		testing.expect(t, !v.shell.mention_popup.open)
+		view_commit_ime_text(v, "z")
+		testing.expect(t, v.shell.mention_popup.open, "D3: IME commit after recognized mention must open popup")
+
+		// 9. Already-open popup stays open when typing into a remembered directory mention (`src/`).
+		ui.shell_remember_session_mention(&v.shell, "ses_1", "src/", "m1", "/w/src")
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "@")
+		testing.expect(t, v.shell.mention_popup.open)
+		view_insert_text(v, "src/")
+		testing.expect(t, v.shell.mention_popup.open, "D3: already-open popup must stay open on remembered @src/")
+
+		// 10. Plain UNRECOGNIZED `@plain ` still opens popup on Left and Backspace (existing C6 behavior unchanged).
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "@plain ")
+		testing.expect(t, !v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Left)
+		testing.expect(t, v.shell.mention_popup.open, "D3: Left onto unrecognized @plain must still open popup")
+		_ = s6c_press_key(v, plat, .Right)
+		testing.expect(t, !v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Backspace)
+		testing.expect(t, v.shell.mention_popup.open, "D3: Backspace onto unrecognized @plain must still open popup")
+	}
+}
+
+@(test)
+test_s6c_d4_trailing_space_tab_newline :: proc(t: ^testing.T) {
+	platforms := [?]proto.Platform_Kind{.MacOS, .Windows}
+	for plat in platforms {
+		eng, v, hs, _, _ := s6c_setup_coding_view(plat, .En)
+		defer s6c_teardown(eng, v, hs)
+		pri: u32 = plat == .MacOS ? 8 : 2
+
+		// 1. Followed by space: `see @s please` -> `see @src/a.md please`, caret AFTER space, typing `and ` keeps mention valid!
+		view_insert_text(v, "see  please")
+		ime.text_buffer_set_cursor(&v.shell.composer, 4, false)
+		view_insert_text(v, "@s")
+		cid1 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid1, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect(t, !v.shell.mention_popup.open)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "see @src/a.md please")
+		testing.expect_value(t, v.shell.composer.cursor, len("see @src/a.md "))
+
+		// Single Undo restores `see @s please` with caret at 6; Redo restores caret after space!
+		_ = s6c_press_key(v, plat, .Z, pri)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "see @s please")
+		testing.expect_value(t, v.shell.composer.cursor, 6)
+		// Redo (`⇧⌘Z` on macOS, `Ctrl+Y` on Windows)
+		if plat == .MacOS {
+			_ = s6c_press_key(v, plat, .Z, 8 | 1)
+		} else {
+			_ = s6c_press_key(v, plat, .Y, 2)
+		}
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "see @src/a.md please")
+		testing.expect_value(t, v.shell.composer.cursor, len("see @src/a.md "))
+
+		// Typing `and ` right after pick produces `see @src/a.md and please` and sends valid mention!
+		view_insert_text(v, "and ")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "see @src/a.md and please")
+		_ = s6c_press_key(v, plat, .Enter)
+		send_frame, ok_send := s6c_last_transport_method(hs, "transcript.send")
+		testing.expect(t, ok_send && strings.contains(send_frame, `"text":"see @src/a.md and please"`) && strings.contains(send_frame, `"label":"src/a.md"`))
+
+		// 2. Followed by tab: `see @s\tplease` -> `see @src/a.md\tplease`, caret AFTER tab, single undo!
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "see \tplease")
+		ime.text_buffer_set_cursor(&v.shell.composer, 4, false)
+		view_insert_text(v, "@s")
+		cid2 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid2, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "see @src/a.md\tplease")
+		testing.expect_value(t, v.shell.composer.cursor, len("see @src/a.md\t"))
+		_ = s6c_press_key(v, plat, .Z, pri)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "see @s\tplease")
+		testing.expect_value(t, v.shell.composer.cursor, 6)
+
+		// 3. Followed by newline: `see @s\nplease` -> appends a space before `\n`: `see @src/a.md \nplease`, single undo!
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "see \nplease")
+		ime.text_buffer_set_cursor(&v.shell.composer, 4, false)
+		view_insert_text(v, "@s")
+		cid3 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		s6d_deliver_search(v, cid3, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "see @src/a.md \nplease")
+		testing.expect_value(t, v.shell.composer.cursor, len("see @src/a.md "))
+		_ = s6c_press_key(v, plat, .Z, pri)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "see @s\nplease")
+		testing.expect_value(t, v.shell.composer.cursor, 6)
+	}
+}
+
+@(test)
+test_s6c_d5_ime_composition_and_popup :: proc(t: ^testing.T) {
+	platforms := [?]proto.Platform_Kind{.MacOS, .Windows}
+	for plat in platforms {
+		mock: S6D_Ime_Mock
+		defer mock_host_destroy(&mock.base)
+		eng, v := s6d_setup_ime_coding_view(&mock, plat)
+		defer view_destroy(v)
+		defer engine_destroy(eng)
+
+		// 5a. Press Enter while loading -> start IME composition -> cancels `pending_pick_on_load` immediately!
+		view_insert_text(v, "@src")
+		cid1 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		testing.expect(t, v.shell.mention_popup.open && v.shell.mention_popup.loading)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect(t, v.shell.mention_popup.pending_pick_on_load)
+
+		view_set_ime_composition(v, "ni", 2, 0)
+		testing.expect(t, !v.shell.mention_popup.pending_pick_on_load, "D5: starting IME must invalidate pending_pick_on_load")
+		s6d_deliver_search(v, cid1, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		testing.expect(t, v.shell.mention_popup.open, "D5: result arriving during IME must NOT auto-pick")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src")
+		testing.expect(t, v.shell.ime_comp.active && v.shell.ime_comp.marked == "ni")
+
+		// Also verify: even if IME ends before result arrives, starting IME already invalidated pending pick.
+		view_set_ime_composition(v, "", 0, 0)
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "@sr")
+		cid2 := strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator)
+		_ = s6c_press_key(v, plat, .Enter)
+		testing.expect(t, v.shell.mention_popup.pending_pick_on_load)
+		view_set_ime_composition(v, "ha", 2, 0)
+		testing.expect(t, !v.shell.mention_popup.pending_pick_on_load)
+		view_set_ime_composition(v, "", 0, 0)
+		s6d_deliver_search(v, cid2, `[{"label":"src/a.md","machine":"m1","path":"/w/src/a.md","kind":"file"}]`)
+		testing.expect(t, v.shell.mention_popup.open, "D5: pending pick must remain cancelled after IME ends")
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@sr")
+
+		// 5b. Mouse click on popup item while IME is composing -> calls `ime_cancel` via `shell_cancel_ime_composition`,
+		//     discards uncommitted preedit, and replaces `@sr` with `@src/a.md `!
+		v.dirty = true
+		_ = view_render_frame(v, 2.0)
+		view_set_ime_composition(v, "pinyin", 6, 0)
+		v.dirty = true
+		_ = view_render_frame(v, 2.05)
+		testing.expect(t, v.shell.mention_popup.open && v.shell.ime_comp.active)
+
+		pop_r := v.shell.mention_popup.rect
+		testing.expect(t, ui.rect_w(pop_r) > 20.0 && ui.rect_h(pop_r) > 20.0)
+		click_x := pop_r.x0 + 24.0
+		click_y := pop_r.y0 + ui.MENU_PADDING_DP + ui.MENTION_POPUP_ROW_H_DP * 0.5
+		cancel_before := mock.ime_cancel_count
+
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 1, x = click_x, y = click_y, click_count = 1, timestamp_sec = 2.1})
+		_ = view_handle_pointer(v, Pointer_Event{struct_size = size_of(Pointer_Event), phase = 2, button = 1, x = click_x, y = click_y, click_count = 1, timestamp_sec = 2.12})
+
+		testing.expect_value(t, mock.ime_cancel_count, cancel_before + 1)
+		testing.expect(t, !v.shell.ime_comp.active && len(v.shell.ime_comp.marked) == 0, "D5: IME composition must be cleared")
+		testing.expect(t, !v.shell.mention_popup.open)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src/a.md ")
+		testing.expect_value(t, v.shell.composer.cursor, len("@src/a.md "))
+
+		_ = s6c_press_key(v, plat, .Enter)
+		send_frame, ok_send := s6c_last_transport_method(&mock.base, "transcript.send")
+		testing.expect(t, ok_send && strings.contains(send_frame, `"text":"@src/a.md"`) && strings.contains(send_frame, `"label":"src/a.md"`))
+	}
+}
+
+@(test)
+test_s6c_d6_at_button_no_duplicate :: proc(t: ^testing.T) {
+	platforms := [?]proto.Platform_Kind{.MacOS, .Windows}
+	for plat in platforms {
+		eng, v, hs, _, _ := s6c_setup_coding_view(plat, .En)
+		defer s6c_teardown(eng, v, hs)
+
+		// 1. `@` -> Esc -> click `@` button -> reopens popup, text remains `@` (NOT `@ @`).
+		view_insert_text(v, "@")
+		testing.expect(t, v.shell.mention_popup.open)
+		_ = s6c_press_key(v, plat, .Escape)
+		testing.expect(t, !v.shell.mention_popup.open)
+
+		searches_before := s6c_count_transport_method(hs, "files.search")
+		ui.shell_trigger_mention_button(&v.shell, &v.store)
+		flush_shell_effects(v)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@")
+		testing.expect_value(t, v.shell.composer.cursor, 1)
+		testing.expect(t, v.shell.mention_popup.open, "D6: @ button must reopen popup after Esc")
+		testing.expect_value(t, s6c_count_transport_method(hs, "files.search"), searches_before + 1)
+
+		// 2. Full-width `＠` -> Esc -> click `@` button -> reopens popup, text remains `＠`.
+		ime.text_buffer_clear(&v.shell.composer)
+		view_commit_ime_text(v, "＠")
+		_ = s6c_press_key(v, plat, .Escape)
+		testing.expect(t, !v.shell.mention_popup.open)
+		ui.shell_trigger_mention_button(&v.shell, &v.store)
+		flush_shell_effects(v)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "＠")
+		testing.expect(t, v.shell.mention_popup.open)
+
+		// 3. `hello @` -> Esc -> click `@` button -> reopens popup, text remains `hello @`.
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "hello @")
+		_ = s6c_press_key(v, plat, .Escape)
+		ui.shell_trigger_mention_button(&v.shell, &v.store)
+		flush_shell_effects(v)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "hello @")
+		testing.expect(t, v.shell.mention_popup.open)
+
+		// 4. Non-empty query `@src` -> Esc -> click `@` button -> inserts ` @` -> `@src @`.
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "@src")
+		_ = s6c_press_key(v, plat, .Escape)
+		ui.shell_trigger_mention_button(&v.shell, &v.store)
+		flush_shell_effects(v)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "@src @")
+		testing.expect(t, v.shell.mention_popup.open)
+
+		// 5. Invalid boundary `foo@` -> click `@` button -> inserts ` @` -> `foo@ @`.
+		ime.text_buffer_clear(&v.shell.composer)
+		view_insert_text(v, "foo@")
+		ui.shell_trigger_mention_button(&v.shell, &v.store)
+		flush_shell_effects(v)
+		testing.expect_value(t, ime.text_buffer_string(&v.shell.composer), "foo@ @")
+		testing.expect(t, v.shell.mention_popup.open)
+	}
+}
+
+@(test)
+test_s6c_d8_random_5000_steps_pick_invariants :: proc(t: ^testing.T) {
+	eng, v, hs, _, _ := s6c_setup_coding_view(.MacOS, .En)
+	defer s6c_teardown(eng, v, hs)
+
+	rng := rand.create(0x56D8_5000)
+	gen := rand.default_random_generator(&rng)
+
+	tokens := [?]string{"@", "＠", "s", "r", "c", "/", " ", "\t", "\n", "a", "中", "😀"}
+	labels := [?]string{"src/a.md", "src/", "notes.txt", "设计 文档/说明.md"}
+	putbacks := [?]string{"queued msg", "failed line\nsecond", "hello @src"}
+
+	verify_pick_result :: proc(
+		t: ^testing.T,
+		v: ^View,
+		step: int,
+		before_text: string,
+		before_cursor: int,
+		before_has_sel: bool,
+		before_has_sent: bool,
+		before_query: string,
+		chosen_label: string,
+	) -> bool {
+		after_text := ime.text_buffer_string(&v.shell.composer)
+		trig := ui.mention_find_active_trigger(before_text, before_cursor)
+		if !before_has_sel && trig.active && before_has_sent && trig.query == before_query {
+			prefix := before_text[:trig.trigger_start]
+			suffix := before_text[trig.trigger_end:]
+			has_ws := len(suffix) > 0 && (suffix[0] == ' ' || suffix[0] == '\t')
+			expected := has_ws ? fmt.tprintf("%s@%s%s", prefix, chosen_label, suffix) : fmt.tprintf("%s@%s %s", prefix, chosen_label, suffix)
+			expected_cursor := len(prefix) + 1 + len(chosen_label) + 1
+			testing.expectf(t, after_text == expected, "D8 step %d: pick text mismatch: before=%q cursor=%d got=%q want=%q", step, before_text, before_cursor, after_text, expected)
+			testing.expectf(t, v.shell.composer.cursor == expected_cursor, "D8 step %d: pick cursor mismatch: got=%d want=%d", step, v.shell.composer.cursor, expected_cursor)
+			testing.expectf(t, !v.shell.mention_popup.open, "D8 step %d: popup must close after pick", step)
+			testing.expectf(t, !v.shell.ime_comp.active && len(v.shell.ime_comp.marked) == 0, "D8 step %d: IME must be cleared after pick", step)
+			return true
+		}
+		testing.expectf(t, after_text == before_text, "D8 step %d: stale/invalid pick must not modify text: before=%q after=%q", step, before_text, after_text)
+		testing.expectf(t, !v.shell.mention_popup.open, "D8 step %d: stale/invalid pick must close popup", step)
+		return false
+	}
+
+	valid_picks := 0
+	stale_picks := 0
+
+	for step in 0 ..< 5000 {
+		// Keep Composer bounded so operations stay fast and rich with `@` triggers.
+		if len(ime.text_buffer_string(&v.shell.composer)) > 220 {
+			ime.text_buffer_clear(&v.shell.composer)
+			ui.shell_sync_mention_trigger(&v.shell, &v.store)
+			flush_shell_effects(v)
+		}
+
+		// Periodically drain accumulated mock transport strings to keep test memory flat.
+		if len(hs.transport_sends) > 64 {
+			for s in hs.transport_sends do delete(s)
+			clear(&hs.transport_sends)
+		}
+
+		op := int(rand.uint64(gen) % 13)
+		switch op {
+		case 0, 1:
+			// Typing
+			tok := tokens[int(rand.uint64(gen) % u64(len(tokens)))]
+			view_insert_text(v, tok)
+		case 2:
+			// Cursor navigation (arrows or random position)
+			cur := ime.text_buffer_string(&v.shell.composer)
+			if rand.uint64(gen) % 2 == 0 {
+				k := (rand.uint64(gen) % 2 == 0) ? ui.Key_Id.Left : ui.Key_Id.Right
+				_ = s6c_press_key(v, .MacOS, k)
+			} else if len(cur) > 0 {
+				pos := int(rand.uint64(gen) % u64(len(cur) + 1))
+				ime.text_buffer_set_cursor(&v.shell.composer, pos, false)
+				ui.shell_sync_mention_trigger(&v.shell, &v.store)
+				flush_shell_effects(v)
+			}
+		case 3:
+			// Drag / create selection -> popup MUST close immediately on sync!
+			cur := ime.text_buffer_string(&v.shell.composer)
+			if len(cur) >= 2 {
+				a := int(rand.uint64(gen) % u64(len(cur) + 1))
+				b := int(rand.uint64(gen) % u64(len(cur) + 1))
+				ime.text_buffer_set_selection(&v.shell.composer, a, b)
+				ui.shell_sync_mention_trigger(&v.shell, &v.store)
+				flush_shell_effects(v)
+				if !v.shell.ime_comp.active && ime.text_buffer_has_selection(&v.shell.composer) {
+					testing.expectf(t, !v.shell.mention_popup.open, "D8 step %d: selection must close popup", step)
+				}
+			}
+		case 4:
+			// IME composition start / clear / commit
+			sub := int(rand.uint64(gen) % 3)
+			switch sub {
+			case 0:
+				view_set_ime_composition(v, "pin", 3, 0)
+				testing.expectf(t, !v.shell.mention_popup.pending_pick_on_load, "D8 step %d: IME start must clear pending_pick_on_load", step)
+			case 1:
+				view_set_ime_composition(v, "", 0, 0)
+			case 2:
+				tok := tokens[int(rand.uint64(gen) % u64(len(tokens)))]
+				view_commit_ime_text(v, tok)
+			}
+		case 5:
+			// Put-back (taken-back or failed send)
+			pb := putbacks[int(rand.uint64(gen) % u64(len(putbacks)))]
+			if rand.uint64(gen) % 2 == 0 {
+				ui.shell_record_taken_back_draft(&v.shell, &v.store, "ses_1", pb, focus_composer = true)
+			} else {
+				ui.shell_record_failed_draft(&v.shell, &v.store, false, "ses_1", pb, send_seq = u64(step + 1))
+			}
+			flush_shell_effects(v)
+		case 6, 7:
+			// Search result arrives (latest or stale), possibly with pending_pick_on_load!
+			if v.shell.mention_popup.open && len(v.shell.mention_popup.latest_call_id) > 0 {
+				lbl := labels[int(rand.uint64(gen) % u64(len(labels)))]
+				use_latest := (rand.uint64(gen) % 5) != 0
+				cid := use_latest ? strings.clone(v.shell.mention_popup.latest_call_id, context.temp_allocator) : "c_stale_999"
+
+				if use_latest && v.shell.mention_popup.loading && !v.shell.ime_comp.active && (rand.uint64(gen) % 3 == 0) {
+					_ = s6c_press_key(v, .MacOS, .Enter)
+				}
+
+				will_auto_pick := use_latest && v.shell.mention_popup.pending_pick_on_load && !v.shell.ime_comp.active
+				before_text := strings.clone(ime.text_buffer_string(&v.shell.composer), context.temp_allocator)
+				before_cursor := v.shell.composer.cursor
+				before_has_sel := ime.text_buffer_has_selection(&v.shell.composer)
+				before_has_sent := v.shell.mention_popup.has_sent_query
+				before_query := strings.clone(v.shell.mention_popup.last_query, context.temp_allocator)
+
+				files_j := strings.concatenate({`[{"label":"`, lbl, `","machine":"m1","path":"/w/`, lbl, `","kind":"file"}]`}, context.temp_allocator)
+				s6d_deliver_search(v, cid, files_j)
+				if will_auto_pick {
+					if verify_pick_result(t, v, step, before_text, before_cursor, before_has_sel, before_has_sent, before_query, lbl) {
+						valid_picks += 1
+					} else {
+						stale_picks += 1
+					}
+				}
+			}
+		case 8, 9:
+			// Explicit pick (including occasional pick while composing or after un-synced mutation!)
+			if v.shell.mention_popup.open && len(v.shell.mention_popup.items) > 0 {
+				pick_idx := int(rand.uint64(gen) % u64(len(v.shell.mention_popup.items)))
+				chosen_label := strings.clone(v.shell.mention_popup.items[pick_idx].label, context.temp_allocator)
+				// Occasionally inject an un-synced buffer mutation right before pick to stress D1 stale-pick guard!
+				if rand.uint64(gen) % 10 == 0 {
+					ime.text_buffer_load_raw(&v.shell.composer, "mutated @mismatch", 17, 17)
+				}
+				before_text := strings.clone(ime.text_buffer_string(&v.shell.composer), context.temp_allocator)
+				before_cursor := v.shell.composer.cursor
+				before_has_sel := ime.text_buffer_has_selection(&v.shell.composer)
+				before_has_sent := v.shell.mention_popup.has_sent_query
+				before_query := strings.clone(v.shell.mention_popup.last_query, context.temp_allocator)
+
+				ui.shell_pick_mention_item(&v.shell, &v.store, pick_idx)
+				flush_shell_effects(v)
+				if verify_pick_result(t, v, step, before_text, before_cursor, before_has_sel, before_has_sent, before_query, chosen_label) {
+					valid_picks += 1
+				} else {
+					stale_picks += 1
+				}
+			}
+		case 10:
+			// Esc or `@` button
+			if rand.uint64(gen) % 2 == 0 {
+				_ = s6c_press_key(v, .MacOS, .Escape)
+			} else {
+				ui.shell_trigger_mention_button(&v.shell, &v.store)
+				flush_shell_effects(v)
+			}
+		case 11:
+			// Backspace / Delete
+			k := (rand.uint64(gen) % 2 == 0) ? ui.Key_Id.Backspace : ui.Key_Id.Delete
+			_ = s6c_press_key(v, .MacOS, k)
+		case 12:
+			// Undo / Redo
+			if rand.uint64(gen) % 2 == 0 {
+				_ = s6c_press_key(v, .MacOS, .Z, 8)
+			} else {
+				_ = s6c_press_key(v, .MacOS, .Z, 8 | 1)
+			}
+		}
+
+		if step % 64 == 63 {
+			free_all(context.temp_allocator)
+		}
+	}
+
+	testing.expect(t, valid_picks >= 50, "D8: random test must exercise many valid mention picks")
+	testing.expect(t, stale_picks >= 5, "D8: random test must also exercise stale/mismatched picks")
+}

@@ -1121,6 +1121,7 @@ shell_sync_composer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	} else {
 		load_draft_to_live_composer(sh, nil, move_history = false)
 	}
+	shell_sync_mention_trigger(sh, store)
 	sh.effects.dirty = true
 }
 
@@ -1201,6 +1202,14 @@ shell_put_back_draft :: proc(
 			break
 		}
 	}
+	// D1: Byte offset in old `d.text` where the prepended/inserted restored line lands.
+	insert_byte_pos := 0
+	if intact {
+		for k := 0; k < insert_at; k += 1 {
+			if k > 0 do insert_byte_pos += 1
+			insert_byte_pos += len(d.restored[k].text)
+		}
+	}
 	inject_at(&d.restored, insert_at, Restored_Send{
 		send_seq = eff_seq,
 		text     = strings.clone(text),
@@ -1225,16 +1234,24 @@ shell_put_back_draft :: proc(
 	d.text = len(new_text) > 0 ? strings.clone(new_text) : ""
 
 	// Preserve caret position relative to the user's existing text (or place at end when draft was empty).
+	delta := len(d.text) - old_len
 	if old_len == 0 {
 		d.cursor = len(d.text)
 		d.anchor = len(d.text)
 	} else {
-		delta := len(d.text) - old_len
 		d.cursor = clamp(d.cursor + delta, 0, len(d.text))
 		d.anchor = clamp(d.anchor + delta, 0, len(d.text))
 	}
 
 	if is_current {
+		// D1: Shift any Esc-dismissed `@` position along with the existing text so put-back cannot reopen it.
+		if sh.mention_popup.has_dismissed_trigger {
+			if old_len == 0 {
+				sh.mention_popup.has_dismissed_trigger = false
+			} else if sh.mention_popup.dismissed_trigger_start >= insert_byte_pos {
+				sh.mention_popup.dismissed_trigger_start = clamp(sh.mention_popup.dismissed_trigger_start + delta, 0, len(d.text))
+			}
+		}
 		// Apply via undo-tracked `text_buffer_replace_range` so prior undo entries remain valid (A1).
 		_ = ime.text_buffer_replace_range(&sh.composer, 0, len(sh.composer.data), d.text, .Atomic)
 		ime.text_buffer_set_selection(&sh.composer, d.anchor, d.cursor)
@@ -1251,6 +1268,7 @@ shell_put_back_draft :: proc(
 		if focus_composer && len(sh.focused_answer_request_id) == 0 && shell_composer_visible(sh, store) && !shell_has_blocking_overlay(sh, store) {
 			shell_focus_composer_or_arm_restore(sh, store)
 		}
+		shell_sync_mention_trigger(sh, store)
 		sh.effects.dirty = true
 	} else {
 		// Off-screen draft bytes shifted; clear stale history offsets so undo cannot corrupt text.
@@ -3745,23 +3763,18 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		menu_build_ui(&sh.menu, &sh.ui, &sh.theme, &sh.i18n, &sh.safe_tri_draw)
 	}
 
-	// S6-C C6: Non-blocking file mention search popup (close if any blocking overlay opened or composer is hidden/disconnected).
+	// S6-C C6 / D1-D3: Sync non-blocking file mention search popup from Composer state once per state change
+	// (0 work & 0 idle frames when static), then build the popup if open.
+	shell_sync_mention_trigger(sh, store)
 	if sh.mention_popup.open {
-		if shell_has_blocking_overlay(sh, store) || store.route_kind != .Coding_Session ||
-		   len(store.active_session_id) == 0 || sh.mention_popup.session_id != store.active_session_id ||
-		   !store.connected || !store.hello_valid || !shell_composer_visible(sh, store) || !sh.composer_focused {
-			mention_popup_close(&sh.mention_popup, dismiss_trigger = false)
-			sh.effects.dirty = true
-		} else {
-			anchor := sh.composer_card_rect
-			if sh.composer_card_box != nil && !rect_is_empty(sh.composer_card_box.rect) {
-				anchor = sh.composer_card_box.rect
-			}
-			top_limit := sh.titlebar.height_dp + PANE_MARGIN_DP
-			picked := mention_popup_build_ui(&sh.mention_popup, &sh.ui, &sh.theme, &sh.i18n, anchor, top_limit)
-			if picked >= 0 {
-				shell_pick_mention_item(sh, store, picked)
-			}
+		anchor := sh.composer_card_rect
+		if sh.composer_card_box != nil && !rect_is_empty(sh.composer_card_box.rect) {
+			anchor = sh.composer_card_box.rect
+		}
+		top_limit := sh.titlebar.height_dp + PANE_MARGIN_DP
+		picked := mention_popup_build_ui(&sh.mention_popup, &sh.ui, &sh.theme, &sh.i18n, anchor, top_limit)
+		if picked >= 0 {
+			shell_pick_mention_item(sh, store, picked)
 		}
 	}
 
@@ -3844,6 +3857,14 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 
 	// S6-A A3/A5: Update multiline editor drag selection, time-based edge auto-scroll, and scroll-to-caret.
 	shell_update_editor_interactions(sh, store, now_s, advance_clock)
+
+	// D1/D2: Re-sync mention popup after drag selection updates so creating a selection closes & hides
+	// the popup on the exact same frame (O(1) no-op when Composer state did not change).
+	prev_mention_panel := sh.mention_popup.panel_box
+	shell_sync_mention_trigger(sh, store)
+	if prev_mention_panel != nil && !sh.mention_popup.open {
+		prev_mention_panel.flags += {.Hidden}
+	}
 
 	// S6-C C6: Cache finalized Composer card rect and align mention popup 6dp above it on the same frame.
 	if sh.composer_card_box != nil && !rect_is_empty(sh.composer_card_box.rect) {
@@ -5411,6 +5432,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 
 	shell_sync_composer_visibility(sh, store)
 	if sh.composer_focused && shell_composer_visible(sh, store) {
+		shell_sync_mention_trigger(sh, store)
 		mods := ev.modifiers & 0xF
 		// S6-C C6: Non-blocking mention popup keyboard handling (never intercepts while IME is composing).
 		if sh.mention_popup.open && !shell_is_composer_composing(sh, store) {
@@ -6238,7 +6260,7 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 			sh.composer_editor.affinity = .Downstream
 			sh.composer_editor.has_goal_x = false
 			sh.composer_editor.reveal_caret_pending = true
-			shell_sync_mention_trigger(sh, store)
+			shell_sync_mention_trigger(sh, store, source == .Typing ? .Typing_Commit : .Auto)
 			sh.effects.dirty = true
 		}
 	case .None:
@@ -6257,6 +6279,7 @@ shell_ime_compose :: proc(sh: ^Shell, store: ^proto.Stream_Store, marked_utf8: s
 		return
 	}
 	ime.composition_set(&sh.ime_comp, marked_utf8, sel_start, sel_len)
+	shell_sync_mention_trigger(sh, store)
 	sh.effects.dirty = true
 }
 
@@ -6309,7 +6332,7 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 		sh.composer_editor.affinity = .Downstream
 		sh.composer_editor.has_goal_x = false
 		sh.composer_editor.reveal_caret_pending = true
-		shell_sync_mention_trigger(sh, store)
+		shell_sync_mention_trigger(sh, store, len(clean) > 0 ? .Typing_Commit : .Auto)
 		sh.effects.dirty = true
 	case .None:
 		ime.composition_destroy(&sh.ime_comp)

@@ -537,9 +537,16 @@ draw_vector_icon :: proc(
 		line(dl, 4.0, 20.0, 10.0, 14.0, center, s, rotation_rad, sw, color, clip)
 
 	case .At_Sign:
-		dl_push_circle_stroke(dl, center, 3.6 * s, sw, color, clip)
-		dl_push_arc_ring(dl, center, 7.6 * s, sw, 0.4, 5.2, color, clip)
-		line(dl, 15.6, 8.5, 15.6, 15.2, center, s, rotation_rad, sw, color, clip)
+		// Lucide `at-sign` (`docs/design/canvas/Icons.dc.html`):
+		// <circle cx="12" cy="12" r="4"/>
+		// <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>
+		dl_push_circle_stroke(dl, center, 4.0 * s, sw, color, clip)
+		line(dl, 16.0, 8.0, 16.0, 13.0, center, s, rotation_rad, sw, color, clip)
+		dl_push_arc_ring(dl, pt(19.0, 13.0, center, s, rotation_rad), 3.0 * s, sw, f32(math.PI * 0.5) + rotation_rad, f32(math.PI), color, clip)
+		line(dl, 22.0, 13.0, 22.0, 12.0, center, s, rotation_rad, sw, color, clip)
+		at_start := math.atan2(f32(6.0), f32(-8.0)) // (18, 20) bottom-right endpoint
+		at_sweep := f32(2.5 * math.PI) - at_start   // clockwise from (18, 20) to (22, 12); gap in bottom-right
+		dl_push_arc_ring(dl, center, 10.0 * s, sw, at_start + rotation_rad, at_sweep, color, clip)
 
 	case .Paperclip:
 		line(dl, 17.5, 9.0, 10.0, 16.5, center, s, rotation_rad, sw, color, clip)
