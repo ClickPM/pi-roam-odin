@@ -9,6 +9,7 @@
 | 要做的事 | 先读 |
 | :--- | :--- |
 | 任何功能开发 | [`docs/iterations.md`](docs/iterations.md)：当前迭代、文件分工、完成标准 |
+| 委派、检查、提交或审查一轮开发 | [`docs/workflow.md`](docs/workflow.md)：角色、步骤、提示词模板 |
 | 改协议或数据面 | [`docs/protocol.md`](docs/protocol.md) |
 | 改 Odin 界面 | [`docs/design-system.md`](docs/design-system.md)、[`.agents/skills/odin-ui-craft/SKILL.md`](.agents/skills/odin-ui-craft/SKILL.md)，以及 `docs/iterations.md` 附录 D 里对应的[画板](docs/design/canvas/README.md)，macOS 与 `Win*` 两套都看 |
 | 改 Odin 内存、C ABI 或 `vendor:wgpu` | [`.agents/skills/odin-ui-craft/references/odin-idioms.md`](.agents/skills/odin-ui-craft/references/odin-idioms.md) |
@@ -92,10 +93,20 @@ Windows 用 `.\scripts\check-zero-fork.ps1` 与 `.\odin\build.ps1 -Test`，宿�
 - **TypeScript**：由 Biome 与 `tsc` 约束，提交前运行 `npm run format`。持有的 Chord 引用必须在 `finally` 或 teardown 里释放。
 - **注释**：解释原因与限制，不复述代码。
 
+## 开发流程
+
+开发按 [`docs/workflow.md`](docs/workflow.md) 一轮一轮进行，角色由用户指定，不固定用哪个 Agent：
+
+- **主会话**写方案、委派、检查、提交、审查，不写功能代码。
+- **开发者**按 `docs/iterations.md` 的小节写代码与测试，不提交、不推送。
+- 审查发现的问题写进下一轮小节的最前面，由开发者先修再做新功能。
+
+收到委派提示词的就是开发者；用户直接交代任务、没有指定开发者时，按"完成一项改动"处理。
+
 ## 完成一项改动
 
 1. 达到 `docs/iterations.md` 里该任务的完成标准。
 2. 相关命令全部通过。没跑的要说明原因，尤其是 Windows 与真机项。
 3. 勾选 `docs/iterations.md` 的任务；行为或字段变化同步更新对应文档。
-4. 提交、推送与创建 PR 只在用户要求时进行。提交信息沿用现有格式，例如 `fix(ui): …`、`docs(design): …`。
+4. 提交、推送与创建 PR 只在用户要求时进行；用户启动了开发流程时，由主会话每轮提交并推送。提交信息沿用现有格式，例如 `fix(ui): …`、`docs(design): …`。
 5. 这是公开仓库。令牌、登录链接、个人信息与内网地址不得写入代码、文档或日志。

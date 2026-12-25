@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（`e69cd87`）的代码已完成。S1–S3 仅差真机验收。S4 未开始。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（`e69cd87`）的代码已完成。S1–S3 仅差真机验收。S4 进行中。
 > **基线**：代码基于 `e69cd87`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -13,11 +13,11 @@
 | **D1** | S1 撤下 Inbox 的原生 `Approve`，审批先走经典模式；S4 恢复 `question` 的原生作答 | S1、S4 |
 | **D2** | MVP 只原生支持 `question`。`elevation`、`thing`、MCP `sign-in` 只展示详情，作答走经典模式深链。G4 的 P0 范围相应缩小，提权表单与 `Take back` 移到 S8+ | S4、S8+ |
 | **D3** | Windows 的构建与测试在 S1 进入 CI；IME 与系统材质仍需真机验收 | S1、每个迭代 |
-| **D4** | 放弃 1.10 兼容，`peerDependencies` 收紧到 `>=1.11.0 <1.12.0`。**暂缓**：官方 macOS 客户端仍是 1.10.0（见下） | 官方客户端升级后再定 |
+| **D4** | 最低版本保留 1.10，`peerDependencies` 继续是 `>=1.10.0 <1.12.0`（2026-12-24 确认，取代原来收紧到 1.11 的计划） | 每个迭代都在 1.10.0 的包上跑一遍插件测试 |
 | **D5** | 界面一律以最新设计稿为准，已实现的代码向设计稿对齐。Windows 增加 `Ctrl+Alt+G` 切换重制与经典 | SD，其余画板随各迭代 |
 | **D6** | 界面支持简体中文与英文，在 Your Settings → Preferences 切换，默认跟随系统语言。文字统一放在 [`i18n-tokens.json`](i18n-tokens.json) | S1（底座与改用键）、S2（设置入口与同步） |
 
-**D4 为什么暂缓**：保留 1.10 是为了兼容官方 macOS 客户端内置的运行时（见 [`todo.md`](todo.md) 与 [`architecture.md`](architecture.md)）。S3-0 核对后，该客户端仍是 1.10.0，且现有插件在 1.10.0 上能正常通过类型检查与测试。现在收紧，用官方 macOS 客户端的人就装不上本插件，重制版会停在经典模式。等官方客户端升到 1.11 再执行。
+**D4 为什么保留 1.10**：官方 macOS 客户端内置的运行时仍是 1.10.0（见 [`todo.md`](todo.md) 与 [`architecture.md`](architecture.md)），收紧后用它的人装不上本插件，重制版会停在经典模式。现有插件在 1.10.0 上能通过类型检查与全部测试，保留的代价只有 `COMPAT_P4_PREFIX` 与多跑一遍测试。
 
 **D5 的边界**
 - 对齐的是布局、控件、度量、快捷键与交互。画板里的会话、模型、费用等是示例内容，不能写进代码，仍按 §3 第 2 条处理。
@@ -97,7 +97,7 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-25，S3 收尾 T1–T5） |
+| 检查 | 结果（2026-12-24，S3 收尾 T1–T5） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
 | Odin 单测 | 100 / 100，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
@@ -623,7 +623,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 ### S3-0 前置核对（已完成，2026-12-24）
 
-- [x] **D4 的前提不成立，本轮不执行。** 官方 macOS 客户端目前是 1.10.0，内置的包名已经是 `@earendil-works/pi-roam`，也带 `vcs` 插件。把现有插件放到这个版本的包上，类型检查、34 项测试与 `plugin check` 全部通过。此时收紧到 `>=1.11.0`，会让用官方 macOS 客户端的人装不上插件。保留 `>=1.10.0 <1.12.0` 与 `COMPAT_P4_PREFIX`，等官方客户端升到 1.11 再由用户决定。
+- [x] **D4 的前提不成立，本轮不执行。** 官方 macOS 客户端目前是 1.10.0，内置的包名已经是 `@earendil-works/pi-roam`，也带 `vcs` 插件。把现有插件放到这个版本的包上，类型检查、34 项测试与 `plugin check` 全部通过。此时收紧到 `>=1.11.0`，会让用官方 macOS 客户端的人装不上插件。保留 `>=1.10.0 <1.12.0` 与 `COMPAT_P4_PREFIX`，用户已于 2026-12-24 确认保留。
 - [x] **`othersCanSend` 没有上游来源**，不加该字段，`Chat` 入口保持现状。
 - [x] **运行版本读不到。** `ServerRuntime` 没有公开版本，`package.json` 也没有导出。`hello.p4` 继续是常量，在 `protocol.md` 注明它是面向的版本范围。
 - [x] **可以用官方测试包起真实的 Pi。** `@earendil-works/pi-roam/v1/testing` 的 `testServer` 在测试进程里启动真正的服务端、会话 worker 与一个脚本化的模型，约 0.7 秒就绪，数据与主目录都在临时目录。S3 完成标准里的"对真实 Pi 逐个调用一次"改用它自动执行。
@@ -725,24 +725,81 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 ## 7. S4：控制面 UI
 
-**目标**：切模型、回答提问、管理排队消息都不用切到经典模式。三条线可并行。
+**目标**：切模型、回答提问、管理排队消息都不用切到经典模式。
+
+按 [`workflow.md`](workflow.md) 分三轮依次做：S4-A → S4-B → S4-C。每轮的修复要求来自上一轮的审查，写在小节最前面。
+
+**三轮共用的规则**
+- 方法的 `result` 只表示服务端已接受。选中态、队列与标题都等 topic 推送后才变，不能提前改 store。
+- 失败时原样显示后端给的原因。断线后不能把没有结果的操作说成成功或失败。
+- 每个操作在发起时记下会话 id。结果回来时如果已经切到别的会话，不影响当前会话的状态。
+- 没有后端的控件不显示：`This device`、附件、提及、`补充说明`。
+- 只读用户（`canSet`、`canAnswer`、`mine` 为 `false`）看得到内容，看不到可点的操作。
+
+### S4-A 模型、压缩、改名与 S3 遗留
+
+文件：`plugin/stream.ts`（只有 U1）、`subscriptions.odin`、`engine.odin`、`ui/menu.odin`、`ui/shell.odin`、`ui/board_coding.odin`、`i18n-tokens.json`、`odin/tools/visual_review/`。协议不变。
 
 - [ ] **U1 S3 收尾遗留**（读代码发现，目前走不到）— `plugin/stream.ts`
   - `subscribeModelsList` 等 `complete` 的 `Promise` 里，提前结束的分支会在 `const timer` 声明之前调用 `finish()`，一旦走到就抛 `ReferenceError`。外层已有同样的判断，删掉这个分支即可。`settings.apply_plugins` 等 `ApplyRecord` 的地方是同样的写法，一起改。
-- 开工时先把 `models.list` 加入 `ENABLED_TOPICS`；四个方法的结果不直接改 store，选中态、队列与标题都以 topic 推送为准。
+- [ ] **A1 开启 `models.list`** — `subscriptions.odin`
+  - 加入 `ENABLED_TOPICS`，两处断言"默认不发送"的测试改为默认发送。换会话重订、离开 Coding 退订的行为不变。
+- [ ] **A2 Composer 底栏** — `board_coding.odin`，对照 `Composer` 画板，整页看 `Main` 与 `WinMain`
+  - 对话页的输入框卡片下方加一行：模型、思考级别。Start 页不加，`sessions.create` 不能选模型。
+  - 模型显示 `providers` 里对应的名称；列表里没有当前模型时显示模型 id。`current` 为 `null` 时显示 `composer.no_model`。
+  - 思考级别只在当前模型 `reasoning` 为 `true` 或列表里找不到该模型时显示（与上游 `levelsShown` 一致）。
+  - 还没有首个 `snap` 时不显示文字，但保留行高，避免跳动。`unavailable` 或订阅失败时显示不可点的灰字，原因放进无障碍描述。
+  - `canSet` 为 `false` 时只显示文字，没有箭头，也不能点。
+  - 上下文用量与费用本轮不做：只有 `session.info` 有这些数据，而它每次变化都会重发整个 Trace 与提示词，不适合常驻订阅。留给 S6，见 S6。
+- [ ] **A3 模型与思考级别下拉框** — `menu.odin`，对照 `Dropdown` 画板
+  - 行内容是模型名与右侧的上下文窗口（`1M`、`272K`），当前项打勾。Provider 多于一个时按 Provider 分组，组名用 `providerName`。思考级别是上游的 7 档，不认识的当前值原样显示。
+  - 列表最高 320 dp，也不超出窗口；超出时可以滚动，打开时滚到当前项。
+  - 打开时方向键移动高亮，`Enter` 选择，`Esc` 关闭，这些键不再传给 Composer。所有下拉框一起生效。
+  - `partial` 为 `true` 时列表末尾显示"仍在读取"，不能显示"没有模型"。读完仍为空时显示 `settings.providers.empty`，并提供打开设置的一项。
+  - 打开期间收到 `replace_models` 时更新列表，不关闭，也不丢失高亮的那一项。
+- [ ] **A4 切换** — `shell.odin`
+  - 选模型时沿用当前的思考级别，没有时用 `medium`（与上游 `ModelPicker` 一致）；选级别时模型不变。选中的就是当前值时只关闭，不发请求。
+  - 等结果期间两个触发器都不能再点。收到结果、出错或断线后恢复。出错时提示后端原因。
+- [ ] **A5 命令面板与会话菜单** — `menu.odin`、`shell.odin`
+  - 命令面板增加四项，各是一个子页：更换模型、思考级别、压缩上下文、重命名会话。只在 Coding 页有当前会话时出现；没有权限改模型时不出现前两项，模型不支持思考时不出现第二项。
+  - 压缩：输入的文字就是给摘要的要求，不是筛选词。没有输入时列出"立即压缩"，有输入时列出"按以下要求压缩：…"。
+  - 重命名：打开时填入当前标题，可以直接改。去掉首尾空白后为空、与原标题相同或超过 200 个字符（按 JavaScript 的 `length` 计）时不能提交。会话右键菜单也加"重命名…"，打开同一个子页，对象是被点的那个会话，可以不是当前会话。
+  - 子页打开时记下会话 id，执行时用它。
+  - 输入法组字时按 `Enter` 不能执行。选中项始终滚动到可见范围内。
+- [ ] **A6 压缩状态** — `shell.odin`、`board_coding.odin`
+  - 等 `session.compact` 返回期间，在输入框上方显示 `composer.compact.compacting`，换到别的会话时不显示，切回来仍然显示。静止时不请求帧。
+  - 失败时提示后端原因，例如"没有可压缩的内容"。断线后去掉该提示，不说成功或失败。成功时不另外提示，对话里会出现压缩条目。
+- [ ] **A7 运行失败的原因** — `board_coding.odin`
+  - `transcript_run_error` 已经解析，但界面还没有用到，用户只看到停止了。在对话末尾显示"失败"与 `detail`，没有 `detail` 时显示 `reason`。下一次运行开始后消失。
+- [ ] **A8 测试与截图**
+  - A2–A7 的每条规则都有测试，尤其是：结果返回时已经换了会话；等待期间断线；打开下拉框时列表变化；级别超出 7 档；200 与 201 个字符，包括 emoji；组字期间的 `Enter`。
+  - 插件的真实 Pi 测试补一项：切换模型后发一条消息，确认这次运行由新模型执行。
+  - 截图：底栏（正常、无模型、只读）、模型下拉框（两个 Provider、超过 320 dp）、思考级别下拉框、四个子页、正在压缩、运行失败。中英文各一套，并抽查 Windows 外壳与浅色主题。
 
-- [ ] **S4-A 模型** — `menu.odin`、`board_coding.odin` 底栏：模型与思考深度由 `models.list` 驱动；`reasoning` 为 `false` 时不显示思考深度；收到 `result` 后才更新选中态，失败时显示后端原因。加入 `Compact` 与重命名。
-- [ ] **S4-B Inbox** — `board_inbox.odin`、`board_coding.odin` 的对话内卡片：
-  - `question` 有选项时单选，无选项时用可输入中文的文本框；
-  - 其他类型显示详情，按钮为"在经典模式中处理"，跳到该请求；
-  - 五种状态：等待、已回答、已拒绝、已过期、已关闭；
-  - `Open in session` 跳到 `anchor` 指向的消息。
-- [ ] **S4-C 排队** — `board_coding.odin`：`Queued (steer)` 与 `Queued (follow-up)` 气泡；`Edit` 撤回并放回 Composer；`Cancel` 撤回；返回 `gone` 时提示已被取走。
+### S4-B Inbox 作答与 S4-A 修复
+
+S4-A 审查后细化。
+
+- [ ] `question` 有选项时单选，无选项时用可输入中文的文本框；Agent 收到的文字与所选、所写完全一致。
+- [ ] 其他类型显示详情，按钮为"在经典模式中处理"，跳到该请求。
+- [ ] 五种状态：等待、已回答、已拒绝、已过期、已关闭。
+- [ ] 对话内的请求卡片与 Inbox 共用同一套作答逻辑。
+- [ ] `Open in session` 跳到 `anchor` 指向的消息。
+
+### S4-C 排队与 S4-B 修复
+
+S4-B 审查后细化。
+
+- [ ] `Queued (steer)` 与 `Queued (follow-up)` 气泡，对照 `QueuedMessage` 画板。
+- [ ] `Edit` 撤回并放回 Composer，不能盖掉已有草稿；`Cancel` 撤回；返回 `gone` 时提示已被取走。
+- [ ] 停止运行时上游会退回排队消息，核对两边不会各留一份。
 
 **完成标准**
 1. 切换模型后，经典模式显示相同模型，下一次运行确由新模型执行。
 2. Agent 分别提出带选项和不带选项的问题，原生作答后 Agent 收到的文字与所选完全一致。
 3. 运行中发送 follow-up 再撤回，Agent 收不到该消息。
+
+三条先用真实 Pi 测试自动核对，经典模式里的显示留到真机验收。
 
 ---
 
@@ -753,7 +810,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 | 文件 | 归属 |
 | :--- | :--- |
 | `odin/src/ui/widgets.odin` | S6。S5 的选区写在新文件里 |
-| `odin/src/ui/board_coding.odin` | 开工前拆成 `board_chat.odin`（S4、S5、S6）与 `board_review.odin`（S7），拆分单独合并，不带行为改动 |
+| `odin/src/ui/board_coding.odin` | S4 完成后、S5 开工前拆成 `board_chat.odin`（S5、S6）与 `board_review.odin`（S7），拆分单独合并，不带行为改动 |
 
 ### S5 阅读体验
 
@@ -776,6 +833,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 - [ ] IME 候选框跟随当前行。
 - [ ] Composer 悬浮 Dock 与渐隐（G3）。
 - [ ] `@` 引用文件：先用已加载的 `files.tree`。
+- [ ] 底栏右侧的上下文用量与费用，对照 `Composer` 画板与 `design-system.md` 的窄宽规则。先给协议加一个只含这几个数字的轻量字段，不能让 `session.info` 常驻订阅（见 S4-A 的 A2）。
 
 **完成标准**：中文 IME 在第 1 行、折行处与第 5 行输入，候选框位置正确，**macOS 与 Windows 真机各验一次**；粘贴 200 行文本不丢字符，可一次撤销。
 
