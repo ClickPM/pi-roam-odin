@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）与 S7 收尾（`34fd0f9`、`bb40d50`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 进行中（SD-A → SD-B → SD-C）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）、S7 收尾（`34fd0f9`、`bb40d50`）与 SD-A（`a4db0dd`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 进行中（SD-A → SD-B → SD-C）。
 > **基线**：代码基于 `bb40d50`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -1678,6 +1678,8 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 - **Plugins 页左上角的返回按钮**：画板没有，但它是这一页唯一看得见的出口，保留。
 - **macOS 真机的标题栏**：官方原生工具栏会占用标题栏一段宽度，安全区以宿主上报为准，画板的 `38` 是没有工具栏时的高度。
 - **字号**：画布的界面字号比程序内大 `2 px`，不算差异，本迭代不改字阶。
+- **`Shortcuts` 页没有搜索框**：重制版只有十几个快捷键，一屏放得下。自定义与重置走经典模式。
+- **Inbox 左栏宽**：画板 `InboxList` 是 `452`，现在是 `min(390, 28%)`，留到 SD-C 逐张对照时决定。
 
 ### SD-A：外壳、标签条与侧栏
 
@@ -1751,34 +1753,95 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 
 ### SD-B：快捷键与外观设置
 
-SD-A 审查后补全细节，这里先定范围与做法。
+文件：`odin/src/ui/shell.odin`、`panes.odin`、`titlebar.odin`、`widgets.odin`、`menu.odin`、`icons.odin`、`board_settings.odin`、`odin/src/subscriptions.odin`、`plugin/web.tsx`、`plugin/test/bridge.test.tsx`、`docs/i18n-tokens.json`、`odin/tools/visual_review/main.odin`。对照画板：`AccountKeys`、`AccountPreferences`、`AccountNav`、`SettingsNav`、`ContextMenu`、`Rail`、`Menus`，以及各自的 `Win*`。
 
-文件：`plugin/web.tsx`、`plugin/test/bridge.test.tsx`、`odin/src/ui/shell.odin`、`widgets.odin`、`menu.odin`、`board_settings.odin`
+这一轮不改协议、C ABI、控制消息与宿主代码。先做 B1–B5（SD-A 审查发现的问题），再做 B6–B11。
 
-- [ ] **一份格式化函数**：`format_shortcut` 与 `menu_format_shortcut` 合成一个。Windows 按 Ctrl、Alt、Shift 的顺序，键名用 `Enter`、`Backspace`、`Tab`；macOS 按 `⌃⌥⇧⌘`。
-- [ ] **修饰键精确匹配**：macOS 只认 `⌘`，Windows 只认 `Ctrl`，其余修饰键必须完全相符。`AltGr` 等于 `Ctrl+Alt`，不能触发只写了 `Ctrl` 的快捷键。
-- [ ] **`Ctrl+Alt+G`**
-  - 重制版里由 `shell_handle_key` 处理，走现有的 `toggle` 消息。Windows 宿主已经用 `StripAltGrModifiers` 去掉 `AltGr`，不需要改宿主。不用第二个 `KeyboardAccelerator`：它分不出 `AltGr+G`，匈牙利语等键盘会打不出 `]`。
-  - 经典模式里由插件自己的 `keydown` 处理，用 `getModifierState("AltGraph")` 排除 `AltGr`。不注册成上游的快捷键，上游的匹配同样分不出 `AltGr`。
-  - 上线时同步 `README.md` 与 `architecture.md` 的快捷键说明。
-- [ ] **补齐下表**，先有动作，再恢复标注。菜单、命令面板与 `Your Settings → Shortcuts` 都从同一张表取，`Shortcuts` 按 `AccountKeys` 分为 Coding、Panes、Window 三组，带搜索框。
-- [ ] **外观设置**：`Settings` 的 `Appearance` 分区并入 `Your Settings → Preferences`，背板材质一起移过去，不删除选项。稿子里材质没有选择入口，只作为画板的显示选项。
+**先修**
+
+- [ ] **B1 `Archive` 是空壳**（读代码发现，违反硬性规则第 2 条）
+  - 现象：点 `##rail_archive` 只翻转箭头，`archive_expanded` 没有别的用处。插件早就在 `sessions.list` 里发了 `archived: true` 的会话，Odin 端把它们全部跳过。
+  - 展开后在它下面列出 `archived` 的会话，顺序沿用插件给的（`updatedAt` 是归档时间，新的在前）。行高 `32`，左内边距 `32`，名称用 L1 次级文字色，行尾是归档时间；悬停时行尾换成恢复图标。
+  - 点击一行等于"恢复并打开"，与上游 `ArchivedItem` 一致：发现有的 `sessions.archive`（`archived: false`），**收到成功回复后**才跳到该会话；失败时用现有的错误提示，行留在原处；等待回复期间这一行不可再点。无障碍名称写明是恢复并打开。
+  - 这些行没有右键菜单和 `⋯`，置顶、重命名对归档会话无效。
+  - 没有归档会话时显示一行"没有已归档的会话。"。插件只读上游的第一页，也不列归档的项目，所以展开后末尾固定有一行"在经典模式查看全部"，切到经典模式的当前页面。
+  - 测试：展开后列出的就是归档行；点击只发一条 `sessions.archive`，回复前不跳转，成功后跳转，失败后不跳转；`honesty_test` 里"只断言标志翻转"的那条改成断言看得见的行。
+- [ ] **B2 窄窗口里标签条放不下**（复现）
+  - 复现：默认三个右侧标签、侧栏展开，Windows 窗口宽 `880–1120` 时，右组选中标签的关闭按钮被裁掉或画到标签外面；`680–760` 与 `480–520` 时 `+` 盖在 `重制 / 经典` 上。macOS 在 `560–640` 有同样的问题。macOS 有 `329` 宽原生工具栏、窗口宽 `480`、英文界面时，账户按钮超出窗口右缘 `19`。
+  - 原因：`active_min_w` 会压到 `36`，而非 `Chat` 标签光图标、关闭按钮与内边距就要 `59`；再放不下时也没有后备办法。
+  - 选中标签的最小宽按内容算：`Chat` 为 `64`；其余为左右内边距加图标、数量（有才算）、关闭按钮与它们之间的间距。文字剩下的宽度放不下一个字时不画文字。
+  - 收缩顺序改为：账户名字 → 未选中的标签只留图标 → 压缩选中标签 → `重制 / 经典` 只留可点的 `经典` 一个按钮 → 标签区横向滚动。滚动用现有的 `.Scroll_X`，与上游 `tab-bar` 一致：选中的标签始终完整可见，`+` 在滚动区外面，紧跟在后。`titlebar_build` 用同一个"只留 `经典`"的规则。
+  - 左右两组的宽度各有下限：左组 `280`；右组取 `300` 与"右侧让位 + 只留 `经典` 时的右侧控件 + `124`"中较大的一个。拖动分隔条与绘制都按这两个下限收紧，**不改写**保存的比例，窗口变宽后恢复原样。
+  - 两组并排的条件由固定的 `860` 改为：窗口宽不小于 `860`，且放得下侧栏、边距与两组的下限。绘制、订阅、选区、差异等所有调用 `panes_visible` 的地方用同一个结果，不能各算各的。
+  - 侧栏强制收起的条件由固定的 `540` 改为：窗口窄于 `540`，或展开后标签区剩不到 `124`。`⌘B`、菜单、命令面板与底栏按钮共用这一个判断。
+  - 测试：宽 `480–1200`、步长 `40`，两个平台 × 中英文 × 侧栏展开与收起 × 默认标签与五个视图全开，另加 macOS 的 `329` 原生工具栏。每个组合都断言：关闭按钮在标签内且没有被裁；`+` 完整且不与右侧控件重叠；选中的标签可见；右侧控件不出界、不伸进原生工具栏。复用同一个视图改尺寸，整条测试控制在几秒内。
+- [ ] **B3 设置与账户弹窗超出窄窗口**（读代码发现）
+  - `board_settings.odin:44` 与 `:531` 的最小宽 `640`、`620` 和最小高 `420` 大于窗口下限 `480 × 360`，关闭按钮会落到窗外。
+  - 宽高都不超过窗口减 `24`。窄于 `620` 时左侧导航收成只有图标的一列，正文仍可滚动。
+  - 测试：`480 × 360` 时关闭按钮、每个导航项都在窗口内且可点。
+- [ ] **B4 macOS 右侧让位漏掉了原生工具栏右端的按钮**（读代码发现）
+  - 官方工具栏右端有 Downloads 按钮时，标题栏安全区在它之前结束（`SafeAreas.swift`、`ToolbarControl.swift`），`inset_right` 仍是 `0`。`titlebar_compute_windows_right_inset` 的 macOS 分支只看 `inset_right`，账户按钮会被它压住。
+  - 收到安全区且标题栏宽大于 `0` 时，再取 `窗口宽 − (x + w)`，与 `6`、`inset_right` 比较后用最大的。函数两个平台都用，改名为 `titlebar_compute_right_inset`。
+- [ ] **B5 小项**
+  - `Icon_Kind.Settings` 现在画成圆加八条短线，和 `Sun` 分不出来。改成画板用的齿轮轮廓（`Rail.dc.html` 里 `M12.22 2h…` 那条路径加半径 `3` 的圆），`14–18` 大小时轮廓清楚。
+  - `rail_l1_icon_btn` 把"当前页"写成了 `aria.expanded`。New、Inbox、Settings 改用选中状态，与 Home 按钮一致。
+  - 收起侧栏的菜单项与命令面板项：文字随状态变为"收起"或"展开"（命令面板现在一直是"隐藏侧边栏"）；侧栏被强制收起时两处都不显示，因为点了没有效果。
+  - 删掉与 `panes_has_addable_views` 重复的 `menu_has_addable_views`。
+
+**快捷键**
+
+- [ ] **B6 一张快捷键表**（新文件 `odin/src/ui/shortcuts.odin`）
+  - 每一项写明：命令、文字键、分组、两个平台各自的修饰键、按键，以及可选的第二个键。`shell_handle_key` 用它判断按键，菜单、命令面板、侧栏与 `Shortcuts` 页用它取标注，不再各写各的字符串。
+  - 只留一份格式化函数，`format_shortcut` 与 `menu_format_shortcut` 都删掉。macOS 按 `⌃⌥⇧⌘` 排列，键名沿用画板与现有写法（`⌥Enter`、`⌃Tab`、`⌫`、`Esc`）；Windows 按 `Ctrl+Alt+Shift+键` 排列，键名用 `Enter`、`Backspace`、`Tab`。两步键写作 `⌘; Z` 与 `Ctrl+; Z`。平台未知时按编译目标判断。
+  - 修饰键精确匹配：macOS 只认 `⌘`，Windows 只认 `Ctrl`，其余修饰键必须完全相符。`⌃K`、`⌃N`、`⌃B` 在 macOS 上属于文本编辑，现在会被当成 `⌘K`、`⌘N`、`⌘B`。`F5` 也要求没有修饰键。Inbox 的 `J`、`K` 要求没有任何修饰键。
+  - `Key_Id` 补上 `F`、`G`、`I`、`M`、`W`、`Semicolon`、`Backslash`，两个平台的键码都写。
+  - 测试：表里每一项在两个平台上，写出来的标注与真正触发的按键一致；多一个或少一个修饰键都不触发；`AltGr`（`Ctrl+Alt`）不触发只写了 `Ctrl` 的项。
+- [ ] **B7 补齐动作**
+
+  | 命令 | macOS | Windows | 动作 |
+  | :--- | :--- | :--- | :--- |
+  | 切换会话 | `⌘J` | `Ctrl+J` | 打开命令面板的 `Switch_Session` 页 |
+  | 切换模型 | `⇧⌘M` | `Ctrl+Shift+M` | 打开命令面板的 `Change_Model` 页；条件与命令面板里 `Change model…` 是否出现相同，不满足时不处理 |
+  | 打开 Inbox | `⇧⌘I` | `Ctrl+Shift+I` | 与侧栏的 Inbox 按钮相同，先关掉菜单与命令面板 |
+  | 放大窗格 | `⌘;` 然后 `Z` | `Ctrl+;` 然后 `Z` | 与右键菜单的同名项相同 |
+  | 关闭窗格 | `⌘W` | `Ctrl+W` | 关掉当前组的当前标签 |
+  | 下一个标签 | `⌃Tab` | `Ctrl+Tab` | 当前组里循环；合并成一条标签时按显示的顺序循环全部标签 |
+
+  - 后三个只在 Coding 页、没有任何弹层时生效。
+  - 上游的"关闭窗格"指关掉当前这一个标签，不是整组。右键菜单的 `Close the pane` 现在会清空整个右组，改成与 `⌘W` 相同。当前标签是 `Chat` 时不能关：菜单项不显示，按键不处理。macOS 上没处理的 `⌘W` 由系统关闭窗口，这是现在的行为，不改。
+  - 两步键：按下 `⌘;` 后记住状态，下一个键是 `Z`（不带修饰键）就执行；是别的键就清除状态并照常处理那个键；`Esc` 只清除状态。鼠标按下、窗口失焦、路由变化也清除。第二个键被用掉后，宿主可能还会送来同一个字母的文字输入，不能进输入框。
+  - 菜单、命令面板恢复这些命令的标注。`Search messages…`（`⇧⌘F`）与 `Comment on line…`（`⌘/`）还没有功能，不标。
+  - 测试：每个动作都从 `pi_odin_view_key` 走一遍；正在用输入法组字时不误触发；`⌘;` 后按 `Z` 时输入框内容不变。
+- [ ] **B8 `Ctrl+Alt+G`**
+  - 重制版：Windows 上由 `shell_handle_key` 处理，与 `F5` 走同一条 `toggle` 消息，位置也与 `F5` 相同（弹层打开时照样能切）。宿主已经用 `StripAltGrModifiers` 去掉 `AltGr`，不改宿主，也不加第二个 `KeyboardAccelerator`：它分不出 `AltGr+G`，匈牙利语等键盘会打不出 `]`。
+  - 经典模式：`plugin/web.tsx` 现有的 `keydown` 监听增加一种情况，仅限 Windows 宿主：`Ctrl` 与 `Alt` 按下、`Shift` 与 `Meta` 没按、`event.code` 是 `KeyG`，且 `getModifierState("AltGraph")` 为假。不写进 `ToggleEngine.keys`，上游的匹配分不出 `AltGr`。
+  - 测试：`bridge.test.tsx` 用 Windows 宿主测 `Ctrl+Alt+G` 发出一次 `toggle` 并阻止默认行为；带 `AltGraph`、多按 `Shift`、macOS 宿主、长按重复时都不发。Odin 端测同样的正反情况。
+
+**设置**
+
+- [ ] **B9 `Shortcuts` 页**（`board_settings.odin`，对照 `AccountKeys`）
+  - 按 Coding、Panes、Window 分组，内容取自 B6 的表，再加上由别处处理的几个键：停止运行 `Esc`、引用回复、`Follow up` 发送、Inbox 的 `J` 与 `K`。只列真正能用的。
+  - `重制 / 经典` 一行显示两个键：`F5` 与 `⌥⌘G`（Windows 为 `Ctrl+Alt+G`）。两步键画成两个键帽。
+  - 末尾一行说明自定义与重置在经典模式，并带"在经典模式中打开"按钮，跳到同一页面。
+  - 不做搜索框：重制版一共十几项，一屏放得下。Canvas、引导两组等对应功能接上后再加，届时一并补搜索。写进"有意不同的地方"。
+- [ ] **B10 外观设置合并**
+  - 删除 `Settings_Section.Appearance` 与它的表单，`Settings` 默认停在 `Model Providers`。背板材质移到 `Preferences` 的主题卡片下面，选项与现在一样按平台过滤，不删减。
+  - `Settings` 左下角的按钮文字改为 `Your Settings`（`settings.nav.your_settings`），打开后停在 `Preferences`。账户弹窗初始停在 `Preferences`，之后记住上次的分区。
+  - 现有测试与截图里用到 `.Appearance` 的地方改到 `Preferences`，断言不能减少：背板切换仍发一次 `backdrop` 消息，43 套调色板仍可选。
+- [ ] **B11 收尾**
+  - 新增截图（中英文各一张）：侧栏展开归档；Windows `1000 × 800`、侧栏展开、两组并排；Windows `480 × 600`；macOS `480 × 600` 带 `329` 原生工具栏；`Shortcuts` 页 macOS 与 Windows 各一；`Preferences` 页（看得到背板材质）；带快捷键标注的右键菜单 macOS 与 Windows 各一；`480 × 360` 的设置弹窗。
+  - 文档同步：`README.md`、`docs/architecture.md`（`:121–122` 一带）、`docs/design-system.md` 的快捷键表。删掉不再使用的 i18n 键之前确认别处没有引用。
+  - `Shell` 不新增跨帧字符串泄漏；空闲时不请求帧，包括按下 `⌘;` 等第二个键的时候。
 
 | 命令 | macOS | Windows | 归属 |
 | :--- | :--- | :--- | :---: |
-| 切换会话 | `⌘J` | `Ctrl+J` | SD-B |
-| 打开 Inbox | `⇧⌘I` | `Ctrl+Shift+I` | SD-B |
-| 切换模型 | `⇧⌘M` | `Ctrl+Shift+M` | SD-B |
-| 放大窗格 | `⌘;` 然后 `Z` | `Ctrl+;` 然后 `Z` | SD-B |
-| 关闭标签 | `⌘W` | `Ctrl+W` | SD-B |
-| 下一个标签 | `⌃Tab` | `Ctrl+Tab` | SD-B |
 | 向右、向下分屏 | `⌘\`、`⇧⌘\` | `Ctrl+\`、`Ctrl+Shift+\` | SD-C |
 | 向左、向上分屏 | `⌥⌘←`、`⌥⌘↑` | `Ctrl+Alt+←`、`Ctrl+Alt+↑` | SD-C |
 | 引用回复 | `⌥⌘Q` | `Ctrl+Alt+Q` | S5 已完成 |
 | 搜索消息 | `⇧⌘F` | `Ctrl+Shift+F` | S8+，随 `⌘K` 真检索 |
 | 评论某行 | `⌘/` | `Ctrl+/` | S8+，随评审评论 |
 
-> 经典模式的默认键位不同：分屏、放大与关闭都在 `⌘;`（`Ctrl+;`）之后按第二个键，侧栏没有默认键位。上表的直达键只在重制版生效，不去改经典模式。自定义与重置快捷键走经典模式。
+> 经典模式的默认键位不同：分屏、放大、关闭与换标签都在 `⌘;`（`Ctrl+;`）之后按第二个键，侧栏没有默认键位。`⌘W`、`⌃Tab` 这类直达键只在重制版生效，不去改经典模式。
 
 ### SD-C：四向分屏、Windows 字体与逐张对照
 
