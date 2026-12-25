@@ -201,7 +201,7 @@
 | :--- | :--- | :--- | :--- |
 | `models.list` | `{ session: string }` | `{ session, state?: "unavailable", error?, partial?: true, current: { provider, model, thinking } \| null, canSet: boolean, providers: Array<{ provider, name, providerName, models: Array<{ model, name, reasoning, contextWindow }> }> }` | `replace_models` |
 | `transcript.entries`（扩展） | 不变 | 增加 `queue?: Array<{ item, mode: "steer"\|"follow-up", text, author?, mine }>`、`runError?: { reason, detail? }`；用户条目增加 `author?` | `set_queue`；`set_run` 可带 `runError` |
-| `inbox.list`（扩展） | 不变 | `waiting[]` 增加 `why?`、`asker?`、`question?`、`choices?: string[]`、`expiresAt?`、`canAnswer?`、`anchor?: { session, conversation, entryId? }`；`history[]` 增加 `outcome?: "resolved"\|"declined"\|"expired"\|"closed"`、`closedWhy?: "withdrawn"\|"asker-gone"\|"place-gone"`，`decision` 改为可省略 | 不变 |
+| `inbox.list`（扩展） | 不变 | `waiting[]` 增加 `why?`、`asker?`、`question?`、`choices?: string[]`、`expiresAt?`、`canAnswer?`、`anchor?: { session, conversation, entryId? }`；`history[]` 增加 `outcome?: "resolved"\|"declined"\|"expired"\|"closed"`、`closedWhy?: "withdrawn"\|"asker-gone"\|"place-gone"`、`why?`、`asker?`、`by?`、`answer?`、`anchor?`，`decision` 改为可省略 | 不变 |
 | `session.info`（扩展） | 不变 | `overview` 增加 `contextTokens?`、`billing?: "subscription"\|"api-key"` | 不变 |
 
 **动作方法 (`call.method`)**：
@@ -228,6 +228,11 @@
   - `question` 与 `choices` 只在 `kind` 为 `pi.things.question` 时带上，`choices` 省略表示自由作答。其他类型不解析 `input`。
   - `anchor` 只在当前用户读得到来源对话时带上。`entryId` 与 `transcript.entries` 的条目 id 一致：优先 `tool_<toolCall>`（代码模式内部调用的 `/cN` 后缀会去掉，因为条目只有外层调用），否则为 `entry_<entry>`。
   - `history[]` 的 `decision` 只在 `resolved` 与 `declined` 时带上；过期与关闭的请求没有人作出决定，只有 `outcome`。
+  - `history[]` 的 `why`、`asker`、`anchor` 与 `waiting[]` 同义。`by` 与 `answer` 按上游 `settledOf`（`src/things/use-request.ts`）的规则取自 `RequestView.outcome`：
+    - `declined`：`by` 是拒绝者的显示名 `outcome.name`，上游没给就省略。
+    - `resolved`：先取 `outcome.answers`，没有时取 `RequestView.answers`，去掉 `answer` 为 `null` 的。恰好一个人作答且有名字时，`by` 是其名字，`answer` 是其答复；其余情况没有 `by`，`answer` 取自 `outcome.result`。
+    - `answer` 只在 `kind` 为 `pi.things.question` 且值是 `{ text: string }` 时带上，内容是 `text` 原文。其他类型的答复不解析。
+    - `why` 与 `answer` 超过 1000 个 UTF-16 单元时截断并以 `…` 结尾，不切开代理对。历史最多 50 条，不截断会让单帧接近 1 MiB 的上限。
 - **`session.info` 的 `contextTokens`**：上游没有公开该值。插件按经典模式页面的算法（`plugins/transcript/conversation-figures.ts` 的 `contextOf`）从已提交的条目推算，算不出时省略。这是一份复制逻辑，升级上游时要核对。
 - **`session.info` 的 `billing`**（上游 `ModelProvider.info.method`）：`oauth` → `"subscription"`，`api_key` → `"api-key"`。读不到时省略。
 - **`transcript.withdraw`**（上游 `AgentConversation.withdraw`）：`item` 必须是不小于 1 的安全整数，否则返回 `invalid_params`；`text` 是撤回前从队列读到的原文，便于放回输入框；`gone` 表示 Agent 已经取走，或该项不存在。撤回他人的消息返回 `forbidden`。
