@@ -880,8 +880,9 @@ test_s4c_c4_stop_unified_dedup_returned_and_stop_error :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.shell.focused_answer_request_id, "req_focus")
 	testing.expect(t, !v.shell.composer_focused, "C4: Stop returned must not steal focus")
 
-	// 2. Second Stop via Esc -> switch to Inbox before result -> stopError restores returned to ses_1 AND shows toast with session name!
+	// 2. Second Stop via Esc (S6-B B6: Esc stops only when Composer is empty) -> switch to Inbox before result -> stopError restores returned to ses_1 AND shows toast with session name!
 	ui.shell_blur_inbox_answer(&v.shell)
+	ime.text_buffer_clear(&v.shell.composer)
 	s4a_clear_mock(&mock)
 	_ = s4a_send_key(v, .Escape)
 	cid2, _, ok2 := s4a_extract_last_call(&mock, "transcript.stop")

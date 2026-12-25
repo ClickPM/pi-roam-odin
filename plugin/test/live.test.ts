@@ -273,6 +273,8 @@ describe("the data plane on a real Pi", () => {
 			);
 
 			const busy = await ann.sub("transcript.entries", { session });
+			assert.ok(busy.snap.usage !== undefined && (busy.snap.usage.contextTokens ?? 0) > 0);
+			assert.equal(typeof busy.snap.usage.costUsd, "number");
 			const numbered = busy.snap.queue?.map((queued, i) => ({ ...queued, item: i + 1 }));
 			await matchesFixture(
 				"transcript.entries.queue.json",
@@ -281,7 +283,7 @@ describe("the data plane on a real Pi", () => {
 					[session, "ses_live"],
 					...busy.snap.entries.map(({ id }, i): [string, string] => [id, `entry_live_${i + 1}`]),
 				]),
-				{ subId: "s2", createdAt: 1_766_563_100_000 },
+				{ subId: "s2", createdAt: 1_766_563_100_000, contextTokens: 3376, cacheHitRate: 0.99 },
 			);
 
 			const [mine, theirs] = queue;
@@ -621,13 +623,54 @@ describe("the data plane on a real Pi", () => {
 		await withPi("no provider", async ({ ann }) => {
 			const session = await answered(ann, "Hi");
 			const failed = await ann.sub("transcript.entries", { session });
+			assert.ok(failed.snap.usage !== undefined && (failed.snap.usage.contextTokens ?? 0) > 0);
+			assert.equal(failed.snap.usage.costUsd, 0);
 			const names = { [session]: "ses_live", [failed.snap.entries[0]!.id]: "entry_live_1" };
 			await matchesFixture("transcript.entries.failed.json", failed.frame, names, {
 				subId: "s2",
 				createdAt: 1_766_563_100_000,
+				contextTokens: 24,
 			});
 			const models = await ann.sub("models.list", { session });
 			assert.deepEqual(models.snap, { session, current: null, canSet: true, providers: [] });
+		});
+	});
+
+	it("reports committed usage, async models.list billing, and session.dock on a real Pi", async () => {
+		await withPi(["First answer.", "Second answer."], async ({ ann }) => {
+			const session = await answered(ann, "Hello");
+			const transcript = await ann.sub("transcript.entries", { session });
+			assert.ok(transcript.snap.usage !== undefined);
+			assert.ok((transcript.snap.usage.contextTokens ?? 0) > 0);
+			assert.equal(typeof transcript.snap.usage.costUsd, "number");
+			const initialContext = transcript.snap.usage.contextTokens!;
+
+			// Send a second message and verify committed usage updates via set_usage.
+			await ann.call("transcript.send", { session, text: "Follow-up message for usage check" });
+			const nextUsageOp = await transcript.op(
+				"set_usage",
+				({ usage }) => (usage.contextTokens ?? 0) > initialContext,
+			);
+			assert.ok((nextUsageOp.usage.contextTokens ?? 0) > initialContext);
+			assert.equal(typeof nextUsageOp.usage.costUsd, "number");
+			if (nextUsageOp.usage.cacheHitRate !== undefined) {
+				assert.ok(nextUsageOp.usage.cacheHitRate >= 0 && nextUsageOp.usage.cacheHitRate <= 1);
+			}
+			transcript.close();
+
+			// models.list delivers current.billing asynchronously without delaying initial snap.
+			const models = await ann.sub("models.list", { session });
+			assert.equal(models.snap.current?.billing, undefined);
+			const withBilling = await models.op("replace_models", ({ current }) => current?.billing !== undefined);
+			assert.equal(withBilling.current?.billing, "api-key");
+			models.close();
+
+			// session.dock answers on a real Pi with subagents and elevations counts.
+			const dock = await ann.sub("session.dock", { session });
+			assert.equal(dock.snap.session, session);
+			assert.deepEqual(dock.snap.subagents, { total: 0, running: 0, failed: 0 });
+			assert.equal(dock.snap.elevations, 0);
+			dock.close();
 		});
 	});
 });

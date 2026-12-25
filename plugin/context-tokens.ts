@@ -7,8 +7,9 @@
 // Committed state only, so a streamed token never changes it. Unknown (`undefined`) when the walk reaches the start of
 // the loaded window before a measure or a head marker: the part held is not the whole.
 
-import type { AssistantMessage, EntryRecord } from "@earendil-works/pi-roam/v1/server";
+import type { AssistantMessage, EntryRecord, UsageState } from "@earendil-works/pi-roam/v1/server";
 import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
+import type { TranscriptUsage } from "./protocol.ts";
 
 type Usage = AssistantMessage["usage"];
 type Message = NonNullable<EntryRecord["model"]>[number];
@@ -38,6 +39,62 @@ export function contextTokensOf(view: Pick<ConversationView, "entries" | "before
 	return view.before === undefined ? after : undefined;
 }
 
+/**
+ * Cache hit rate of the newest committed assistant message with a non-empty prompt (`input + cacheRead + cacheWrite > 0`),
+ * walking across head markers just as upstream's `newestRequest` + `cacheHitRate` do. Omitted when none exists.
+ */
+export function cacheHitRateOf(view: Pick<ConversationView, "entries">): number | undefined {
+	const { entries } = view;
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const entry = entries[index]!;
+		const messages = entry.model ?? NO_MESSAGES;
+		for (let m = messages.length - 1; m >= 0; m--) {
+			const message = messages[m]!;
+			if (message.role !== "assistant") continue;
+			const usage = (message as Partial<AssistantMessage>).usage;
+			if (usage === undefined || typeof usage !== "object") continue;
+			const input = typeof usage.input === "number" && Number.isFinite(usage.input) ? usage.input : 0;
+			const cacheRead =
+				typeof usage.cacheRead === "number" && Number.isFinite(usage.cacheRead) ? usage.cacheRead : 0;
+			const cacheWrite =
+				typeof usage.cacheWrite === "number" && Number.isFinite(usage.cacheWrite) ? usage.cacheWrite : 0;
+			const prompt = input + cacheRead + cacheWrite;
+			if (prompt > 0) return cacheRead / prompt;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Total conversation spend in USD from `docs["pi.usage"]` (`models` + `tools`), mirroring upstream `spentOf`.
+ * Never estimates from `view.entries`, since the loaded window may be partial; returns `0` when no ledger exists.
+ */
+export function usageLedgerCostUsd(usageDoc: UsageState | undefined): number {
+	if (usageDoc === undefined || typeof usageDoc !== "object") return 0;
+	let total = 0;
+	for (const bucket of [usageDoc.models, usageDoc.tools]) {
+		if (bucket === undefined || typeof bucket !== "object") continue;
+		for (const entry of Object.values(bucket)) {
+			if (entry === undefined || typeof entry !== "object") continue;
+			const cost = (entry as { readonly cost?: { readonly total?: unknown } }).cost?.total;
+			if (typeof cost === "number" && Number.isFinite(cost)) total += cost;
+		}
+	}
+	return total;
+}
+
+/** Committed-state usage figures (`docs/protocol.md` §2.6) for a non-null `ConversationView`. */
+export function transcriptUsageOf(view: Pick<ConversationView, "entries" | "before" | "docs">): TranscriptUsage {
+	const contextTokens = contextTokensOf(view);
+	const cacheHitRate = cacheHitRateOf(view);
+	const costUsd = usageLedgerCostUsd(view.docs?.["pi.usage"] as UsageState | undefined);
+	return {
+		...(contextTokens !== undefined ? { contextTokens } : {}),
+		...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
+		costUsd,
+	};
+}
+
 function contributed(messages: readonly Message[]): readonly Message[] {
 	return messages.filter((message) => message.role !== "assistant" || !EXCLUDED.has(message.stopReason));
 }
@@ -53,8 +110,15 @@ function keptOf(entries: readonly EntryRecord[], marker: number, head: number): 
 	return tokens;
 }
 
-function measuredTokens(usage: Usage): number {
-	return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+function measuredTokens(usage: Usage | undefined): number {
+	if (usage === undefined || typeof usage !== "object") return 0;
+	const total = typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens) ? usage.totalTokens : 0;
+	if (total > 0) return total;
+	const input = typeof usage.input === "number" && Number.isFinite(usage.input) ? usage.input : 0;
+	const output = typeof usage.output === "number" && Number.isFinite(usage.output) ? usage.output : 0;
+	const cacheRead = typeof usage.cacheRead === "number" && Number.isFinite(usage.cacheRead) ? usage.cacheRead : 0;
+	const cacheWrite = typeof usage.cacheWrite === "number" && Number.isFinite(usage.cacheWrite) ? usage.cacheWrite : 0;
+	return input + output + cacheRead + cacheWrite;
 }
 
 function estimate(messages: readonly Message[]): number {

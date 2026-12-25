@@ -2558,6 +2558,182 @@ run_locale_suite :: proc(
 		ime.text_buffer_clear(&view.shell.composer)
 	}
 
+	// =========================================================================
+	// S6-B Visual Review Scenarios (78..82: Floating Dock + Fade + Footer Usage,
+	// Narrow <=560 / <=430 Composer breakpoints, B1 Selection + IME Preedit, B5 Editor Context Menu)
+	// =========================================================================
+
+	// =========================================================================
+	// 78. 78-s6b-dock-usage-busy-dark (B11: Dark, Agent busy, all 3 Dock capsules + 64dp fade + all footer figures)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		view.shell.window_focused = true
+		view.shell.composer_focused = true
+		ime.text_buffer_clear(&view.shell.composer)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 79.0)
+
+		send_sub_snap(view, .Models_List, `{"kind":"snap","subId":"$SUB","topic":"models.list","data":{"session":"ses_deploy","current":{"provider":"prov_anth","model":"claude-opus-4-6","thinking":"high","billing":"subscription"},"canSet":true,"providers":[{"provider":"prov_anth","name":"Anthropic","providerName":"Anthropic","models":[{"model":"claude-opus-4-6","name":"Claude Opus 4.6","reasoning":true,"contextWindow":1000000}]}]}}`)
+		send_sub_snap(view, .Transcript_Entries, `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"m1","role":"user","text":"检查悬浮 Dock、64dp 底部渐隐与底栏右侧上下文用量显示。","createdAt":1766536320000},{"id":"m2","role":"assistant","text":"已完成协议扩展与前端实现：\n\n1. transcript.entries 仅在已提交条目或账目变化时下发 usage（上下文 Token、缓存命中率与账目费用），流式输出期间不发送 set_usage。\n2. models.list 异步补充 current.billing，不阻塞首帧列表渲染。\n3. session.dock 独立订阅子 Agent 与提权数，停止运行后保持 1.5 秒防闪烁，并以 150 ms 定时唤醒驱动三点脉动动画。\n\n继续核对窄宽断点与无障碍标签。","createdAt":1766536380000},{"id":"m3","role":"tool","toolName":"odin.test","toolStatus":"running","text":"Running full verification suite across macOS & plugin live Pi tests...","createdAt":1766536420000}],"usage":{"contextTokens":124000,"cacheHitRate":0.97,"costUsd":0.42}}}`)
+		send_sub_snap(view, .Session_Dock, `{"kind":"snap","subId":"$SUB","topic":"session.dock","data":{"session":"ses_deploy","subagents":{"total":3,"running":2,"failed":1},"elevations":2}}`)
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 79.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "78-s6b-dock-usage-busy-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 79.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.store.transcript_has_usage && view.store.session_dock.has_subagents && view.store.session_dock.has_elevations && view.shell.dock_pulse_active && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 78/82] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 79. 79-s6b-dock-narrow-560-light (B11: Light split, Composer <=560dp, single named subagent, 85% warning ring)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.45
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Models_List, `{"kind":"snap","subId":"$SUB","topic":"models.list","data":{"session":"ses_deploy","current":{"provider":"prov_anth","model":"claude-sonnet-4-6","thinking":"medium","billing":"api-key"},"canSet":true,"providers":[{"provider":"prov_anth","name":"Anthropic","providerName":"Anthropic","models":[{"model":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"contextWindow":200000}]}]}}`)
+		send_sub_snap(view, .Transcript_Entries, `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"m1","role":"user","text":"检查分屏窄宽度下（<= 560dp）缓存命中率自动隐藏与 85% 警告环。","createdAt":1766536320000},{"id":"m2","role":"assistant","text":"已切换到浅色分屏布局：左侧 Composer 宽度约 506 dp，命中率自动隐藏，仅保留上下文按钮与费用，单个静息子 Agent 仅显示名称。","createdAt":1766536380000}],"usage":{"contextTokens":170000,"cacheHitRate":0.91,"costUsd":12.40}}}`)
+		send_sub_snap(view, .Session_Dock, `{"kind":"snap","subId":"$SUB","topic":"session.dock","data":{"session":"ses_deploy","subagents":{"total":1,"running":0,"failed":0,"name":"Explore auth"},"elevations":0}}`)
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 80.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "79-s6b-dock-narrow-560-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 80.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.panes.split_count == 2 && !view.shell.dock_pulse_active && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 79/82] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 80. 80-s6b-composer-narrow-430-dark (B11: Dark split, Composer <=430dp, 96% error ring, context-only figure)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.35
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Changes
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Models_List, `{"kind":"snap","subId":"$SUB","topic":"models.list","data":{"session":"ses_deploy","current":{"provider":"prov_anth","model":"claude-sonnet-4-6-extended-preview","thinking":"high"},"canSet":true,"providers":[{"provider":"prov_anth","name":"Anthropic","providerName":"Anthropic","models":[{"model":"claude-sonnet-4-6-extended-preview","name":"Claude Sonnet 4.6 Extended Context Preview","reasoning":true,"contextWindow":200000}]}]}}`)
+		send_sub_snap(view, .Transcript_Entries, `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"m1","role":"user","text":"检查极窄分屏（<= 430dp）只保留上下文 96% 错误环，左侧模型名自动省略。","createdAt":1766536320000},{"id":"m2","role":"assistant","text":"当前上下文已达 96%（192K/200K），右侧仅显示上下文按钮且不压缩，左侧长模型名自动省略号截断。","createdAt":1766536380000}],"usage":{"contextTokens":192000,"cacheHitRate":0.88,"costUsd":0.004}}}`)
+		send_sub_snap(view, .Session_Dock, `{"kind":"snap","subId":"$SUB","topic":"session.dock","data":{"session":"ses_deploy","subagents":{"total":0,"running":0,"failed":0},"elevations":0}}`)
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 81.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "80-s6b-composer-narrow-430-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 81.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.panes.split_count == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 80/82] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 81. 81-s6b-sel-ime-preedit-dark (B11/B1: Dark, selected "world" hidden during active IME preedit "shijie")
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		view.shell.composer_focused = true
+		ime.text_buffer_clear(&view.shell.composer)
+		pi.view_insert_text(view, "hello world")
+		ime.text_buffer_set_selection(&view.shell.composer, 6, 11) // select "world"
+		pi.view_set_ime_composition(view, "shijie", 6, 0)
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 82.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "81-s6b-sel-ime-preedit-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 82.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		disp := ime.build_display_text(&view.shell.composer, &view.shell.ime_comp, context.temp_allocator)
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.ime_comp.active && disp.full_text == "hello shijie" && ime.text_buffer_string(&view.shell.composer) == "hello world" && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 81/82] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		ime.composition_destroy(&view.shell.ime_comp)
+	}
+
+	// =========================================================================
+	// 82. 82-s6b-editor-context-menu-dark (B11/B5: Dark, Composer selection + right-click Cut/Copy/Paste menu)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		view.shell.composer_focused = true
+		ime.text_buffer_clear(&view.shell.composer)
+		pi.view_insert_text(view, "hello world")
+		ime.text_buffer_set_selection(&view.shell.composer, 6, 11) // select "world"
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 83.0)
+		cr := view.shell.composer_text_rect
+		rx := cr.x0 + 48.0
+		ry := (cr.y0 + cr.y1) * 0.5
+		_ = pi.view_handle_pointer(view, pi.Pointer_Event{
+			struct_size   = size_of(pi.Pointer_Event),
+			phase         = 1,
+			button        = 2,
+			x             = rx,
+			y             = ry,
+			timestamp_sec = 83.05,
+		})
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 83.10 + f64(step) * 0.03)
+		}
+		view.dirty = true
+
+		base := "82-s6b-editor-context-menu-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 83.30)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.menu.open && view.shell.menu.has_editor_edit && view.shell.menu.editor_has_selection && ime.text_buffer_has_selection(&view.shell.composer) && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 82/82] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		ui.menu_close(&view.shell.menu)
+		ime.text_buffer_clear(&view.shell.composer)
+	}
+
 	return all_passed
 }
 

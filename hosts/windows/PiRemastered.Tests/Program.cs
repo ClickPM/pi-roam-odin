@@ -226,6 +226,48 @@ Check("Windows UTF-16 surrogate pair reassembly (A7: emoji, CJK Ext B, unpaired 
 	Assert(acc.Feed('\uDE00') is null, "Low after Reset must be discarded");
 });
 
+Check("Windows IME cancel suppression gate covers async queue window (S6-B B3)", () =>
+{
+	var gate = new OdinImeCancelGate();
+	Assert(!gate.ShouldSuppress, "Fresh gate must not suppress");
+
+	// Async request immediately suppresses WM_IME_* messages before dispatcher runs.
+	gate.RequestAsyncCancel();
+	Assert(gate.ShouldSuppress, "Queued async cancel must suppress immediately");
+	Assert(gate.BeginQueuedCancel(), "BeginQueuedCancel should succeed with pending request");
+	Assert(gate.ShouldSuppress && gate.IsCancelingNow, "Must stay suppressed during CancelComposition");
+	gate.EndQueuedCancel();
+	Assert(!gate.ShouldSuppress && !gate.IsCancelingNow, "Must clear after queued cancel finishes");
+
+	// Overlapping requests stay suppressed until all complete.
+	gate.RequestAsyncCancel();
+	gate.RequestAsyncCancel();
+	Assert(gate.BeginQueuedCancel(), "First queued cancel should run");
+	gate.EndQueuedCancel();
+	Assert(gate.ShouldSuppress, "Second queued cancel must keep gate suppressed");
+	Assert(gate.BeginQueuedCancel(), "Second queued cancel should run");
+	gate.EndQueuedCancel();
+	Assert(!gate.ShouldSuppress, "Gate must clear after all queued cancels finish");
+
+	// Failed enqueue / disposed abort cleans up cleanly without underflow.
+	gate.RequestAsyncCancel();
+	gate.AbandonAsyncCancel();
+	Assert(!gate.ShouldSuppress, "AbandonAsyncCancel must clear suppression");
+	gate.AbandonAsyncCancel();
+	Assert(!gate.ShouldSuppress, "Extra abandon must not underflow");
+
+	// Synchronous cancel works independently and composes with async cancel.
+	gate.BeginSynchronousCancel();
+	Assert(gate.ShouldSuppress && gate.IsCancelingNow, "Sync cancel must suppress");
+	gate.EndSynchronousCancel();
+	Assert(!gate.ShouldSuppress, "Sync cancel end must clear suppression");
+
+	gate.RequestAsyncCancel();
+	gate.BeginSynchronousCancel();
+	gate.Reset();
+	Assert(!gate.ShouldSuppress && !gate.IsCancelingNow, "Reset must clear all flags");
+});
+
 Check("Theme/backdrop & Odin -> Host §1.4 control-plane round-trips", () =>
 {
 	var nav = OdinControlPlane.ParseOdinPageSend("""{"type":"navigate","entry":"/w/abc","replace":true}""");

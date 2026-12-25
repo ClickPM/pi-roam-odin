@@ -57,6 +57,10 @@ Icon_Kind :: enum u8 {
 	Shield,
 	Users,
 	User,
+	User_Plus,
+	Zap,
+	Scissors,
+	Clipboard,
 	Pencil,
 	Eraser,
 	Type,
@@ -451,6 +455,34 @@ draw_vector_icon :: proc(
 		line(dl, 5.0, 20.0, 7.5, 15.2, center, s, rotation_rad, sw, color, clip)
 		line(dl, 7.5, 15.2, 16.5, 15.2, center, s, rotation_rad, sw, color, clip)
 		line(dl, 16.5, 15.2, 19.0, 20.0, center, s, rotation_rad, sw, color, clip)
+
+	case .User_Plus:
+		dl_push_circle_stroke(dl, pt(9.0, 7.5, center, s, rotation_rad), 3.4 * s, sw, color, clip)
+		line(dl, 3.5, 20.0, 5.5, 15.2, center, s, rotation_rad, sw, color, clip)
+		line(dl, 5.5, 15.2, 12.5, 15.2, center, s, rotation_rad, sw, color, clip)
+		line(dl, 12.5, 15.2, 14.5, 20.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 19.0, 8.0, 19.0, 14.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 16.0, 11.0, 22.0, 11.0, center, s, rotation_rad, sw, color, clip)
+
+	case .Zap:
+		line(dl, 13.5, 3.0, 4.5, 13.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 4.5, 13.5, 12.0, 13.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 12.0, 13.5, 10.5, 21.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 10.5, 21.0, 19.5, 10.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 19.5, 10.5, 12.0, 10.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 12.0, 10.5, 13.5, 3.0, center, s, rotation_rad, sw, color, clip)
+
+	case .Scissors:
+		dl_push_circle_stroke(dl, pt(6.5, 6.5, center, s, rotation_rad), 2.8 * s, sw, color, clip)
+		dl_push_circle_stroke(dl, pt(6.5, 17.5, center, s, rotation_rad), 2.8 * s, sw, color, clip)
+		line(dl, 8.8, 8.8, 19.5, 19.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 8.8, 15.2, 19.5, 4.5, center, s, rotation_rad, sw, color, clip)
+
+	case .Clipboard:
+		box_r := Rect{center.x - 7.5 * s, center.y - 7.5 * s, center.x + 7.5 * s, center.y + 9.0 * s}
+		dl_push_border_radii(dl, box_r, color, {2.0 * s, 2.0 * s, 2.0 * s, 2.0 * s}, sw, true, clip)
+		top_r := Rect{center.x - 3.5 * s, center.y - 9.5 * s, center.x + 3.5 * s, center.y - 5.5 * s}
+		dl_push_border_radii(dl, top_r, color, {1.2 * s, 1.2 * s, 1.2 * s, 1.2 * s}, sw, true, clip)
 
 	case .Pencil:
 		line(dl, 16.5, 4.0, 20.0, 7.5, center, s, rotation_rad, sw, color, clip)

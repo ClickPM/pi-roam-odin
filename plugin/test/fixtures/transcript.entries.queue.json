@@ -51,6 +51,11 @@
 				"author": "Pat",
 				"mine": false
 			}
-		]
+		],
+		"usage": {
+			"contextTokens": 3376,
+			"cacheHitRate": 0.99,
+			"costUsd": 0
+		}
 	}
 }

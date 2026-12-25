@@ -18,6 +18,10 @@
 				"author": "Ann",
 				"createdAt": 1766563100000
 			}
-		]
+		],
+		"usage": {
+			"contextTokens": 24,
+			"costUsd": 0
+		}
 	}
 }

@@ -1,0 +1,30 @@
+{
+	"kind": "snap",
+	"subId": "s20",
+	"topic": "transcript.entries",
+	"data": {
+		"session": "ses_alpha_1",
+		"conversation": "1",
+		"run": "idle",
+		"entries": [
+			{
+				"id": "entry_1",
+				"role": "user",
+				"text": "Audit the build cache and measure token usage.",
+				"author": "Ann",
+				"createdAt": 1766563100000
+			},
+			{
+				"id": "msg_1766563150000",
+				"role": "assistant",
+				"text": "Cache hit rate is healthy and spend is recorded.",
+				"createdAt": 1766563150000
+			}
+		],
+		"usage": {
+			"contextTokens": 124000,
+			"cacheHitRate": 0.97,
+			"costUsd": 0.42
+		}
+	}
+}

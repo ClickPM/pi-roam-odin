@@ -28,6 +28,10 @@ INBOX_NOT_SENT_TOAST_DURATION_S  :: f64(5.0)
 TRANSCRIPT_AT_END_DP             :: f32(4.0)
 TRANSCRIPT_GLIDE_DUR_S           :: f64(0.300)
 TRANSCRIPT_KEPT_ANCHORS          :: 3
+DOCK_PULSE_PERIOD_S              :: f64(1.4)
+DOCK_PULSE_STAGGER_S             :: f64(0.15)
+DOCK_PULSE_MIN_ALPHA             :: f32(0.35)
+DOCK_PULSE_STEP_S                :: f64(0.150)
 
 Transcript_Scroll_Mode :: enum u8 {
 	Follow_Bottom = 0,
@@ -328,6 +332,15 @@ Shell :: struct {
 	transcript_glide_start_s:      f64,
 	transcript_glide_pending:      bool,
 	transcript_stb_btn:            ^UI_Box,
+	transcript_fade_box:           ^UI_Box,
+	transcript_dock_outer:         ^UI_Box,
+	transcript_has_dock:           bool,
+	composer_ctx_ring_data:        Ring_Draw_Data,
+	dock_dots_draw_data:           Dock_Dots_Draw_Data,
+	dock_pulse_active:             bool,
+	dock_pulse_running_this_frame: bool,
+	dock_pulse_start_s:            f64,
+	dock_pulse_next_wakeup_s:      f64,
 	transcript_stb_alpha:          f32,
 	transcript_stb_target:         f32,
 	transcript_stb_start_alpha:    f32,
@@ -1993,7 +2006,7 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 
 	if stb := sh.transcript_stb_btn; stb != nil {
 		cx := (sb.rect.x0 + sb.rect.x1) * 0.5
-		by1 := sb.rect.y1 - 8.0
+		by1 := sh.transcript_has_dock ? (sb.rect.y1 - 40.0) : (sb.rect.y1 - 8.0)
 		stb.rect = Rect{math.round(cx - 14.0), math.round(by1 - 28.0), math.round(cx + 14.0), math.round(by1)}
 		stb.computed_size = {28.0, 28.0}
 		stb.scissor_rect = sb.scissor_rect
@@ -2013,6 +2026,56 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 		}
 		ui_invalidate_occlusion_cache(&sh.ui)
 	}
+
+	// S6-B B9: Position 64dp bottom fade (leaving 10dp on right for scrollbar) and floating Dock (8dp above Composer top) on the same frame.
+	if fade := sh.transcript_fade_box; fade != nil {
+		fade_h := min(f32(64.0), vh)
+		fade_x1 := max(sb.rect.x0, sb.rect.x1 - 10.0)
+		fade.rect = Rect{sb.rect.x0, sb.rect.y1 - fade_h, fade_x1, sb.rect.y1}
+		fade.computed_size = {rect_w(fade.rect), rect_h(fade.rect)}
+		fade.scissor_rect = sb.scissor_rect
+	}
+	if dock_outer := sh.transcript_dock_outer; dock_outer != nil {
+		target_y0 := math.round(sb.rect.y1 - 8.0 - 24.0)
+		dy := target_y0 - dock_outer.rect.y0
+		ui_shift_box_y_and_clip(dock_outer, dy, sb.scissor_rect)
+		ui_invalidate_occlusion_cache(&sh.ui)
+	}
+}
+
+@(private)
+ui_shift_box_y_and_clip :: proc(box: ^UI_Box, dy: f32, clip: Rect) {
+	if box == nil do return
+	box.rect.y0 += dy
+	box.rect.y1 += dy
+	box.scissor_rect = rect_intersect(box.scissor_rect, clip)
+	for c := box.first_child; c != nil; c = c.next {
+		ui_shift_box_y_and_clip(c, dy, clip)
+	}
+}
+
+// Opens Session Info on `tab`, reusing an existing Session Info tab if already open.
+shell_open_session_info_tab :: proc(sh: ^Shell, tab: Session_Info_Tab) {
+	sh.session_info_tab = tab
+	max_g := sh.panes.split_count > 1 ? 2 : 1
+	for g in 0 ..< max_g {
+		for t in sh.panes.groups[g].tabs {
+			if t == .Session_Info {
+				sh.panes.groups[g].active_tab = .Session_Info
+				sh.panes.active_group = g
+				sh.panes.zoomed = false
+				sh.effects.dirty = true
+				return
+			}
+		}
+	}
+	if sh.panes.split_count < 2 && sh.win_w >= PANE_SPLIT_MIN_WIDTH_DP {
+		panes_split_right(&sh.panes, .Session_Info)
+	} else {
+		panes_open_tab(&sh.panes, .Session_Info)
+	}
+	sh.panes.zoomed = false
+	sh.effects.dirty = true
 }
 
 // A6: Single entry point whenever Odin actively discards an in-progress IME composition.
@@ -3345,6 +3408,9 @@ shell_next_wakeup_deadline :: proc(sh: ^Shell) -> f64 {
 	if !decline_banner_visible(sh) && sh.toast_active && !sh.toast_needs_arm && sh.toast_duration_s > 0 {
 		consider(&best, sh.toast_start_s + sh.toast_duration_s)
 	}
+	if sh.dock_pulse_active && sh.dock_pulse_next_wakeup_s > 0 {
+		consider(&best, sh.dock_pulse_next_wakeup_s)
+	}
 	return best
 }
 
@@ -3510,6 +3576,10 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	shell_sync_overlay_blockers(sh, store)
 	sh.transcript_scroll_box = nil
 	sh.transcript_stb_btn = nil
+	sh.transcript_fade_box = nil
+	sh.transcript_dock_outer = nil
+	sh.transcript_has_dock = false
+	sh.dock_pulse_running_this_frame = false
 	sh.pending_jump_target_box = nil
 	sh.composer_editor.last_box = nil
 	for _, rd in sh.request_drafts {
@@ -3642,7 +3712,24 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		}
 	}
 
-	// Synchronize single unified host wakeup timer across menu, delayed decline, and toast.
+	// S6-B B9: Drive subagent 3-dot pulse solely via 150ms host wakeup timer while running and focused (zero VSync spam, zero idle frames).
+	if advance_clock {
+		want_pulse := sh.dock_pulse_running_this_frame && sh.window_focused && !sh.ui.animations_disabled
+		if want_pulse {
+			if !sh.dock_pulse_active {
+				sh.dock_pulse_start_s = now_s
+				sh.dock_pulse_active = true
+				sh.dock_pulse_next_wakeup_s = now_s + DOCK_PULSE_STEP_S
+			} else if sh.dock_pulse_next_wakeup_s <= 0 || now_s >= sh.dock_pulse_next_wakeup_s - 0.001 {
+				sh.dock_pulse_next_wakeup_s = now_s + DOCK_PULSE_STEP_S
+			}
+		} else {
+			sh.dock_pulse_active = false
+			sh.dock_pulse_next_wakeup_s = 0
+		}
+	}
+
+	// Synchronize single unified host wakeup timer across menu, delayed decline, toast, and Dock pulse.
 	if advance_clock {
 		shell_sync_wakeup(sh, now_s)
 	}
@@ -4811,10 +4898,60 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 			if hovered_session do break
 		}
 		if !hovered_session {
-			in_sel_region := shell_point_in_selection_region(sh, p)
-			has_sel_copy := sh.selection.active && in_sel_region
-			has_sel_quote := has_sel_copy && sh.selection.region == .Transcript
-			menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, with_search = false, has_sel_copy = has_sel_copy, has_sel_quote = has_sel_quote)
+			// B5: Right-click inside Composer or Request Answer box puts Cut / Copy / Paste at top
+			// without disturbing existing selection or cursor.
+			hit_editor := false
+			ed_has_sel := false
+			ed_can_edit := true
+			ed_is_comp := true
+			ed_ans_id := ""
+
+			if shell_composer_visible(sh, store) && sh.composer_editor.last_box != nil {
+				cb := sh.composer_editor.last_box
+				if cb.last_frame_touched == sh.ui.frame_index && !(.Hidden in cb.flags) && !rect_is_empty(cb.rect) {
+					vis := rect_intersect(cb.rect, cb.scissor_rect)
+					if rect_contains(vis, p) && !ui_point_occluded(&sh.ui, p, cb.effective_layer) {
+						hit_editor = true
+						ed_is_comp = true
+						ed_can_edit = !(.Disabled in cb.flags)
+						ed_has_sel = ime.text_buffer_has_selection(&sh.composer)
+					}
+				}
+			}
+			if !hit_editor {
+				for req_id, rd in sh.request_drafts {
+					if rd == nil || rd.editor.last_box == nil do continue
+					ab := rd.editor.last_box
+					if ab.last_frame_touched != sh.ui.frame_index || (.Hidden in ab.flags) || rect_is_empty(ab.rect) do continue
+					vis := rect_intersect(ab.rect, ab.scissor_rect)
+					if rect_contains(vis, p) && !ui_point_occluded(&sh.ui, p, ab.effective_layer) {
+						hit_editor = true
+						ed_is_comp = false
+						ed_ans_id = req_id
+						ed_can_edit = !(.Disabled in ab.flags)
+						ed_has_sel = ime.text_buffer_has_selection(&rd.text)
+						break
+					}
+				}
+			}
+
+			if hit_editor {
+				menu_open_quick(
+					&sh.menu, p, sh.win_w, sh.win_h, now_s,
+					sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n,
+					with_search = false,
+					has_editor_edit = true,
+					editor_has_selection = ed_has_sel,
+					editor_can_edit = ed_can_edit,
+					editor_is_composer = ed_is_comp,
+					editor_answer_req_id = ed_ans_id,
+				)
+			} else {
+				in_sel_region := shell_point_in_selection_region(sh, p)
+				has_sel_copy := sh.selection.active && in_sel_region
+				has_sel_quote := has_sel_copy && sh.selection.region == .Transcript
+				menu_open_quick(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, with_search = false, has_sel_copy = has_sel_copy, has_sel_quote = has_sel_quote)
+			}
 		}
 		sh.effects.dirty = true
 		shell_layout_and_build(sh, store, a11y_tree, now_s, advance_clock = false)
@@ -4965,7 +5102,8 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			shell_leave_inbox_answer(sh, store)
 			return true
 		}
-		if store.transcript_run == .Busy && len(store.active_session_id) > 0 {
+		// B6: Esc stops an active run ONLY when plain Esc is pressed while Composer is visible and empty (incl. IME).
+		if (ev.modifiers & 0xF) == 0 && shell_esc_can_stop_run(sh, store) {
 			_ = shell_stop_session(sh, store, store.active_session_id)
 			sh.effects.dirty = true
 			return true
@@ -5190,6 +5328,13 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 				sh.effects.dirty = true
 				return true
 			}
+			// B6: Exact Alt+Enter / ⌥Enter queues as follow-up without changing selected send mode.
+			// AltGr (Ctrl+Alt = 6) does not match `mods == 4`. Cmd+Enter / Ctrl+Enter stays unhandled.
+			if mods == 4 {
+				submit_composer(sh, store, now_s, use_mode_override = true, mode_override = .Follow_Up)
+				sh.effects.dirty = true
+				return true
+			}
 			if mods == 0 {
 				submit_composer(sh, store, now_s)
 				sh.effects.dirty = true
@@ -5262,10 +5407,10 @@ shell_handle_editor_press :: proc(
 
 		local_x := sh.ui.mouse.x - (box.rect.x0 + pad_l)
 		local_y := sh.ui.mouse.y - (box.rect.y0 + pad_t) + box.scroll.y
-		hit_byte, hit_aff, _ := editor_hit_test_local(&sh.ui, &ed.wrap, local_x, local_y)
+		clicks := sh.ui.mouse_click_count
+		hit_byte, hit_aff, _ := editor_hit_test_local(&sh.ui, &ed.wrap, local_x, local_y, for_word = (clicks == 2))
 
 		src := ime.text_buffer_string(buf)
-		clicks := sh.ui.mouse_click_count
 		shift := (sh.ui.mouse_modifiers & 1) != 0
 
 		if clicks >= 3 {
@@ -5377,7 +5522,7 @@ shell_update_editor_interactions :: proc(sh: ^Shell, store: ^proto.Stream_Store,
 				editor_sync_wrap_cache(&sh.ui, &ed.wrap, buf, nil, avail_w, EDITOR_FONT_SIZE_DP)
 				local_x := mouse.x - (box.rect.x0 + pad_l)
 				local_y := clamp(mouse.y, box.rect.y0, box.rect.y1) - (box.rect.y0 + pad_t) + box.scroll.y
-				hit_byte, hit_aff, _ := editor_hit_test_local(&sh.ui, &ed.wrap, local_x, local_y)
+				hit_byte, hit_aff, _ := editor_hit_test_local(&sh.ui, &ed.wrap, local_x, local_y, for_word = (ed.drag_granularity == .Word))
 				src := ime.text_buffer_string(buf)
 
 				switch ed.drag_granularity {
@@ -5502,10 +5647,7 @@ handle_text_buffer_edit_key :: proc(
 
 	// 2. Copy: ⌘C (macOS) / Ctrl+C (Windows)
 	if mods == pri_mod && key_is(platform, ev.key_code, .C) {
-		sel := ime.text_buffer_selected_string(buf)
-		if len(sel) > 0 {
-			if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
-			sh.effects.clipboard_set = strings.clone(sel)
+		if shell_editor_copy_selection(sh, buf) {
 			return true
 		}
 		// D8: With no input selection, copy active content selection (if any) without clobbering clipboard.
@@ -5517,16 +5659,7 @@ handle_text_buffer_edit_key :: proc(
 
 	// 3. Cut: ⌘X (macOS) / Ctrl+X (Windows) — no-op on clipboard when no selection
 	if mods == pri_mod && key_is(platform, ev.key_code, .X) {
-		if cut_txt, ok := ime.text_buffer_cut(buf, context.temp_allocator); ok {
-			if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
-			sh.effects.clipboard_set = strings.clone(cut_txt)
-			if ed != nil {
-				ed.affinity = .Downstream
-				ed.has_goal_x = false
-				ed.reveal_caret_pending = true
-			}
-			sh.effects.dirty = true
-		}
+		_ = shell_editor_cut_selection(sh, buf, ed)
 		return true
 	}
 
@@ -6297,7 +6430,109 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		_ = shell_copy_content_selection(sh, store, now_s)
 	case .Quote_Selection:
 		_ = shell_quote_content_selection(sh, store)
+	case .Edit_Cut, .Edit_Copy, .Edit_Paste:
+		shell_execute_editor_context_action(sh, store, act.kind, act.arg_bool, act.arg_str)
 	}
+}
+
+// B6: Single source of truth for whether pressing plain `Esc` will stop the current run.
+// Shared by `shell_handle_key` and the `Esc` hint inside `##composer_stop`.
+shell_esc_can_stop_run :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
+	if sh == nil || store == nil do return false
+	if store.route_kind != .Coding_Session do return false
+	if store.transcript_run != .Busy || len(store.active_session_id) == 0 do return false
+	if !store.connected || !store.hello_valid || shell_is_stopping(sh, store.active_session_id) do return false
+	if shell_has_blocking_overlay(sh, store) do return false
+	if len(sh.focused_answer_request_id) > 0 do return false
+	if !shell_composer_visible(sh, store) do return false
+	if len(ime.text_buffer_string(&sh.composer)) > 0 do return false
+	if shell_is_ime_composing(sh) do return false
+	return true
+}
+
+@(private)
+shell_editor_copy_selection :: proc(sh: ^Shell, buf: ^ime.Text_Buffer) -> bool {
+	if sh == nil || buf == nil do return false
+	sel := ime.text_buffer_selected_string(buf)
+	if len(sel) == 0 do return false
+	if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
+	sh.effects.clipboard_set = strings.clone(sel)
+	return true
+}
+
+@(private)
+shell_editor_cut_selection :: proc(sh: ^Shell, buf: ^ime.Text_Buffer, ed: ^Multiline_Editor_State) -> bool {
+	if sh == nil || buf == nil do return false
+	cut_txt, ok := ime.text_buffer_cut(buf, context.temp_allocator)
+	if !ok do return false
+	if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
+	sh.effects.clipboard_set = strings.clone(cut_txt)
+	if ed != nil {
+		ed.affinity = .Downstream
+		ed.has_goal_x = false
+		ed.reveal_caret_pending = true
+	}
+	sh.effects.dirty = true
+	return true
+}
+
+@(private)
+shell_execute_editor_context_action :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	kind: Menu_Action_Kind,
+	is_composer: bool,
+	answer_req_id: string,
+) {
+	if is_composer {
+		if !shell_composer_visible(sh, store) do return
+		shell_blur_inbox_answer(sh)
+		shell_sync_composer_draft(sh, store)
+		sh.composer_focused = true
+		sh.composer_restore_focus = false
+		#partial switch kind {
+		case .Edit_Cut:
+			_ = shell_editor_cut_selection(sh, &sh.composer, &sh.composer_editor)
+		case .Edit_Copy:
+			_ = shell_editor_copy_selection(sh, &sh.composer)
+		case .Edit_Paste:
+			sh.effects.request_paste = true
+		}
+		sh.effects.dirty = true
+		return
+	}
+
+	draft := shell_get_request_draft(sh, answer_req_id)
+	if draft == nil do return
+	editable := false
+	for w in store.inbox_waiting {
+		if w.id == answer_req_id {
+			dec_state := shell_inbox_decline_state(sh, w.id)
+			sub_state := draft.submit_state
+			is_submitting := sub_state == .Sending || sub_state == .Accepted
+			editable = inbox_item_is_question(w) && inbox_item_can_answer(w) &&
+			           !inbox_item_has_choices(w) &&
+			           dec_state != .Pending && dec_state != .Sending &&
+			           !is_submitting && sub_state != .Disconnected
+			break
+		}
+	}
+	if editable {
+		shell_focus_inbox_answer(sh, answer_req_id)
+	}
+	#partial switch kind {
+	case .Edit_Cut:
+		if editable && shell_editor_cut_selection(sh, &draft.text, &draft.editor) {
+			request_draft_set_error(draft, "")
+		}
+	case .Edit_Copy:
+		_ = shell_editor_copy_selection(sh, &draft.text)
+	case .Edit_Paste:
+		if editable {
+			sh.effects.request_paste = true
+		}
+	}
+	sh.effects.dirty = true
 }
 
 @(private)
@@ -6542,7 +6777,7 @@ find_project_name :: proc(store: ^proto.Stream_Store, project_id: string) -> str
 	return project_id
 }
 
-submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64, use_mode_override: bool = false, mode_override: proto.Send_Mode = .Steer) {
 	if shell_is_composer_composing(sh, store) do return
 	shell_sync_composer_draft(sh, store)
 	txt := strings.trim_space(ime.text_buffer_string(&sh.composer))
@@ -6597,11 +6832,12 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 
 	sent: bool
 	if is_session_send {
+		eff_mode := use_mode_override ? mode_override : sh.send_mode
 		sent = shell_send_write_call(sh, store, Write_Call{
 			kind       = .Transcript_Send,
 			session_id = session_id,
 			text       = owned,
-			mode       = sh.send_mode,
+			mode       = eff_mode,
 			send_seq   = send_seq,
 		})
 	} else {

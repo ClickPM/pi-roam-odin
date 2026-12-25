@@ -25,6 +25,8 @@ interface IOdinHostSink
 	void OnTitlebarControls(OdinCssRect[] rects);
 	void OnSetCursor(OdinNative.CursorKind cursor);
 	void OnImeCaret(OdinCssRect caret);
+	void OnImeCancelRequested();
+	void OnImeCancelAborted();
 	void OnImeCancel();
 	void OnA11yChanged();
 }
@@ -528,10 +530,19 @@ sealed partial class OdinBridge : IDisposable
 	static void OnImeCancelNative(nint _userData, nint viewHandle)
 	{
 		if (Lookup(viewHandle) is not { } bridge) return;
-		bridge.sink.Dispatcher.TryEnqueue(() =>
+		bridge.sink.OnImeCancelRequested();
+		if (!bridge.sink.Dispatcher.TryEnqueue(() =>
 		{
-			if (!bridge.disposed) bridge.sink.OnImeCancel();
-		});
+			if (bridge.disposed)
+			{
+				bridge.sink.OnImeCancelAborted();
+				return;
+			}
+			bridge.sink.OnImeCancel();
+		}))
+		{
+			bridge.sink.OnImeCancelAborted();
+		}
 	}
 
 	[LibraryImport("user32.dll")]

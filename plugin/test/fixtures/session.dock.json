@@ -1,0 +1,14 @@
+{
+	"kind": "snap",
+	"subId": "s21",
+	"topic": "session.dock",
+	"data": {
+		"session": "ses_alpha_1",
+		"subagents": {
+			"total": 3,
+			"running": 2,
+			"failed": 1
+		},
+		"elevations": 2
+	}
+}

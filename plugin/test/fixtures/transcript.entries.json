@@ -28,6 +28,10 @@
 				"toolStatus": "done",
 				"createdAt": 1766563150000
 			}
-		]
+		],
+		"usage": {
+			"contextTokens": 60,
+			"costUsd": 0
+		}
 	}
 }

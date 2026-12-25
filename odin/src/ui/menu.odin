@@ -129,6 +129,9 @@ Menu_Action_Kind :: enum u8 {
 	Select_Session,
 	Copy_Selection,
 	Quote_Selection,
+	Edit_Cut,
+	Edit_Copy,
+	Edit_Paste,
 }
 
 Menu_Action :: struct {
@@ -216,6 +219,82 @@ format_context_window :: proc(tokens: int, allocator := context.temp_allocator) 
 		return fmt.aprintf("%d.%dK", tenths / 10, tenths % 10, allocator = allocator)
 	}
 	return fmt.aprintf("%d", tokens, allocator = allocator)
+}
+
+// Compact token count for Composer figures (`0` renders as `"0"`, positive counts reuse `format_context_window`).
+format_token_count :: proc(tokens: int, allocator := context.temp_allocator) -> string {
+	if tokens <= 0 do return "0"
+	return format_context_window(tokens, allocator)
+}
+
+// Comma-grouped integer for accessible labels (e.g. `124000` -> `"124,000"`).
+format_int_grouped :: proc(n: int, allocator := context.temp_allocator) -> string {
+	raw := fmt.tprintf("%d", max(0, n))
+	if len(raw) <= 3 do return strings.clone(raw, allocator)
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	first_group := len(raw) % 3
+	if first_group == 0 do first_group = 3
+	strings.write_string(&b, raw[:first_group])
+	for i := first_group; i < len(raw); i += 3 {
+		strings.write_byte(&b, ',')
+		strings.write_string(&b, raw[i:i + 3])
+	}
+	return strings.to_string(b)
+}
+
+// Short conversation cost matching upstream `plugins/transcript/messages.ts`'s `costFigure`:
+// `0` -> `"$0.00"`, `(0, 0.01)` -> `"<$0.01"`, `< 99.995` -> `"$0.42"`, `< 999.5` -> `"$123"`, `>= 999.5` -> `"$1.2K"`.
+format_cost_short :: proc(amount: f64, allocator := context.temp_allocator) -> string {
+	a := max(0.0, amount)
+	if a > 0.0 && a < 0.01 {
+		return strings.clone("<$0.01", allocator)
+	}
+	if a < 99.995 {
+		return fmt.aprintf("$%.2f", a, allocator = allocator)
+	}
+	if a < 999.5 {
+		return fmt.aprintf("$%d", int(math.round(a)), allocator = allocator)
+	}
+	if a >= 999_500.0 {
+		tenths := int(math.round(a / 100_000.0))
+		if tenths % 10 == 0 {
+			return fmt.aprintf("$%dM", tenths / 10, allocator = allocator)
+		}
+		return fmt.aprintf("$%d.%dM", tenths / 10, tenths % 10, allocator = allocator)
+	}
+	tenths := int(math.round(a / 100.0))
+	if tenths % 10 == 0 {
+		return fmt.aprintf("$%dK", tenths / 10, allocator = allocator)
+	}
+	return fmt.aprintf("$%d.%dK", tenths / 10, tenths % 10, allocator = allocator)
+}
+
+// Exact dollar formatting for screen-reader labels (matching upstream `exactDollars`).
+format_cost_exact :: proc(amount: f64, allocator := context.temp_allocator) -> string {
+	a := max(0.0, amount)
+	if a == 0.0 || a >= 0.1 {
+		return fmt.aprintf("$%.2f", a, allocator = allocator)
+	}
+	raw: string
+	if a >= 0.01 {
+		raw = fmt.tprintf("%.3f", a)
+	} else if a >= 0.001 {
+		raw = fmt.tprintf("%.4f", a)
+	} else {
+		raw = fmt.tprintf("%.6f", a)
+	}
+	end := len(raw)
+	for end > 4 && raw[end - 1] == '0' {
+		end -= 1
+	}
+	return fmt.aprintf("$%s", raw[:end], allocator = allocator)
+}
+
+// Cache hit rate percentage rounded to whole percent (e.g. `0.97` -> `"97%"`).
+format_cache_hit_pct :: proc(rate: f64, allocator := context.temp_allocator) -> string {
+	pct := int(math.round(clamp(rate, 0.0, 1.0) * 100.0))
+	return fmt.aprintf("%d%%", pct, allocator = allocator)
 }
 
 // Counts UTF-16 code units (matching JavaScript `string.length`, where supplementary runes like emoji count as 2).
@@ -314,6 +393,11 @@ Menu_State :: struct {
 	can_close_pane:            bool,
 	has_selection_copy:        bool,
 	has_selection_quote:       bool,
+	has_editor_edit:           bool,
+	editor_has_selection:      bool,
+	editor_can_edit:           bool,
+	editor_is_composer:        bool,
+	editor_answer_req_id:      string,
 	built_locale:              Locale,
 	built_pseudo:              bool,
 	levels:                    [MENU_MAX_LEVELS]Menu_Level,
@@ -351,6 +435,10 @@ menu_destroy :: proc(m: ^Menu_State) {
 		delete(m.saved_theme_id)
 		m.saved_theme_id = ""
 	}
+	if len(m.editor_answer_req_id) > 0 {
+		delete(m.editor_answer_req_id)
+		m.editor_answer_req_id = ""
+	}
 	for &lvl in m.levels {
 		clear_menu_level_items(&lvl)
 		delete(lvl.items)
@@ -363,6 +451,14 @@ menu_close :: proc(m: ^Menu_State) -> (restore_theme_id: string) {
 	m.show_safe_triangle_visual = false
 	m.has_selection_copy = false
 	m.has_selection_quote = false
+	m.has_editor_edit = false
+	m.editor_has_selection = false
+	m.editor_can_edit = false
+	m.editor_is_composer = false
+	if len(m.editor_answer_req_id) > 0 {
+		delete(m.editor_answer_req_id)
+		m.editor_answer_req_id = ""
+	}
 	m.scheduled_wakeup_at_s = 0
 	m.pending_wakeup_ms = 0
 	if len(m.search_query) > 0 {
@@ -401,12 +497,24 @@ menu_open_quick :: proc(
 	with_search: bool = false,
 	has_sel_copy: bool = false,
 	has_sel_quote: bool = false,
+	has_editor_edit: bool = false,
+	editor_has_selection: bool = false,
+	editor_can_edit: bool = true,
+	editor_is_composer: bool = true,
+	editor_answer_req_id: string = "",
 ) {
 	_ = menu_close(m)
 	m.open = true
 	m.show_search = with_search
 	m.has_selection_copy = has_sel_copy
 	m.has_selection_quote = has_sel_quote
+	m.has_editor_edit = has_editor_edit
+	m.editor_has_selection = editor_has_selection
+	m.editor_can_edit = editor_can_edit
+	m.editor_is_composer = editor_is_composer
+	if len(editor_answer_req_id) > 0 {
+		m.editor_answer_req_id = strings.clone(editor_answer_req_id)
+	}
 	m.last_cursor = anchor
 	m.context_is_pinned = false
 	if i18n != nil {
@@ -427,7 +535,7 @@ menu_open_quick :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = sub
-	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.has_selection_copy, m.has_selection_quote)
+	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.has_selection_copy, m.has_selection_quote, m.has_editor_edit, m.editor_has_selection, m.editor_can_edit, m.editor_is_composer, m.editor_answer_req_id)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = with_search)
 }
 
@@ -533,7 +641,7 @@ menu_refresh_locale :: proc(
 	for li in 0 ..< MENU_MAX_LEVELS {
 		lvl := &m.levels[li]
 		if !lvl.open || lvl.sub_id == .None do continue
-		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.has_selection_copy, m.has_selection_quote)
+		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.has_selection_copy, m.has_selection_quote, m.has_editor_edit, m.editor_has_selection, m.editor_can_edit, m.editor_is_composer, m.editor_answer_req_id)
 	}
 }
 
@@ -1164,6 +1272,11 @@ populate_submenu_items :: proc(
 	can_close_pane: bool = false,
 	has_sel_copy: bool = false,
 	has_sel_quote: bool = false,
+	has_editor_edit: bool = false,
+	editor_has_selection: bool = false,
+	editor_can_edit: bool = true,
+	editor_is_composer: bool = true,
+	editor_answer_req_id: string = "",
 ) {
 	clear_menu_level_items(lvl)
 	tr :: proc(i18n: ^I18n_State, key: I18n_Key) -> string {
@@ -1193,7 +1306,30 @@ populate_submenu_items :: proc(
 		return
 
 	case .Root_Quick:
-		if has_sel_copy {
+		if has_editor_edit {
+			push(lvl, Menu_Item{
+				label    = tr(i18n, .Common_Cut),
+				shortcut = "⌘X",
+				icon     = .Scissors,
+				disabled = !editor_has_selection || !editor_can_edit,
+				action   = {kind = .Edit_Cut, arg_bool = editor_is_composer, arg_str = editor_answer_req_id},
+			})
+			push(lvl, Menu_Item{
+				label    = tr(i18n, .Common_Copy),
+				shortcut = "⌘C",
+				icon     = .Copy,
+				disabled = !editor_has_selection,
+				action   = {kind = .Edit_Copy, arg_bool = editor_is_composer, arg_str = editor_answer_req_id},
+			})
+			push(lvl, Menu_Item{
+				label    = tr(i18n, .Common_Paste),
+				shortcut = "⌘V",
+				icon     = .Clipboard,
+				disabled = !editor_can_edit,
+				action   = {kind = .Edit_Paste, arg_bool = editor_is_composer, arg_str = editor_answer_req_id},
+			})
+			push(lvl, Menu_Item{separator = true})
+		} else if has_sel_copy {
 			push(lvl, Menu_Item{label = tr(i18n, .Common_Copy), shortcut = "⌘C", icon = .Copy, action = {kind = .Copy_Selection}})
 			if has_sel_quote {
 				push(lvl, Menu_Item{label = tr(i18n, .Menu_Quote_In_Reply), shortcut = "⌥⌘Q", icon = .Quote, action = {kind = .Quote_Selection}})
@@ -1435,6 +1571,7 @@ Dropdown_State :: struct {
 	win_h:              f32,
 	active_val:         string,
 	active_mode:        proto.Send_Mode,
+	platform:           proto.Platform_Kind,
 	session_id:         string,
 	highlighted_idx:    int,
 	scroll_to_idx:      int,
@@ -1593,8 +1730,9 @@ dropdown_populate_options :: proc(
 		fu_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up_Desc) : ""
 		chat_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat) : ""
 		chat_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat_Desc) : ""
+		fu_sc := menu_format_shortcut(dd.platform, "⌥Enter")
 		dropdown_append_opt(dd, Dropdown_Option{label = steer_lbl, note = steer_desc, icon = .Send, selected = dd.active_mode == .Steer, identity_key = "mode:steer", action = {kind = .Set_Send_Mode, send_mode = .Steer}})
-		dropdown_append_opt(dd, Dropdown_Option{label = fu_lbl, note = fu_desc, icon = .Clock, selected = dd.active_mode == .Follow_Up, identity_key = "mode:follow-up", action = {kind = .Set_Send_Mode, send_mode = .Follow_Up}})
+		dropdown_append_opt(dd, Dropdown_Option{label = fu_lbl, note = fu_desc, shortcut = fu_sc, icon = .Clock, selected = dd.active_mode == .Follow_Up, identity_key = "mode:follow-up", action = {kind = .Set_Send_Mode, send_mode = .Follow_Up}})
 		dropdown_append_opt(dd, Dropdown_Option{label = chat_lbl, note = chat_desc, icon = .Users, selected = dd.active_mode == .Chat, identity_key = "mode:chat", action = {kind = .Set_Send_Mode, send_mode = .Chat}})
 	case .Project:
 		if store != nil {
@@ -1837,6 +1975,7 @@ dropdown_open :: proc(
 	if len(dd.active_val) > 0 do delete(dd.active_val)
 	dd.active_val = len(active_val) > 0 ? strings.clone(active_val) : ""
 	dd.active_mode = active_mode
+	dd.platform = store != nil ? store.host_ctx.platform : .Unknown
 	if len(dd.session_id) > 0 do delete(dd.session_id)
 	eff_sid := len(session_id) > 0 ? session_id : (store != nil ? store.active_session_id : "")
 	dd.session_id = len(eff_sid) > 0 ? strings.clone(eff_sid) : ""

@@ -859,14 +859,18 @@ test_s5c_c9_scroll_to_bottom_button_and_glide :: proc(t: ^testing.T) {
 	idle_after_in := view_render_frame(v, 1.25)
 	testing.expect(t, !idle_after_in, "C9: zero idle frames after Scroll-to-Bottom button fades in")
 
-	// Check geometry (28dp circular, centered horizontally, 8dp above transcript bottom) & a11y name.
+	// Check geometry (28dp circular, centered horizontally, 8dp above floating 24dp Dock / 40dp above transcript bottom per S6-B B9) & a11y name.
 	stb := v.shell.transcript_stb_btn
 	testing.expect(t, stb != nil)
 	if stb == nil do return
 	testing.expectf(t, abs(ui.rect_w(stb.rect) - 28.0) < 0.5 && abs(ui.rect_h(stb.rect) - 28.0) < 0.5,
 		"C9: button must be 28x28 dp (got %.1fx%.1f)", ui.rect_w(stb.rect), ui.rect_h(stb.rect))
-	testing.expectf(t, abs((sb.rect.y1 - stb.rect.y1) - 8.0) < 1.0,
-		"C9: button must sit 8dp above transcript bottom (gap=%.1f)", sb.rect.y1 - stb.rect.y1)
+	testing.expectf(t, abs((sb.rect.y1 - stb.rect.y1) - 40.0) < 1.0,
+		"C9/S6-B B9: button must sit 8dp above 24dp floating Dock (40dp above transcript bottom; gap=%.1f)", sb.rect.y1 - stb.rect.y1)
+	if dock_outer := v.shell.transcript_dock_outer; dock_outer != nil {
+		testing.expectf(t, abs((dock_outer.rect.y0 - stb.rect.y1) - 8.0) < 1.0,
+			"C9/S6-B B9: button must sit exactly 8dp above Dock top (gap=%.1f)", dock_outer.rect.y0 - stb.rect.y1)
+	}
 	expected_label := ui.i18n_tr(&v.shell.i18n, .Transcript_Scroll_To_Bottom)
 	testing.expect_value(t, stb.aria.label, expected_label)
 

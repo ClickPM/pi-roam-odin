@@ -1136,24 +1136,32 @@ sel_expand_by_granularity :: proc(
 // ============================================================================
 
 @(private)
-sel_hit_test_x_in_text :: proc(ctx: ^UI_Context, text: string, font: UI_Font_Spec, start_x, target_x: f32) -> int {
+sel_hit_test_x_in_text :: proc(ctx: ^UI_Context, text: string, font: UI_Font_Spec, start_x, target_x: f32, for_word: bool = false) -> int {
 	if len(text) == 0 || target_x <= start_x do return 0
 	// Measure prefixes using the font's exact metric so kerning & tabs match rendered glyphs.
 	cur_x := start_x
+	last_rune_start := 0
 	i := 0
 	for i < len(text) {
+		last_rune_start = i
 		_, rlen := utf8.decode_rune_in_string(text[i:])
 		if rlen <= 0 do rlen = 1
 		next_i := min(len(text), i + rlen)
 		next_x := start_x + ui_measure_text(ctx, text[:next_i], font)
-		mid_x := (cur_x + next_x) * 0.5
-		if target_x < mid_x {
-			return i
+		if for_word {
+			if target_x < next_x {
+				return i
+			}
+		} else {
+			mid_x := (cur_x + next_x) * 0.5
+			if target_x < mid_x {
+				return i
+			}
 		}
 		cur_x = next_x
 		i = next_i
 	}
-	return len(text)
+	return for_word ? last_rune_start : len(text)
 }
 
 @(private)
@@ -1164,6 +1172,7 @@ sel_hit_test_md_line :: proc(
 	runs: []Md_Layout_Run,
 	base_x: f32,
 	target_x: f32,
+	for_word: bool = false,
 ) -> int {
 	if ln.run_count == 0 do return int(ln.text_start)
 	first_run := runs[ln.run_start]
@@ -1174,7 +1183,8 @@ sel_hit_test_md_line :: proc(
 	for ri := ln.run_start; ri < r_end; ri += 1 {
 		run := runs[ri]
 		rx1 := base_x + run.x1
-		if target_x <= rx1 || ri == r_end - 1 {
+		hit_run := for_word ? (target_x < rx1 || ri == r_end - 1) : (target_x <= rx1 || ri == r_end - 1)
+		if hit_run {
 			if run.text_end <= run.text_start || int(run.text_end) > len(plain_text) {
 				return int(run.text_start)
 			}
@@ -1184,7 +1194,7 @@ sel_hit_test_md_line :: proc(
 				is_mono   = run.is_mono,
 				is_italic = run.italic,
 			}
-			rel := sel_hit_test_x_in_text(ctx, plain_text[run.text_start:run.text_end], rfont, base_x + run.text_x, target_x)
+			rel := sel_hit_test_x_in_text(ctx, plain_text[run.text_start:run.text_end], rfont, base_x + run.text_x, target_x, for_word)
 			return int(run.text_start) + rel
 		}
 	}
@@ -1198,6 +1208,7 @@ sel_hit_test_target :: proc(
 	tgt: Sel_Target,
 	mouse: Vec2,
 	clamp_to_bounds: bool,
+	for_word: bool = false,
 ) -> (pos: Selection_Pos, ok: bool) {
 	box := tgt.content_box
 	if box == nil || rect_is_empty(box.rect) do return {}, false
@@ -1292,7 +1303,7 @@ sel_hit_test_target :: proc(
 						l_idx = li
 					}
 				}
-				byte_off = sel_hit_test_md_line(&sh.ui, cb.plain_text, tb.lines[l_idx], tb.runs[:], t_x0 - sx, mouse.x)
+				byte_off = sel_hit_test_md_line(&sh.ui, cb.plain_text, tb.lines[l_idx], tb.runs[:], t_x0 - sx, mouse.x, for_word)
 			}
 			return Selection_Pos{
 				entry_id    = tgt.entry_id,
@@ -1324,7 +1335,7 @@ sel_hit_test_target :: proc(
 			// Require pointer within reasonable vertical range of the line (not far in a gap)
 			if local_y < ln.y0 - 4.0 || local_y > ln.y1 + 4.0 do return {}, false
 		}
-		byte_off := sel_hit_test_md_line(&sh.ui, cb.plain_text, ln, cb.runs[:], bx, mouse.x)
+		byte_off := sel_hit_test_md_line(&sh.ui, cb.plain_text, ln, cb.runs[:], bx, mouse.x, for_word)
 		return Selection_Pos{
 			entry_id    = tgt.entry_id,
 			entry_idx   = tgt.entry_idx,
@@ -1343,7 +1354,7 @@ sel_hit_test_target :: proc(
 		li = clamp(li, 0, len(fd.cache.lines) - 1)
 		sp := fd.cache.lines[li]
 		seg := (sp.end > sp.start && int(sp.end) <= len(fd.source_text)) ? fd.source_text[sp.start:sp.end] : ""
-		rel := sel_hit_test_x_in_text(&sh.ui, seg, fd.font, tx, mouse.x)
+		rel := sel_hit_test_x_in_text(&sh.ui, seg, fd.font, tx, mouse.x, for_word)
 		return Selection_Pos{
 			entry_id    = tgt.entry_id,
 			entry_idx   = tgt.entry_idx,
@@ -1374,7 +1385,7 @@ sel_hit_test_target :: proc(
 		}
 		span := fc.lines[lo]
 		seg := (span.end > span.start && int(span.end) <= len(store.open_file_content)) ? store.open_file_content[span.start:span.end] : ""
-		rel := sel_hit_test_x_in_text(&sh.ui, seg, tgt.code_font, code_x0, mouse.x)
+		rel := sel_hit_test_x_in_text(&sh.ui, seg, tgt.code_font, code_x0, mouse.x, for_word)
 		return Selection_Pos{
 			file_line   = span.source_line,
 			byte_offset = int(span.start - span.line_start) + rel,
@@ -1427,7 +1438,7 @@ sel_hit_test_target :: proc(
 		if int(vr.line_idx) >= len(hunk.lines) do return {}, false
 		txt := hunk.lines[vr.line_idx].text
 		seg := (vr.seg_end > vr.seg_start && int(vr.seg_end) <= len(txt)) ? txt[vr.seg_start:vr.seg_end] : ""
-		rel := sel_hit_test_x_in_text(&sh.ui, seg, tgt.code_font, code_x0, mouse.x)
+		rel := sel_hit_test_x_in_text(&sh.ui, seg, tgt.code_font, code_x0, mouse.x, for_word)
 		return Selection_Pos{
 			diff_hunk   = vr.hunk_idx,
 			diff_line   = vr.line_idx,
@@ -1444,6 +1455,7 @@ sel_hit_test_region :: proc(
 	region: Selection_Region,
 	mouse: Vec2,
 	clamp_to_bounds: bool,
+	for_word: bool = false,
 ) -> (pos: Selection_Pos, hit_region: Selection_Region, ok: bool) {
 	// 1. Exact hit first: reject by visible geometry before querying occlusion (E1).
 	for tgt in sh.sel_targets {
@@ -1455,7 +1467,7 @@ sel_hit_test_region :: proc(
 		if !clamp_to_bounds && ui_point_occluded(&sh.ui, mouse, tgt.layer, include_local_controls = true) {
 			continue
 		}
-		if p, hit := sel_hit_test_target(sh, store, tgt, mouse, clamp_to_bounds = false); hit {
+		if p, hit := sel_hit_test_target(sh, store, tgt, mouse, clamp_to_bounds = false, for_word = for_word); hit {
 			return p, tgt.region, true
 		}
 	}
@@ -1483,7 +1495,7 @@ sel_hit_test_region :: proc(
 	} else if mouse.y > r.y1 {
 		probe = {r.x1 + 1000.0, r.y1 - 1.0}
 	}
-	if p, hit := sel_hit_test_target(sh, store, tgt, probe, clamp_to_bounds = true); hit {
+	if p, hit := sel_hit_test_target(sh, store, tgt, probe, clamp_to_bounds = true, for_word = for_word); hit {
 		return p, tgt.region, true
 	}
 	return {}, .None, false
@@ -1560,7 +1572,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 			if sel.active {
 				shell_clear_selection(sh)
 			}
-		} else if hit_pos, hit_reg, ok := sel_hit_test_region(sh, store, .None, mouse, clamp_to_bounds = false); ok {
+		} else if hit_pos, hit_reg, ok := sel_hit_test_region(sh, store, .None, mouse, clamp_to_bounds = false, for_word = (sh.ui.mouse_click_count == 2)); ok {
 			shift_held := (sh.ui.mouse_modifiers & 1) != 0
 			cc := sh.ui.mouse_click_count
 
@@ -1738,7 +1750,7 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 		}
 
 		// Update `focus` to current pointer position (with word / paragraph granularity when applicable)
-		if cur_pos, _, ok := sel_hit_test_region(sh, store, sel.region, mouse, clamp_to_bounds = true); ok {
+		if cur_pos, _, ok := sel_hit_test_region(sh, store, sel.region, mouse, clamp_to_bounds = true, for_word = (sel.granularity == .Word)); ok {
 			if sel.granularity == .Char {
 				if selection_pos_compare(cur_pos, sel.focus, sel.region, store) != 0 {
 					selection_pos_assign(&sel.focus, cur_pos)

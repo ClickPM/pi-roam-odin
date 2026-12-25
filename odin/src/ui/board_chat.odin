@@ -20,16 +20,73 @@ anchor_matches_transcript_entry :: proc(anchor: proto.Inbox_Anchor, session_id, 
 	return anchor.conversation == transcript_conv
 }
 
+// Custom draw data for the 3-dot subagent working mark (`4x4` squares, `1dp` gap).
+Dock_Dots_Draw_Data :: struct {
+	alphas: [3]f32,
+}
+
+@(private)
+ui_dock_dots_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	_ = ctx
+	d := (^Dock_Dots_Draw_Data)(box.custom_user)
+	if d == nil do return
+	r := box.draw_rect
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do return
+	colors := [3]Color{COLOR_PI_DOT_SKY, COLOR_PI_DOT_CORAL, COLOR_PI_DOT_GOLD}
+	cy := math.round((r.y0 + r.y1 - 4.0) * 0.5)
+	for i in 0 ..< 3 {
+		x0 := math.round(r.x0 + f32(i) * 5.0)
+		dr := Rect{x0, cy, x0 + 4.0, cy + 4.0}
+		a := clamp(d.alphas[i], 0.0, 1.0) * box.draw_opacity
+		dl_push_rect(dl, dr, color_with_alpha(colors[i], a), 0.0, clip)
+	}
+}
+
+@(private)
+ui_transcript_fade_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	_ = ctx
+	theme := (^Theme)(box.custom_user)
+	if theme == nil do return
+	r := box.draw_rect
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do return
+	top_col := color_with_alpha(theme.background, 0.0)
+	bot_col := color_with_alpha(theme.background, 1.0 * box.draw_opacity)
+	dl_push_rect_gradient_v(dl, r, top_col, bot_col, {0, 0, 0, 0}, clip)
+}
+
+@(private)
+composer_current_width_dp :: proc(sh: ^Shell, wrap: ^UI_Box) -> f32 {
+	// Derive current-frame Composer width directly from pane geometry so breakpoints match on frame 1 and during resize.
+	vp := panes_visible(&sh.panes, sh.win_w)
+	avail := max(0.0, sh.win_w - shell_effective_rail_width(sh) - PANE_MARGIN_DP)
+	pane_w := avail
+	if vp.show_two {
+		inner := max(0.0, avail - PANE_MARGIN_DP)
+		left_weight := clamp(sh.panes.divider.ratio, 0.28, 0.72)
+		chat_in_group_1 := sh.panes.groups[1].active_tab == .Chat && sh.panes.groups[0].active_tab != .Chat
+		pane_w = chat_in_group_1 ? inner * (1.0 - left_weight) : inner * left_weight
+	}
+	est := min(f32(760.0), max(f32(0.0), pane_w - 28.0))
+	if est > 0.0 do return est
+	if wrap != nil && rect_w(wrap.rect) > 1.0 do return rect_w(wrap.rect)
+	return 760.0
+}
+
 build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	// Wrapper holding both the scrollable transcript and the floating C9 Scroll-to-Bottom button
-	// (kept strictly above the Composer dock so the button never overlaps Composer).
+	has_dock := len(store.active_session_id) > 0
+	sh.transcript_has_dock = has_dock
+
+	// Wrapper holding the scrollable transcript (extending down to Composer's top edge),
+	// the 64dp bottom fade, the floating Dock (8dp above Composer), and the Scroll-to-Bottom button.
 	tr_wrap := ui_make_box_s(&sh.ui, "##transcript_wrap", {})
 	tr_wrap.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
 	tr_wrap.style.direction = .Y
 	ui_push_parent(&sh.ui, tr_wrap)
 
-	// Scrollable Transcript Stream (`max 760dp` centered column)
-	tr_scroll := ui_scroll_begin(&sh.ui, "##transcript_scroll", {20.0, 14.0, 20.0, 10.0}, 10.0)
+	// Scrollable Transcript Stream (`max 760dp` centered column; 52dp bottom reserve when Dock floats above Composer)
+	tr_scroll := ui_scroll_begin(&sh.ui, "##transcript_scroll", {20.0, 14.0, 20.0, has_dock ? 52.0 : 10.0}, 10.0)
 	// D2: Restore reader scroll position when `##transcript_scroll` is rebuilt for the same session
 	// (after switching tabs/routes, splitting, zooming, or closing modals) so frame 1 lands in place.
 	if tr_scroll.first_frame_touched == sh.ui.frame_index && !sh.transcript_scroll_reset_next && sh.transcript_scroll_mode != .Follow_Bottom {
@@ -366,11 +423,240 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	ui_pop_parent(&sh.ui) // col
 	ui_scroll_end(&sh.ui)
 
-	// C9: Circular 28dp Scroll-to-Bottom button, centered 8dp above transcript bottom.
+	// S6-B B9: 64dp vertical fade at transcript bottom (transparent -> solid background),
+	// leaving 10dp on the right for the scrollbar; above transcript content, below Dock, never blocks clicks.
+	ui_push_layer(&sh.ui, LAYER_MAIN + 1)
+	fade_box := ui_make_box_s(&sh.ui, "##transcript_bottom_fade", {.Float_X, .Float_Y, .No_Touchy})
+	fade_box.style.size = {ui_px(1.0, 1.0), ui_px(64.0, 1.0)}
+	fade_box.custom_draw = ui_transcript_fade_custom_draw
+	fade_box.custom_user = &sh.theme
+	sh.transcript_fade_box = fade_box
+
+	// S6-B B9: Floating Dock 8dp above Composer top edge, horizontally aligned with Composer (max 760dp, 14dp side pad).
+	if has_dock {
+		dock_outer := ui_make_box_s(&sh.ui, "##chat_dock_outer", {.Float_X, .Float_Y, .No_Touchy})
+		dock_outer.float_pos = {0.0, max(0.0, rect_h(tr_scroll.rect) - 32.0)}
+		dock_outer.style.size = {ui_pct(1.0, 0.0), ui_px(24.0, 1.0)}
+		dock_outer.style.padding = {14.0, 0.0, 14.0, 0.0}
+		dock_outer.style.direction = .Y
+		dock_outer.style.align = {.Center, .Start}
+		sh.transcript_dock_outer = dock_outer
+		ui_push_parent(&sh.ui, dock_outer)
+
+		dock_row := ui_make_box_s(&sh.ui, "##chat_dock", {.No_Touchy})
+		dock_row.style.size = {ui_pct(1.0, 0.0), ui_px(24.0, 1.0)}
+		dock_row.style.max_size = {760.0, 24.0}
+		dock_row.style.direction = .X
+		dock_row.style.align = {.Start, .Center}
+		dock_row.style.gap = 6.0
+		ui_push_parent(&sh.ui, dock_row)
+
+		dock_matches := store.session_dock.session == store.active_session_id
+		solid_bg := color_with_alpha(sh.theme.background, 1.0)
+		solid_hover := color_with_alpha(sh.theme.surface_hover_color, 1.0)
+
+		// Left: Subagents capsule (shown only when total > 0)
+		if dock_matches && store.session_dock.has_subagents && store.session_dock.subagents.total > 0 {
+			sub := store.session_dock.subagents
+			if sub.running > 0 {
+				sh.dock_pulse_running_this_frame = true
+			}
+			// Compute 3-dot pulse alphas (1.4s period, 0.15s stagger, min alpha 0.35; static when resting/unfocused).
+			dot_alphas := [3]f32{1.0, 1.0, 1.0}
+			if sub.running > 0 && sh.window_focused && !sh.ui.animations_disabled {
+				elapsed := max(0.0, now_s - sh.dock_pulse_start_s)
+				for i in 0 ..< 3 {
+					shifted := elapsed - f64(i) * DOCK_PULSE_STAGGER_S
+					rem := math.mod(shifted, DOCK_PULSE_PERIOD_S)
+					if rem < 0 do rem += DOCK_PULSE_PERIOD_S
+					phase := rem / DOCK_PULSE_PERIOD_S
+					wave := 0.5 + 0.5 * f32(math.cos(2.0 * math.PI * phase))
+					dot_alphas[i] = DOCK_PULSE_MIN_ALPHA + (1.0 - DOCK_PULSE_MIN_ALPHA) * wave
+				}
+			}
+			sh.dock_dots_draw_data.alphas = dot_alphas
+
+			has_only_name := sub.total == 1 && len(sub.name) > 0
+			title_str := has_only_name ? sub.name : shell_tr(sh, .Composer_Subagents_Title)
+			quiet := has_only_name && sub.running == 0 && sub.failed == 0
+
+			first_word := ""
+			failed_word := ""
+			if !quiet {
+				if sub.running > 0 {
+					first_word = shell_tr_fmt(sh, .Composer_Subagents_Running_Count, {{key = "count", value = fmt.tprintf("%d", sub.running)}})
+				} else {
+					first_word = fmt.tprintf("%d", sub.total)
+				}
+				if sub.failed > 0 {
+					failed_word = shell_tr_fmt(sh, .Composer_Subagents_Failed_Count, {{key = "count", value = fmt.tprintf("%d", sub.failed)}})
+				}
+			}
+
+			sub_aria := title_str
+			if !quiet {
+				counts_aria := len(failed_word) > 0 ? fmt.tprintf("%s, %s", first_word, failed_word) : first_word
+				sub_aria = shell_tr_fmt(sh, .Composer_Subagents_Summary_Label, {
+					{key = "title", value = title_str},
+					{key = "counts", value = counts_aria},
+				})
+			}
+
+			sbtn := ui_make_box_s(&sh.ui, "##dock_subagents", {.Clickable, .Hoverable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Outline})
+			sbtn.role = .Button
+			sbtn.aria.label = ui_frame_string(&sh.ui, sub_aria)
+			sbtn.style.size = {ui_children_sum(0.0), ui_px(24.0, 1.0)}
+			sbtn.style.max_size = {460.0, 24.0}
+			sbtn.style.direction = .X
+			sbtn.style.align = {.Start, .Center}
+			sbtn.style.padding = {8.0, 0.0, 8.0, 0.0}
+			sbtn.style.gap = 6.0
+			sbtn.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+			sbtn.style.border_width = 1.0
+			sbtn.style.border_color = sh.theme.divider_color
+			sbtn.style.cursor = .Pointer
+			ssig := ui_signal_from_box(&sh.ui, sbtn)
+			sbtn.style.background_color = color_lerp(solid_bg, solid_hover, sbtn.hot_t)
+			sbtn.style.outline_color = ssig.focused ? sh.theme.outline_color : Color{}
+			if ssig.clicked {
+				shell_open_session_info_tab(sh, .Tasks)
+			}
+			ui_push_parent(&sh.ui, sbtn)
+
+			dots := ui_make_box_s(&sh.ui, "##dock_sub_dots", {.No_Touchy})
+			dots.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
+			dots.custom_draw = ui_dock_dots_custom_draw
+			dots.custom_user = &sh.dock_dots_draw_data
+
+			sub_fg := color_lerp(sh.theme.text_muted_color, sh.theme.text_color, sbtn.hot_t)
+			slbl := ui_make_box_s(&sh.ui, "##dock_sub_lbl", {.Draw_Text, .Text_Truncate, .No_Touchy})
+			slbl.text = ui_frame_string(&sh.ui, title_str)
+			slbl.style.size = {ui_text_sz(0, 0.0), ui_px(18.0)}
+			slbl.style.font = {size_dp = 11.5}
+			slbl.style.text_color = sub_fg
+			slbl.style.text_align = .Center_Left
+
+			if !quiet {
+				sep1 := ui_make_box_s(&sh.ui, "##dock_sub_sep", {.Draw_Text, .No_Touchy})
+				sep1.text = ui_frame_string(&sh.ui, "·")
+				sep1.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+				sep1.style.font = {size_dp = 11.5}
+				sep1.style.text_color = sub_fg
+				sep1.style.text_align = .Center_Left
+
+				clbl := ui_make_box_s(&sh.ui, "##dock_sub_cnt", {.Draw_Text, .No_Touchy})
+				clbl.text = ui_frame_string(&sh.ui, first_word)
+				clbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+				clbl.style.font = {size_dp = 11.5}
+				clbl.style.text_color = sub_fg
+				clbl.style.text_align = .Center_Left
+			}
+
+			if len(failed_word) > 0 {
+				sep := ui_make_box_s(&sh.ui, "##dock_sub_fsep", {.Draw_Text, .No_Touchy})
+				sep.text = ui_frame_string(&sh.ui, "·")
+				sep.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+				sep.style.font = {size_dp = 11.5}
+				sep.style.text_color = sub_fg
+				sep.style.text_align = .Center_Left
+
+				flbl := ui_make_box_s(&sh.ui, "##dock_sub_fail", {.Draw_Text, .No_Touchy})
+				flbl.text = ui_frame_string(&sh.ui, failed_word)
+				flbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+				flbl.style.font = {size_dp = 11.5}
+				flbl.style.text_color = sh.theme.status_red
+				flbl.style.text_align = .Center_Left
+			}
+			ui_pop_parent(&sh.ui) // sbtn
+		}
+
+		sp := ui_make_box_s(&sh.ui, "##chat_dock_sp", {.No_Touchy})
+		sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
+
+		// Right: Elevations capsule (shown only when elevations > 0)
+		if dock_matches && store.session_dock.has_elevations && store.session_dock.elevations > 0 {
+			cnt_str := fmt.tprintf("%d", store.session_dock.elevations)
+			ebtn := ui_make_box_s(&sh.ui, "##dock_elevations", {.Clickable, .Hoverable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Outline})
+			ebtn.role = .Button
+			ebtn.aria.label = ui_frame_string(&sh.ui, shell_tr_count(sh, .Rail_Elevated_Admin_One, .Rail_Elevated_Admin_Other, store.session_dock.elevations))
+			ebtn.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
+			ebtn.style.direction = .X
+			ebtn.style.align = {.Center, .Center}
+			ebtn.style.padding = {8.0, 0.0, 8.0, 0.0}
+			ebtn.style.gap = 4.0
+			ebtn.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+			ebtn.style.border_width = 1.0
+			ebtn.style.border_color = sh.theme.divider_color
+			ebtn.style.cursor = .Pointer
+			esig := ui_signal_from_box(&sh.ui, ebtn)
+			ebtn.style.background_color = color_lerp(solid_bg, solid_hover, ebtn.hot_t)
+			ebtn.style.outline_color = esig.focused ? sh.theme.outline_color : Color{}
+			if esig.clicked {
+				open_in_classic(sh, store, proto.route_session(store.active_session_id))
+				sh.effects.dirty = true
+			}
+			ui_push_parent(&sh.ui, ebtn)
+
+			eic := ui_make_box_s(&sh.ui, "##dock_elev_ic", {.No_Touchy})
+			eic.icon = .Zap
+			eic.icon_size = 12.5
+			eic.icon_color = sh.theme.text_color
+			eic.style.size = {ui_px(13.0), ui_px(13.0)}
+
+			elbl := ui_make_box_s(&sh.ui, "##dock_elev_lbl", {.Draw_Text, .No_Touchy})
+			elbl.text = ui_frame_string(&sh.ui, cnt_str)
+			elbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+			elbl.style.font = {size_dp = 11.5}
+			elbl.style.text_color = sh.theme.text_color
+			elbl.style.text_align = .Center_Left
+			ui_pop_parent(&sh.ui) // ebtn
+		}
+
+		// Right: Share capsule (`user-plus` icon + Share label, opens session in Classic)
+		sh_btn := ui_make_box_s(&sh.ui, "##dock_share", {.Clickable, .Hoverable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Outline})
+		sh_btn.role = .Button
+		sh_btn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Share))
+		sh_btn.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
+		sh_btn.style.direction = .X
+		sh_btn.style.align = {.Center, .Center}
+		sh_btn.style.padding = {8.0, 0.0, 8.0, 0.0}
+		sh_btn.style.gap = 6.0
+		sh_btn.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		sh_btn.style.border_width = 1.0
+		sh_btn.style.border_color = sh.theme.divider_color
+		sh_btn.style.cursor = .Pointer
+		sh_sig := ui_signal_from_box(&sh.ui, sh_btn)
+		sh_btn.style.background_color = color_lerp(solid_bg, solid_hover, sh_btn.hot_t)
+		sh_btn.style.outline_color = sh_sig.focused ? sh.theme.outline_color : Color{}
+		if sh_sig.clicked {
+			open_in_classic(sh, store, proto.route_session(store.active_session_id))
+			sh.effects.dirty = true
+		}
+		ui_push_parent(&sh.ui, sh_btn)
+
+		sh_fg := color_lerp(sh.theme.text_muted_color, sh.theme.text_color, sh_btn.hot_t)
+		sh_ic := ui_make_box_s(&sh.ui, "##dock_share_ic", {.No_Touchy})
+		sh_ic.icon = .User_Plus
+		sh_ic.icon_size = 12.5
+		sh_ic.icon_color = sh_fg
+		sh_ic.style.size = {ui_px(13.0), ui_px(13.0)}
+
+		sh_lbl := ui_make_box_s(&sh.ui, "##dock_share_lbl", {.Draw_Text, .No_Touchy})
+		sh_lbl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Share))
+		sh_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+		sh_lbl.style.font = {size_dp = 11.5}
+		sh_lbl.style.text_color = sh_fg
+		sh_lbl.style.text_align = .Center_Left
+		ui_pop_parent(&sh.ui) // sh_btn
+
+		ui_pop_parent(&sh.ui) // dock_row
+		ui_pop_parent(&sh.ui) // dock_outer
+	}
+
+	// C9/B9: Circular 28dp Scroll-to-Bottom button, centered 8dp above Dock (or 8dp above bottom without Dock).
 	// Built at LAYER_MAIN + 1 so clicks never fall through to links underneath; final visibility,
 	// fade alpha, and exact rect are synced on the same frame in `shell_sync_transcript_scroll`.
 	stb_interactive := sh.transcript_scroll_mode == .Reader_Place && sh.transcript_stb_alpha > 0.01
-	ui_push_layer(&sh.ui, LAYER_MAIN + 1)
 	stb_flags: UI_Box_Flags = {.Float_X, .Float_Y, .Clickable, .Hoverable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Drop_Shadow, .Draw_Outline}
 	if !stb_interactive {
 		stb_flags += {.Hidden}
@@ -408,34 +694,14 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 
 	ui_pop_parent(&sh.ui) // tr_wrap
 
-	// Bottom Dock: optional Share action (when a session is active) + Flagship Composer
+	// Bottom Composer container (transcript extends right to Composer top edge)
 	dock := ui_make_box_s(&sh.ui, "##composer_dock", {})
 	dock.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-	dock.style.padding = {14.0, 4.0, 14.0, 8.0}
+	dock.style.padding = {14.0, 0.0, 14.0, 8.0}
 	dock.style.gap = 6.0
 	dock.style.direction = .Y
 	dock.style.align = {.Center, .Start}
 	ui_push_parent(&sh.ui, dock)
-
-	if len(store.active_session_id) > 0 {
-		sub_row := ui_make_box_s(&sh.ui, "##subagents_row", {})
-		sub_row.style.size = {ui_pct(1.0, 0.0), ui_px(24.0, 1.0)}
-		sub_row.style.max_size = {760.0, 24.0}
-		sub_row.style.direction = .X
-		sub_row.style.align = {.Start, .Center}
-		sub_row.style.gap = 6.0
-		ui_push_parent(&sh.ui, sub_row)
-
-		sp := ui_make_box_s(&sh.ui, "##sub_sp", {.No_Touchy})
-		sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
-
-		sh_btn := ui_icon_button(&sh.ui, &sh.theme, "##sub_share", .Users, shell_tr(sh, .Common_Share), 24.0)
-		if sh_btn.clicked {
-			open_in_classic(sh, store, proto.route_session(store.active_session_id))
-			sh.effects.dirty = true
-		}
-		ui_pop_parent(&sh.ui) // sub_row
-	}
 
 	build_composer_widget(sh, store, now_s, is_start = false)
 	ui_pop_parent(&sh.ui) // dock
@@ -575,8 +841,54 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	is_busy := store.transcript_run == .Busy && !is_start
 	if is_busy {
 		stop_disabled := !store.connected || !store.hello_valid || shell_is_stopping(sh, store.active_session_id)
-		stop_flags := stop_disabled ? UI_Box_Flags{.Disabled} : UI_Box_Flags{}
-		stop_sig := ui_button(&sh.ui, &sh.theme, "##composer_stop", shell_tr(sh, .Composer_Stop), .Square_Stop, .Ghost, .Default, false, stop_flags, a11y.NODE_BTN_STOP)
+		stop_flags: UI_Box_Flags = {.Clickable, .Hoverable, .Draw_Background}
+		if stop_disabled do stop_flags += {.Disabled}
+		stop_box := ui_make_box_s(&sh.ui, "##composer_stop", stop_flags)
+		stop_box.role = .Button
+		stop_box.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Composer_Stop))
+		stop_box.aria.disabled = stop_disabled
+		stop_box.a11y_id = a11y.NODE_BTN_STOP
+		stop_box.style.size = {ui_children_sum(1.0), ui_px(28.0, 1.0)}
+		stop_box.style.direction = .X
+		stop_box.style.align = {.Center, .Center}
+		stop_box.style.padding = {10.0, 0, 10.0, 0}
+		stop_box.style.gap = 6.0
+		stop_box.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		stop_box.style.cursor = stop_disabled ? .Default : .Pointer
+		stop_sig := ui_signal_from_box(&sh.ui, stop_box)
+		stop_fg: Color
+		if stop_disabled {
+			stop_box.style.background_color = Color{}
+			stop_fg = color_lerp(sh.theme.text_muted_color, sh.theme.surface_color, 0.50)
+		} else {
+			a: f32 = max(0.10 * stop_box.hot_t, 0.18 * stop_box.active_t)
+			stop_box.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, a)
+			stop_fg = color_lerp(sh.theme.text_color, sh.theme.text_color, stop_box.hot_t)
+		}
+		ui_push_parent(&sh.ui, stop_box)
+		stop_ic := ui_make_box_s(&sh.ui, "##composer_stop_ic", {.No_Touchy})
+		stop_ic.icon = .Square_Stop
+		stop_ic.icon_size = 12.0
+		stop_ic.icon_color = stop_fg
+		stop_ic.style.size = {ui_px(12.0), ui_px(12.0)}
+
+		stop_lbl := ui_make_box_s(&sh.ui, "##composer_stop_lbl", {.Draw_Text, .No_Touchy})
+		stop_lbl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Composer_Stop))
+		stop_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(28.0, 1.0)}
+		stop_lbl.style.font = {size_dp = 11.0}
+		stop_lbl.style.text_color = stop_fg
+		stop_lbl.style.text_align = .Center_Left
+
+		// B6: Show muted `Esc` hint only when pressing `Esc` will actually stop this run.
+		if shell_esc_can_stop_run(sh, store) {
+			esc_hint := ui_make_box_s(&sh.ui, "##composer_stop_esc", {.Draw_Text, .No_Touchy})
+			esc_hint.text = ui_frame_string(&sh.ui, "Esc")
+			esc_hint.style.size = {ui_text_sz(0, 1.0), ui_px(28.0, 1.0)}
+			esc_hint.style.font = {size_dp = 11.0}
+			esc_hint.style.text_color = sh.theme.text_muted_color
+			esc_hint.style.text_align = .Center_Left
+		}
+		ui_pop_parent(&sh.ui)
 		if !stop_disabled && stop_sig.clicked && len(store.active_session_id) > 0 {
 			_ = shell_stop_session(sh, store, store.active_session_id)
 			sh.effects.dirty = true
@@ -631,7 +943,8 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	ui_pop_parent(&sh.ui) // cbar
 	ui_pop_parent(&sh.ui) // comp_card
 
-	// A2: Composer bottom bar (Model & Thinking Level) — only on active Coding sessions, reserving 24dp before first snap.
+	// A2 + S6-B B8: Composer bottom bar (left: Model & Thinking Level; right: Context ring, Cache Hit Rate, Cost).
+	// Only on active Coding sessions, reserving 24dp before first snap.
 	if !is_start && len(store.active_session_id) > 0 {
 		foot := ui_make_box_s(&sh.ui, "##composer_footer", {})
 		foot.style.size = {ui_pct(1.0, 0.0), ui_px(24.0, 1.0)}
@@ -640,6 +953,14 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		foot.style.padding = {4.0, 0, 4.0, 0}
 		foot.style.gap = 8.0
 		ui_push_parent(&sh.ui, foot)
+
+		// Left group takes remaining width and truncates the model name before right-side figures ever shrink.
+		foot_left := ui_make_box_s(&sh.ui, "##composer_footer_left", {.Clip})
+		foot_left.style.size = {ui_grow(1.0, 0.0), ui_px(24.0, 1.0)}
+		foot_left.style.direction = .X
+		foot_left.style.align = {.Start, .Center}
+		foot_left.style.gap = 8.0
+		ui_push_parent(&sh.ui, foot_left)
 
 		ml_status := proto.store_topic_status(store, .Models_List)
 		models_showable := proto.store_topic_showable(store, .Models_List) && store.models_session == store.active_session_id
@@ -714,7 +1035,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 				mbtn.aria.label = ui_frame_string(&sh.ui, shell_tr_fmt(sh, .Status_Model_Changed, {{key = "name", value = model_lbl}}))
 				mbtn.aria.expanded = sh.dropdown.open && sh.dropdown.kind == .Model
 				mbtn.aria.disabled = triggers_disabled
-				mbtn.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
+				mbtn.style.size = {ui_children_sum(0.0), ui_px(24.0, 1.0)}
 				mbtn.style.max_size = {280.0, 24.0}
 				mbtn.style.direction = .X
 				mbtn.style.align = {.Start, .Center}
@@ -743,7 +1064,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 				mch.icon_size = 11.0
 				mch.icon_color = triggers_disabled ? disabled_fg : sh.theme.text_muted_color
 				mch.icon_rotation = f32(math.PI) * ui_anim_toward(&sh.ui, mch, m_open ? 1.0 : 0.0, DROPDOWN_CHEVRON_DURATION_S)
-				mch.style.size = {ui_px(12.0), ui_px(12.0)}
+				mch.style.size = {ui_px(12.0, 1.0), ui_px(12.0, 1.0)}
 				ui_pop_parent(&sh.ui)
 
 				if show_thinking {
@@ -774,7 +1095,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 					tic.icon = .Brain
 					tic.icon_size = 11.5
 					tic.icon_color = triggers_disabled ? disabled_fg : sh.theme.text_muted_color
-					tic.style.size = {ui_px(12.0), ui_px(12.0)}
+					tic.style.size = {ui_px(12.0, 1.0), ui_px(12.0, 1.0)}
 
 					tlbl := ui_make_box_s(&sh.ui, "##composer_thinking_lbl", {.Draw_Text, .Text_Truncate, .No_Touchy})
 					tlbl.text = ui_frame_string(&sh.ui, thinking_lbl)
@@ -788,10 +1109,152 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 					tch.icon_size = 11.0
 					tch.icon_color = triggers_disabled ? disabled_fg : sh.theme.text_muted_color
 					tch.icon_rotation = f32(math.PI) * ui_anim_toward(&sh.ui, tch, t_open ? 1.0 : 0.0, DROPDOWN_CHEVRON_DURATION_S)
-					tch.style.size = {ui_px(12.0), ui_px(12.0)}
+					tch.style.size = {ui_px(12.0, 1.0), ui_px(12.0, 1.0)}
 					ui_pop_parent(&sh.ui)
 				}
 			}
+		}
+		ui_pop_parent(&sh.ui) // foot_left
+
+		// Right group: Context button, Cache Hit Rate, Cost (only when committed `usage` is present for active session)
+		if store.transcript_has_usage && store.transcript_session == store.active_session_id {
+			usage := store.transcript_usage
+			comp_w := composer_current_width_dp(sh, wrap)
+			show_cache := comp_w > 560.0
+			show_cost := comp_w > 430.0
+
+			ctx_limit := 0
+			if store.models_session == store.active_session_id && store.models_has_current {
+				cur_row, _, found := models_find_current(store)
+				if found && cur_row.context_window > 0 {
+					ctx_limit = cur_row.context_window
+				}
+			}
+
+			figs := ui_make_box_s(&sh.ui, "##composer_figures", {})
+			figs.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
+			figs.style.direction = .X
+			figs.style.align = {.End, .Center}
+			figs.style.gap = 10.0
+			ui_push_parent(&sh.ui, figs)
+
+			// 1. Context button: 14dp ring + `124K/1M`, opens Session Info -> Overview
+			has_ratio := usage.has_context_tokens && ctx_limit > 0
+			ratio: f32 = has_ratio ? clamp(f32(usage.context_tokens) / f32(ctx_limit), 0.0, 1.0) : 0.0
+			arc_col := sh.theme.accent_color
+			if ratio >= 0.95 {
+				arc_col = sh.theme.status_red
+			} else if ratio >= 0.80 {
+				arc_col = sh.theme.status_yellow
+			}
+			sh.composer_ctx_ring_data = Ring_Draw_Data{
+				fraction  = ratio,
+				track_col = color_with_alpha(sh.theme.text_muted_color, 0.25),
+				arc_col   = arc_col,
+				thickness = 2.0,
+			}
+
+			used_str := usage.has_context_tokens ? format_token_count(usage.context_tokens) : "–"
+			limit_str := ctx_limit > 0 ? format_token_count(ctx_limit) : "–"
+			ctx_display := fmt.tprintf("%s/%s", used_str, limit_str)
+			ctx_aria: string
+			if !usage.has_context_tokens {
+				ctx_aria = shell_tr(sh, .Composer_Usage_Context_Unknown_Name)
+			} else if ctx_limit > 0 {
+				ctx_aria = shell_tr_fmt(sh, .Composer_Usage_Context_Figure_Name, {
+					{key = "used", value = format_int_grouped(usage.context_tokens)},
+					{key = "size", value = format_int_grouped(ctx_limit)},
+				})
+			} else {
+				ctx_aria = shell_tr_fmt(sh, .Composer_Usage_Context_Figure_No_Size, {
+					{key = "used", value = format_int_grouped(usage.context_tokens)},
+				})
+			}
+
+			ctx_btn := ui_make_box_s(&sh.ui, "##composer_ctx_btn", {.Clickable, .Hoverable, .Focusable, .Draw_Background, .Draw_Outline})
+			ctx_btn.role = .Button
+			ctx_btn.aria.label = ui_frame_string(&sh.ui, ctx_aria)
+			ctx_btn.style.size = {ui_children_sum(1.0), ui_px(22.0, 1.0)}
+			ctx_btn.style.direction = .X
+			ctx_btn.style.align = {.Center, .Center}
+			ctx_btn.style.padding = {6.0, 0.0, 6.0, 0.0}
+			ctx_btn.style.gap = 5.0
+			ctx_btn.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+			ctx_btn.style.cursor = .Pointer
+			ctx_sig := ui_signal_from_box(&sh.ui, ctx_btn)
+			ctx_btn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.08 * ctx_btn.hot_t)
+			ctx_btn.style.outline_color = ctx_sig.focused ? sh.theme.outline_color : Color{}
+			if ctx_sig.clicked {
+				shell_open_session_info_tab(sh, .Overview)
+			}
+			ui_push_parent(&sh.ui, ctx_btn)
+
+			ring_box := ui_make_box_s(&sh.ui, "##composer_ctx_ring", {.No_Touchy})
+			ring_box.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
+			ring_box.custom_draw = ui_ring_custom_draw
+			ring_box.custom_user = &sh.composer_ctx_ring_data
+
+			ctx_lbl := ui_make_box_s(&sh.ui, "##composer_ctx_lbl", {.Draw_Text, .No_Touchy})
+			ctx_lbl.text = ui_frame_string(&sh.ui, ctx_display)
+			ctx_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+			ctx_lbl.style.font = {size_dp = 11.0}
+			ctx_lbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, ctx_btn.hot_t)
+			ctx_lbl.style.text_align = .Center_Left
+			ui_pop_parent(&sh.ui) // ctx_btn
+
+			// 2. Cache hit rate text (non-clickable; hidden when composer <= 560dp)
+			if show_cache {
+				rate_str := usage.has_cache_hit_rate ? format_cache_hit_pct(usage.cache_hit_rate) : "–"
+				cache_display := shell_tr_fmt(sh, .Composer_Usage_Cache_Hit, {{key = "rate", value = rate_str}})
+				cache_aria: string
+				if usage.has_cache_hit_rate {
+					cache_aria = shell_tr_fmt(sh, .Composer_Usage_Cache_Figure_Name, {{key = "rate", value = rate_str}})
+				} else {
+					cache_aria = shell_tr(sh, .Composer_Usage_Cache_No_Request)
+				}
+				cache_lbl := ui_make_box_s(&sh.ui, "##composer_cache_lbl", {.Draw_Text, .No_Touchy})
+				cache_lbl.aria.label = ui_frame_string(&sh.ui, cache_aria)
+				cache_lbl.text = ui_frame_string(&sh.ui, cache_display)
+				cache_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+				cache_lbl.style.font = {size_dp = 11.0}
+				cache_lbl.style.text_color = sh.theme.text_muted_color
+				cache_lbl.style.text_align = .Center_Left
+			}
+
+			// 3. Cost text (non-clickable; hidden when composer <= 430dp) + optional dimmer `(sub)`
+			if show_cost {
+				cost_short := format_cost_short(usage.cost_usd)
+				cost_exact := format_cost_exact(usage.cost_usd)
+				cost_aria := shell_tr_fmt(sh, .Composer_Usage_Cost_Figure_Name, {{key = "amount", value = cost_exact}})
+				is_sub := store.models_session == store.active_session_id && store.models_has_current && store.models_current.billing == "subscription"
+
+				cost_wrap := ui_make_box_s(&sh.ui, "##composer_cost_wrap", {.No_Touchy})
+				cost_wrap.aria.label = ui_frame_string(&sh.ui, cost_aria)
+				cost_wrap.style.size = {ui_children_sum(1.0), ui_px(18.0)}
+				cost_wrap.style.direction = .X
+				cost_wrap.style.align = {.Start, .Center}
+				cost_wrap.style.gap = 3.0
+				ui_push_parent(&sh.ui, cost_wrap)
+
+				cost_lbl := ui_make_box_s(&sh.ui, "##composer_cost_lbl", {.Draw_Text, .No_Touchy})
+				cost_lbl.text = ui_frame_string(&sh.ui, cost_short)
+				cost_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+				cost_lbl.style.font = {size_dp = 11.0}
+				cost_lbl.style.text_color = sh.theme.text_muted_color
+				cost_lbl.style.text_align = .Center_Left
+
+				if is_sub {
+					sub_lbl := ui_make_box_s(&sh.ui, "##composer_cost_sub", {.Draw_Text, .No_Touchy})
+					sub_lbl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Composer_Billing_Subscription))
+					sub_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+					sub_lbl.style.font = {size_dp = 11.0}
+					sub_lbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.background, 0.35)
+					sub_lbl.style.text_align = .Center_Left
+				}
+				ui_pop_parent(&sh.ui) // cost_wrap
+			}
+
+			ui_pop_parent(&sh.ui) // figs
 		}
 
 		ui_pop_parent(&sh.ui) // foot

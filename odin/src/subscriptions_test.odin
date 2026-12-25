@@ -92,7 +92,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			diff_path       = "src/main.odin",
 			diff_commit     = "abc123",
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 			expected_conv   = "conv_1",
 		},
@@ -111,7 +111,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			right_tab       = .Files,
 			files_path      = "odin/src",
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 4: Coding + Terminals visible -> terminals.list
@@ -128,7 +128,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 5: Coding + Session_Info visible -> session.info
@@ -145,7 +145,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Session_Info,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Session_Info, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Session_Info, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 6: Zoomed left (Chat) hides right Changes pane -> NO git.status / git.diff!
@@ -163,7 +163,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 7: Zoomed right (Files) shows Files -> files.tree wanted!
@@ -181,7 +181,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Files,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 8: Narrow 800dp window focused on left Chat -> right Terminals hidden!
@@ -198,7 +198,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 9: Narrow 800dp window focused on right Terminals -> terminals.list wanted!
@@ -215,7 +215,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 10: Home route -> home.overview + settings.overview (and transcript still kept when active_session set)
@@ -247,7 +247,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Settings_Overview, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Settings_Overview, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 		// Row 12: Plugins_Page -> settings.overview
@@ -295,7 +295,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ENABLED_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List, .Session_Dock},
 			expected_ws     = "ws_root",
 		},
 	}

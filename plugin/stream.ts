@@ -2,6 +2,7 @@
 // Strictly executes every subscription and RPC call under `ctx.principal` and releases all watches
 // and Chord references on `unsub`, replacement `sub`, or WebSocket `close`.
 
+import * as PiRoamV1 from "@earendil-works/pi-roam/v1";
 import {
 	type ApplyRecord,
 	ArchivedList,
@@ -24,6 +25,7 @@ import {
 	ManagedThingsList,
 	MyMarks,
 	NAME_MAX,
+	NO_TIME,
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
 	Question,
@@ -106,7 +108,7 @@ import {
 import { TerminalId } from "@earendil-works/pi-roam/v1/terminals";
 import { type Revision, Vcs, type VcsRange } from "@earendil-works/pi-roam/v1/vcs";
 import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
-import { contextTokensOf } from "./context-tokens.ts";
+import { cacheHitRateOf, contextTokensOf, transcriptUsageOf, usageLedgerCostUsd } from "./context-tokens.ts";
 import {
 	type BillingKind,
 	type CallMethod,
@@ -144,6 +146,8 @@ import {
 	type RunError,
 	type RunKind,
 	type ServerFrame,
+	type SessionDockSnap,
+	type SessionDockSubagents,
 	type SessionInfoOverview,
 	type SessionInfoSnap,
 	type SessionProject,
@@ -163,6 +167,7 @@ import {
 	type TopicSnapMap,
 	type TranscriptEntriesSnap,
 	type TranscriptEntry,
+	type TranscriptUsage,
 } from "./protocol.ts";
 
 /** Minimal WebSocket handle surface (`ws` / Chord `WebSocketHandle`) so stream sessions are unit-testable. */
@@ -506,6 +511,13 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 						params as TopicParamsMap["models.list"],
 						deps,
 						emitter as SubscriptionEmitter<"models.list">,
+					);
+				case "session.dock":
+					return subscribeSessionDock(
+						ctx,
+						subCtx,
+						params as TopicParamsMap["session.dock"],
+						emitter as SubscriptionEmitter<"session.dock">,
 					);
 			}
 		},
@@ -952,13 +964,93 @@ async function subscribeTranscriptEntries(
 		const viewWatch = await readable.view.watch(subCtx);
 		bag.addWatch(viewWatch);
 
+		// Cache committed-state usage figures across streaming ticks so `pi.live` deltas never recompute or emit `set_usage`.
+		const usageCache: {
+			initialized: boolean;
+			entries: readonly EntryRecord[] | undefined;
+			entryCount: number;
+			firstEntryId: number | undefined;
+			lastEntryId: number | undefined;
+			before: number | undefined;
+			contextTokens: number | undefined;
+			cacheHitRate: number | undefined;
+			usageDoc: UsageState | undefined;
+			costUsd: number;
+			usage: TranscriptUsage | undefined;
+		} = {
+			initialized: false,
+			entries: undefined,
+			entryCount: 0,
+			firstEntryId: undefined,
+			lastEntryId: undefined,
+			before: undefined,
+			contextTokens: undefined,
+			cacheHitRate: undefined,
+			usageDoc: undefined,
+			costUsd: 0,
+			usage: undefined,
+		};
+
+		const resolveUsage = (view: ConversationView | null | undefined): TranscriptUsage | undefined => {
+			if (!view) {
+				usageCache.initialized = false;
+				usageCache.entries = undefined;
+				usageCache.usageDoc = undefined;
+				usageCache.usage = undefined;
+				return undefined;
+			}
+			const firstEntryId = view.entries[0]?.id;
+			const lastEntryId = view.entries.at(-1)?.id;
+			const entriesSame =
+				usageCache.initialized &&
+				(view.entries === usageCache.entries ||
+					(view.entries.length === usageCache.entryCount &&
+						firstEntryId === usageCache.firstEntryId &&
+						lastEntryId === usageCache.lastEntryId &&
+						view.before === usageCache.before));
+			if (!entriesSame) {
+				usageCache.entries = view.entries;
+				usageCache.entryCount = view.entries.length;
+				usageCache.firstEntryId = firstEntryId;
+				usageCache.lastEntryId = lastEntryId;
+				usageCache.before = view.before;
+				usageCache.contextTokens = contextTokensOf(view);
+				usageCache.cacheHitRate = cacheHitRateOf(view);
+			}
+			const usageDoc = view.docs?.["pi.usage"] as UsageState | undefined;
+			const docSame = usageCache.initialized && usageDoc === usageCache.usageDoc;
+			if (!docSame) {
+				usageCache.usageDoc = usageDoc;
+				usageCache.costUsd = usageLedgerCostUsd(usageDoc);
+			}
+			if (!usageCache.initialized || !entriesSame || !docSame) {
+				const prev = usageCache.usage;
+				if (
+					prev === undefined ||
+					prev.contextTokens !== usageCache.contextTokens ||
+					prev.cacheHitRate !== usageCache.cacheHitRate ||
+					prev.costUsd !== usageCache.costUsd
+				) {
+					usageCache.usage = {
+						...(usageCache.contextTokens !== undefined ? { contextTokens: usageCache.contextTokens } : {}),
+						...(usageCache.cacheHitRate !== undefined ? { cacheHitRate: usageCache.cacheHitRate } : {}),
+						costUsd: usageCache.costUsd,
+					};
+				}
+				usageCache.initialized = true;
+			}
+			return usageCache.usage;
+		};
+
 		const me = ctx.principal?.kind === "person" ? ctx.principal.person : undefined;
-		let currentSnap = buildTranscriptSnapshot(session, conversation, viewWatch.value as ConversationView | null, me);
+		const initialView = viewWatch.value as ConversationView | null;
+		let currentSnap = buildTranscriptSnapshot(session, conversation, initialView, me, resolveUsage(initialView));
 		emitter.emitSnap(currentSnap);
 
 		viewWatch.start(async (call) => {
 			if (bag.closed || call.kind !== "value") return;
-			const nextSnap = buildTranscriptSnapshot(session, conversation, call.value as ConversationView | null, me);
+			const nextView = call.value as ConversationView | null;
+			const nextSnap = buildTranscriptSnapshot(session, conversation, nextView, me, resolveUsage(nextView));
 			const ops = diffTranscriptSnapshot(currentSnap, nextSnap);
 			currentSnap = nextSnap;
 			if (ops.length > 0) emitter.emitOps(ops);
@@ -973,7 +1065,7 @@ async function subscribeTranscriptEntries(
 
 /**
  * Pure mapper converting Durable's `ConversationView` (`entries` + `docs["pi.live"]`) into
- * `docs/protocol.md` §2.3's `TranscriptEntriesSnap`.
+ * `docs/protocol.md` §2.3/§2.6's `TranscriptEntriesSnap`.
  * Assistant streaming partials in `pi.live.generation.message` share deterministic IDs (`msg_<timestamp>`)
  * with their committed `pi.assistant` entries so `diffTranscriptSnapshot` emits `append_thinking` and
  * `append_text` token deltas and transitions seamlessly on commit.
@@ -983,6 +1075,7 @@ export function buildTranscriptSnapshot(
 	conversation: string,
 	view: ConversationView | null | undefined,
 	me?: string,
+	cachedUsage?: TranscriptUsage,
 ): TranscriptEntriesSnap {
 	if (!view) {
 		return { session, conversation, run: "idle", entries: [] };
@@ -1140,6 +1233,7 @@ export function buildTranscriptSnapshot(
 
 	const runError = run === "failed" ? runErrorOf(live) : undefined;
 	const queue = readQueue(view, me);
+	const usage = cachedUsage ?? transcriptUsageOf(view);
 	return {
 		session,
 		conversation,
@@ -1147,6 +1241,7 @@ export function buildTranscriptSnapshot(
 		...(runError !== undefined ? { runError } : {}),
 		entries,
 		...(queue.length > 0 ? { queue } : {}),
+		usage,
 	};
 }
 
@@ -1501,6 +1596,9 @@ async function subscribeModelsList(
 		let offered: OfferedModels = { rows: [], complete: false };
 		let unavailable: string | undefined;
 		let current: ModelChoice | null = null;
+		let billing: BillingKind | undefined;
+		let billingProvider: ProviderId | undefined;
+		let billingSeq = 0;
 		let agentRef: Reference<typeof AgentKind.contract> | undefined;
 		let emitted: ModelsListSnap | undefined;
 		let rowsSeq = 0;
@@ -1514,7 +1612,14 @@ async function subscribeModelsList(
 					? {}
 					: { partial: true as const }),
 			current:
-				current === null ? null : { provider: current.provider, model: current.model, thinking: current.thinking },
+				current === null
+					? null
+					: {
+							provider: current.provider,
+							model: current.model,
+							thinking: current.thinking,
+							...(billing !== undefined ? { billing } : {}),
+						},
 			canSet: withTicks(agentRef, "configure") !== undefined,
 			providers: offered.rows.map(({ provider, name, providerName, models }) => ({
 				provider,
@@ -1536,6 +1641,28 @@ async function subscribeModelsList(
 			emitted = next;
 			const { session: _session, ...rest } = next;
 			emitter.emitOps([{ op: "replace_models", ...rest }]);
+		};
+
+		// Async billing lookup: never delays the initial `snap`, skips re-reads while the provider stays the same,
+		// clears stale billing immediately on provider switch, and omits billing if unreadable.
+		const refreshBilling = (choice: ModelChoice | null): void => {
+			if (choice === null) {
+				billingSeq++;
+				billingProvider = undefined;
+				billing = undefined;
+				return;
+			}
+			const nextProvider = choice.provider;
+			if (nextProvider === billingProvider) return;
+			billingProvider = nextProvider;
+			billing = undefined;
+			const seq = ++billingSeq;
+			void (async () => {
+				const method = await readBilling(choice, session, ctx, liveCtx, deps);
+				if (bag.closed || subCtx.abortSignal?.aborted || seq !== billingSeq) return;
+				billing = method;
+				publish();
+			})();
 		};
 
 		// T2: Apply reads monotonically (`seq > appliedSeq`) so stale reads never overwrite newer ones (R1),
@@ -1647,6 +1774,7 @@ async function subscribeModelsList(
 			choiceWatch.start(async (call) => {
 				if (bag.closed || call.kind !== "value") return;
 				current = call.value;
+				refreshBilling(current);
 				publish();
 			});
 		} catch (error) {
@@ -1658,6 +1786,209 @@ async function subscribeModelsList(
 			if (agentRef !== undefined) bag.addRef(agentRef);
 		} catch (error) {
 			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		if (!bag.closed && !subCtx.abortSignal?.aborted) {
+			emitted = build();
+			emitter.emitSnap(emitted);
+			refreshBilling(current);
+		}
+		return bag.dispose;
+	} catch (error) {
+		bag.dispose();
+		throw error;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 2c. `session.dock`
+// ---------------------------------------------------------------------------
+
+/** Hold the running dock look after the last subagent stops so quick follow-up spawns never flicker (`subagents-bar.tsx`). */
+export const SUBAGENTS_SETTLE_MS = 1_500;
+
+/** Summarizes unarchived subagent rows using upstream `plugins/subagents/agents.ts`'s `groupOf` rules. */
+export function summarizeSubagents(rows: readonly SubagentRow[]): SessionDockSubagents {
+	let running = 0;
+	let failed = 0;
+	for (const row of rows) {
+		switch (row.run.kind) {
+			case "failed":
+				failed++;
+				break;
+			case "busy":
+				running++;
+				break;
+			case "idle":
+				if (row.lastActivityAt === NO_TIME) running++;
+				break;
+			case "stopped":
+				break;
+		}
+	}
+	const total = rows.length;
+	const onlyName = total === 1 && rows[0]!.name !== "" ? rows[0]!.name : undefined;
+	return {
+		total,
+		running,
+		failed,
+		...(onlyName !== undefined ? { name: onlyName } : {}),
+	};
+}
+
+function sameSessionDockSubagents(a: SessionDockSubagents | undefined, b: SessionDockSubagents | undefined): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	return a.total === b.total && a.running === b.running && a.failed === b.failed && a.name === b.name;
+}
+
+function sameSessionDockSnap(a: SessionDockSnap, b: SessionDockSnap): boolean {
+	return (
+		a.session === b.session && a.elevations === b.elevations && sameSessionDockSubagents(a.subagents, b.subagents)
+	);
+}
+
+type SessionElevationsWatch = {
+	readonly value: { readonly rows: readonly unknown[] };
+	start(
+		listener: (
+			call:
+				| { readonly kind: "value"; readonly value: { readonly rows: readonly unknown[] } }
+				| { readonly kind: "failed"; readonly error: unknown },
+		) => Promise<void>,
+	): void;
+	stop(): Promise<unknown>;
+};
+
+type SessionElevationsRef = {
+	readonly elevations?: { watch(callCtx: Context): Promise<SessionElevationsWatch> };
+	release(): void;
+};
+
+async function subscribeSessionDock(
+	ctx: Ctx<PiRoamPrincipal>,
+	subCtx: Context,
+	params: TopicParamsMap["session.dock"],
+	emitter: SubscriptionEmitter<"session.dock">,
+): Promise<() => void> {
+	const bag = new DisposerBag();
+	const onSubAbort = (): void => bag.dispose();
+	if (subCtx.abortSignal !== undefined) {
+		if (subCtx.abortSignal.aborted) {
+			bag.dispose();
+			return bag.dispose;
+		}
+		subCtx.abortSignal.addEventListener("abort", onSubAbort, { once: true });
+		bag.add(() => subCtx.abortSignal?.removeEventListener("abort", onSubAbort));
+	}
+	try {
+		const session = asSessionId(params.session);
+		let rawSubagents: SessionDockSubagents | undefined;
+		let displayedSubagents: SessionDockSubagents | undefined;
+		let elevations: number | undefined;
+		let settleTimer: ReturnType<typeof setTimeout> | undefined;
+		let emitted: SessionDockSnap | undefined;
+
+		const clearSettleTimer = (): void => {
+			if (settleTimer !== undefined) {
+				clearTimeout(settleTimer);
+				settleTimer = undefined;
+			}
+		};
+		bag.add(clearSettleTimer);
+
+		const build = (): SessionDockSnap => ({
+			session,
+			...(displayedSubagents !== undefined ? { subagents: displayedSubagents } : {}),
+			...(elevations !== undefined ? { elevations } : {}),
+		});
+
+		const publish = (): void => {
+			if (emitted === undefined || bag.closed || subCtx.abortSignal?.aborted) return;
+			const next = build();
+			if (sameSessionDockSnap(emitted, next)) return;
+			emitted = next;
+			emitter.emitOps([{ op: "replace_dock", ...next }]);
+		};
+
+		// 1. Subagents (`AgentKind.subagents`), read independently under `ctx.principal`.
+		try {
+			const agentRef = await openAgent(ctx, subCtx, session);
+			if (agentRef !== undefined) {
+				bag.addRef(agentRef);
+				if (agentRef.subagents !== undefined && typeof agentRef.subagents.watch === "function") {
+					const subWatch = await agentRef.subagents.watch(subCtx);
+					bag.addWatch(subWatch);
+					rawSubagents = summarizeSubagents(subWatch.value.rows);
+					displayedSubagents = rawSubagents;
+					subWatch.start(async (call) => {
+						if (bag.closed) return;
+						if (call.kind !== "value") {
+							clearSettleTimer();
+							rawSubagents = undefined;
+							displayedSubagents = undefined;
+							publish();
+							return;
+						}
+						const nextRaw = summarizeSubagents(call.value.rows);
+						rawSubagents = nextRaw;
+						if (nextRaw.running > 0 || nextRaw.total === 0) {
+							clearSettleTimer();
+							displayedSubagents = nextRaw;
+							publish();
+							return;
+						}
+						if ((displayedSubagents?.running ?? 0) > 0) {
+							clearSettleTimer();
+							settleTimer = setTimeout(() => {
+								settleTimer = undefined;
+								if (bag.closed || subCtx.abortSignal?.aborted) return;
+								displayedSubagents = rawSubagents;
+								publish();
+							}, SUBAGENTS_SETTLE_MS);
+							settleTimer.unref?.();
+							return;
+						}
+						clearSettleTimer();
+						displayedSubagents = nextRaw;
+						publish();
+					});
+				}
+			}
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		// 2. Elevations (`SessionElevations`, added in `@earendil-works/pi-roam` 1.11.0), read dynamically so 1.10.0 keeps working.
+		const sessionElevationsContract = (PiRoamV1 as Readonly<Record<string, unknown>>).SessionElevations;
+		if (sessionElevationsContract !== undefined) {
+			try {
+				const elevRef = await (
+					ctx.get as (
+						contract: unknown,
+						args: { readonly workspace: WorkspaceId },
+					) => Promise<SessionElevationsRef>
+				)(sessionElevationsContract, { workspace: session });
+				bag.addRef(elevRef);
+				if (elevRef.elevations !== undefined && typeof elevRef.elevations.watch === "function") {
+					const elevWatch = await elevRef.elevations.watch(subCtx);
+					bag.addWatch(elevWatch);
+					elevations = elevWatch.value.rows.length;
+					elevWatch.start(async (call) => {
+						if (bag.closed) return;
+						if (call.kind !== "value") {
+							elevations = undefined;
+							publish();
+							return;
+						}
+						elevations = call.value.rows.length;
+						publish();
+					});
+				}
+			} catch (error) {
+				if (!isExpectedUnavailable(error) && !(isChordError(error) && error.code === "contract_mismatch")) {
+					throw error;
+				}
+			}
 		}
 
 		if (!bag.closed && !subCtx.abortSignal?.aborted) {

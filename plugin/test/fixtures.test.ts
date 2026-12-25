@@ -15,10 +15,12 @@ import {
 	type Ctx,
 	forbidden,
 	ManagedThingsList,
+	NO_TIME,
 	type PiRoamPrincipal,
 	Question,
 	type Reference,
 	RequestInbox,
+	SessionElevations,
 	ThingsList,
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
@@ -41,6 +43,7 @@ import type {
 	InboxListSnap,
 	PreferencesSnap,
 	ResultFrame,
+	SessionDockSnap,
 	SessionInfoSnap,
 	SessionsListSnap,
 	SettingsOverviewSnap,
@@ -1341,5 +1344,199 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 		assert.deepEqual(gsUnavail, readFixtureFrame<"git.status">("git.status.unavailable.json").data);
 
 		assert.equal(openRefs, 0, "S2-D fixture generation must release all Chord references");
+	});
+
+	it("matches adapter-generated S6-B fixtures (transcript.entries.usage, session.dock) with zero ref leaks", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		const conversationView = {
+			conversation: { id: 1 },
+			entries: [
+				{
+					id: 1,
+					conversationId: 1,
+					kind: "pi.sessions.chat",
+					data: {
+						said: "Audit the build cache and measure token usage.",
+						sentAt: 1766563100000,
+						author: { kind: "person", person: "p_ann", name: "Ann" },
+					},
+				},
+				{
+					id: 2,
+					conversationId: 1,
+					kind: "pi.assistant",
+					model: [
+						{
+							role: "assistant",
+							stopReason: "stop",
+							content: [{ type: "text", text: "Cache hit rate is healthy and spend is recorded." }],
+							usage: {
+								input: 2000,
+								output: 24000,
+								cacheRead: 97000,
+								cacheWrite: 1000,
+								totalTokens: 124000,
+								cost: { input: 0.05, output: 0.25, cacheRead: 0.05, cacheWrite: 0.02, total: 0.37 },
+							},
+							timestamp: 1766563150000,
+						},
+					],
+				},
+			],
+			docs: {
+				"pi.live": {},
+				"pi.usage": {
+					models: {
+						"anthropic/claude-sonnet-4-6": {
+							input: 2000,
+							output: 24000,
+							cacheRead: 97000,
+							cacheWrite: 1000,
+							totalTokens: 124000,
+							cost: { input: 0.05, output: 0.25, cacheRead: 0.05, cacheWrite: 0.02, total: 0.37 },
+						},
+					},
+					tools: {
+						web_search: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.05 },
+						},
+					},
+				},
+			},
+		};
+
+		const mockCtx = {
+			principal: { kind: "person", person: "p_ann", name: "Ann", signIn: "si_1", owner: true },
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				if (Type.name === Workspace.name) {
+					return trackRef(
+						{
+							info: makeStaticWatchable({ workspace: "ws_root", name: "Demo Pi" }),
+							activity: makeStaticWatchable({ summary: { main: "1" } }),
+						},
+						["present"],
+					);
+				}
+				if (Type.name === AgentConversation.name) {
+					return trackRef({ view: makeStaticWatchable(conversationView) }, ["read"]);
+				}
+				if (Type.name === ThingsList.name && params?.kind === AgentKind.name) {
+					return trackRef({ list: makeStaticWatchable({ rows: [{ thing: "ag_alpha", kind: AgentKind.name }] }) });
+				}
+				if (Type.name === AgentKind.contract.name) {
+					return trackRef({
+						subagents: makeStaticWatchable({
+							rows: [
+								{
+									conversation: "sub_1",
+									name: "Explore code",
+									run: { kind: "busy" },
+									lastActivityAt: 1766563100000,
+									forked: false,
+								},
+								{
+									conversation: "sub_2",
+									name: "Check tests",
+									run: { kind: "idle" },
+									lastActivityAt: NO_TIME,
+									forked: false,
+								},
+								{
+									conversation: "sub_3",
+									name: "Lint check",
+									run: { kind: "failed" },
+									lastActivityAt: 1766563050000,
+									forked: false,
+								},
+							],
+						}),
+					});
+				}
+				if (Type.name === SessionElevations.name) {
+					return trackRef({
+						elevations: makeStaticWatchable({
+							rows: [{ workspace: "ws_1" }, { workspace: "ws_2" }],
+						}),
+					});
+				}
+				throw forbidden(`unexpected ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Demo Pi",
+		});
+
+		const abort = new AbortController();
+
+		let usageSnap: TranscriptEntriesSnap | undefined;
+		const unsubUsage = await backend.subscribe(
+			"s20",
+			"transcript.entries",
+			{ session: "ses_alpha_1", conversation: "1" },
+			{
+				emitSnap: (d) => {
+					usageSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubUsage();
+
+		let dockSnap: SessionDockSnap | undefined;
+		const unsubDock = await backend.subscribe(
+			"s21",
+			"session.dock",
+			{ session: "ses_alpha_1" },
+			{
+				emitSnap: (d) => {
+					dockSnap = d;
+				},
+				emitOps: () => {},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		unsubDock();
+
+		assert.equal(openRefs, 0, "S6-B fixture generation must release all Chord references");
+
+		const usageFixture = readFixtureFrame<"transcript.entries">("transcript.entries.usage.json");
+		assert.deepEqual(usageSnap, usageFixture.data);
+
+		const dockFixture = readFixtureFrame<"session.dock">("session.dock.json");
+		assert.deepEqual(dockSnap, dockFixture.data);
 	});
 });

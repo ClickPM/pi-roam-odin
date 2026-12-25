@@ -28,6 +28,11 @@ COLOR_HIGHLIGHT            :: Color{1.0000, 0.8392, 0.0392, 0.45} // rgba(255,21
 COLOR_SELECTION_BG         :: Color{0.1059, 0.2471, 0.6353, 1.0} // #1b3fa2
 COLOR_SELECTION_FG         :: Color{1.0000, 1.0000, 1.0000, 1.0} // #ffffff
 
+// Subagent working-mark dot colors (`ChatDock.dc.html`, `docs/design-system.md` §7.3)
+COLOR_PI_DOT_SKY           :: Color{0.3020, 0.5922, 0.7490, 1.0} // #4d97bf
+COLOR_PI_DOT_CORAL         :: Color{0.9333, 0.5608, 0.5294, 1.0} // #ee8f87
+COLOR_PI_DOT_GOLD          :: Color{0.9569, 0.7490, 0.3098, 1.0} // #f4bf4f
+
 Theme :: struct {
 	id:                            string,
 	name:                          string,

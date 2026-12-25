@@ -2,6 +2,7 @@
 // Caption/Passthrough region geometry math, and accessibility snapshot decoding (`docs/protocol.md` v1).
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Windows.Graphics;
 
 namespace Pi;
@@ -679,5 +680,62 @@ sealed class OdinSurrogateAccumulator
 	public void Reset()
 	{
 		pendingHighSurrogate = '\0';
+	}
+}
+
+/// <summary>
+/// Tracks pending asynchronous (`ime_cancel` callback -> UI dispatcher) and synchronous IME
+/// cancel operations so `WM_IME_*` composition and commit messages arriving during the handoff
+/// are discarded instead of leaking into the newly focused input (S6-B B3).
+/// </summary>
+sealed class OdinImeCancelGate
+{
+	int pendingAsyncCancels;
+	bool cancelingNow;
+
+	public bool IsCancelingNow => cancelingNow;
+
+	public bool ShouldSuppress => Volatile.Read(ref pendingAsyncCancels) > 0 || cancelingNow;
+
+	public void RequestAsyncCancel()
+	{
+		Interlocked.Increment(ref pendingAsyncCancels);
+	}
+
+	public void AbandonAsyncCancel()
+	{
+		int next = Interlocked.Decrement(ref pendingAsyncCancels);
+		if (next < 0)
+			Interlocked.CompareExchange(ref pendingAsyncCancels, 0, next);
+	}
+
+	public bool BeginQueuedCancel()
+	{
+		if (Volatile.Read(ref pendingAsyncCancels) <= 0)
+			return false;
+		cancelingNow = true;
+		return true;
+	}
+
+	public void EndQueuedCancel()
+	{
+		cancelingNow = false;
+		AbandonAsyncCancel();
+	}
+
+	public void BeginSynchronousCancel()
+	{
+		cancelingNow = true;
+	}
+
+	public void EndSynchronousCancel()
+	{
+		cancelingNow = false;
+	}
+
+	public void Reset()
+	{
+		Interlocked.Exchange(ref pendingAsyncCancels, 0);
+		cancelingNow = false;
 	}
 }

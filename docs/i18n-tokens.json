@@ -69,6 +69,14 @@
       "en": "Copy",
       "zh-Hans": "复制"
     },
+    "common.cut": {
+      "en": "Cut",
+      "zh-Hans": "剪切"
+    },
+    "common.paste": {
+      "en": "Paste",
+      "zh-Hans": "粘贴"
+    },
     "common.copied": {
       "en": "Copied",
       "zh-Hans": "已复制"
@@ -1309,13 +1317,53 @@
       "en": "Cancel queued message",
       "zh-Hans": "取消排队消息"
     },
-    "composer.subagents_running.one": {
-      "en": "Subagents · {count} running",
-      "zh-Hans": "子 Agent · {count} 个运行中"
+    "composer.subagents.title": {
+      "en": "Subagents",
+      "zh-Hans": "子 Agent"
     },
-    "composer.subagents_running.other": {
-      "en": "Subagents · {count} running",
-      "zh-Hans": "子 Agent · {count} 个运行中"
+    "composer.subagents.running_count": {
+      "en": "{count} running",
+      "zh-Hans": "{count} 个正在运行"
+    },
+    "composer.subagents.failed_count": {
+      "en": "{count} failed",
+      "zh-Hans": "{count} 个失败"
+    },
+    "composer.subagents.summary_label": {
+      "en": "{title}: {counts}",
+      "zh-Hans": "{title}：{counts}"
+    },
+    "composer.usage.cache_hit": {
+      "en": "CH {rate}",
+      "zh-Hans": "命中 {rate}"
+    },
+    "composer.usage.context_name": {
+      "en": "Context",
+      "zh-Hans": "上下文"
+    },
+    "composer.usage.context_figure_name": {
+      "en": "Context: {used} of {size} tokens used",
+      "zh-Hans": "上下文：已使用 {used} / {size} 个 Token"
+    },
+    "composer.usage.context_figure_no_size": {
+      "en": "Context: {used} tokens",
+      "zh-Hans": "上下文：{used} 个 Token"
+    },
+    "composer.usage.context_unknown_name": {
+      "en": "Context: not known until earlier messages load",
+      "zh-Hans": "上下文：加载更早的消息后才能得知"
+    },
+    "composer.usage.cache_figure_name": {
+      "en": "Cache hit rate: {rate}",
+      "zh-Hans": "缓存命中率：{rate}"
+    },
+    "composer.usage.cache_no_request": {
+      "en": "Cache hit rate: no request yet",
+      "zh-Hans": "缓存命中率：尚无请求"
+    },
+    "composer.usage.cost_figure_name": {
+      "en": "Cost of this conversation: {amount}",
+      "zh-Hans": "此对话的费用：{amount}"
     },
     "composer.elevated.title": {
       "en": "Agents' Admin",

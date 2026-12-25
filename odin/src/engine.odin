@@ -437,7 +437,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Files_Updated, .File_Content_Loaded,
-		.Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated:
+		.Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated, .Dock_Updated:
 		view_mark_dirty(v)
 
 	case .Preferences_Updated:

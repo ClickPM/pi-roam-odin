@@ -7,8 +7,27 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { forbidden } from "@earendil-works/pi-roam/v1";
+import {
+	type Contract,
+	type Ctx,
+	forbidden,
+	NO_TIME,
+	type PiRoamPrincipal,
+	type Reference,
+	SessionElevations,
+	ThingsList,
+	Workspace,
+} from "@earendil-works/pi-roam/v1";
+import { type ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import type { InterfaceHolder, Things } from "@earendil-works/pi-roam/v1/server";
+import {
+	AgentConversation,
+	AgentKind,
+	ConversationChoice,
+	type SubagentRow,
+} from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
+import { cacheHitRateOf, contextTokensOf, transcriptUsageOf, usageLedgerCostUsd } from "../context-tokens.ts";
 import {
 	type CallMethod,
 	type CallParamsMap,
@@ -17,20 +36,29 @@ import {
 	diffSessionsSnapshot,
 	diffTerminalsSnapshot,
 	diffTranscriptSnapshot,
+	type ModelsListOp,
+	type ModelsListSnap,
 	parseClientFrame,
 	parseUnifiedDiffHunks,
 	type ServerFrame,
+	type SessionDockOp,
+	type SessionDockSnap,
 	type TopicName,
 	type TopicParamsMap,
+	type TranscriptEntriesSnap,
+	type TranscriptOp,
 } from "../protocol.ts";
 import {
 	buildSessionInfoSnapshot,
 	buildTranscriptSnapshot,
+	createChordStreamBackend,
 	handleOdinStream,
 	inferLanguageFromPath,
 	type StreamBackend,
 	type StreamSocketLike,
+	SUBAGENTS_SETTLE_MS,
 	type SubscriptionEmitter,
+	summarizeSubagents,
 	truncateUtf8,
 } from "../stream.ts";
 
@@ -647,6 +675,7 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 		assert.deepEqual(ops3, [
 			{ op: "set_run", run: "idle" },
 			{ op: "append_text", entryId: "msg_2000", delta: ", Odin!" },
+			{ op: "set_usage", usage: { contextTokens: 15, costUsd: 0 } },
 		]);
 	});
 
@@ -976,6 +1005,765 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 			const ops = diffInboxSnapshot(base, next);
 			assert.equal(ops.length, 1);
 			assert.equal(ops[0]?.op, "upsert_history");
+		}
+	});
+
+	it("S6-B B7: computes usage fields accurately, omits unavailable ones, and emits no set_usage during streaming", async () => {
+		// 1. Null view omits usage completely.
+		const nullSnap = buildTranscriptSnapshot("ses_1", "1", null);
+		assert.equal(nullSnap.usage, undefined);
+
+		// 2. Empty committed view -> contextTokens: 0, cacheHitRate omitted, costUsd: 0.
+		const emptyView = { conversation: { id: 1 }, entries: [], docs: {} } as unknown as ConversationView;
+		assert.deepEqual(transcriptUsageOf(emptyView), { contextTokens: 0, costUsd: 0 });
+
+		// 3. Partial window (`before` defined, no measured assistant & no head marker) -> contextTokens omitted.
+		const partialView = {
+			conversation: { id: 1 },
+			before: 5,
+			entries: [
+				{ id: 5, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "Later", timestamp: 100 }] },
+			],
+			docs: {},
+		} as unknown as ConversationView;
+		assert.deepEqual(transcriptUsageOf(partialView), { costUsd: 0 });
+
+		// 4. Zero cacheRead with positive prompt -> cacheHitRate === 0 (included, not omitted).
+		//    costUsd only from docs["pi.usage"] (never estimated from view.entries).
+		const zeroCacheView = {
+			conversation: { id: 1 },
+			entries: [
+				{
+					id: 1,
+					conversationId: 1,
+					kind: "pi.assistant",
+					model: [
+						{
+							role: "assistant",
+							stopReason: "stop",
+							usage: {
+								input: 500,
+								output: 100,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 600,
+								cost: { input: 0.01, output: 0.01, cacheRead: 0, cacheWrite: 0, total: 0.02 },
+							},
+							content: [{ type: "text", text: "Hi" }],
+							timestamp: 200,
+						},
+					],
+				},
+			],
+			docs: {},
+		} as unknown as ConversationView;
+		assert.deepEqual(transcriptUsageOf(zeroCacheView), { contextTokens: 600, cacheHitRate: 0, costUsd: 0 });
+
+		// 5. cacheHitRate crosses head markers; costUsd sums both models & tools buckets.
+		const compactedView = {
+			conversation: { id: 1 },
+			entries: [
+				{
+					id: 1,
+					conversationId: 1,
+					kind: "pi.assistant",
+					model: [
+						{
+							role: "assistant",
+							stopReason: "stop",
+							usage: {
+								input: 20,
+								output: 50,
+								cacheRead: 970,
+								cacheWrite: 10,
+								totalTokens: 1050,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+							content: [{ type: "text", text: "Before compact" }],
+							timestamp: 200,
+						},
+					],
+				},
+				{
+					id: 2,
+					conversationId: 1,
+					kind: "pi.compaction",
+					head: 2,
+					model: [{ role: "user", content: "Summary", timestamp: 300 }],
+				},
+			],
+			docs: {
+				"pi.usage": {
+					models: {
+						"anthropic/sonnet": {
+							input: 100,
+							output: 50,
+							cacheRead: 900,
+							cacheWrite: 0,
+							totalTokens: 1050,
+							cost: { input: 0.1, output: 0.2, cacheRead: 0.05, cacheWrite: 0, total: 0.35 },
+						},
+					},
+					tools: {
+						web_search: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.07 },
+						},
+					},
+				},
+			},
+		} as unknown as ConversationView;
+		assert.equal(cacheHitRateOf(compactedView), 0.97);
+		assert.ok(Math.abs(usageLedgerCostUsd(compactedView.docs?.["pi.usage"] as never) - 0.42) < 1e-9);
+		assert.equal(contextTokensOf(compactedView), 2); // ceil("Summary".length / 3.5)
+
+		// 6. Live subscription: streaming tokens (`pi.live`) emit append_text without emitting set_usage;
+		//    committed assistant entry + updated ledger emits set_usage once.
+		type Listener = (call: { readonly kind: "value"; readonly value: unknown }) => Promise<void>;
+		let listener: Listener | undefined;
+		let viewValue: ConversationView = {
+			conversation: { id: 1 },
+			entries: [
+				{ id: 1, conversationId: 1, kind: "pi.user", model: [{ role: "user", content: "Go", timestamp: 100 }] },
+			],
+			docs: { "pi.live": { run: { taskId: 1, inputs: [1], turns: 1 } } },
+		} as unknown as ConversationView;
+
+		let openRefs = 0;
+		const track = <T extends Record<string, unknown>>(obj: T, ticks: readonly string[] = []) => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+		const mockCtx = {
+			principal: { kind: "person", person: "p_ann", name: "Ann", signIn: "si_1", owner: true },
+			get: async (Type: Contract) => {
+				if (Type.name === Workspace.name) {
+					return track(
+						{
+							activity: {
+								async watch() {
+									return { value: { summary: { main: "1" } }, start() {}, async stop() {} };
+								},
+							},
+						},
+						["present"],
+					);
+				}
+				if (Type.name === AgentConversation.name) {
+					return track(
+						{
+							view: {
+								async watch() {
+									return {
+										value: viewValue,
+										start(fn: Listener) {
+											listener = fn;
+										},
+										async stop() {
+											listener = undefined;
+										},
+									};
+								},
+							},
+						},
+						["read"],
+					);
+				}
+				throw forbidden(`unexpected ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Demo",
+		});
+
+		let snap: TranscriptEntriesSnap | undefined;
+		const receivedOps: TranscriptOp[] = [];
+		const abort = new AbortController();
+		const unsub = await backend.subscribe(
+			"s_u",
+			"transcript.entries",
+			{ session: "ses_1", conversation: "1" },
+			{
+				emitSnap: (d) => {
+					snap = d;
+				},
+				emitOps: (ops) => {
+					receivedOps.push(...(ops as readonly TranscriptOp[]));
+				},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+
+		assert.deepEqual(snap?.usage, { contextTokens: 1, costUsd: 0 });
+
+		// Stream two token chunks while committed entries & ledger are unchanged.
+		for (const chunk of ["Hel", "Hello!"]) {
+			viewValue = {
+				...viewValue,
+				docs: {
+					"pi.live": {
+						run: { taskId: 1, inputs: [1], turns: 1 },
+						generation: {
+							attempt: 1,
+							message: { role: "assistant", content: [{ type: "text", text: chunk }], timestamp: 500 },
+						},
+					},
+				},
+			} as unknown as ConversationView;
+			await listener?.({ kind: "value", value: viewValue });
+		}
+		assert.equal(
+			receivedOps.some((op) => op.op === "set_usage"),
+			false,
+			"streaming deltas must never emit set_usage",
+		);
+		assert.equal(
+			receivedOps.some((op) => op.op === "append_text"),
+			true,
+		);
+
+		// Commit assistant response + usage ledger -> emits set_usage once.
+		viewValue = {
+			conversation: { id: 1 },
+			entries: [
+				...viewValue.entries,
+				{
+					id: 2,
+					conversationId: 1,
+					kind: "pi.assistant",
+					model: [
+						{
+							role: "assistant",
+							stopReason: "stop",
+							usage: {
+								input: 100,
+								output: 20,
+								cacheRead: 300,
+								cacheWrite: 0,
+								totalTokens: 420,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+							content: [{ type: "text", text: "Hello!" }],
+							timestamp: 500,
+						},
+					],
+				},
+			],
+			docs: {
+				"pi.live": {},
+				"pi.usage": {
+					models: {
+						"test/m": {
+							input: 100,
+							output: 20,
+							cacheRead: 300,
+							cacheWrite: 0,
+							totalTokens: 420,
+							cost: { input: 0.01, output: 0.01, cacheRead: 0.005, cacheWrite: 0, total: 0.025 },
+						},
+					},
+					tools: {},
+				},
+			},
+		} as unknown as ConversationView;
+		await listener?.({ kind: "value", value: viewValue });
+
+		const usageOps = receivedOps.filter(
+			(op): op is Extract<TranscriptOp, { op: "set_usage" }> => op.op === "set_usage",
+		);
+		assert.equal(usageOps.length, 1);
+		assert.deepEqual(usageOps[0]!.usage, { contextTokens: 420, cacheHitRate: 0.75, costUsd: 0.025 });
+
+		unsub();
+		assert.equal(openRefs, 0, "transcript.entries must release all refs");
+	});
+
+	it("S6-B B7: models.list delivers current.billing asynchronously without delaying initial snap and caches per provider", async () => {
+		let openRefs = 0;
+		const track = <T extends Record<string, unknown>>(obj: T, ticks: readonly string[] = []) => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		type ChoiceListener = (call: {
+			readonly kind: "value";
+			readonly value: { provider: ProviderId; model: string; thinking: string } | null;
+		}) => Promise<void>;
+		let choiceListener: ChoiceListener | undefined;
+		let billingReads = 0;
+		let resolveFirstBilling: (() => void) | undefined;
+		const providerMethods: Record<string, "oauth" | "api_key" | "forbidden"> = {
+			prov_1: "oauth",
+			prov_2: "api_key",
+			prov_3: "forbidden",
+		};
+
+		const mockCtx = {
+			principal: { kind: "person", person: "p_ann", name: "Ann", signIn: "si_1", owner: true },
+			get: async (Type: Contract) => {
+				if (Type.name === SessionModels.name) {
+					return track(
+						{
+							complete: {
+								async watch() {
+									return { value: true, start() {}, async stop() {} };
+								},
+							},
+							listed: {
+								async watch() {
+									return { value: [], start() {}, async stop() {} };
+								},
+							},
+							async list() {
+								return [
+									{
+										provider: "prov_1" as ProviderId,
+										name: "Claude",
+										providerName: "anthropic",
+										models: [
+											{ model: "m1", name: "M1", reasoning: true, contextWindow: 200_000 },
+											{ model: "m2", name: "M2", reasoning: true, contextWindow: 1_000_000 },
+										],
+									},
+								];
+							},
+						},
+						["worker"],
+					);
+				}
+				if (Type.name === Workspace.name) {
+					return track(
+						{
+							activity: {
+								async watch() {
+									return { value: { summary: { main: "1" } }, start() {}, async stop() {} };
+								},
+							},
+						},
+						["present"],
+					);
+				}
+				if (Type.name === ConversationChoice.name) {
+					return track({
+						model: {
+							async watch() {
+								return {
+									value: { provider: "prov_1" as ProviderId, model: "m1", thinking: "high" },
+									start(fn: ChoiceListener) {
+										choiceListener = fn;
+									},
+									async stop() {
+										choiceListener = undefined;
+									},
+								};
+							},
+						},
+					});
+				}
+				if (Type.name === ThingsList.name) {
+					return track({
+						list: {
+							async watch() {
+								return { value: { rows: [] }, start() {}, async stop() {} };
+							},
+						},
+					});
+				}
+				throw forbidden(`unexpected ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => mockCtx,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Demo",
+			asModelProvider: (async (params: { readonly thing: string }) => {
+				billingReads++;
+				const method = providerMethods[params.thing];
+				if (method === "forbidden") throw forbidden("no access");
+				if (params.thing === "prov_1") {
+					await new Promise<void>((r) => {
+						resolveFirstBilling = r;
+					});
+				}
+				return track({
+					info: {
+						async watch() {
+							return { value: { method }, start() {}, async stop() {} };
+						},
+					},
+				});
+			}) as unknown as InterfaceHolder<typeof ModelProvider>,
+		});
+
+		let snap: ModelsListSnap | undefined;
+		const ops: ModelsListOp[] = [];
+		const abort = new AbortController();
+		const unsub = await backend.subscribe(
+			"s_m",
+			"models.list",
+			{ session: "ses_1" },
+			{
+				emitSnap: (d) => {
+					snap = d;
+				},
+				emitOps: (o) => {
+					ops.push(...(o as readonly ModelsListOp[]));
+				},
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+
+		// Initial snap emitted immediately while readBilling is still pending -> billing omitted.
+		assert.ok(snap !== undefined);
+		assert.equal(snap.current?.billing, undefined);
+		assert.equal(billingReads, 1);
+
+		// Resolve slow billing -> replace_models delivers billing: "subscription".
+		resolveFirstBilling?.();
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(ops.at(-1)?.current?.billing, "subscription");
+
+		// Switch model on SAME provider -> must NOT re-read billing and preserves "subscription".
+		await choiceListener?.({
+			kind: "value",
+			value: { provider: "prov_1" as ProviderId, model: "m2", thinking: "low" },
+		});
+		assert.equal(billingReads, 1);
+		assert.equal(ops.at(-1)?.current?.model, "m2");
+		assert.equal(ops.at(-1)?.current?.billing, "subscription");
+
+		// Switch to different provider -> immediately clears stale billing, then delivers "api-key".
+		const beforeProv2 = ops.length;
+		await choiceListener?.({
+			kind: "value",
+			value: { provider: "prov_2" as ProviderId, model: "m3", thinking: "off" },
+		});
+		assert.equal(ops[beforeProv2]?.current?.billing, undefined);
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(billingReads, 2);
+		assert.equal(ops.at(-1)?.current?.billing, "api-key");
+
+		// Switch to unreadable provider -> billing omitted cleanly.
+		await choiceListener?.({
+			kind: "value",
+			value: { provider: "prov_3" as ProviderId, model: "m4", thinking: "off" },
+		});
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(billingReads, 3);
+		assert.equal(ops.at(-1)?.current?.billing, undefined);
+
+		unsub();
+		assert.equal(openRefs, 0, "models.list must release all refs");
+	});
+
+	it("S6-B B7: session.dock groups subagents, applies 1.5s settle delay, omits unreadable sources independently, and releases refs", async (t) => {
+		// 1. Pure grouping rules (`summarizeSubagents`)
+		const row = (name: string, kind: "busy" | "idle" | "failed" | "stopped", lastActivityAt: number): SubagentRow =>
+			({
+				conversation: `c_${name}`,
+				name,
+				run: { kind },
+				lastActivityAt,
+				forked: false,
+			}) as unknown as SubagentRow;
+
+		assert.deepEqual(
+			summarizeSubagents([
+				row("a", "busy", 1000),
+				row("b", "idle", NO_TIME), // starting -> counts as running
+				row("c", "idle", 2000), // done
+				row("d", "stopped", 3000), // done
+				row("e", "failed", 4000), // failed
+			]),
+			{ total: 5, running: 2, failed: 1 },
+		);
+		assert.deepEqual(summarizeSubagents([row("Search docs", "idle", NO_TIME)]), {
+			total: 1,
+			running: 1,
+			failed: 0,
+			name: "Search docs",
+		});
+		assert.deepEqual(summarizeSubagents([row("", "idle", 1000)]), {
+			total: 1,
+			running: 0,
+			failed: 0,
+		});
+		assert.deepEqual(summarizeSubagents([]), { total: 0, running: 0, failed: 0 });
+
+		// 2. Live subscribeSessionDock with fake timers for 1.5s settle rule + independent omission + cleanup.
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			let openRefs = 0;
+			let activeWatches = 0;
+			const trackRef = <T extends Record<string, unknown>>(obj: T) => {
+				openRefs++;
+				let released = false;
+				return {
+					...obj,
+					release() {
+						if (!released) {
+							released = true;
+							openRefs--;
+						}
+					},
+				};
+			};
+
+			type SubListener = (call: {
+				readonly kind: "value";
+				readonly value: { rows: SubagentRow[] };
+			}) => Promise<void>;
+			type ElevListener = (call: { readonly kind: "value"; readonly value: { rows: unknown[] } }) => Promise<void>;
+			let subListener: SubListener | undefined;
+			let elevListener: ElevListener | undefined;
+			const subRows: SubagentRow[] = [row("alpha", "busy", 1000), row("beta", "idle", NO_TIME)];
+			const elevRows: unknown[] = [{ workspace: "ws_1" }];
+			let forbidSubagents = false;
+			let forbidElevations = false;
+
+			const mockCtx = {
+				principal: { kind: "person", person: "p_ann", name: "Ann", signIn: "si_1", owner: true },
+				get: async (Type: Contract, params?: Record<string, unknown>) => {
+					if (Type.name === ThingsList.name && params?.kind === AgentKind.name) {
+						if (forbidSubagents) throw forbidden("no agent access");
+						return trackRef({
+							list: {
+								async watch() {
+									return {
+										value: { rows: [{ thing: "ag_1", kind: AgentKind.name }] },
+										start() {},
+										async stop() {},
+									};
+								},
+							},
+						});
+					}
+					if (Type.name === AgentKind.contract.name) {
+						return trackRef({
+							subagents: {
+								async watch() {
+									activeWatches++;
+									return {
+										value: { rows: subRows },
+										start(fn: SubListener) {
+											subListener = fn;
+										},
+										async stop() {
+											activeWatches--;
+											subListener = undefined;
+										},
+									};
+								},
+							},
+						});
+					}
+					if (Type.name === SessionElevations.name) {
+						if (forbidElevations) throw forbidden("no elevation access");
+						return trackRef({
+							elevations: {
+								async watch() {
+									activeWatches++;
+									return {
+										value: { rows: elevRows },
+										start(fn: ElevListener) {
+											elevListener = fn;
+										},
+										async stop() {
+											activeWatches--;
+											elevListener = undefined;
+										},
+									};
+								},
+							},
+						});
+					}
+					throw forbidden(`unexpected ${Type.name}`);
+				},
+			} as unknown as Ctx<PiRoamPrincipal>;
+
+			const backend = createChordStreamBackend(mockCtx, {
+				things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+				serverCtx: () => undefined,
+				machineKeep: () => undefined,
+				fallbackPiName: () => "Demo",
+			});
+
+			let snap: SessionDockSnap | undefined;
+			const ops: SessionDockOp[] = [];
+			const abort = new AbortController();
+			const unsub = await backend.subscribe(
+				"s_d",
+				"session.dock",
+				{ session: "ses_1" },
+				{
+					emitSnap: (d) => {
+						snap = d;
+					},
+					emitOps: (o) => {
+						ops.push(...(o as readonly SessionDockOp[]));
+					},
+					emitError: (c, m) => {
+						throw new Error(`${c}: ${m}`);
+					},
+				},
+				abort.signal,
+			);
+
+			assert.deepEqual(snap, {
+				session: "ses_1",
+				subagents: { total: 2, running: 2, failed: 0 },
+				elevations: 1,
+			});
+
+			// Running drops 2 -> 0 (total stays 2): must hold for 1500 ms before pushing.
+			await subListener?.({
+				kind: "value",
+				value: { rows: [row("alpha", "idle", 2000), row("beta", "stopped", 2000)] },
+			});
+			assert.equal(ops.length, 0);
+			t.mock.timers.tick(SUBAGENTS_SETTLE_MS - 100);
+			assert.equal(ops.length, 0);
+
+			// Another subagent starts before 1500 ms expires -> cancels settle, never pushes running: 0.
+			await subListener?.({
+				kind: "value",
+				value: { rows: [row("alpha", "busy", 3000), row("beta", "stopped", 2000)] },
+			});
+			assert.equal(ops.length, 1);
+			assert.deepEqual(ops[0]!.subagents, { total: 2, running: 1, failed: 0 });
+			t.mock.timers.tick(SUBAGENTS_SETTLE_MS + 500);
+			assert.equal(ops.length, 1);
+
+			// Running drops 1 -> 0 and full 1500 ms elapses -> emits running: 0.
+			await subListener?.({
+				kind: "value",
+				value: { rows: [row("alpha", "idle", 4000), row("beta", "failed", 4000)] },
+			});
+			assert.equal(ops.length, 1);
+			t.mock.timers.tick(SUBAGENTS_SETTLE_MS);
+			assert.equal(ops.length, 2);
+			assert.deepEqual(ops[1]!.subagents, { total: 2, running: 0, failed: 1 });
+
+			// Running rises 0 -> 1, then total drops to 0 -> total === 0 pushes IMMEDIATELY without waiting 1500 ms.
+			await subListener?.({ kind: "value", value: { rows: [row("solo", "busy", 5000)] } });
+			assert.equal(ops.length, 3);
+			assert.deepEqual(ops[2]!.subagents, { total: 1, running: 1, failed: 0, name: "solo" });
+			await subListener?.({ kind: "value", value: { rows: [] } });
+			assert.equal(ops.length, 4);
+			assert.deepEqual(ops[3]!.subagents, { total: 0, running: 0, failed: 0 });
+
+			// Elevations update independently.
+			await elevListener?.({ kind: "value", value: { rows: [{ workspace: "ws_1" }, { workspace: "ws_2" }] } });
+			assert.equal(ops.length, 5);
+			assert.equal(ops[4]!.elevations, 2);
+
+			// Start a settle timer and unsubscribe before it fires -> timer must be cleared and refs/watches released.
+			await subListener?.({ kind: "value", value: { rows: [row("solo", "busy", 6000)] } });
+			await subListener?.({ kind: "value", value: { rows: [row("solo", "idle", 7000)] } });
+			const opsBeforeUnsub = ops.length;
+			unsub();
+			t.mock.timers.tick(SUBAGENTS_SETTLE_MS * 2);
+			assert.equal(ops.length, opsBeforeUnsub);
+			assert.equal(openRefs, 0);
+			assert.equal(activeWatches, 0);
+
+			// Independent omission: subagents forbidden -> elevations still present; elevations forbidden -> subagents present; both -> empty object.
+			forbidSubagents = true;
+			forbidElevations = false;
+			let onlyElevSnap: SessionDockSnap | undefined;
+			const u1 = await backend.subscribe(
+				"s_d1",
+				"session.dock",
+				{ session: "ses_1" },
+				{
+					emitSnap: (d) => {
+						onlyElevSnap = d;
+					},
+					emitOps: () => {},
+					emitError: () => {},
+				},
+				abort.signal,
+			);
+			u1();
+			assert.deepEqual(onlyElevSnap, { session: "ses_1", elevations: 1 });
+
+			forbidSubagents = false;
+			forbidElevations = true;
+			let onlySubSnap: SessionDockSnap | undefined;
+			const u2 = await backend.subscribe(
+				"s_d2",
+				"session.dock",
+				{ session: "ses_1" },
+				{
+					emitSnap: (d) => {
+						onlySubSnap = d;
+					},
+					emitOps: () => {},
+					emitError: () => {},
+				},
+				abort.signal,
+			);
+			u2();
+			assert.deepEqual(onlySubSnap, { session: "ses_1", subagents: { total: 2, running: 2, failed: 0 } });
+
+			forbidSubagents = true;
+			forbidElevations = true;
+			let emptyDockSnap: SessionDockSnap | undefined;
+			const u3 = await backend.subscribe(
+				"s_d3",
+				"session.dock",
+				{ session: "ses_1" },
+				{
+					emitSnap: (d) => {
+						emptyDockSnap = d;
+					},
+					emitOps: () => {},
+					emitError: () => {},
+				},
+				abort.signal,
+			);
+			u3();
+			assert.deepEqual(emptyDockSnap, { session: "ses_1" });
+			assert.equal(openRefs, 0);
+			assert.equal(activeWatches, 0);
+		} finally {
+			t.mock.timers.reset();
 		}
 	});
 });

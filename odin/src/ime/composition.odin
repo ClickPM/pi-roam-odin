@@ -655,9 +655,10 @@ text_buffer_delete_to_line_start :: proc(buf: ^Text_Buffer, line_start_byte: int
 	start := line_start_byte >= 0 ? line_start_byte : text_buffer_hard_line_start(buf)
 	start = snap_rune_boundary(string(buf.data[:]), start)
 	if start >= buf.cursor {
-		// At start of line: on macOS ⌘⌫ when cursor is already at line start, delete preceding '\n' if any?
-		// Keep standard behavior: no-op when already at visual/hard line start.
-		return false
+		// B4: On macOS, ⌘⌫ at line start deletes the preceding rune (typically '\n'),
+		// allowing repeated presses to delete upward line by line.
+		prev := prev_rune_offset(buf.data[:], buf.cursor)
+		return text_buffer_replace_range(buf, prev, buf.cursor, "", .Atomic)
 	}
 	return text_buffer_replace_range(buf, start, buf.cursor, "", .Atomic)
 }
@@ -871,13 +872,17 @@ build_display_text :: proc(buf: ^Text_Buffer, comp: ^Composition, allocator := c
 		}
 	}
 
+	// B1: During active composition with a selection, hide the selected range visually and
+	// anchor preedit at selection start. Buffer data/selection remain untouched until commit.
+	lo, hi := text_buffer_selection_range(buf)
+
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
-	strings.write_string(&b, src[:pos])
+	strings.write_string(&b, src[:lo])
 	pre_start := strings.builder_len(b)
 	strings.write_string(&b, comp.marked)
 	pre_end := strings.builder_len(b)
-	strings.write_string(&b, src[pos:])
+	strings.write_string(&b, src[hi:])
 
 	// Map `sel_start + sel_len` (UTF-8 rune count from platform IME) to exact byte offset in `comp.marked`.
 	rel_caret := rune_index_to_byte_offset(comp.marked, int(comp.sel_start + comp.sel_len))

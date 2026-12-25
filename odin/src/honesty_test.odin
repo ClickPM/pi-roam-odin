@@ -121,8 +121,8 @@ is_allowed_untranslated :: proc(s: string, catalog: ^ui.Theme_Catalog) -> bool {
 is_shortcut_key_string :: proc(s: string) -> bool {
 	switch s {
 	case "F5", "Esc", "Enter", "Tab", "Bksp", "Backspace", "⌫", "↑↓", "J", "K",
-	     "⌘K", "⌘N", "⌘B", "⌘,", "⌘C", "⌥⌘Q",
-	     "Ctrl+K", "Ctrl+N", "Ctrl+B", "Ctrl+,", "Ctrl+C", "Ctrl+Alt+Q":
+	     "⌘K", "⌘N", "⌘B", "⌘,", "⌘C", "⌘X", "⌘V", "⌥⌘Q", "⌥Enter",
+	     "Ctrl+K", "Ctrl+N", "Ctrl+B", "Ctrl+,", "Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Alt+Q", "Alt+Enter":
 		return true
 	}
 	return false
@@ -181,7 +181,24 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 	add(out, proto.store_topic_error(store, .Settings_Overview))
 	add(out, proto.store_topic_error(store, .Preferences))
 	add(out, proto.store_topic_error(store, .Models_List))
+	add(out, proto.store_topic_error(store, .Session_Dock))
 	add(out, store.models_error)
+	if store.session_dock.has_subagents {
+		add(out, store.session_dock.subagents.name)
+	}
+	if store.transcript_has_usage {
+		ctx_limit := 0
+		if store.models_session == store.active_session_id && store.models_has_current {
+			cur_row, _, found := ui.models_find_current(store)
+			if found && cur_row.context_window > 0 {
+				ctx_limit = cur_row.context_window
+			}
+		}
+		used_str := store.transcript_usage.has_context_tokens ? ui.format_token_count(store.transcript_usage.context_tokens) : "–"
+		limit_str := ctx_limit > 0 ? ui.format_token_count(ctx_limit) : "–"
+		add(out, fmt.tprintf("%s/%s", used_str, limit_str))
+		add(out, ui.format_cost_short(store.transcript_usage.cost_usd))
+	}
 	if store.models_has_current {
 		add(out, store.models_current.provider)
 		add(out, store.models_current.model)
@@ -978,6 +995,23 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	pop_store.connected = false
 	run_screen(t, &sh, &pop_store, &tree, "Coding/S4C_Queued_Offline", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 	pop_store.connected = true
+
+	// S6-B: Honesty & pseudo-locale audit for Floating Dock capsules (Subagents running/resting/single/failed,
+	// Elevations, Share), Composer Footer usage figures + (sub), and Editor right-click menu.
+	proto.store_begin_topic_sub(&pop_store, .Session_Dock, "s12")
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"ops","subId":"s1","ops":[{"op":"replace_models","session":"ses_live","current":{"provider":"prov_faux","model":"faux-thinking","thinking":"high","billing":"subscription"},"canSet":true,"providers":[{"provider":"prov_faux","name":"Faux","providerName":"Faux","models":[{"model":"faux-thinking","name":"faux-thinking","reasoning":true,"contextWindow":1000000}]}]}]}`), true)
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"snap","subId":"s2","topic":"transcript.entries","data":{"session":"ses_live","conversation":"c1","run":"busy","entries":[{"id":"e1","role":"user","text":"__test_user_msg__"}],"usage":{"contextTokens":124000,"cacheHitRate":0.97,"costUsd":1.37}}}`), true)
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"snap","subId":"s12","topic":"session.dock","data":{"session":"ses_live","subagents":{"total":5,"running":4,"failed":1},"elevations":2}}`), true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+	run_screen(t, &sh, &pop_store, &tree, "Coding/S6B_Dock_And_Usage_Busy", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"ops","subId":"s12","ops":[{"op":"replace_dock","session":"ses_live","subagents":{"total":8,"running":0,"failed":0},"elevations":0}]}`), true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+	run_screen(t, &sh, &pop_store, &tree, "Coding/S6B_Dock_Resting_Count", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"ops","subId":"s12","ops":[{"op":"replace_dock","session":"ses_live","subagents":{"total":1,"running":0,"failed":0,"name":"__test_sub_solo__"},"elevations":1}]}`), true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+	run_screen(t, &sh, &pop_store, &tree, "Coding/S6B_Dock_Single_Named", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 
 	// Verify NO exemption entry is stale (tables may only shrink, never retain obsolete entries).
 	for ex, ei in FAKE_DATA_EXEMPTIONS {

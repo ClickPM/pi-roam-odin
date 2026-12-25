@@ -1,5 +1,5 @@
 // Wire protocol types, validators, and incremental diff builders for the Odin Data Plane v1
-// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.5.
+// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.6.
 
 import { isChordError, NAME_MAX } from "@earendil-works/pi-roam/v1";
 
@@ -62,6 +62,13 @@ export type RunError = {
 	readonly detail?: string;
 };
 
+/** Committed-state usage figures shown beside the composer (`docs/protocol.md` §2.6). */
+export type TranscriptUsage = {
+	readonly contextTokens?: number;
+	readonly cacheHitRate?: number;
+	readonly costUsd: number;
+};
+
 export type TranscriptEntriesSnap = {
 	readonly session: string;
 	readonly conversation: string;
@@ -69,6 +76,7 @@ export type TranscriptEntriesSnap = {
 	readonly runError?: RunError;
 	readonly entries: readonly TranscriptEntry[];
 	readonly queue?: readonly QueuedInput[];
+	readonly usage?: TranscriptUsage;
 };
 
 /** Where a request was raised; `entryId` is a `transcript.entries` id. */
@@ -340,6 +348,7 @@ export type SelectedModel = {
 	readonly provider: string;
 	readonly model: string;
 	readonly thinking: string;
+	readonly billing?: BillingKind;
 };
 
 export type ModelRow = {
@@ -367,6 +376,19 @@ export type ModelsListSnap = {
 	readonly providers: readonly ModelProviderRow[];
 };
 
+export type SessionDockSubagents = {
+	readonly total: number;
+	readonly running: number;
+	readonly failed: number;
+	readonly name?: string;
+};
+
+export type SessionDockSnap = {
+	readonly session: string;
+	readonly subagents?: SessionDockSubagents;
+	readonly elevations?: number;
+};
+
 export type SupportedLanguageChoice = "zh-Hans" | "en" | null;
 
 export type TopicSnapMap = {
@@ -382,6 +404,7 @@ export type TopicSnapMap = {
 	readonly "settings.overview": SettingsOverviewSnap;
 	readonly preferences: PreferencesSnap;
 	readonly "models.list": ModelsListSnap;
+	readonly "session.dock": SessionDockSnap;
 };
 
 export type TopicName = keyof TopicSnapMap;
@@ -403,6 +426,7 @@ export type TerminalsListParams = { readonly session: string };
 export type SettingsOverviewParams = Record<string, never>;
 export type PreferencesParams = Record<string, never>;
 export type ModelsListParams = { readonly session: string };
+export type SessionDockParams = { readonly session: string };
 
 export type TopicParamsMap = {
 	readonly "sessions.list": SessionsListParams;
@@ -417,6 +441,7 @@ export type TopicParamsMap = {
 	readonly "settings.overview": SettingsOverviewParams;
 	readonly preferences: PreferencesParams;
 	readonly "models.list": ModelsListParams;
+	readonly "session.dock": SessionDockParams;
 };
 
 export type SessionsOp =
@@ -430,7 +455,8 @@ export type TranscriptOp =
 	| { readonly op: "append_thinking"; readonly entryId: string; readonly delta: string }
 	| { readonly op: "upsert_entry"; readonly entry: TranscriptEntry }
 	| { readonly op: "set_run"; readonly run: RunKind; readonly runError?: RunError }
-	| { readonly op: "set_queue"; readonly queue: readonly QueuedInput[] };
+	| { readonly op: "set_queue"; readonly queue: readonly QueuedInput[] }
+	| { readonly op: "set_usage"; readonly usage: TranscriptUsage };
 
 export type InboxOp =
 	| { readonly op: "upsert_inbox"; readonly item: InboxItem; readonly unreadCount: number }
@@ -521,6 +547,13 @@ export type ModelsListOp = {
 	readonly providers: readonly ModelProviderRow[];
 };
 
+export type SessionDockOp = {
+	readonly op: "replace_dock";
+	readonly session: string;
+	readonly subagents?: SessionDockSubagents;
+	readonly elevations?: number;
+};
+
 export type StreamOp =
 	| SessionsOp
 	| TranscriptOp
@@ -533,7 +566,8 @@ export type StreamOp =
 	| TerminalsOp
 	| SettingsOverviewOp
 	| PreferencesOp
-	| ModelsListOp;
+	| ModelsListOp
+	| SessionDockOp;
 
 export type TranscriptSendMode = "steer" | "follow-up" | "chat";
 
@@ -717,6 +751,7 @@ const TOPICS: ReadonlySet<string> = new Set<TopicName>([
 	"settings.overview",
 	"preferences",
 	"models.list",
+	"session.dock",
 ]);
 
 const METHODS: ReadonlySet<string> = new Set<CallMethod>([
@@ -939,7 +974,8 @@ function validateTopicParams(
 		}
 		case "session.info":
 		case "terminals.list":
-		case "models.list": {
+		case "models.list":
+		case "session.dock": {
 			const session = nonEmptyString(params.session, 200);
 			if (session === undefined) return bad(`${topic}: session is required.`);
 			return { ok: true, params: { session } };
@@ -1192,8 +1228,13 @@ function sameQueue(a: readonly QueuedInput[], b: readonly QueuedInput[]): boolea
 	);
 }
 
+function sameTranscriptUsage(a: TranscriptUsage | undefined, b: TranscriptUsage | undefined): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	return a.contextTokens === b.contextTokens && a.cacheHitRate === b.cacheHitRate && a.costUsd === b.costUsd;
+}
+
 /**
- * Computes incremental `transcript.entries` ops (`set_run`, `set_queue`, `append_thinking`, `append_text`, `upsert_entry`),
+ * Computes incremental `transcript.entries` ops (`set_run`, `set_queue`, `set_usage`, `append_thinking`, `append_text`, `upsert_entry`),
  * turning prefix-only growth of streaming assistant/tool text and thinking into compact delta ops.
  */
 export function diffTranscriptSnapshot(prev: TranscriptEntriesSnap, next: TranscriptEntriesSnap): TranscriptOp[] {
@@ -1249,6 +1290,9 @@ export function diffTranscriptSnapshot(prev: TranscriptEntriesSnap, next: Transc
 	// After the entries: a delivered input leaves the queue in the same frame its entry arrives in.
 	if (!sameQueue(prev.queue ?? [], next.queue ?? [])) {
 		ops.push({ op: "set_queue", queue: next.queue ?? [] });
+	}
+	if (next.usage !== undefined && !sameTranscriptUsage(prev.usage, next.usage)) {
+		ops.push({ op: "set_usage", usage: next.usage });
 	}
 	return ops;
 }

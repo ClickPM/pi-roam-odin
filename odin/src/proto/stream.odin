@@ -70,6 +70,7 @@ Topic_Kind :: enum u8 {
 	Settings_Overview,
 	Preferences,
 	Models_List,
+	Session_Dock,
 }
 
 Topic_Set :: bit_set[Topic_Kind]
@@ -103,6 +104,7 @@ topic_name :: proc(tk: Topic_Kind) -> string {
 	case .Settings_Overview:  return "settings.overview"
 	case .Preferences:        return "preferences"
 	case .Models_List:        return "models.list"
+	case .Session_Dock:       return "session.dock"
 	}
 	return ""
 }
@@ -121,6 +123,7 @@ topic_kind_from_name :: proc(name: string) -> (tk: Topic_Kind, ok: bool) {
 	case "settings.overview":  return .Settings_Overview, true
 	case "preferences":        return .Preferences, true
 	case "models.list":        return .Models_List, true
+	case "session.dock":       return .Session_Dock, true
 	}
 	return .Sessions_List, false
 }
@@ -188,6 +191,29 @@ Queued_Input :: struct {
 Run_Error :: struct {
 	reason: string,
 	detail: string,
+}
+
+Transcript_Usage :: struct {
+	has_context_tokens: bool,
+	context_tokens:     int,
+	has_cache_hit_rate: bool,
+	cache_hit_rate:     f64,
+	cost_usd:           f64,
+}
+
+Session_Dock_Subagents :: struct {
+	total:   int,
+	running: int,
+	failed:  int,
+	name:    string,
+}
+
+Session_Dock_State :: struct {
+	session:        string,
+	has_subagents:  bool,
+	subagents:      Session_Dock_Subagents,
+	has_elevations: bool,
+	elevations:     int,
 }
 
 Inbox_Anchor :: struct {
@@ -385,6 +411,7 @@ Selected_Model :: struct {
 	provider: string,
 	model:    string,
 	thinking: string, // preserved verbatim even if unknown
+	billing:  string, // "subscription" | "api-key" | "" (S6 §2.6)
 }
 
 Model_Row :: struct {
@@ -551,6 +578,7 @@ Stream_Event_Kind :: enum {
 	Settings_Updated,
 	Preferences_Updated,
 	Models_Updated,
+	Dock_Updated,
 	Call_Result,
 	Call_Error,
 	Sub_Error,
@@ -622,6 +650,8 @@ Stream_Store :: struct {
 	transcript_run:           Run_State,
 	transcript_has_run_error: bool,
 	transcript_run_error:     Run_Error,
+	transcript_has_usage:     bool,
+	transcript_usage:         Transcript_Usage,
 	transcript_entries:       [dynamic]Transcript_Entry,
 	transcript_queue:         [dynamic]Queued_Input,
 	next_entry_version:       u64,
@@ -704,6 +734,9 @@ Stream_Store :: struct {
 	models_current:       Selected_Model,
 	models_can_set:       bool,
 	models_providers:     [dynamic]Model_Provider_Row,
+
+	// S6 §2.6 session.dock state
+	session_dock:         Session_Dock_State,
 }
 
 store_init :: proc(s: ^Stream_Store) {
@@ -800,6 +833,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	delete(s.settings_providers)
 	clear_models_data(s)
 	delete(s.models_providers)
+	clear_session_dock(s)
 
 	clear_pending_calls(s)
 	delete(s.pending_calls)
@@ -872,6 +906,8 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		clear_transcript(s)
 		clear_transcript_queue(s)
 		clear_transcript_run_error(s)
+		s.transcript_has_usage = false
+		s.transcript_usage = {}
 		s.transcript_run = .Idle
 		free_str(&s.transcript_session)
 		free_str(&s.transcript_conv)
@@ -926,6 +962,8 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 	case .Models_List:
 		clear_models_data(s)
 		free_str(&s.models_session)
+	case .Session_Dock:
+		clear_session_dock(s)
 	}
 }
 
@@ -944,6 +982,15 @@ store_clear_models_state :: proc(s: ^Stream_Store) {
 	free_str(&s.topics[.Models_List].error_message)
 	if s.topics[.Models_List].status == .Failed || s.topics[.Models_List].status == .Ready {
 		s.topics[.Models_List].status = s.connected && s.hello_valid ? .Loading : .Disconnected
+	}
+}
+
+store_clear_dock_state :: proc(s: ^Stream_Store) {
+	store_clear_topic_data(s, .Session_Dock)
+	free_str(&s.topics[.Session_Dock].error_code)
+	free_str(&s.topics[.Session_Dock].error_message)
+	if s.topics[.Session_Dock].status == .Failed || s.topics[.Session_Dock].status == .Ready {
+		s.topics[.Session_Dock].status = s.connected && s.hello_valid ? .Loading : .Disconnected
 	}
 }
 
@@ -972,6 +1019,10 @@ store_set_active_session :: proc(s: ^Stream_Store, session_id: string) {
 	if len(s.active_session_id) > 0 || len(s.models_session) > 0 || len(s.models_providers) > 0 ||
 	   s.models_current_known || s.models_state != .Normal {
 		store_clear_models_state(s)
+	}
+	if len(s.active_session_id) > 0 || len(s.session_dock.session) > 0 ||
+	   s.session_dock.has_subagents || s.session_dock.has_elevations {
+		store_clear_dock_state(s)
 	}
 	store_clear_open_file(s)
 	// L5: Keep `files_root_path` intact when temporarily visiting a project/non-session route
@@ -1868,6 +1919,9 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		case .Models_List:
 			apply_models_snap(s, data_obj)
 			ev.kind = .Models_Updated
+		case .Session_Dock:
+			apply_session_dock_snap(s, data_obj)
+			ev.kind = .Dock_Updated
 		}
 		s.topics[tk].status = .Ready
 		s.topics[tk].has_snap = true
@@ -2055,14 +2109,56 @@ apply_sessions_snap :: proc(s: ^Stream_Store, data: json.Object) {
 }
 
 @(private)
+parse_transcript_usage_obj :: proc(uo: json.Object) -> Transcript_Usage {
+	u: Transcript_Usage
+	if ctv, has_ct := uo["contextTokens"]; has_ct {
+		#partial switch n in ctv {
+		case json.Integer:
+			u.has_context_tokens = true
+			u.context_tokens = max(0, int(n))
+		case json.Float:
+			u.has_context_tokens = true
+			u.context_tokens = max(0, int(n))
+		}
+	}
+	if chv, has_ch := uo["cacheHitRate"]; has_ch {
+		#partial switch n in chv {
+		case json.Float:
+			u.has_cache_hit_rate = true
+			u.cache_hit_rate = clamp(f64(n), 0.0, 1.0)
+		case json.Integer:
+			u.has_cache_hit_rate = true
+			u.cache_hit_rate = clamp(f64(n), 0.0, 1.0)
+		}
+	}
+	if cv, has_c := uo["costUsd"]; has_c {
+		#partial switch n in cv {
+		case json.Float:
+			u.cost_usd = max(0.0, f64(n))
+		case json.Integer:
+			u.cost_usd = max(0.0, f64(n))
+		}
+	}
+	return u
+}
+
+@(private)
 apply_transcript_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_transcript(s)
 	clear_transcript_queue(s)
 	clear_transcript_run_error(s)
+	s.transcript_has_usage = false
+	s.transcript_usage = {}
 	replace_str(&s.transcript_session, get_str(data, "session"))
 	replace_str(&s.transcript_conv, get_str(data, "conversation"))
 	s.transcript_run = parse_run_state(get_str(data, "run"))
 	apply_run_error_field(s, data)
+	if uv, has_u := data["usage"]; has_u {
+		if uo, is_o := uv.(json.Object); is_o {
+			s.transcript_has_usage = true
+			s.transcript_usage = parse_transcript_usage_obj(uo)
+		}
+	}
 
 	if ev, has_e := data["entries"]; has_e {
 		if arr, is_arr := ev.(json.Array); is_arr {
@@ -2484,6 +2580,7 @@ apply_models_snap :: proc(s: ^Stream_Store, data: json.Object) {
 				provider = strings.clone(get_str(v, "provider")),
 				model    = strings.clone(get_str(v, "model")),
 				thinking = strings.clone(get_str(v, "thinking")),
+				billing  = strings.clone(get_str(v, "billing")),
 			}
 		}
 	}
@@ -2514,6 +2611,39 @@ apply_models_snap :: proc(s: ^Stream_Store, data: json.Object) {
 				}
 				append(&s.models_providers, prow)
 			}
+		}
+	}
+}
+
+@(private)
+apply_session_dock_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	prev_sess := strings.clone(s.session_dock.session, context.temp_allocator)
+	clear_session_dock(s)
+	sess := get_str(data, "session")
+	if len(sess) > 0 {
+		replace_str(&s.session_dock.session, sess)
+	} else if len(prev_sess) > 0 {
+		replace_str(&s.session_dock.session, prev_sess)
+	}
+	if sv, has_s := data["subagents"]; has_s {
+		if so, is_o := sv.(json.Object); is_o {
+			s.session_dock.has_subagents = true
+			s.session_dock.subagents = Session_Dock_Subagents{
+				total   = max(0, get_int(so, "total")),
+				running = max(0, get_int(so, "running")),
+				failed  = max(0, get_int(so, "failed")),
+				name    = strings.clone(get_str(so, "name")),
+			}
+		}
+	}
+	if ev, has_e := data["elevations"]; has_e {
+		#partial switch n in ev {
+		case json.Integer:
+			s.session_dock.has_elevations = true
+			s.session_dock.elevations = max(0, int(n))
+		case json.Float:
+			s.session_dock.has_elevations = true
+			s.session_dock.elevations = max(0, int(n))
 		}
 	}
 }
@@ -2618,6 +2748,16 @@ apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stre
 			}
 			result = .Transcript_Updated
 
+		case "set_usage":
+			if tk != .Transcript_Entries do continue
+			if uv, has_u := op_obj["usage"]; has_u {
+				if uo, is_uo := uv.(json.Object); is_uo {
+					s.transcript_has_usage = true
+					s.transcript_usage = parse_transcript_usage_obj(uo)
+					result = .Transcript_Updated
+				}
+			}
+
 		case "upsert_inbox":
 			if tk != .Inbox_List do continue
 			src := op_obj
@@ -2711,6 +2851,11 @@ apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stre
 			if tk != .Models_List do continue
 			apply_models_snap(s, unwrap_data_obj(op_obj))
 			result = .Models_Updated
+
+		case "replace_dock":
+			if tk != .Session_Dock do continue
+			apply_session_dock_snap(s, unwrap_data_obj(op_obj))
+			result = .Dock_Updated
 		}
 	}
 	return result
@@ -2913,6 +3058,21 @@ build_sub_models_list :: proc(s: ^Stream_Store, session_id: string, allocator :=
 	strings.write_string(&b, `{"kind":"sub","subId":`)
 	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"models.list","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_sub_session_dock :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Session_Dock, sub_id)
+	replace_str(&s.session_dock.session, session_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, sub_id)
+	strings.write_string(&b, `,"topic":"session.dock","params":{"session":`)
 	write_json_string(&b, session_id)
 	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
@@ -3750,6 +3910,7 @@ clear_models_data :: proc(s: ^Stream_Store) {
 	free_str(&s.models_current.provider)
 	free_str(&s.models_current.model)
 	free_str(&s.models_current.thinking)
+	free_str(&s.models_current.billing)
 	s.models_can_set = false
 	for &pr in s.models_providers {
 		free_str(&pr.provider)
@@ -3762,6 +3923,16 @@ clear_models_data :: proc(s: ^Stream_Store) {
 		delete(pr.models)
 	}
 	clear(&s.models_providers)
+}
+
+@(private)
+clear_session_dock :: proc(s: ^Stream_Store) {
+	free_str(&s.session_dock.session)
+	free_str(&s.session_dock.subagents.name)
+	s.session_dock.has_subagents = false
+	s.session_dock.subagents = {}
+	s.session_dock.has_elevations = false
+	s.session_dock.elevations = 0
 }
 
 @(private)

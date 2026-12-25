@@ -823,6 +823,7 @@ Editor_Wrap_Cache :: struct {
 	buf_version:      u64,
 	comp_active:      bool,
 	comp_cursor_byte: int,
+	comp_anchor_byte: int,
 	comp_marked:      string, // owned
 	comp_sel_start:   i32,
 	comp_sel_len:     i32,
@@ -961,14 +962,16 @@ editor_draw_line_text :: proc(
 	}
 }
 
-editor_hit_byte_in_line :: proc(ctx: ^UI_Context, line_str: string, local_x: f32, font: UI_Font_Spec, tab_w: f32) -> int {
+editor_hit_byte_in_line :: proc(ctx: ^UI_Context, line_str: string, local_x: f32, font: UI_Font_Spec, tab_w: f32, for_word: bool = false) -> int {
 	if len(line_str) == 0 || local_x <= 0 do return 0
 	prev_x: f32 = 0
 	prev_bi := 0
+	last_rune_start := 0
 	seg_start := 0
 	seg_base_x: f32 = 0
 	i := 0
 	for i < len(line_str) {
+		last_rune_start = i
 		r, rlen := utf8.decode_rune_in_string(line_str[i:])
 		if rlen <= 0 do rlen = 1
 		next_i := min(len(line_str), i + rlen)
@@ -983,14 +986,20 @@ editor_hit_byte_in_line :: proc(ctx: ^UI_Context, line_str: string, local_x: f32
 		} else {
 			next_x = seg_base_x + ui_measure_text(ctx, line_str[seg_start:next_i], font)
 		}
-		if local_x < (prev_x + next_x) * 0.5 {
-			return prev_bi
+		if for_word {
+			if local_x < next_x {
+				return i
+			}
+		} else {
+			if local_x < (prev_x + next_x) * 0.5 {
+				return prev_bi
+			}
 		}
 		prev_x = next_x
 		prev_bi = next_i
 		i = next_i
 	}
-	return len(line_str)
+	return for_word ? last_rune_start : len(line_str)
 }
 
 // Recomputes wrapped visual lines ONLY when buffer version, active preedit, width, font size, or DPI changed.
@@ -1020,6 +1029,7 @@ editor_sync_wrap_cache :: proc(
 			return
 		}
 		if cache.comp_cursor_byte == buf.cursor &&
+		   cache.comp_anchor_byte == buf.anchor &&
 		   cache.comp_marked == comp.marked &&
 		   cache.comp_sel_start == comp.sel_start &&
 		   cache.comp_sel_len == comp.sel_len {
@@ -1052,6 +1062,7 @@ editor_sync_wrap_cache :: proc(
 	cache.buf_version = buf.version
 	cache.comp_active = comp_active
 	cache.comp_cursor_byte = buf.cursor
+	cache.comp_anchor_byte = buf.anchor
 	cache.comp_sel_start = comp_active ? comp.sel_start : 0
 	cache.comp_sel_len = comp_active ? comp.sel_len : 0
 	cache.avail_w = avail_w
@@ -1158,6 +1169,7 @@ editor_hit_test_local :: proc(
 	ctx: ^UI_Context,
 	cache: ^Editor_Wrap_Cache,
 	local_x, local_y: f32,
+	for_word: bool = false,
 ) -> (byte_off: int, affinity: Editor_Caret_Affinity, line_idx: int) {
 	if cache == nil || len(cache.lines) == 0 do return 0, .Downstream, 0
 	li := int(math.floor(local_y / EDITOR_LINE_H_DP))
@@ -1166,10 +1178,22 @@ editor_hit_test_local :: proc(
 	s := int(ln.start)
 	e := int(ln.end)
 	font := UI_Font_Spec{size_dp = cache.font_size > 0 ? cache.font_size : EDITOR_FONT_SIZE_DP}
-	rel := editor_hit_byte_in_line(ctx, cache.display_text[s:e], local_x, font, cache.tab_w)
+	line_str := cache.display_text[s:e]
+	if for_word && !ln.hard_break && li + 1 < len(cache.lines) {
+		// B2: Soft-wrapped line trailing whitespace belongs to the line break; ignore it for
+		// word hits so double-clicking to the right of the line selects its last word.
+		te := e
+		for te > s && (cache.display_text[te - 1] == ' ' || cache.display_text[te - 1] == '\t') {
+			te -= 1
+		}
+		if te > s {
+			line_str = cache.display_text[s:te]
+		}
+	}
+	rel := editor_hit_byte_in_line(ctx, line_str, local_x, font, cache.tab_w, for_word)
 	off := s + rel
 	aff: Editor_Caret_Affinity = .Downstream
-	if off == e && !ln.hard_break && li + 1 < len(cache.lines) && int(cache.lines[li + 1].start) == off {
+	if !for_word && off == e && !ln.hard_break && li + 1 < len(cache.lines) && int(cache.lines[li + 1].start) == off {
 		aff = .Upstream
 	}
 	return off, aff, li

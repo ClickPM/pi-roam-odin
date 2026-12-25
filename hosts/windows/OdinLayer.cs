@@ -66,7 +66,7 @@ sealed partial class OdinLayer : IOdinHostSink
 	readonly OdinClickTracker clickTracker = new();
 	readonly OdinWheelTracker wheelTracker = new();
 	readonly OdinSurrogateAccumulator charAccumulator = new();
-	bool suppressingImeCancel;
+	readonly OdinImeCancelGate imeCancelGate = new();
 
 	GCHandle subclassHandle;
 	bool subclassInstalled;
@@ -275,22 +275,34 @@ sealed partial class OdinLayer : IOdinHostSink
 
 	void CancelImeCompositionSuppressed()
 	{
-		if (suppressingImeCancel) return;
-		suppressingImeCancel = true;
+		if (imeCancelGate.IsCancelingNow) return;
+		imeCancelGate.BeginSynchronousCancel();
 		try
 		{
 			OdinImeBridge.CancelComposition(hwnd);
 		}
 		finally
 		{
-			suppressingImeCancel = false;
+			imeCancelGate.EndSynchronousCancel();
 		}
 	}
 
+	public void OnImeCancelRequested() => imeCancelGate.RequestAsyncCancel();
+
+	public void OnImeCancelAborted() => imeCancelGate.AbandonAsyncCancel();
+
 	public void OnImeCancel()
 	{
-		if (closed) return;
-		CancelImeCompositionSuppressed();
+		if (!imeCancelGate.BeginQueuedCancel()) return;
+		try
+		{
+			if (!closed)
+				OdinImeBridge.CancelComposition(hwnd);
+		}
+		finally
+		{
+			imeCancelGate.EndQueuedCancel();
+		}
 	}
 
 	public void OnA11yChanged() => focusHost.NotifyA11yStructureChanged();
@@ -1081,6 +1093,7 @@ sealed partial class OdinLayer : IOdinHostSink
 	unsafe void OnWindowClosed(object sender, WindowEventArgs args)
 	{
 		closed = true;
+		imeCancelGate.Reset();
 		SyncF5HotKey();
 		UnhookRendering();
 		wakeupTimer.Stop();
@@ -1130,12 +1143,12 @@ sealed partial class OdinLayer : IOdinHostSink
 			{
 				if (message == OdinImeBridge.WM_IME_STARTCOMPOSITION)
 				{
-					if (!self.suppressingImeCancel)
+					if (!self.imeCancelGate.ShouldSuppress)
 						self.OnImeCaret(self.lastImeCaret);
 				}
 				else if (message == OdinImeBridge.WM_IME_COMPOSITION)
 				{
-					if (self.suppressingImeCancel)
+					if (self.imeCancelGate.ShouldSuppress)
 						return 0;
 					if (lParam == 0)
 					{
@@ -1153,7 +1166,7 @@ sealed partial class OdinLayer : IOdinHostSink
 				}
 				else if (message == OdinImeBridge.WM_IME_ENDCOMPOSITION)
 				{
-					if (!self.suppressingImeCancel)
+					if (!self.imeCancelGate.ShouldSuppress)
 						self.bridge.DispatchImeCompose("", 0, 0);
 				}
 			}
