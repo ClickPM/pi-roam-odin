@@ -2265,18 +2265,24 @@ test_s7d_d5_disappeared_file_pins_next_surviving_file_to_top :: proc(t: ^testing
 	}
 }
 
-// D6: Randomized D1 anchor stability test — 500 Unified + 500 Split iterations (both platforms).
+// E3 (updated from D6): Randomized D1+E2 anchor stability test — 500 Unified + 500 Split iterations
+// (both platforms), with a unique monotonic ID assigned to every line.
 // ~1/3 of lines are empty lines or `}`; each step applies 1–3 random insertions/deletions of 1–6 lines.
-// Verification rule:
-//   Let `top_idx` be the anchored top row in the patch and `first_uniq_idx >= top_idx` be the first
-//   unique-content row at or below the top.
-//   - When `first_uniq_idx` is not deleted and the scroll is not clamped against viewport top/bottom:
-//     * If NO edits fell inside `[top_idx, first_uniq_idx]` (so the 0..k visible lines above
-//       `first_uniq_idx` were untouched), `first_uniq_idx` MUST move by <= 1 row (<= 20dp).
-//     * If `band_edits` lines were inserted or deleted inside `[top_idx, first_uniq_idx]` itself,
-//       `first_uniq_idx` may shift by at most `(band_edits + 1) * 20dp`.
+// Verification rules (when scroll is not clamped at top/bottom):
+//   - If the anchored top row survived: it must map to ITSELF (`matched_self`).
+//     Sole exception (`matched_exception`): it is a non-unique row in the middle region whose BOTH
+//     sides were edited (0 matching adjacent rows at its surviving position); then it may map to the
+//     nearest confirmable row after it (or another identical row with >= 1 matching adjacent row).
+//   - If the anchored top row was deleted (`matched_next`): it must map to the first surviving row
+//     after it (or nearest confirmable row after it if the first surviving row is itself a repeated
+//     row edited on both sides), or to a row with identical content and >= 1 matching adjacent row.
 @(test)
 test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
+	Tracked_Line :: struct {
+		id:   int,
+		text: string, // owned in `lines`, temp-cloned in `old_lines`
+	}
+
 	rng: u64 = 0x57d6_a11c_0de5_9876
 	next_u32 :: proc(state: ^u64) -> u32 {
 		x := state^
@@ -2287,8 +2293,34 @@ test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
 		return u32(x & 0xffff_ffff)
 	}
 
+	adj_matches :: proc(old_l, new_l: []Tracked_Line, oi, nj: int) -> bool {
+		// Row 0 of the patch is `@@`, so line index 0 in both patches shares the `@@` predecessor.
+		if (oi == 0 && nj == 0) || (oi > 0 && nj > 0 && old_l[oi - 1].text == new_l[nj - 1].text) {
+			return true
+		}
+		if oi + 1 < len(old_l) && nj + 1 < len(new_l) && old_l[oi + 1].text == new_l[nj + 1].text {
+			return true
+		}
+		return false
+	}
+
+	build_tracked_patch :: proc(path: string, lines: []Tracked_Line) -> string {
+		b := strings.builder_make(0, len(lines) * 24 + 160, context.temp_allocator)
+		fmt.sbprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", path, path, path, len(lines))
+		for ln in lines {
+			strings.write_byte(&b, '+')
+			strings.write_string(&b, ln.text)
+			strings.write_byte(&b, '\n')
+		}
+		return strings.to_string(b)
+	}
+
 	layouts := [2]ui.Changes_Diff_Layout{.Unified, .Split}
 	plats := [2]proto.Platform_Kind{.MacOS, .Windows}
+
+	total_self := 0
+	total_next := 0
+	total_exception := 0
 
 	for lay, li in layouts {
 		plat := plats[li]
@@ -2298,23 +2330,23 @@ test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
 		now := 2.0
 		ui.shell_set_changes_layout(&v.shell, lay)
 
-		// Maintain a dynamic line buffer where ~1/3 are `""` or `"}"` and ~2/3 are unique `u_<id>`.
-		lines := make([dynamic]string, 0, 200)
+		// Maintain a dynamic numbered line buffer where ~1/3 are `""` or `"}"` and ~2/3 are unique `u_<id>`.
+		lines := make([dynamic]Tracked_Line, 0, 200)
 		defer {
-			for s in lines do delete(s)
+			for ln in lines do delete(ln.text)
 			delete(lines)
 		}
-		next_uid := 1
-		make_line :: proc(rng: ^u64, uid: ^int) -> string {
-			r := next_u32(rng) % 6
-			if r == 0 do return strings.clone("")
-			if r == 1 do return strings.clone("}")
+		next_id := 1
+		make_line :: proc(rng: ^u64, uid: ^int) -> Tracked_Line {
 			id := uid^
 			uid^ += 1
-			return fmt.aprintf("u_%06d := %d", id, id)
+			r := next_u32(rng) % 6
+			if r == 0 do return Tracked_Line{id = id, text = strings.clone("")}
+			if r == 1 do return Tracked_Line{id = id, text = strings.clone("}")}
+			return Tracked_Line{id = id, text = fmt.aprintf("u_%06d := %d", id, id)}
 		}
 		for _ in 0 ..< 140 {
-			append(&lines, make_line(&rng, &next_uid))
+			append(&lines, make_line(&rng, &next_id))
 		}
 
 		s7c_send_snap(v, 1, add = len(lines))
@@ -2323,7 +2355,7 @@ test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
 		c0, _ := s7b_collect_patch_calls(hs, send_idx)
 		send_idx = len(hs.transport_sends)
 		for c in c0 {
-			s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", lines[:]))
+			s7b_send_patch_result(v, c, build_tracked_patch("src/f_000.odin", lines[:]))
 		}
 		s7c_settle(v, &now, 2)
 
@@ -2331,7 +2363,14 @@ test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
 		testing.expect(t, sb != nil)
 		if sb == nil do continue
 
-		checked_steps := 0
+		lay_self := 0
+		lay_next := 0
+		lay_next_exact := 0
+		lay_next_same_ctx := 0
+		lay_exception := 0
+		lay_exception_conf := 0
+		lay_exception_same_ctx := 0
+
 		for step in 0 ..< 500 {
 			// Pick a mid-file scroll position safely away from top/bottom clamp boundaries.
 			max_sy := max(0.0, sb.view_bounds.y - ui.rect_h(sb.rect))
@@ -2346,29 +2385,20 @@ test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
 			_ = view_render_frame(v, now)
 
 			if !v.shell.changes.anchor.valid || v.shell.changes.anchor.row_kind != .Line do continue
-			top_line_idx := int(v.shell.changes.anchor.patch_row_idx) - 1 // row 0 is `@@`
-			if top_line_idx < 0 || top_line_idx >= len(lines) do continue
+			top_idx := int(v.shell.changes.anchor.patch_row_idx) - 1 // row 0 is `@@`
+			if top_idx < 0 || top_idx >= len(lines) do continue
 
-			// Locate the first unique-content line at or below `top_line_idx`.
-			first_uniq_idx := -1
-			for k := top_line_idx; k < len(lines) && k < top_line_idx + 12; k += 1 {
-				if strings.has_prefix(lines[k], "u_") {
-					first_uniq_idx = k
-					break
+			// Snapshot pre-edit numbered lines in temp allocator before mutating `lines`.
+			old_lines := make([]Tracked_Line, len(lines), context.temp_allocator)
+			for ln, i in lines {
+				old_lines[i] = Tracked_Line{
+					id   = ln.id,
+					text = strings.clone(ln.text, context.temp_allocator),
 				}
 			}
-			if first_uniq_idx < 0 do continue
-			uniq_str := strings.clone(lines[first_uniq_idx], context.temp_allocator)
-			rel_y_before, ok_before := s7d_find_diff_line_rel_y(v, uniq_str)
-			if !ok_before do continue
 
-			// Apply 1–3 random insertions/deletions of 1–6 lines each, tracking edits inside `[top_line_idx, first_uniq_idx]`.
+			// Apply 1–3 random insertions/deletions of 1–6 lines each.
 			n_edits := 1 + int(next_u32(&rng) % 3)
-			cur_top := top_line_idx
-			cur_uniq := first_uniq_idx
-			uniq_deleted := false
-			band_edits := 0
-
 			for _ in 0 ..< n_edits {
 				do_insert := (next_u32(&rng) % 2) == 0
 				if len(lines) < 90 do do_insert = true
@@ -2376,41 +2406,14 @@ test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
 				cnt := 1 + int(next_u32(&rng) % 6)
 				if do_insert {
 					pos := int(next_u32(&rng) % u32(len(lines) + 1))
-					if pos <= cur_top {
-						cur_top += cnt
-						if !uniq_deleted do cur_uniq += cnt
-					} else if !uniq_deleted && pos <= cur_uniq {
-						band_edits += cnt
-						cur_uniq += cnt
-					}
 					for _ in 0 ..< cnt {
-						inject_at(&lines, pos, make_line(&rng, &next_uid))
+						inject_at(&lines, pos, make_line(&rng, &next_id))
 					}
 				} else {
 					if len(lines) <= cnt + 20 do continue
 					pos := int(next_u32(&rng) % u32(len(lines) - cnt))
-					del_end := pos + cnt
-					if !uniq_deleted && pos <= cur_uniq && cur_uniq < del_end {
-						uniq_deleted = true
-					} else if !uniq_deleted {
-						// Count deleted lines overlapping `[cur_top, cur_uniq]`
-						ov_lo := max(pos, cur_top)
-						ov_hi := min(del_end, cur_uniq + 1)
-						if ov_hi > ov_lo {
-							band_edits += (ov_hi - ov_lo)
-						}
-						if del_end <= cur_top {
-							cur_top -= cnt
-							cur_uniq -= cnt
-						} else if pos < cur_top {
-							cur_top = pos
-							cur_uniq -= cnt
-						} else if pos < cur_uniq {
-							cur_uniq -= cnt
-						}
-					}
 					for _ in 0 ..< cnt {
-						delete(lines[pos])
+						delete(lines[pos].text)
 						ordered_remove(&lines, pos)
 					}
 				}
@@ -2424,27 +2427,164 @@ test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
 			cids, _ := s7b_collect_patch_calls(hs, send_idx)
 			send_idx = len(hs.transport_sends)
 			for c in cids {
-				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", lines[:]))
+				s7b_send_patch_result(v, c, build_tracked_patch("src/f_000.odin", lines[:]))
 			}
 			now += 0.02
 			_ = view_render_frame(v, now)
 
-			if !uniq_deleted {
-				new_max_sy := max(0.0, sb.view_bounds.y - ui.rect_h(sb.rect))
-				not_clamped := sb.scroll.y > 1.0 && sb.scroll.y < new_max_sy - 1.0
-				if not_clamped {
-					rel_y_after, ok_after := s7d_find_diff_line_rel_y(v, uniq_str)
-					tol := f32(band_edits + 1) * ui.CHANGES_CODE_ROW_H_DP + 1.0
-					testing.expectf(t, ok_after,
-						"D6 (%v) step %d: unique line %q vanished (band_edits=%d, scroll=%.1f)",
-						lay, step, uniq_str, band_edits, sb.scroll.y)
-					if ok_after {
-						drift := abs(rel_y_after - rel_y_before)
-						testing.expectf(t, drift <= tol,
-							"D6 (%v) step %d: unique line %q drifted by %.1fdp > tol %.1fdp (before=%.1f, after=%.1f, band_edits=%d)",
-							lay, step, uniq_str, drift, tol, rel_y_before, rel_y_after, band_edits)
+			new_max_sy := max(0.0, sb.view_bounds.y - ui.rect_h(sb.rect))
+			not_clamped := sb.scroll.y > 1.0 && sb.scroll.y < new_max_sy - 1.0
+			if not_clamped {
+				testing.expectf(t, v.shell.changes.anchor.valid && v.shell.changes.anchor.row_kind == .Line,
+					"E3 (%v) step %d: anchor must stay valid on a Line", lay, step)
+				got_idx := int(v.shell.changes.anchor.patch_row_idx) - 1
+				testing.expectf(t, got_idx >= 0 && got_idx < len(lines),
+					"E3 (%v) step %d: got_idx=%d out of range [0,%d)", lay, step, got_idx, len(lines))
+				if got_idx >= 0 && got_idx < len(lines) {
+					// Build ID -> new index map and stripped middle frequency counts.
+					new_pos_by_id := make(map[int]int, len(lines), context.temp_allocator)
+					for ln, j in lines {
+						new_pos_by_id[ln.id] = j
 					}
-					checked_steps += 1
+
+					pre_l := 0
+					max_pre := min(len(old_lines), len(lines))
+					for pre_l < max_pre && old_lines[pre_l].text == lines[pre_l].text {
+						pre_l += 1
+					}
+					suf_l := 0
+					max_suf := min(len(old_lines) - pre_l, len(lines) - pre_l)
+					for suf_l < max_suf && old_lines[len(old_lines) - 1 - suf_l].text == lines[len(lines) - 1 - suf_l].text {
+						suf_l += 1
+					}
+					old_mid_end := len(old_lines) - suf_l
+					new_mid_end := len(lines) - suf_l
+
+					old_mid_cnt := make(map[string]int, max(1, old_mid_end - pre_l), context.temp_allocator)
+					for i := pre_l; i < old_mid_end; i += 1 {
+						old_mid_cnt[old_lines[i].text] = old_mid_cnt[old_lines[i].text] + 1
+					}
+					new_mid_cnt := make(map[string]int, max(1, new_mid_end - pre_l), context.temp_allocator)
+					for j := pre_l; j < new_mid_end; j += 1 {
+						new_mid_cnt[lines[j].text] = new_mid_cnt[lines[j].text] + 1
+					}
+
+					// Helper: find nearest confirmable surviving row at or after `start_k`
+					// (skipping any middle row whose surviving copy was absorbed into the stripped
+					// identical prefix/suffix by an identical deleted line).
+					nearest_confirmable_after := proc(
+						old_l, new_l: []Tracked_Line,
+						start_k, pre_l, old_mid_end, new_mid_end: int,
+						new_pos_by_id: map[int]int,
+						old_mid_cnt, new_mid_cnt: map[string]int,
+					) -> (new_pos: int, ok: bool) {
+						for k := start_k; k < len(old_l); k += 1 {
+							np, alive := new_pos_by_id[old_l[k].id]
+							if !alive do continue
+							if k < pre_l || k >= old_mid_end do return np, true
+							if np < pre_l || np >= new_mid_end do continue // absorbed into identical prefix/suffix
+							txt := old_l[k].text
+							if old_mid_cnt[txt] == 1 && new_mid_cnt[txt] == 1 do return np, true
+							// Check adjacent row match
+							if (k == 0 && np == 0) || (k > 0 && np > 0 && old_l[k - 1].text == new_l[np - 1].text) {
+								return np, true
+							}
+							if k + 1 < len(old_l) && np + 1 < len(new_l) && old_l[k + 1].text == new_l[np + 1].text {
+								return np, true
+							}
+						}
+						return -1, false
+					}
+
+					anchor_txt := old_lines[top_idx].text
+					self_pos, survived := new_pos_by_id[old_lines[top_idx].id]
+					if survived {
+						if got_idx == self_pos {
+							lay_self += 1
+						} else {
+							// Sole allowed exception: repeated row in middle whose BOTH sides were edited
+							// (or whose surviving copy was absorbed into stripped prefix/suffix by an identical line).
+							in_mid := top_idx >= pre_l && top_idx < old_mid_end
+							is_repeated := old_mid_cnt[anchor_txt] > 1 || new_mid_cnt[anchor_txt] > 1 || self_pos < pre_l || self_pos >= new_mid_end
+							both_sides_edited := !adj_matches(old_lines, lines[:], top_idx, self_pos) || self_pos < pre_l || self_pos >= new_mid_end
+							conf_pos, ok_conf := nearest_confirmable_after(
+								old_lines, lines[:], top_idx + 1, pre_l, old_mid_end, new_mid_end,
+								new_pos_by_id, old_mid_cnt, new_mid_cnt,
+							)
+							matched_conf := ok_conf && got_idx == conf_pos
+							matched_same_ctx := lines[got_idx].text == anchor_txt && adj_matches(old_lines, lines[:], top_idx, got_idx)
+							valid_exception := in_mid && is_repeated && both_sides_edited && (matched_conf || matched_same_ctx)
+							testing.expectf(t, valid_exception,
+								"E3 (%v) step %d: surviving row id=%d text=%q mapped to wrong idx=%d (expected self=%d; in_mid=%v rep=%v both_edited=%v conf=%d got_txt=%q)",
+								lay, step, old_lines[top_idx].id, anchor_txt, got_idx, self_pos, in_mid, is_repeated, both_sides_edited, conf_pos, lines[got_idx].text)
+							if valid_exception {
+								lay_exception += 1
+								if matched_conf do lay_exception_conf += 1
+								else do lay_exception_same_ctx += 1
+							}
+						}
+					} else {
+						// Deleted anchor row: must map to the first surviving row after it (skipping any
+						// surviving copy absorbed into stripped prefix/suffix), OR to a row with identical
+						// content and >= 1 matching adjacent row; if the first surviving row is itself a
+						// repeated row edited on both sides, it counts as the sole exception.
+						first_surv_k := -1
+						first_surv_pos := -1
+						for k := top_idx + 1; k < len(old_lines); k += 1 {
+							if np, alive := new_pos_by_id[old_lines[k].id]; alive {
+								if k >= pre_l && k < old_mid_end && (np < pre_l || np >= new_mid_end) {
+									continue // absorbed into identical stripped prefix/suffix
+								}
+								first_surv_k = k
+								first_surv_pos = np
+								break
+							}
+						}
+						matched_first_surv := first_surv_pos >= 0 && got_idx == first_surv_pos
+						matched_same_ctx := lines[got_idx].text == anchor_txt && adj_matches(old_lines, lines[:], top_idx, got_idx)
+						matched_del_inter_ctx := false
+						if !matched_first_surv && !matched_same_ctx && first_surv_k > top_idx + 1 {
+							for k := top_idx + 1; k < first_surv_k; k += 1 {
+								if lines[got_idx].text == old_lines[k].text && adj_matches(old_lines, lines[:], k, got_idx) {
+									matched_del_inter_ctx = true
+									break
+								}
+							}
+						}
+						conf_pos, ok_conf := nearest_confirmable_after(
+							old_lines, lines[:], top_idx + 1, pre_l, old_mid_end, new_mid_end,
+							new_pos_by_id, old_mid_cnt, new_mid_cnt,
+						)
+						// Check if first surviving row itself was unconfirmable (repeated & both sides edited).
+						first_unconfirmable := false
+						if first_surv_k >= 0 && first_surv_k >= pre_l && first_surv_k < old_mid_end {
+							ftxt := old_lines[first_surv_k].text
+							if (old_mid_cnt[ftxt] > 1 || new_mid_cnt[ftxt] > 1) && !adj_matches(old_lines, lines[:], first_surv_k, first_surv_pos) {
+								first_unconfirmable = true
+							}
+						}
+						matched_conf_after := first_unconfirmable && ok_conf && got_idx == conf_pos
+						matched_unconf_same_ctx := first_unconfirmable &&
+							lines[got_idx].text == old_lines[first_surv_k].text &&
+							adj_matches(old_lines, lines[:], first_surv_k, got_idx)
+						ok_del := matched_first_surv || matched_same_ctx || matched_del_inter_ctx || matched_conf_after || matched_unconf_same_ctx
+						testing.expectf(t, ok_del,
+							"E3 (%v) step %d: deleted row id=%d text=%q mapped to wrong idx=%d (got_txt=%q, first_surv=%d, conf=%d, first_unconf=%v)",
+							lay, step, old_lines[top_idx].id, anchor_txt, got_idx, lines[got_idx].text, first_surv_pos, conf_pos, first_unconfirmable)
+						if ok_del {
+							if matched_first_surv {
+								lay_next += 1
+								lay_next_exact += 1
+							} else if matched_same_ctx || matched_del_inter_ctx {
+								lay_next += 1
+								lay_next_same_ctx += 1
+							} else {
+								lay_exception += 1
+								if matched_conf_after do lay_exception_conf += 1
+								else do lay_exception_same_ctx += 1
+							}
+						}
+					}
 				}
 			}
 
@@ -2455,8 +2595,16 @@ test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
 			}
 			free_all(context.temp_allocator)
 		}
-		testing.expectf(t, checked_steps >= 400, "D6 (%v): expected >= 400 verified random edit steps, got %d", lay, checked_steps)
+
+		checked := lay_self + lay_next + lay_exception
+		log.infof("E3 random (%v/%v): checked=%d, self=%d, next=%d (first_surv=%d, same_ctx=%d), exception=%d (conf_next=%d, same_ctx=%d)",
+			plat, lay, checked, lay_self, lay_next, lay_next_exact, lay_next_same_ctx, lay_exception, lay_exception_conf, lay_exception_same_ctx)
+		testing.expectf(t, checked >= 450, "E3 (%v): expected >= 450 verified random edit steps, got %d", lay, checked)
+		total_self += lay_self
+		total_next += lay_next
+		total_exception += lay_exception
 	}
+	log.infof("E3 random TOTAL (1000 steps): self=%d, next=%d, exception=%d", total_self, total_next, total_exception)
 }
 
 // D6: 50,000-line ALL-WRAPPED diff single-update latency & correctness benchmark.
@@ -2583,4 +2731,584 @@ test_s7d_d6_50k_wrapped_diff_update_benchmark :: proc(t: ^testing.T) {
 		if !view_render_frame(v, now) do break
 	}
 	testing.expect(t, !view_render_frame(v, now + 0.5), "D6 50k: must produce 0 idle frames after settling")
+}
+
+// ============================================================================
+// S7 Second Follow-up (E1–E3)
+// ============================================================================
+
+@(private)
+S7e_Folder_Spec :: struct {
+	path:  string,
+	count: int,
+}
+
+@(private)
+s7e_send_uncommitted_list :: proc(
+	v: ^View,
+	is_snap: bool,
+	files: []string,
+	folders: []S7e_Folder_Spec = nil,
+	cut: bool = false,
+	add: int = 40,
+) {
+	b := strings.builder_make(0, 2048, context.temp_allocator)
+	sid := proto.store_topic_sub_id(&v.store, .Git_Status)
+	if is_snap {
+		fmt.sbprintf(&b, `{{"kind":"snap","subId":"%s","topic":"git.status","data":{{"session":"ses_1",`, sid)
+	} else {
+		fmt.sbprintf(&b, `{{"kind":"ops","subId":"%s","ops":[{{"op":"replace_git",`, sid)
+	}
+	fmt.sbprintf(
+		&b,
+		`"rev":2,"scope":"uncommitted","machine":"m1","root":"/repo","range":{{"from":"HEAD","to":"working"}},"branch":"feat/s7e","baseBranch":"main","cut":%s,"changedFiles":[`,
+		cut ? "true" : "false",
+	)
+	for p, i in files {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"path":"%s","status":"modified","additions":%d,"deletions":0}}`, p, add)
+	}
+	strings.write_string(&b, `],"folders":[`)
+	for fl, i in folders {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"path":"%s","files":%d}}`, fl.path, fl.count)
+	}
+	if is_snap {
+		strings.write_string(&b, `]}}`)
+	} else {
+		strings.write_string(&b, `]}]}`)
+	}
+	raw := strings.to_string(b)
+	view_handle_transport_frame(v, transmute([]u8)raw, true)
+}
+
+@(private)
+s7e_find_summary_row_rel_y :: proc(v: ^View, path: string) -> (rel_y: f32, ok: bool) {
+	sb := s7b_find_diff_scroll(v)
+	if sb == nil do return 0, false
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched != v.shell.ui.frame_index do continue
+		if b.role == .Button && b.aria.label == path && b.rect.x0 >= sb.rect.x0 {
+			// File summary row `##df_row_...` (height == CHANGES_SUMMARY_ROW_H_DP = 26dp)
+			if abs(ui.rect_h(b.rect) - ui.CHANGES_SUMMARY_ROW_H_DP) < 1.0 {
+				return b.rect.y0 - sb.rect.y0, true
+			}
+		}
+		if b.text == path && b.parent != nil && b.rect.x0 >= sb.rect.x0 {
+			// Folder summary row child `##df_flp_...` inside `##df_fld_...` (height == 26dp)
+			if abs(ui.rect_h(b.parent.rect) - ui.CHANGES_SUMMARY_ROW_H_DP) < 1.0 {
+				return b.parent.rect.y0 - sb.rect.y0, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// E1: While scrolled inside the Uncommitted summary list, anchor on the top summary row (file or
+// new folder) by path instead of the first diff section; preserve position on edits below/above,
+// advance to the next surviving row if anchored row disappears (staying at list end if none after),
+// leave scroll untouched when scrolled on top banner/button, and compose cleanly with D3 tab restore.
+@(test)
+test_s7e_e1_summary_list_anchor_stability :: proc(t: ^testing.T) {
+	for plat in ([?]proto.Platform_Kind{.MacOS, .Windows}) {
+		eng, v, hs := s7b_setup_changes_view(plat, .En, 1200, 600)
+		defer s7a_teardown(eng, v, hs)
+
+		now := 2.0
+		files := make([dynamic]string, 0, 70)
+		defer {
+			for p in files do delete(p)
+			delete(files)
+		}
+		for i in 0 ..< 60 {
+			append(&files, fmt.aprintf("src/f_%03d.odin", i))
+		}
+
+		s7e_send_uncommitted_list(v, true, files[:])
+		s7c_settle(v, &now)
+
+		sb := s7b_find_diff_scroll(v)
+		testing.expect(t, sb != nil)
+		if sb == nil do continue
+
+		// Scroll into middle of the 60-file summary list (scroll.y = 500 -> row 19 at y0=498, rel_y=-2).
+		sb.scroll.y = 500.0
+		sb.scroll_target.y = 500.0
+		s7c_settle(v, &now, 2)
+
+		y19_before, ok19 := s7e_find_summary_row_rel_y(v, "src/f_019.odin")
+		testing.expect(t, ok19, fmt.tprintf("E1 (%v): src/f_019.odin must be visible at scroll=500", plat))
+		testing.expectf(t, abs(y19_before - (-2.0)) < 1.0, "E1 (%v): expected f_019 at rel_y=-2, got %.1f", plat, y19_before)
+
+		// Case 1a: Commit/remove the FIRST file -> must NOT jump to diff area (500 -> 1543)!
+		// f_019 moves up 1 row, so scroll.y moves 500 -> 474 and f_019 stays at rel_y = -2!
+		delete(files[0])
+		ordered_remove(&files, 0)
+		s7e_send_uncommitted_list(v, false, files[:])
+		now += 0.02
+		_ = view_render_frame(v, now)
+
+		y19_after_rem0, ok19_a := s7e_find_summary_row_rel_y(v, "src/f_019.odin")
+		testing.expect(t, ok19_a, fmt.tprintf("E1 (%v) remove first: f_019 vanished (scroll=%.1f)", plat, sb.scroll.y))
+		testing.expectf(t, abs(y19_after_rem0 - y19_before) < 1.0,
+			"E1 (%v) remove first: f_019 moved from %.1f to %.1f (scroll=%.1f)", plat, y19_before, y19_after_rem0, sb.scroll.y)
+		testing.expectf(t, abs(sb.scroll.y - 474.0) < 1.0,
+			"E1 (%v) remove first: expected scroll=474, got %.1f", plat, sb.scroll.y)
+
+		// Case 1b: Append a file at the END -> list below changed, scroll & f_019 must NOT move!
+		append(&files, strings.clone("src/f_060.odin"))
+		s7e_send_uncommitted_list(v, false, files[:])
+		now += 0.02
+		_ = view_render_frame(v, now)
+
+		y19_after_append, ok19_b := s7e_find_summary_row_rel_y(v, "src/f_019.odin")
+		testing.expect(t, ok19_b)
+		testing.expectf(t, abs(y19_after_append - y19_before) < 1.0,
+			"E1 (%v) append end: f_019 moved from %.1f to %.1f (scroll=%.1f)", plat, y19_before, y19_after_append, sb.scroll.y)
+		testing.expectf(t, abs(sb.scroll.y - 474.0) < 1.0,
+			"E1 (%v) append end: expected scroll=474, got %.1f", plat, sb.scroll.y)
+
+		// Case 1c: Prepend a file at the START -> scroll moves +26 (474 -> 500), f_019 stays at rel_y = -2!
+		inject_at(&files, 0, strings.clone("src/f_aaa.odin"))
+		s7e_send_uncommitted_list(v, false, files[:])
+		now += 0.02
+		_ = view_render_frame(v, now)
+
+		y19_after_prepend, ok19_c := s7e_find_summary_row_rel_y(v, "src/f_019.odin")
+		testing.expect(t, ok19_c)
+		testing.expectf(t, abs(y19_after_prepend - y19_before) < 1.0,
+			"E1 (%v) prepend start: f_019 moved from %.1f to %.1f (scroll=%.1f)", plat, y19_before, y19_after_prepend, sb.scroll.y)
+		testing.expectf(t, abs(sb.scroll.y - 500.0) < 1.0,
+			"E1 (%v) prepend start: expected scroll=500, got %.1f", plat, sb.scroll.y)
+
+		// Case 1d: Patch sections loading below must NOT move the summary list!
+		_ = s7c_answer_all_patches(v, hs, 0, lines = 80)
+		now += 0.02
+		_ = view_render_frame(v, now)
+		y19_after_patch, ok19_p := s7e_find_summary_row_rel_y(v, "src/f_019.odin")
+		testing.expect(t, ok19_p)
+		testing.expectf(t, abs(y19_after_patch - y19_before) < 1.0,
+			"E1 (%v) patch below: f_019 moved from %.1f to %.1f (scroll=%.1f)", plat, y19_before, y19_after_patch, sb.scroll.y)
+		testing.expectf(t, abs(sb.scroll.y - 500.0) < 1.0,
+			"E1 (%v) patch below: expected scroll=500, got %.1f", plat, sb.scroll.y)
+
+		// Case 2: Middle anchored row ITSELF disappears (remove f_019) -> f_020 pinned to top (rel_y = 0)!
+		rem_idx := -1
+		for p, i in files {
+			if p == "src/f_019.odin" {
+				rem_idx = i
+				break
+			}
+		}
+		testing.expect(t, rem_idx >= 0)
+		if rem_idx >= 0 {
+			delete(files[rem_idx])
+			ordered_remove(&files, rem_idx)
+		}
+		s7e_send_uncommitted_list(v, false, files[:])
+		now += 0.02
+		_ = view_render_frame(v, now)
+
+		y20, ok20 := s7e_find_summary_row_rel_y(v, "src/f_020.odin")
+		testing.expect(t, ok20, fmt.tprintf("E1 (%v) remove anchored middle: f_020 must be visible", plat))
+		testing.expectf(t, abs(y20) < 1.0,
+			"E1 (%v) remove anchored middle: expected f_020 pinned at top (rel_y=0), got %.1f (scroll=%.1f)", plat, y20, sb.scroll.y)
+		testing.expect_value(t, v.shell.changes.sticky_section_path, "")
+
+		// Case 3: New-folder rows at end of summary list!
+		folders_2 := []S7e_Folder_Spec{{path = "gen_alpha", count = 120}, {path = "gen_beta", count = 150}}
+		s7e_send_uncommitted_list(v, false, files[:], folders_2)
+		now += 0.02
+		_ = view_render_frame(v, now)
+
+		// Scroll so `gen_alpha` (index == len(files)) is at top with 2dp offset.
+		gen_a_y0 := 4.0 + f32(len(files)) * ui.CHANGES_SUMMARY_ROW_H_DP
+		sb.scroll.y = gen_a_y0 + 2.0
+		sb.scroll_target.y = sb.scroll.y
+		s7c_settle(v, &now, 2)
+
+		y_ga_before, ok_ga := s7e_find_summary_row_rel_y(v, "gen_alpha")
+		testing.expect(t, ok_ga, fmt.tprintf("E1 (%v) folder row: gen_alpha must be visible", plat))
+		testing.expectf(t, abs(y_ga_before - (-2.0)) < 1.0, "E1 (%v) folder row: expected rel_y=-2, got %.1f", plat, y_ga_before)
+
+		// Prepend a file above -> gen_alpha must stay at rel_y = -2!
+		inject_at(&files, 0, strings.clone("src/f_aab.odin"))
+		s7e_send_uncommitted_list(v, false, files[:], folders_2)
+		now += 0.02
+		_ = view_render_frame(v, now)
+		y_ga_after, ok_ga_a := s7e_find_summary_row_rel_y(v, "gen_alpha")
+		testing.expect(t, ok_ga_a)
+		testing.expectf(t, abs(y_ga_after - y_ga_before) < 1.0,
+			"E1 (%v) folder row prepend: gen_alpha moved from %.1f to %.1f", plat, y_ga_before, y_ga_after)
+
+		// Remove gen_alpha -> next surviving folder gen_beta pinned to top (rel_y = 0)!
+		folders_1 := []S7e_Folder_Spec{{path = "gen_beta", count = 150}}
+		s7e_send_uncommitted_list(v, false, files[:], folders_1)
+		now += 0.02
+		_ = view_render_frame(v, now)
+		y_gb, ok_gb := s7e_find_summary_row_rel_y(v, "gen_beta")
+		testing.expect(t, ok_gb)
+		testing.expectf(t, abs(y_gb) < 1.0, "E1 (%v) remove folder: expected gen_beta at top (rel_y=0), got %.1f", plat, y_gb)
+
+		// Remove gen_beta (LAST row of summary list, nothing after it!) -> stay at end of list (last file pinned), do NOT enter diff area!
+		s7e_send_uncommitted_list(v, false, files[:], nil)
+		now += 0.02
+		_ = view_render_frame(v, now)
+		last_file := files[len(files) - 1]
+		y_last, ok_last := s7e_find_summary_row_rel_y(v, last_file)
+		prefix_h := 4.0 + 4.0 + f32(len(files)) * ui.CHANGES_SUMMARY_ROW_H_DP + 1.0
+		testing.expect(t, ok_last, fmt.tprintf("E1 (%v) remove last row: last file %s must stay visible", plat, last_file))
+		testing.expectf(t, abs(y_last) < 1.0, "E1 (%v) remove last row: expected %s at top (rel_y=0), got %.1f", plat, last_file, y_last)
+		testing.expectf(t, sb.scroll.y < prefix_h, "E1 (%v) remove last row: scroll %.1f must stay inside list (< %.1f)", plat, sb.scroll.y, prefix_h)
+		testing.expect_value(t, v.shell.changes.sticky_section_path, "")
+
+		// Case 4: Top inside cut banner above summary list -> scroll position must NOT change!
+		s7e_send_uncommitted_list(v, false, files[:], nil, cut = true)
+		s7c_settle(v, &now, 1)
+		sb.scroll.y = 14.0
+		sb.scroll_target.y = 14.0
+		s7c_settle(v, &now, 2)
+		inject_at(&files, 0, strings.clone("src/f_aac.odin"))
+		inject_at(&files, 0, strings.clone("src/f_aad.odin"))
+		s7e_send_uncommitted_list(v, false, files[:], nil, cut = true)
+		now += 0.02
+		_ = view_render_frame(v, now)
+		testing.expectf(t, abs(sb.scroll.y - 14.0) < 0.5,
+			"E1 (%v) top in cut banner: expected scroll to stay at 14.0, got %.1f", plat, sb.scroll.y)
+
+		// Case 5: Tab switch (Changes -> Files -> Changes) while list changes -> restores + anchors on frame 1!
+		s7e_send_uncommitted_list(v, false, files[:], nil, cut = false)
+		s7c_settle(v, &now, 2)
+		idx25 := -1
+		for p, i in files {
+			if p == "src/f_025.odin" {
+				idx25 = i
+				break
+			}
+		}
+		testing.expect(t, idx25 > 5)
+		sb.scroll.y = 4.0 + f32(idx25) * ui.CHANGES_SUMMARY_ROW_H_DP + 4.0
+		sb.scroll_target.y = sb.scroll.y
+		s7c_settle(v, &now, 2)
+		y25_before, ok25 := s7e_find_summary_row_rel_y(v, "src/f_025.odin")
+		testing.expect(t, ok25 && abs(y25_before - (-4.0)) < 1.0)
+
+		// Switch to Files tab so Changes diff_scroll is pruned (and git.status unsubscribes).
+		ui.panes_open_tab(&v.shell.panes, .Files, 1)
+		s7c_settle(v, &now, 2)
+
+		// Return to Changes tab (re-subscribes git.status; D3 restores saved scroll on frame 1),
+		// then deliver the fresh snap with 3 files prepended above f_025!
+		ui.panes_open_tab(&v.shell.panes, .Changes, 1)
+		now += 0.02
+		v.dirty = true
+		_ = view_render_frame(v, now)
+		inject_at(&files, 0, strings.clone("src/f_tab_0.odin"))
+		inject_at(&files, 0, strings.clone("src/f_tab_1.odin"))
+		inject_at(&files, 0, strings.clone("src/f_tab_2.odin"))
+		s7e_send_uncommitted_list(v, true, files[:], nil, cut = false)
+		testing.expect_value(t, len(v.store.git_changed_files), len(files))
+		now += 0.02
+		_ = view_render_frame(v, now)
+		y25_after, ok25_a := s7e_find_summary_row_rel_y(v, "src/f_025.odin")
+		testing.expect(t, ok25_a, fmt.tprintf("E1 (%v) tab return: f_025 must be visible", plat))
+		testing.expectf(t, abs(y25_after - y25_before) < 1.0,
+			"E1 (%v) tab return: expected f_025 at rel_y=%.1f, got %.1f", plat, y25_before, y25_after)
+
+		// Also test tab switch when the anchored summary row ITSELF disappears while on Files tab!
+		ui.panes_open_tab(&v.shell.panes, .Files, 1)
+		s7c_settle(v, &now, 2)
+		ui.panes_open_tab(&v.shell.panes, .Changes, 1)
+		now += 0.02
+		v.dirty = true
+		_ = view_render_frame(v, now)
+		rem25 := -1
+		for p, i in files {
+			if p == "src/f_025.odin" {
+				rem25 = i
+				break
+			}
+		}
+		if rem25 >= 0 {
+			delete(files[rem25])
+			ordered_remove(&files, rem25)
+		}
+		s7e_send_uncommitted_list(v, true, files[:], nil, cut = false)
+		testing.expect_value(t, len(v.store.git_changed_files), len(files))
+		now += 0.02
+		_ = view_render_frame(v, now)
+		y26_after, ok26_a := s7e_find_summary_row_rel_y(v, "src/f_026.odin")
+		testing.expect(t, ok26_a, fmt.tprintf("E1 (%v) tab return deleted row: f_026 must be visible", plat))
+		testing.expectf(t, abs(y26_after) < 1.0,
+			"E1 (%v) tab return deleted row: expected f_026 at rel_y=0, got %.1f", plat, y26_after)
+
+		// Zero idle frames after settling.
+		for _ in 0 ..< 15 {
+			now += 0.05
+			if !view_render_frame(v, now) do break
+		}
+		testing.expect(t, !view_render_frame(v, now + 0.5), "E1: must produce 0 idle frames after settling")
+	}
+}
+
+// E2: When a non-unique row in the middle region has 0 matching adjacent rows, it must be treated
+// as not found and fall back to the next surviving row instead of jumping to an unrelated identical
+// row elsewhere in the patch. Applies equally to the anchored row and every subsequent row.
+@(test)
+test_s7e_e2_deleted_repeated_row_falls_back_to_next_row :: proc(t: ^testing.T) {
+	for plat in ([?]proto.Platform_Kind{.MacOS, .Windows}) {
+		for lay in ([?]ui.Changes_Diff_Layout{.Unified, .Split}) {
+			eng, v, hs := s7b_setup_changes_view(plat, .En, 1200, 600)
+			defer s7a_teardown(eng, v, hs)
+
+			now := 2.0
+			ui.shell_set_changes_layout(&v.shell, lay)
+
+			// Build 60 blocks of 3 lines: unique fn_NNN, "}", unique end_NNN (so `}` has unique neighbors!).
+			base_lines := make([dynamic]string, 0, 180, context.temp_allocator)
+			for i in 0 ..< 60 {
+				append(&base_lines, fmt.tprintf("fn_begin_%03d() {{", i))
+				append(&base_lines, "}")
+				append(&base_lines, fmt.tprintf("fn_after_%03d()", i))
+			}
+
+			s7c_send_snap(v, 1, add = len(base_lines))
+			s7c_settle(v, &now)
+			idx := 0
+			cids, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", base_lines[:]))
+			}
+			s7c_settle(v, &now)
+
+			sb := s7b_find_diff_scroll(v)
+			testing.expect(t, sb != nil)
+			if sb == nil do continue
+
+			// Case 1: Anchor on `}` of block 25, then delete that `}` AND insert 1 line at top & bottom
+			// so the entire body is in the middle region! Must fall back to `fn_after_025()`, NOT jump to another `}`!
+			sb.scroll.y = 1520.0
+			sb.scroll_target.y = 1520.0
+			s7c_settle(v, &now)
+			b25_y, ok_b25 := s7d_find_diff_line_rel_y(v, "fn_begin_025() {")
+			testing.expect(t, ok_b25)
+			if !ok_b25 do continue
+			sb.scroll.y = sb.scroll.y + (b25_y - 32.0) + 20.0 // puts `}` (line 76) at sticky bottom (32dp)
+			sb.scroll_target.y = sb.scroll.y
+			s7c_settle(v, &now)
+
+			a25_before, ok_a25 := s7d_find_diff_line_rel_y(v, "fn_after_025()")
+			testing.expect(t, ok_a25)
+			// Verify `}` is indeed anchored (patch_row_idx = 1 + 76 = 77).
+			testing.expect_value(t, int(v.shell.changes.anchor.patch_row_idx), 77)
+
+			upd1 := make([dynamic]string, 0, len(base_lines) + 2, context.temp_allocator)
+			append(&upd1, "top_shift_0()")
+			for ln, li in base_lines {
+				if li == 76 do continue // delete the anchored `}`!
+				append(&upd1, ln)
+			}
+			append(&upd1, "bot_shift_0()")
+
+			s7c_send_replace(v, 1, add = len(upd1))
+			s7c_settle(v, &now, 1)
+			cids2, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids2 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", upd1[:]))
+			}
+			now += 0.02
+			_ = view_render_frame(v, now)
+
+			// `fn_after_025()` must move up by exactly 1 line (from ~52dp to ~32dp), NOT jump away!
+			a25_after, ok_a25_a := s7d_find_diff_line_rel_y(v, "fn_after_025()")
+			testing.expect(t, ok_a25_a, fmt.tprintf("E2 (%v/%v) case 1: fn_after_025 vanished (jumped to wrong `}`!)", plat, lay))
+			testing.expectf(t, abs(a25_after - (a25_before - 20.0)) < 2.0,
+				"E2 (%v/%v) case 1: expected fn_after_025 at y=%.1f, got %.1f", plat, lay, a25_before - 20.0, a25_after)
+
+			// Case 2: Row appears TWICE in old middle (line 10 & line 50) and ONCE in new middle (line 10 deleted,
+			// line 50's neighbors edited so score == 0). Must NOT jump 40 lines down to line 50!
+			dup2_old := make([dynamic]string, 0, 120, context.temp_allocator)
+			for i in 0 ..< 100 {
+				if i == 30 || i == 70 {
+					append(&dup2_old, "rare_dup_token()")
+				} else {
+					append(&dup2_old, fmt.tprintf("case2_row_%03d", i))
+				}
+			}
+			s7c_send_replace(v, 1, add = len(dup2_old))
+			s7c_settle(v, &now, 1)
+			cids3, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids3 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", dup2_old[:]))
+			}
+			s7c_settle(v, &now)
+
+			// Scroll so line 30 ("rare_dup_token()") is right at sticky bottom (32dp).
+			sb.scroll.y = 600.0
+			sb.scroll_target.y = 600.0
+			s7c_settle(v, &now)
+			r29_y, ok_r29 := s7d_find_diff_line_rel_y(v, "case2_row_029")
+			testing.expect(t, ok_r29)
+			if !ok_r29 do continue
+			sb.scroll.y = sb.scroll.y + (r29_y - 32.0) + 20.0
+			sb.scroll_target.y = sb.scroll.y
+			s7c_settle(v, &now)
+			r31_before, ok_r31 := s7d_find_diff_line_rel_y(v, "case2_row_031")
+			testing.expect(t, ok_r31)
+			testing.expect_value(t, int(v.shell.changes.anchor.patch_row_idx), 31) // 1 + 30
+
+			// Delete line 30 AND change neighbors of line 70 (69 & 71) + shift top/bot so all is in middle!
+			dup2_new := make([dynamic]string, 0, 120, context.temp_allocator)
+			append(&dup2_new, "case2_top_ins")
+			for ln, li in dup2_old {
+				if li == 30 do continue
+				if li == 69 {
+					append(&dup2_new, "case2_edited_69")
+				} else if li == 71 {
+					append(&dup2_new, "case2_edited_71")
+				} else {
+					append(&dup2_new, ln)
+				}
+			}
+			append(&dup2_new, "case2_bot_ins")
+
+			s7c_send_replace(v, 1, add = len(dup2_new))
+			s7c_settle(v, &now, 1)
+			cids4, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids4 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", dup2_new[:]))
+			}
+			now += 0.02
+			_ = view_render_frame(v, now)
+
+			r31_after, ok_r31_a := s7d_find_diff_line_rel_y(v, "case2_row_031")
+			testing.expect(t, ok_r31_a, fmt.tprintf("E2 (%v/%v) case 2: case2_row_031 vanished (jumped to line 70!)", plat, lay))
+			testing.expectf(t, abs(r31_after - (r31_before - 20.0)) < 2.0,
+				"E2 (%v/%v) case 2: expected case2_row_031 at y=%.1f, got %.1f", plat, lay, r31_before - 20.0, r31_after)
+
+			// Case 3: Deleted anchor followed by 6 deleted repeated rows + surviving repeated `}` (whose next row survived).
+			// Includes a closer unrelated `}` ABOVE idx 40 so distance tie-break would jump backward if E2 were missing!
+			c3_old := make([dynamic]string, 0, 120, context.temp_allocator)
+			for i in 0 ..< 40 {
+				if i == 37 {
+					append(&c3_old, "}")
+				} else {
+					append(&c3_old, fmt.tprintf("c3_head_%02d", i))
+				}
+			}
+			append(&c3_old, "}") // idx 40 (anchor, deleted)
+			append(&c3_old, "")  // idx 41 (deleted)
+			append(&c3_old, "}") // idx 42 (deleted)
+			append(&c3_old, "")  // idx 43 (deleted)
+			append(&c3_old, "}") // idx 44 (deleted)
+			append(&c3_old, "")  // idx 45 (deleted)
+			append(&c3_old, "}") // idx 46 (SURVIVES, followed by c3_tail_00!)
+			for i in 0 ..< 50 {
+				append(&c3_old, fmt.tprintf("c3_tail_%02d", i))
+				if i % 4 == 0 {
+					append(&c3_old, "}")
+					append(&c3_old, "")
+				}
+			}
+			s7c_send_replace(v, 1, add = len(c3_old))
+			s7c_settle(v, &now, 1)
+			cids5, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids5 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", c3_old[:]))
+			}
+			s7c_settle(v, &now)
+
+			sb.scroll.y = 800.0
+			sb.scroll_target.y = 800.0
+			s7c_settle(v, &now)
+			h39_y, ok_h39 := s7d_find_diff_line_rel_y(v, "c3_head_39")
+			testing.expect(t, ok_h39)
+			if !ok_h39 do continue
+			sb.scroll.y = sb.scroll.y + (h39_y - 32.0) + 20.0 // anchors idx 40 (`}`) at sticky bottom (32dp)
+			sb.scroll_target.y = sb.scroll.y
+			s7c_settle(v, &now)
+			testing.expect_value(t, int(v.shell.changes.anchor.patch_row_idx), 41) // 1 + 40
+
+			// Delete idx 40..45 (6 repeated rows!), keep idx 46 (`}`) + c3_tail_00! Shift top & bot so middle runs.
+			c3_new := make([dynamic]string, 0, len(c3_old), context.temp_allocator)
+			append(&c3_new, "c3_top_ins")
+			for ln, li in c3_old {
+				if li >= 40 && li <= 45 do continue
+				append(&c3_new, ln)
+			}
+			append(&c3_new, "c3_bot_ins")
+
+			s7c_send_replace(v, 1, add = len(c3_new))
+			s7c_settle(v, &now, 1)
+			cids6, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids6 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", c3_new[:]))
+			}
+			now += 0.02
+			_ = view_render_frame(v, now)
+
+			// Surviving idx 46 (`}`) is now at index 41 in c3_new (patch_row_idx = 42), right above c3_tail_00!
+			// So `c3_tail_00` sits at y = 32 + 20 = 52dp!
+			t0_y, ok_t0 := s7d_find_diff_line_rel_y(v, "c3_tail_00")
+			testing.expect(t, ok_t0, fmt.tprintf("E2 (%v/%v) case 3: c3_tail_00 vanished!", plat, lay))
+			testing.expectf(t, abs(t0_y - 52.0) < 2.0,
+				"E2 (%v/%v) case 3: expected c3_tail_00 at y=52dp (below surviving `}`), got %.1f", plat, lay, t0_y)
+
+			// Case 4: Truly UNIQUE row in both old and new middle whose BOTH neighbors changed still matches itself!
+			u_old := make([dynamic]string, 0, 100, context.temp_allocator)
+			for i in 0 ..< 80 do append(&u_old, fmt.tprintf("u4_row_%03d", i))
+			s7c_send_replace(v, 1, add = len(u_old))
+			s7c_settle(v, &now, 1)
+			cids7, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids7 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", u_old[:]))
+			}
+			s7c_settle(v, &now)
+
+			sb.scroll.y = 700.0
+			sb.scroll_target.y = 700.0
+			s7c_settle(v, &now)
+			u35_y, ok_u35 := s7d_find_diff_line_rel_y(v, "u4_row_035")
+			testing.expect(t, ok_u35)
+			if !ok_u35 do continue
+			sb.scroll.y = sb.scroll.y + (u35_y - 32.0) // anchor directly on unique u4_row_035 at 32dp
+			sb.scroll_target.y = sb.scroll.y
+			s7c_settle(v, &now)
+
+			u_new := make([dynamic]string, 0, 105, context.temp_allocator)
+			append(&u_new, "u4_top_ins_0", "u4_top_ins_1", "u4_top_ins_2")
+			for ln, li in u_old {
+				if li == 34 {
+					append(&u_new, "u4_edited_prev")
+				} else if li == 36 {
+					append(&u_new, "u4_edited_next")
+				} else {
+					append(&u_new, ln)
+				}
+			}
+			append(&u_new, "u4_bot_ins")
+
+			s7c_send_replace(v, 1, add = len(u_new))
+			s7c_settle(v, &now, 1)
+			cids8, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids8 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", u_new[:]))
+			}
+			now += 0.02
+			_ = view_render_frame(v, now)
+
+			u35_after, ok_u35_a := s7d_find_diff_line_rel_y(v, "u4_row_035")
+			testing.expect(t, ok_u35_a, fmt.tprintf("E2 (%v/%v) case 4: unique row u4_row_035 vanished", plat, lay))
+			testing.expectf(t, abs(u35_after - 32.0) < 2.0,
+				"E2 (%v/%v) case 4: expected unique row u4_row_035 pinned at 32dp, got %.1f", plat, lay, u35_after)
+		}
+	}
 }
