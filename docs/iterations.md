@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）与 S4 收尾（`7eea7fc`、`579272a`）的代码已完成。S1–S4 仅差真机验收。S5–S7 与 SD 未开始。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）与 S4 收尾（`7eea7fc`、`579272a`）的代码已完成。S1–S4 仅差真机验收。S5 进行中，S6、S7 与 SD 未开始。
 > **基线**：代码基于 `579272a`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -990,7 +990,22 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 - [ ] 正文、代码与 Diff 支持拖选、双击选词、`Ctrl/Cmd+C`。
 - [ ] 在底部时跟随新内容；上滚后停止跟随，显示"回到底部"。
 
-**完成标准**：流式输出一段含未闭合代码块、嵌套列表与长链接的回复，布局不跳动；120 Hz 下帧耗时不超过 8.3 ms；输出结束后不再请求帧。
+S5 分四轮：S5-A 拆分文件，S5-B Markdown，S5-C 贴底跟随与表格，S5-D 选区与复制；之后按审查结果收尾。
+
+#### S5-A 拆分 `board_coding.odin`
+
+只搬移代码，不改任何行为。这一轮单独提交，不带其他改动。
+
+- [ ] **A1 拆分** — `odin/src/ui/board_coding.odin`
+  - `board_chat.odin`：`anchor_matches_transcript_entry`、`build_chat_pane`、`build_composer_widget`、`build_quoted_reply`、`build_transcript_entry_box`。
+  - `board_review.odin`：`changes_status_badge`、`strip_trailing_sep`、`files_can_go_up`、`files_parent_path`、`format_file_size`、`build_changes_pane`、`build_files_pane`、`build_code_line`。
+  - `board_coding.odin` 保留两边共用的 `build_pane_state_view`、`build_pane_notice_banner`，以及 `build_terminals_pane`、`build_summary_pane`、`build_session_settings_pane`。
+  - 过程正文逐字搬移，不改名、不改顺序、不顺手整理。每个文件的开头注释只说自己的内容，`import` 只留用到的。
+  - `build_composer_widget` 仍归 S6 改，S5 不动它的行为。
+- [ ] **A2 文档** — 附录 D 里 `board_coding.odin` 的四行改成拆分后的文件名：对话在 `board_chat.odin`，审阅在 `board_review.odin`，其余两行不变。
+- [ ] **A3 验收**：`visual-review` 的全部 PNG 与拆分前逐字节相同；单测数量不变。
+
+**完成标准**（S5 整体）：流式输出一段含未闭合代码块、嵌套列表与长链接的回复，布局不跳动；120 Hz 下帧耗时不超过 8.3 ms；输出结束后不再请求帧。
 
 ### S6 输入体验
 
