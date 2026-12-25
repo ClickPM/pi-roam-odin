@@ -2,7 +2,7 @@
 // upstream's. The S3 frames here are the shared fixtures the Odin parser is tested on.
 
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT, type SessionId } from "@earendil-works/pi-roam/v1";
@@ -671,6 +671,101 @@ describe("the data plane on a real Pi", () => {
 			assert.deepEqual(dock.snap.subagents, { total: 0, running: 0, failed: 0 });
 			assert.equal(dock.snap.elevations, 0);
 			dock.close();
+		});
+	});
+
+	it("searches files, sends file mentions without leaking body into entry text, and reports unreadMentions (S6-C C4)", async () => {
+		const secretBody = "SECRET_MENTION_FILE_BODY_9911";
+		await withPi(["Ready.", "Read it.", "Missing file noted."], async ({ ann }) => {
+			const session = await answered(ann, "Hello");
+			const folder = await folderOf(ann, session);
+			await mkdir(join(folder, "src"), { recursive: true });
+			await writeFile(join(folder, "notes.txt"), `${secretBody}\n`);
+			await writeFile(join(folder, "src", "main.odin"), "package main\n");
+			await writeFile(join(folder, "gone.txt"), "will be removed\n");
+
+			// 1. Search finds both files and directories; verify fixture with sanitized machine & folder path.
+			const searchAllFrame = await ann.tryCall("files.search", { session, query: "" });
+			assert.equal(searchAllFrame.kind, "result", `${searchAllFrame.code} ${searchAllFrame.message}`);
+			const searchAll = searchAllFrame.data as {
+				readonly files: readonly {
+					readonly label: string;
+					readonly machine: string;
+					readonly path: string;
+					readonly kind: "file" | "directory";
+				}[];
+			};
+			const notesItem = searchAll.files.find((f) => f.label === "notes.txt");
+			const srcDir = searchAll.files.find((f) => f.label === "src/" && f.kind === "directory");
+			const goneItem = searchAll.files.find((f) => f.label === "gone.txt");
+			assert.ok(notesItem !== undefined, `expected notes.txt in ${JSON.stringify(searchAll.files)}`);
+			assert.ok(srcDir !== undefined, `expected src/ directory in ${JSON.stringify(searchAll.files)}`);
+			assert.ok(goneItem !== undefined, `expected gone.txt in ${JSON.stringify(searchAll.files)}`);
+			assert.equal(notesItem.path, join(folder, "notes.txt"));
+			assert.equal(srcDir.path, join(folder, "src"));
+
+			await matchesFixture(
+				"files.search.json",
+				searchAllFrame,
+				{
+					[folder]: "/work",
+					[notesItem.machine]: "mach_live",
+				},
+				{ callId: "c1" },
+			);
+
+			// 2. Send a message mentioning an existing file: entry text stays verbatim, no file body, no unreadMentions.
+			const transcript = await ann.sub("transcript.entries", { session });
+			const msg1 = "Please check @notes.txt today";
+			const at1 = msg1.indexOf("@notes.txt");
+			assert.deepEqual(
+				await ann.call("transcript.send", {
+					session,
+					text: msg1,
+					mentions: [{ at: at1, label: notesItem.label, machine: notesItem.machine, path: notesItem.path }],
+				}),
+				{ ok: true },
+			);
+			const u1 = await transcript.op("upsert_entry", ({ entry }) => entry.role === "user" && entry.text === msg1);
+			assert.equal(u1.entry.text, msg1);
+			assert.ok(!u1.entry.text.includes(secretBody));
+			assert.equal(u1.entry.unreadMentions, undefined);
+			await transcript.op("upsert_entry", ({ entry }) => entry.role === "assistant" && entry.text === "Read it.");
+			await transcript.op("set_run", ({ run }) => run === "idle");
+			transcript.close();
+
+			// 3. Delete gone.txt and mention it: entry carries unreadMentions: ["gone.txt"].
+			await unlink(join(folder, "gone.txt"));
+			const t2 = await ann.sub("transcript.entries", { session });
+			const msg2 = "Also inspect @gone.txt please";
+			const at2 = msg2.indexOf("@gone.txt");
+			assert.deepEqual(
+				await ann.call("transcript.send", {
+					session,
+					text: msg2,
+					mentions: [{ at: at2, label: goneItem.label, machine: goneItem.machine, path: goneItem.path }],
+				}),
+				{ ok: true },
+			);
+			const u2 = await t2.op("upsert_entry", ({ entry }) => entry.role === "user" && entry.text === msg2);
+			assert.deepEqual(u2.entry.unreadMentions, ["gone.txt"]);
+			await t2.op("upsert_entry", ({ entry }) => entry.role === "assistant" && entry.text === "Missing file noted.");
+			await t2.op("set_run", ({ run }) => run === "idle");
+			t2.close();
+
+			const fresh = await ann.sub("transcript.entries", { session });
+			assert.equal(fresh.snap.run, "idle");
+			const names: Record<string, string> = { [session]: "ses_live" };
+			fresh.snap.entries.forEach(({ id }, i) => {
+				names[id] = `entry_live_${i + 1}`;
+			});
+			await matchesFixture("transcript.entries.mentions.json", fresh.frame, names, {
+				subId: "s2",
+				createdAt: 1_766_563_100_000,
+				contextTokens: 320,
+				cacheHitRate: 0.5,
+			});
+			fresh.close();
 		});
 	});
 });

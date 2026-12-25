@@ -175,9 +175,24 @@ Transcript_Entry :: struct {
 	tool_name:        string,
 	tool_status:      string,
 	author:           string,
+	unread_mentions:  [dynamic]string,
 	created_at_ms:    i64,
 	content_version:  u64, // Odin-only monotonic revision incremented on text change or replace
 	thinking_version: u64, // Odin-only monotonic revision incremented on thinking change or replace
+}
+
+File_Search_Item :: struct {
+	label:   string,
+	machine: string,
+	path:    string,
+	is_dir:  bool, // kind == "directory"
+}
+
+Send_Mention :: struct {
+	at:      int, // UTF-16 offset of '@' in sent text
+	label:   string,
+	machine: string,
+	path:    string,
 }
 
 Queued_Input :: struct {
@@ -514,6 +529,7 @@ Pending_Call_Kind :: enum {
 	Archive_Session,
 	Inbox_Respond,
 	Files_Read,
+	Files_Search,
 	Terminals_Create,
 	Terminals_Close,
 	Settings_Toggle_Plugin,
@@ -604,6 +620,8 @@ Stream_Event :: struct {
 	call_returned:        []string, // returned queued texts for .Stop_Run result (temp-allocated)
 	call_stop_error:      string,   // stopError for .Stop_Run result when abort failed after withdrawing
 	call_restart_needed:  bool,
+	call_search_files:    []File_Search_Item, // temp-allocated items for .Files_Search result
+	call_search_partial:  bool,               // partial: true for .Files_Search result
 	created_id:           string,
 	created_route:        string,
 	error_code:           string,
@@ -2017,6 +2035,28 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 					if se := get_str(data_obj, "stopError"); len(se) > 0 {
 						ev.call_stop_error = strings.clone(se, context.temp_allocator)
 					}
+				case .Files_Search:
+					if fv, has_f := data_obj["files"]; has_f {
+						if arr, is_arr := fv.(json.Array); is_arr && len(arr) > 0 {
+							items := make([dynamic]File_Search_Item, 0, len(arr), context.temp_allocator)
+							for item in arr {
+								if io, is_io := item.(json.Object); is_io {
+									lbl := get_str(io, "label")
+									mach := get_str(io, "machine")
+									pth := get_str(io, "path")
+									if len(lbl) == 0 || len(mach) == 0 || len(pth) == 0 do continue
+									append(&items, File_Search_Item{
+										label   = strings.clone(lbl, context.temp_allocator),
+										machine = strings.clone(mach, context.temp_allocator),
+										path    = strings.clone(pth, context.temp_allocator),
+										is_dir  = get_str(io, "kind") == "directory",
+									})
+								}
+							}
+							ev.call_search_files = items[:]
+						}
+					}
+					ev.call_search_partial = get_bool(data_obj, "partial")
 				case .Session_Set_Model, .Session_Compact, .Sessions_Rename:
 					// Q2: Result only confirms server acceptance; store updates wait for topic pushes.
 				}
@@ -2058,8 +2098,10 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 			s.open_file_status = .Failed
 			replace_str(&s.open_file_error, len(message) > 0 ? message : code)
 		}
-		err_str := fmt.tprintf("%s: %s", code, message)
-		replace_str(&s.last_error, err_str)
+		if !(call_kind == .Files_Search && code == "cancelled") {
+			err_str := fmt.tprintf("%s: %s", code, message)
+			replace_str(&s.last_error, err_str)
+		}
 		ev.kind = .Call_Error
 		ev.sub_id = strings.clone(sub_id, context.temp_allocator)
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
@@ -3087,7 +3129,7 @@ build_unsub :: proc(sub_id: string, allocator := context.allocator) -> string {
 	return strings.to_string(b)
 }
 
-build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, mode: Send_Mode, send_seq: u64 = 0, allocator := context.allocator) -> string {
+build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, mode: Send_Mode, send_seq: u64 = 0, mentions: []Send_Mention = nil, allocator := context.allocator) -> string {
 	call_id := next_call_id(s, .Send_Message, text = text, target_is_new = false, target_id = session_id, send_seq = send_seq)
 	defer delete(call_id)
 
@@ -3101,6 +3143,38 @@ build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, m
 	write_json_string(&b, text)
 	strings.write_string(&b, `,"mode":`)
 	write_json_string(&b, send_mode_to_protocol(mode))
+	if len(mentions) > 0 {
+		strings.write_string(&b, `,"mentions":[`)
+		for m, i in mentions {
+			if i > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"at":`)
+			fmt.sbprintf(&b, "%d", m.at)
+			strings.write_string(&b, `,"label":`)
+			write_json_string(&b, m.label)
+			strings.write_string(&b, `,"machine":`)
+			write_json_string(&b, m.machine)
+			strings.write_string(&b, `,"path":`)
+			write_json_string(&b, m.path)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_byte(&b, ']')
+	}
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_files_search :: proc(s: ^Stream_Store, session_id, query: string, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Files_Search, target_id = session_id)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"files.search","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"query":`)
+	write_json_string(&b, query)
 	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
 }
@@ -3521,15 +3595,26 @@ parse_session_obj :: proc(o: json.Object) -> Session_Row {
 
 @(private)
 parse_entry_obj :: proc(o: json.Object) -> Transcript_Entry {
+	unread: [dynamic]string
+	if uv, has_u := o["unreadMentions"]; has_u {
+		if arr, is_arr := uv.(json.Array); is_arr && len(arr) > 0 {
+			for item in arr {
+				if sv, is_s := item.(json.String); is_s && len(sv) > 0 {
+					append(&unread, strings.clone(string(sv)))
+				}
+			}
+		}
+	}
 	return Transcript_Entry{
-		id            = strings.clone(get_str(o, "id")),
-		role          = strings.clone(get_str(o, "role")),
-		text          = strings.clone(get_str(o, "text")),
-		thinking      = strings.clone(get_str(o, "thinking")),
-		tool_name     = strings.clone(get_str(o, "toolName")),
-		tool_status   = strings.clone(get_str(o, "toolStatus")),
-		author        = strings.clone(get_str(o, "author")),
-		created_at_ms = get_i64(o, "createdAt"),
+		id              = strings.clone(get_str(o, "id")),
+		role            = strings.clone(get_str(o, "role")),
+		text            = strings.clone(get_str(o, "text")),
+		thinking        = strings.clone(get_str(o, "thinking")),
+		tool_name       = strings.clone(get_str(o, "toolName")),
+		tool_status     = strings.clone(get_str(o, "toolStatus")),
+		author          = strings.clone(get_str(o, "author")),
+		unread_mentions = unread,
+		created_at_ms   = get_i64(o, "createdAt"),
 	}
 }
 
@@ -4094,6 +4179,9 @@ free_transcript_entry :: proc(e: ^Transcript_Entry) {
 	free_str(&e.tool_name)
 	free_str(&e.tool_status)
 	free_str(&e.author)
+	for &um in e.unread_mentions do free_str(&um)
+	delete(e.unread_mentions)
+	e.unread_mentions = nil
 }
 
 @(private)

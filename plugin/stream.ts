@@ -57,6 +57,7 @@ import {
 	FolderListing,
 	type FolderRead,
 } from "@earendil-works/pi-roam/v1/files";
+import * as HarnessV1 from "@earendil-works/pi-roam/v1/harness";
 import {
 	type ConversationKey,
 	INPUT_ENTRY,
@@ -119,6 +120,8 @@ import {
 	diffTerminalsSnapshot,
 	diffTranscriptSnapshot,
 	errorFrameFromThrown,
+	FILES_SEARCH_RESULTS_MAX,
+	type FileSearchItem,
 	type FilesTreeSnap,
 	type FileTreeEntry,
 	type GitChangedFile,
@@ -168,6 +171,7 @@ import {
 	type TranscriptEntriesSnap,
 	type TranscriptEntry,
 	type TranscriptUsage,
+	validateAndSplitTranscriptMentions,
 } from "./protocol.ts";
 
 /** Minimal WebSocket handle surface (`ws` / Chord `WebSocketHandle`) so stream sessions are unit-testable. */
@@ -235,6 +239,7 @@ export async function handleOdinStream(
 		readonly isBinary: boolean;
 	}> = [];
 	const subs = new Map<string, { readonly abort: AbortController; cleanup: (() => void) | undefined }>();
+	let activeFileSearch: { readonly callId: string; readonly abort: AbortController } | undefined;
 
 	const sendFrame = (frame: ServerFrame): void => {
 		if (closed || socket.readyState !== socket.OPEN) return;
@@ -255,6 +260,10 @@ export async function handleOdinStream(
 		if (closed) return;
 		closed = true;
 		connAbort.abort();
+		if (activeFileSearch !== undefined) {
+			activeFileSearch.abort.abort();
+			activeFileSearch = undefined;
+		}
 		for (const subId of [...subs.keys()]) {
 			stopSubscription(subId);
 		}
@@ -319,6 +328,32 @@ export async function handleOdinStream(
 				return;
 			}
 			case "call": {
+				if (frame.method === "files.search") {
+					if (activeFileSearch !== undefined) {
+						const prev = activeFileSearch;
+						activeFileSearch = undefined;
+						prev.abort.abort();
+						sendFrame(
+							makeErrorFrame("cancelled", "File search superseded by a newer query.", { callId: prev.callId }),
+						);
+					}
+					const searchAbort = new AbortController();
+					const entry = { callId: frame.callId, abort: searchAbort };
+					activeFileSearch = entry;
+					void backend
+						.call("files.search", frame.params as CallParamsMap["files.search"], searchAbort.signal)
+						.then((result) => {
+							if (activeFileSearch === entry) activeFileSearch = undefined;
+							if (connAbort.signal.aborted || searchAbort.signal.aborted) return;
+							sendFrame({ kind: "result", callId: frame.callId, data: result });
+						})
+						.catch((error: unknown) => {
+							if (activeFileSearch === entry) activeFileSearch = undefined;
+							if (connAbort.signal.aborted || searchAbort.signal.aborted) return;
+							sendFrame(errorFrameFromThrown(error, { callId: frame.callId }));
+						});
+					return;
+				}
 				void backend
 					.call(frame.method, frame.params, connAbort.signal)
 					.then((result) => {
@@ -575,6 +610,12 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 					});
 				case "files.read":
 					return (await callFilesRead(ctx, callCtx, params as CallParamsMap["files.read"])) as CallResultMap[M];
+				case "files.search":
+					return (await callFilesSearch(
+						ctx,
+						callCtx,
+						params as CallParamsMap["files.search"],
+					)) as CallResultMap[M];
 				case "terminals.create":
 					return (await callTerminalsCreate(
 						ctx,
@@ -1096,11 +1137,13 @@ export function buildTranscriptSnapshot(
 			case ChatEntry.kind: {
 				const parsed = extractUserTextAndTime(record);
 				const author = authorNameOf(record);
+				const unreadMentions = unreadMentionsOf(record);
 				entries.push({
 					id: `entry_${record.id}`,
 					role: "user",
 					text: parsed.text,
 					...(author !== undefined ? { author } : {}),
+					...(unreadMentions !== undefined ? { unreadMentions } : {}),
 					createdAt: parsed.createdAt,
 				});
 				break;
@@ -1312,6 +1355,34 @@ function mapLiveRunState(live: LiveState | undefined): RunKind {
 		return live.runFailure.reason === "aborted" ? "stopped" : "failed";
 	}
 	return "idle";
+}
+
+type SentMentionLike = {
+	readonly label?: unknown;
+	readonly outcome?: unknown;
+};
+
+/**
+ * Labels of mentions the agent could not read (`unavailable` or `failed`), deduplicated in appearance order.
+ * Reads `inputMentions` dynamically from `@earendil-works/pi-roam/v1/harness` so 1.10.0 stays compatible.
+ */
+function unreadMentionsOf(record: EntryRecord): readonly string[] | undefined {
+	if (record.kind !== INPUT_ENTRY) return undefined;
+	const fn = (HarnessV1 as Readonly<Record<string, unknown>>).inputMentions as
+		| ((entry: EntryRecord) => readonly SentMentionLike[])
+		| undefined;
+	const mentions = typeof fn === "function" ? fn(record) : undefined;
+	if (!Array.isArray(mentions) || mentions.length === 0) return undefined;
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const item of mentions) {
+		if (item?.outcome !== "unavailable" && item?.outcome !== "failed") continue;
+		if (typeof item.label !== "string" || item.label === "") continue;
+		if (seen.has(item.label)) continue;
+		seen.add(item.label);
+		out.push(item.label);
+	}
+	return out.length > 0 ? out : undefined;
 }
 
 function extractUserTextAndTime(record: EntryRecord): { readonly text: string; readonly createdAt: number } {
@@ -1929,6 +2000,7 @@ async function subscribeSessionDock(
 							publish();
 							return;
 						}
+						const prevRaw = rawSubagents;
 						const nextRaw = summarizeSubagents(call.value.rows);
 						rawSubagents = nextRaw;
 						if (nextRaw.running > 0 || nextRaw.total === 0) {
@@ -1938,14 +2010,21 @@ async function subscribeSessionDock(
 							return;
 						}
 						if ((displayedSubagents?.running ?? 0) > 0) {
-							clearSettleTimer();
-							settleTimer = setTimeout(() => {
-								settleTimer = undefined;
-								if (bag.closed || subCtx.abortSignal?.aborted) return;
-								displayedSubagents = rawSubagents;
-								publish();
-							}, SUBAGENTS_SETTLE_MS);
-							settleTimer.unref?.();
+							const countsChanged =
+								prevRaw === undefined ||
+								prevRaw.total !== nextRaw.total ||
+								prevRaw.running !== nextRaw.running ||
+								prevRaw.failed !== nextRaw.failed;
+							if (settleTimer === undefined || countsChanged) {
+								clearSettleTimer();
+								settleTimer = setTimeout(() => {
+									settleTimer = undefined;
+									if (bag.closed || subCtx.abortSignal?.aborted) return;
+									displayedSubagents = rawSubagents;
+									publish();
+								}, SUBAGENTS_SETTLE_MS);
+								settleTimer.unref?.();
+							}
 							return;
 						}
 						clearSettleTimer();
@@ -4333,9 +4412,17 @@ async function callTranscriptSend(
 		}
 		const whenBusy: WhenBusy = params.mode === "steer" ? "steer" : "followUp";
 		const to: SendTo | undefined = params.mode === "chat" ? "people" : undefined;
+		let parts: readonly unknown[] = [params.text];
+		if (params.mentions !== undefined && params.mentions.length > 0) {
+			const split = validateAndSplitTranscriptMentions(params.text, params.mentions);
+			if (!split.ok) {
+				throw invalid("args", split.message);
+			}
+			parts = split.parts;
+		}
 		await sender.submit(
 			{
-				parts: [params.text],
+				parts: parts as Parameters<typeof sender.submit>[0]["parts"],
 				whenBusy,
 				...(to !== undefined ? { to } : {}),
 				requestId: uuidv7(),
@@ -4816,6 +4903,66 @@ async function callFilesRead(
 			binary: false,
 			size: res.size,
 			...(truncated ? { truncated: true } : {}),
+		};
+	} finally {
+		filesRef.release();
+	}
+}
+
+type FilesSearchFound = {
+	readonly files: readonly {
+		readonly path: string;
+		readonly kind: "file" | "directory";
+		readonly score?: number;
+	}[];
+	readonly partial: boolean;
+};
+
+type FilesSearchCapable = {
+	readonly search?: (
+		args: { readonly folder: TypedPath; readonly query: string },
+		callCtx: Context,
+	) => Promise<FilesSearchFound>;
+};
+
+async function callFilesSearch(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["files.search"],
+): Promise<CallResultMap["files.search"]> {
+	const session = asSessionId(params.session);
+	const location = await resolveSessionLocation(ctx, callCtx, session);
+	if (location === null) {
+		return { files: [] };
+	}
+
+	const filesRef = await ctx.get(Files, { workspace: session, machine: location.machine });
+	try {
+		const searchFn = (filesRef as unknown as FilesSearchCapable).search;
+		if (typeof searchFn !== "function") {
+			throw new ChordError({
+				code: "unavailable",
+				message: "File search is not available on this Pi version.",
+			});
+		}
+		const found = await searchFn({ folder: location.folder, query: params.query }, callCtx);
+		const files: FileSearchItem[] = [];
+		for (const entry of found.files) {
+			if (files.length >= FILES_SEARCH_RESULTS_MAX) break;
+			const isDir = entry.kind === "directory";
+			const label = isDir ? (entry.path.endsWith("/") ? entry.path : `${entry.path}/`) : entry.path;
+			const fullPath =
+				appendedPath(location.folder, entry.path) ?? resolveFileTargetPath(location.folder, entry.path);
+			files.push({
+				label,
+				machine: location.machine,
+				path: fullPath,
+				kind: isDir ? "directory" : "file",
+			});
+		}
+		return {
+			files,
+			...(found.partial ? { partial: true as const } : {}),
 		};
 	} finally {
 		filesRef.release();

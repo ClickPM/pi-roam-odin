@@ -501,6 +501,8 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			ev.call_text,
 			ev.call_returned,
 			ev.call_stop_error,
+			ev.call_search_files,
+			ev.call_search_partial,
 		)
 		view_mark_dirty(v)
 
@@ -518,7 +520,9 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Call_Error:
-		host_log(v, 2, fmt.tprintf("Stream call error (%s): %s", ev.error_code, ev.error_message))
+		if !(ev.call_kind == .Files_Search && ev.error_code == "cancelled") {
+			host_log(v, 2, fmt.tprintf("Stream call error (%s): %s", ev.error_code, ev.error_message))
+		}
 		if (ev.call_kind == .Send_Message || ev.call_kind == .Create_Session) && len(ev.call_text) > 0 {
 			ui.shell_record_failed_draft(&v.shell, &v.store, ev.call_target_is_new, ev.call_target_id, ev.call_text, ev.call_send_seq)
 		}
@@ -527,7 +531,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			view_mark_dirty(v)
 			return
 		}
-		if !ui.shell_handle_call_error(&v.shell, &v.store, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id) {
+		if !ui.shell_handle_call_error(&v.shell, &v.store, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id, ev.error_code) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
 			ui.shell_show_toast(&v.shell, msg)
 		}

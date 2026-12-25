@@ -1397,6 +1397,30 @@
       "en": "The clipboard text is too long to paste.",
       "zh-Hans": "剪贴板内容太长，没有粘贴。"
     },
+    "composer.mention_files": {
+      "en": "Mention files",
+      "zh-Hans": "提及文件"
+    },
+    "composer.mention_suggestions": {
+      "en": "Suggestions",
+      "zh-Hans": "建议"
+    },
+    "composer.mention_searching": {
+      "en": "Searching…",
+      "zh-Hans": "正在搜索…"
+    },
+    "composer.mention_nothing_found": {
+      "en": "Nothing found",
+      "zh-Hans": "未找到结果"
+    },
+    "composer.mention_partial": {
+      "en": "The folder is large: the search may have missed some.",
+      "zh-Hans": "文件夹很大：搜索可能有所遗漏。"
+    },
+    "transcript.mention_unread": {
+      "en": "Pi couldn't read {files}",
+      "zh-Hans": "Pi 未能读取 {files}"
+    },
     "transcript.thinking": {
       "en": "Thinking…",
       "zh-Hans": "思考中…"

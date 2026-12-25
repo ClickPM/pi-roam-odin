@@ -844,14 +844,15 @@ Editor_Wrap_Cache :: struct {
 }
 
 Multiline_Editor_Draw_Data :: struct {
-	state:       ^Multiline_Editor_State,
-	buf:         ^ime.Text_Buffer,
-	comp:        ^ime.Composition,
-	theme:       ^Theme,
-	placeholder: string,
-	font_size:   f32,
-	focused:     bool,
-	caret_out:   ^ime.Caret_Rect,
+	state:         ^Multiline_Editor_State,
+	buf:           ^ime.Text_Buffer,
+	comp:          ^ime.Composition,
+	theme:         ^Theme,
+	placeholder:   string,
+	font_size:     f32,
+	focused:       bool,
+	caret_out:     ^ime.Caret_Rect,
+	mention_spans: []Mention_Span, // non-owning slice in raw `buf` byte coordinates (S6-C C5)
 }
 
 Multiline_Editor_State :: struct {
@@ -1290,6 +1291,93 @@ editor_sync_scroll_to_caret :: proc(
 	ed.scroll_y = box.scroll.y
 }
 
+@(private)
+editor_map_mention_span :: proc(span: Mention_Span, comp_active: bool, comp_sel_lo, comp_sel_hi, pre_len: int) -> (lo, hi: int, ok: bool) {
+	if !comp_active {
+		return span.start, span.end, span.end > span.start
+	}
+	if span.end <= comp_sel_lo {
+		return span.start, span.end, span.end > span.start
+	}
+	if span.start >= comp_sel_hi {
+		delta := pre_len - (comp_sel_hi - comp_sel_lo)
+		return span.start + delta, span.end + delta, span.end > span.start
+	}
+	return 0, 0, false
+}
+
+// Draws one visual line with mention accent highlighting while preserving exact glyph positions
+// (never alters glyph advance, wrapping, or hit-test). Selection overrides mention text color.
+@(private)
+editor_draw_line_with_mentions :: proc(
+	ctx: ^UI_Context,
+	dl: ^Draw_List,
+	content_x0, ty: f32,
+	line_str: string,
+	line_start, line_end: int,
+	font: UI_Font_Spec,
+	txt_col, accent_col: Color,
+	clip: Rect,
+	tab_w: f32,
+	has_sel: bool,
+	sel_lo, sel_hi: int,
+	mention_spans: []Mention_Span,
+	comp_active: bool,
+	comp_sel_lo, comp_sel_hi, pre_len: int,
+) {
+	// Fast check: does any mention overlap [line_start, line_end)?
+	any_hit := false
+	for sp in mention_spans {
+		ms, me, ok := editor_map_mention_span(sp, comp_active, comp_sel_lo, comp_sel_hi, pre_len)
+		if !ok do continue
+		if me <= line_start do continue
+		if ms >= line_end do break
+		any_hit = true
+		break
+	}
+	if !any_hit {
+		editor_draw_line_text(ctx, dl, content_x0, ty, line_str, font, txt_col, clip, tab_w)
+		return
+	}
+
+	// Walk [line_start, line_end) splitting at mention & selection boundaries.
+	p := line_start
+	for p < line_end {
+		// Determine whether byte `p` is in a mention and/or selection, and find the next boundary.
+		in_mention := false
+		next_b := line_end
+		for sp in mention_spans {
+			ms, me, ok := editor_map_mention_span(sp, comp_active, comp_sel_lo, comp_sel_hi, pre_len)
+			if !ok do continue
+			if me <= p do continue
+			if ms > p {
+				next_b = min(next_b, ms)
+				break
+			}
+			in_mention = true
+			next_b = min(next_b, me)
+			break
+		}
+		in_sel := false
+		if has_sel && sel_lo < sel_hi {
+			if p < sel_lo {
+				next_b = min(next_b, sel_lo)
+			} else if p < sel_hi {
+				in_sel = true
+				next_b = min(next_b, sel_hi)
+			}
+		}
+		if next_b <= p do break
+
+		rel_lo := p - line_start
+		rel_hi := next_b - line_start
+		seg_col := (in_mention && !in_sel) ? accent_col : txt_col
+		rx := content_x0 + editor_measure_prefix(ctx, line_str, rel_lo, font, tab_w)
+		editor_draw_line_text(ctx, dl, rx, ty, line_str[rel_lo:rel_hi], font, seg_col, clip, tab_w)
+		p = next_b
+	}
+}
+
 ui_multiline_editor_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	d := (^Multiline_Editor_Draw_Data)(box.custom_user)
 	if d == nil || d.state == nil || d.buf == nil || d.theme == nil do return
@@ -1335,6 +1423,9 @@ ui_multiline_editor_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Dra
 		sel_col := color_with_alpha(d.theme.selection_background, op)
 		txt_col := color_with_alpha(d.theme.text_color, op)
 		pre_col := color_with_alpha(d.theme.accent_color, op)
+		mention_bg := color_with_alpha(d.theme.accent_color, 0.12 * op)
+		comp_sel_lo, comp_sel_hi := ime.text_buffer_selection_range(d.buf)
+		pre_len := cache.preedit_end - cache.preedit_start
 
 		// Visible line range culling (only draw lines intersecting the clip rect).
 		first_vis := max(0, int(math.floor((clip.y0 - content_y0 + scroll_y) / line_h)))
@@ -1347,6 +1438,25 @@ ui_multiline_editor_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Dra
 			line_str := text[s:e]
 			line_y := content_y0 + f32(li) * line_h - scroll_y
 			ty := line_y + half_leading - 0.25
+
+			// 0. Mention highlight pills behind text (drawn before selection so selection color wins on overlap).
+			if len(d.mention_spans) > 0 {
+				for sp in d.mention_spans {
+					ms, me, ok := editor_map_mention_span(sp, comp_active, comp_sel_lo, comp_sel_hi, pre_len)
+					if !ok do continue
+					if me <= s do continue
+					if ms >= e do break
+					ov_lo := max(ms, s)
+					ov_hi := min(me, e)
+					if ov_lo < ov_hi {
+						mx0 := content_x0 + editor_measure_prefix(ctx, line_str, ov_lo - s, font, cache.tab_w)
+						mx1 := content_x0 + editor_measure_prefix(ctx, line_str, ov_hi - s, font, cache.tab_w)
+						mx0 = min(mx0, content_x1)
+						mx1 = min(max(mx0 + 2.0, mx1), content_x1)
+						dl_push_rect(dl, Rect{mx0, line_y + 1.0, mx1, line_y + line_h - 1.0}, mention_bg, 3.0, clip)
+					}
+				}
+			}
 
 			// 1. Selection highlight behind text (with extra stub for selected hard newline).
 			if has_sel && sel_lo < sel_hi {
@@ -1365,8 +1475,15 @@ ui_multiline_editor_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Dra
 				}
 			}
 
-			// 2. Line text (with 4-space tab expansion).
-			editor_draw_line_text(ctx, dl, content_x0, ty, line_str, font, txt_col, clip, cache.tab_w)
+			// 2. Line text (with 4-space tab expansion and zero-width-drift mention accent color).
+			if len(d.mention_spans) > 0 {
+				editor_draw_line_with_mentions(
+					ctx, dl, content_x0, ty, line_str, s, e, font, txt_col, pre_col, clip, cache.tab_w,
+					has_sel, sel_lo, sel_hi, d.mention_spans, comp_active, comp_sel_lo, comp_sel_hi, pre_len,
+				)
+			} else {
+				editor_draw_line_text(ctx, dl, content_x0, ty, line_str, font, txt_col, clip, cache.tab_w)
+			}
 
 			// 3. Segmented IME preedit underline across every wrapped line touched by marked text.
 			if comp_active && cache.preedit_end > cache.preedit_start {

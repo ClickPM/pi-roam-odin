@@ -2734,6 +2734,115 @@ run_locale_suite :: proc(
 		ime.text_buffer_clear(&view.shell.composer)
 	}
 
+	// =========================================================================
+	// 83. 83-s6c-mentions-popup-dark (C9: Dark, mention popup open with 2nd item highlighted + existing mention in Composer)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		view.shell.composer_focused = true
+		send_sub_snap(view, .Transcript_Entries, `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"m1","role":"user","text":"Check @src/ui/shell.odin and compare with the new mentions popup.","createdAt":1766536320000},{"id":"m2","role":"assistant","text":"Ready — mention any additional files below to include their context.","createdAt":1766536380000}],"usage":{"contextTokens":64000,"cacheHitRate":0.95,"costUsd":0.18}}}`)
+		send_sub_snap(view, .Session_Dock, `{"kind":"snap","subId":"$SUB","topic":"session.dock","data":{"session":"ses_deploy","subagents":{"total":1,"running":0,"failed":0,"name":"review-agent"},"elevations":0}}`)
+		ui.shell_remember_session_mention(&view.shell, "ses_deploy", "src/ui/shell.odin", "mach_local", "/work/src/ui/shell.odin")
+		ime.text_buffer_clear(&view.shell.composer)
+		pi.view_insert_text(view, "Compare @src/ui/shell.odin with @ui")
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 84.0)
+		// Deliver files.search result matching the latest callId and highlight the 2nd item.
+		cid := view.shell.mention_popup.latest_call_id
+		if len(cid) > 0 {
+			res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"files":[{"label":"src/ui/","machine":"mach_local","path":"/work/src/ui","kind":"directory"},{"label":"src/ui/mentions.odin","machine":"mach_local","path":"/work/src/ui/mentions.odin","kind":"file"},{"label":"src/ui/board_chat.odin","machine":"mach_local","path":"/work/src/ui/board_chat.odin","kind":"file"},{"label":"src/ui/widgets.odin","machine":"mach_local","path":"/work/src/ui/widgets.odin","kind":"file"}]}}`, "$CID", cid, 1, context.temp_allocator)
+			send_stream_frame(view, res)
+		}
+		_ = ui.mention_popup_move_highlight(&view.shell.mention_popup, 1) // highlight 2nd item
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 84.05 + f64(step) * 0.04)
+		}
+		view.dirty = true
+
+		base := "83-s6c-mentions-popup-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 84.30)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.mention_popup.open && view.shell.mention_popup.highlighted_idx == 1 && len(view.shell.composer_mention_cache.spans) == 1 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 83/85] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		ui.mention_popup_close(&view.shell.mention_popup, dismiss_trigger = false)
+		ime.text_buffer_clear(&view.shell.composer)
+	}
+
+	// =========================================================================
+	// 84. 84-s6c-mentions-empty-narrow-light (C9: Light narrow window, mention popup showing Nothing found)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		pi.view_resize(view, 560.0, 620.0, 1.0)
+		view.shell.rail_collapsed = true
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		view.shell.composer_focused = true
+		ime.text_buffer_clear(&view.shell.composer)
+		pi.view_insert_text(view, "Look at @no_such_file")
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 85.0)
+		cid := view.shell.mention_popup.latest_call_id
+		if len(cid) > 0 {
+			res, _ := strings.replace(`{"kind":"result","callId":"$CID","data":{"files":[]}}`, "$CID", cid, 1, context.temp_allocator)
+			send_stream_frame(view, res)
+		}
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 85.05 + f64(step) * 0.04)
+		}
+		view.dirty = true
+
+		base := "84-s6c-mentions-empty-narrow-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 85.30)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.mention_popup.open && len(view.shell.mention_popup.items) == 0 && !view.shell.mention_popup.loading && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 84/85] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		ui.mention_popup_close(&view.shell.mention_popup, dismiss_trigger = false)
+		ime.text_buffer_clear(&view.shell.composer)
+		view.shell.rail_collapsed = false
+		pi.view_resize(view, 1440.0, 900.0, 1.0)
+	}
+
+	// =========================================================================
+	// 85. 85-s6c-unread-mentions-dark (C9/C8: Dark, sent user message carrying unreadMentions warning)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Transcript_Entries, `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"m1","role":"user","text":"Review @docs/spec.md and @src/missing.odin before releasing.","unreadMentions":["docs/spec.md","src/missing.odin"],"createdAt":1766536320000},{"id":"m2","role":"assistant","text":"I could not access those two files. Please check their paths and try again.","createdAt":1766536380000}],"usage":{"contextTokens":12400,"cacheHitRate":0.91,"costUsd":0.04}}}`)
+		view.dirty = true
+		for step in 1 ..= 4 {
+			_ = pi.pi_odin_view_frame(view, 86.05 + f64(step) * 0.02)
+		}
+		view.dirty = true
+
+		base := "85-s6c-unread-mentions-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 86.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && len(view.store.transcript_entries) == 2 && len(view.store.transcript_entries[0].unread_mentions) == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 85/85] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
 	return all_passed
 }
 

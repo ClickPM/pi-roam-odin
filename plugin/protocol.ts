@@ -1,10 +1,15 @@
 // Wire protocol types, validators, and incremental diff builders for the Odin Data Plane v1
-// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.6.
+// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.7.
 
 import { isChordError, NAME_MAX } from "@earendil-works/pi-roam/v1";
 
 export const PROTOCOL_VERSION = 1;
 export const P4_TARGET_RANGE = "1.11.x";
+export const FILE_MENTION_TYPE = "pi.files.file";
+export const MENTIONS_MAX = 100;
+export const SEND_PARTS_MAX = 1_000;
+export const FILES_SEARCH_QUERY_MAX = 200;
+export const FILES_SEARCH_RESULTS_MAX = 20;
 
 export type RunKind = "idle" | "busy" | "failed" | "stopped";
 
@@ -43,6 +48,8 @@ export type TranscriptEntry = {
 	readonly toolStatus?: string;
 	/** Who said a `user` entry, as upstream names them. */
 	readonly author?: string;
+	/** Labels of mentions the agent could not read (`unavailable` or `failed`), deduplicated in order. */
+	readonly unreadMentions?: readonly string[];
 	readonly createdAt: number;
 };
 
@@ -571,11 +578,35 @@ export type StreamOp =
 
 export type TranscriptSendMode = "steer" | "follow-up" | "chat";
 
+export type TranscriptSendMention = {
+	readonly at: number;
+	readonly label: string;
+	readonly machine: string;
+	readonly path: string;
+};
+
+export type FileSearchItem = {
+	readonly label: string;
+	readonly machine: string;
+	readonly path: string;
+	readonly kind: "file" | "directory";
+};
+
+export type FileMentionPart = {
+	readonly kind: "mention";
+	readonly type: typeof FILE_MENTION_TYPE;
+	readonly subject: { readonly machine: string; readonly path: string };
+	readonly label: string;
+};
+
+export type BuiltSendPart = string | FileMentionPart;
+
 export type CallParamsMap = {
 	readonly "transcript.send": {
 		readonly session: string;
 		readonly text: string;
 		readonly mode?: TranscriptSendMode;
+		readonly mentions?: readonly TranscriptSendMention[];
 	};
 	readonly "transcript.stop": {
 		readonly session: string;
@@ -604,6 +635,10 @@ export type CallParamsMap = {
 	readonly "files.read": {
 		readonly session: string;
 		readonly path: string;
+	};
+	readonly "files.search": {
+		readonly session: string;
+		readonly query: string;
 	};
 	readonly "terminals.create": {
 		readonly session: string;
@@ -661,6 +696,10 @@ export type CallResultMap = {
 		readonly tooLarge?: boolean;
 		readonly size?: number;
 		readonly truncated?: boolean;
+	};
+	readonly "files.search": {
+		readonly files: readonly FileSearchItem[];
+		readonly partial?: true;
 	};
 	readonly "terminals.create": { readonly id: string; readonly title: string };
 	readonly "terminals.close": { readonly ok: true };
@@ -763,6 +802,7 @@ const METHODS: ReadonlySet<string> = new Set<CallMethod>([
 	"inbox.respond",
 	"inbox.undo",
 	"files.read",
+	"files.search",
 	"terminals.create",
 	"terminals.close",
 	"settings.toggle_plugin",
@@ -983,6 +1023,94 @@ function validateTopicParams(
 	}
 }
 
+/**
+ * Validates `transcript.send` `mentions` against `text` (UTF-16 offsets) and splits `text` into
+ * upstream `Send.parts` (`string` and `MentionPart`, no empty strings, capped at `SEND_PARTS_MAX`).
+ */
+export function validateAndSplitTranscriptMentions(
+	text: string,
+	rawMentions: unknown,
+):
+	| {
+			readonly ok: true;
+			readonly mentions?: readonly TranscriptSendMention[];
+			readonly parts: readonly BuiltSendPart[];
+	  }
+	| { readonly ok: false; readonly message: string } {
+	if (rawMentions === undefined) {
+		return { ok: true, parts: [text] };
+	}
+	if (!Array.isArray(rawMentions)) {
+		return { ok: false, message: "transcript.send: mentions must be an array when provided." };
+	}
+	if (rawMentions.length > MENTIONS_MAX) {
+		return { ok: false, message: `transcript.send: at most ${MENTIONS_MAX} mentions are allowed.` };
+	}
+	if (rawMentions.length === 0) {
+		return { ok: true, parts: [text] };
+	}
+
+	const mentions: TranscriptSendMention[] = [];
+	const parts: BuiltSendPart[] = [];
+	let cursor = 0;
+
+	for (let i = 0; i < rawMentions.length; i++) {
+		const item = rawMentions[i];
+		if (!isRecord(item)) {
+			return { ok: false, message: `transcript.send: mention[${i}] must be an object.` };
+		}
+		const at = item.at;
+		const label = nonEmptyString(item.label, 4096);
+		const machine = nonEmptyString(item.machine, 200);
+		const path = nonEmptyString(item.path, 4096);
+		if (
+			typeof at !== "number" ||
+			!Number.isSafeInteger(at) ||
+			at < 0 ||
+			label === undefined ||
+			machine === undefined ||
+			path === undefined
+		) {
+			return {
+				ok: false,
+				message: `transcript.send: mention[${i}] requires non-negative integer at and non-empty label, machine, path.`,
+			};
+		}
+		if (at < cursor) {
+			return {
+				ok: false,
+				message: `transcript.send: mention[${i}] must be strictly ordered and non-overlapping.`,
+			};
+		}
+		const expected = `@${label}`;
+		const end = at + expected.length;
+		if (end > text.length || text.slice(at, end) !== expected) {
+			return {
+				ok: false,
+				message: `transcript.send: mention[${i}] at ${at} does not match @${label} in text.`,
+			};
+		}
+		if (at > cursor) {
+			parts.push(text.slice(cursor, at));
+		}
+		parts.push({
+			kind: "mention",
+			type: FILE_MENTION_TYPE,
+			subject: { machine, path },
+			label,
+		});
+		mentions.push({ at, label, machine, path });
+		cursor = end;
+	}
+	if (cursor < text.length) {
+		parts.push(text.slice(cursor));
+	}
+	if (parts.length === 0 || parts.length > SEND_PARTS_MAX) {
+		return { ok: false, message: `transcript.send: split message exceeds ${SEND_PARTS_MAX} parts.` };
+	}
+	return { ok: true, mentions, parts };
+}
+
 function validateCallParams(
 	method: CallMethod,
 	params: Readonly<Record<string, unknown>>,
@@ -1002,9 +1130,16 @@ function validateCallParams(
 			if (mode !== undefined && mode !== "steer" && mode !== "follow-up" && mode !== "chat") {
 				return bad('transcript.send: mode must be "steer", "follow-up", or "chat".');
 			}
+			const mentionCheck = validateAndSplitTranscriptMentions(params.text, params.mentions);
+			if (!mentionCheck.ok) return bad(mentionCheck.message);
 			return {
 				ok: true,
-				params: mode === undefined ? { session, text: params.text } : { session, text: params.text, mode },
+				params: {
+					session,
+					text: params.text,
+					...(mode !== undefined ? { mode } : {}),
+					...(mentionCheck.mentions !== undefined ? { mentions: mentionCheck.mentions } : {}),
+				},
 			};
 		}
 		case "transcript.stop": {
@@ -1066,6 +1201,16 @@ function validateCallParams(
 				return bad("files.read: session (string) and path (string) are required.");
 			}
 			return { ok: true, params: { session, path } };
+		}
+		case "files.search": {
+			const session = nonEmptyString(params.session, 200);
+			if (session === undefined) {
+				return bad("files.search: session (string) is required.");
+			}
+			if (typeof params.query !== "string" || params.query.length > FILES_SEARCH_QUERY_MAX) {
+				return bad(`files.search: query must be a string of at most ${FILES_SEARCH_QUERY_MAX} characters.`);
+			}
+			return { ok: true, params: { session, query: params.query } };
 		}
 		case "terminals.create": {
 			const session = nonEmptyString(params.session, 200);
@@ -1208,6 +1353,7 @@ function sameTranscriptEntry(a: TranscriptEntry, b: TranscriptEntry): boolean {
 		a.toolName === b.toolName &&
 		a.toolStatus === b.toolStatus &&
 		a.author === b.author &&
+		sameStrings(a.unreadMentions, b.unreadMentions) &&
 		a.createdAt === b.createdAt
 	);
 }
@@ -1266,6 +1412,7 @@ export function diffTranscriptSnapshot(prev: TranscriptEntriesSnap, next: Transc
 			old.toolName === entry.toolName &&
 			old.toolStatus === entry.toolStatus &&
 			old.author === entry.author &&
+			sameStrings(old.unreadMentions, entry.unreadMentions) &&
 			old.createdAt === entry.createdAt;
 		const textAppended = entry.text.startsWith(old.text);
 		const thinkingAppended =

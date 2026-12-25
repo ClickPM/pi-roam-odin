@@ -756,6 +756,9 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	comp_card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.05)
 	comp_card.style.border_color = comp_active ? sh.theme.outline_color : sh.theme.divider_color
 	comp_card.style.border_width = 1.0
+	if !is_start {
+		sh.composer_card_box = comp_card
+	}
 	csig := ui_signal_from_box(&sh.ui, comp_card)
 	if csig.pressed && sh.ui.mouse_pressed[1] {
 		shell_blur_inbox_answer(sh)
@@ -810,15 +813,23 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 		placeholder = shell_tr(sh, .Composer_Placeholder)
 	}
 
+	mention_spans: []Mention_Span = nil
+	if !is_start && len(store.active_session_id) > 0 {
+		sm := shell_get_session_mentions(sh, store.active_session_id)
+		mention_highlight_cache_sync(&sh.composer_mention_cache, ime.text_buffer_string(&sh.composer), sh.composer.version, store.active_session_id, sm)
+		mention_spans = sh.composer_mention_cache.spans[:]
+	}
+
 	sh.composer_editor.draw_data = Multiline_Editor_Draw_Data{
-		state       = &sh.composer_editor,
-		buf         = &sh.composer,
-		comp        = comp_active ? &sh.ime_comp : nil,
-		theme       = &sh.theme,
-		placeholder = ui_frame_string(&sh.ui, placeholder),
-		font_size   = EDITOR_FONT_SIZE_DP,
-		focused     = comp_active,
-		caret_out   = comp_active ? &sh.live_caret : nil,
+		state         = &sh.composer_editor,
+		buf           = &sh.composer,
+		comp          = comp_active ? &sh.ime_comp : nil,
+		theme         = &sh.theme,
+		placeholder   = ui_frame_string(&sh.ui, placeholder),
+		font_size     = EDITOR_FONT_SIZE_DP,
+		focused       = comp_active,
+		caret_out     = comp_active ? &sh.live_caret : nil,
+		mention_spans = mention_spans,
 	}
 	ed.measure_height = ui_multiline_editor_measure_height
 	ed.measure_user = &sh.composer_editor.draw_data
@@ -827,13 +838,42 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	sh.composer_editor.last_box = ed
 	sh.composer_text_rect = ed.rect
 
-	// Composer Action Bar (spacer, Stop when busy, Send / Send Mode split button)
+	// Composer Action Bar (`@` mention button in active sessions, spacer, Stop when busy, Send / Send Mode split button)
 	cbar := ui_make_box_s(&sh.ui, "##composer_bar", {})
 	cbar.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
 	cbar.style.direction = .X
 	cbar.style.align = {.Start, .Center}
 	cbar.style.gap = 3.0
 	ui_push_parent(&sh.ui, cbar)
+
+	// S6-C C7: `@` Mention files button (28x28, muted, disabled when disconnected; active Coding sessions only).
+	if !is_start && len(store.active_session_id) > 0 {
+		mention_disabled := !store.connected || !store.hello_valid
+		m_flags: UI_Box_Flags = {.Clickable, .Hoverable, .Focusable, .Draw_Background, .Draw_Outline}
+		if mention_disabled do m_flags += {.Disabled}
+		at_btn := ui_make_box_s(&sh.ui, "##composer_mention_btn", m_flags)
+		at_btn.role = .Button
+		at_btn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Composer_Mention_Files))
+		at_btn.aria.disabled = mention_disabled
+		at_btn.style.size = {ui_px(28.0, 1.0), ui_px(28.0, 1.0)}
+		at_btn.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		at_btn.style.cursor = mention_disabled ? .Default : .Pointer
+		at_btn.icon = .At_Sign
+		at_btn.icon_size = 16.0
+		at_sig := ui_signal_from_box(&sh.ui, at_btn)
+		if mention_disabled {
+			at_btn.style.background_color = Color{}
+			at_btn.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.surface_color, 0.50)
+		} else {
+			a: f32 = max(0.10 * at_btn.hot_t, 0.18 * at_btn.active_t)
+			at_btn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, a)
+			at_btn.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, at_btn.hot_t)
+		}
+		at_btn.style.outline_color = at_sig.focused ? sh.theme.outline_color : Color{}
+		if !mention_disabled && at_sig.clicked {
+			shell_trigger_mention_button(sh, store)
+		}
+	}
 
 	sp := ui_make_box_s(&sh.ui, "##comp_sp", {.No_Touchy})
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
@@ -1213,6 +1253,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 					cache_aria = shell_tr(sh, .Composer_Usage_Cache_No_Request)
 				}
 				cache_lbl := ui_make_box_s(&sh.ui, "##composer_cache_lbl", {.Draw_Text, .No_Touchy})
+				cache_lbl.role = .Text
 				cache_lbl.aria.label = ui_frame_string(&sh.ui, cache_aria)
 				cache_lbl.text = ui_frame_string(&sh.ui, cache_display)
 				cache_lbl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
@@ -1229,6 +1270,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 				is_sub := store.models_session == store.active_session_id && store.models_has_current && store.models_current.billing == "subscription"
 
 				cost_wrap := ui_make_box_s(&sh.ui, "##composer_cost_wrap", {.No_Touchy})
+				cost_wrap.role = .Text
 				cost_wrap.aria.label = ui_frame_string(&sh.ui, cost_aria)
 				cost_wrap.style.size = {ui_children_sum(1.0), ui_px(18.0)}
 				cost_wrap.style.direction = .X
@@ -1608,6 +1650,19 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		bub.style.font = u_font
 		bub.style.text_color = sh.theme.text_color
 		attach_cached_plain_wrap(sh, bub, tr_scroll, fmt.tprintf("u:%s", entry_key), entry_key, idx, .User_Text, entry.text, entry.content_version, u_font, sh.theme.text_color)
+		// S6-C C8: Unread file mentions warning line below user bubble (always built so off-screen height is exact).
+		if len(entry.unread_mentions) > 0 {
+			sep := sh.i18n.locale == .Zh_Hans ? "、" : ", "
+			joined := strings.join(entry.unread_mentions[:], sep, context.temp_allocator)
+			unread_msg := shell_tr_fmt(sh, .Transcript_Mention_Unread, {{key = "files", value = joined}})
+			um_box := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##msg_u_unread_%d_%s", idx, entry_key)
+			um_box.role = .Status
+			um_box.text = ui_frame_string(&sh.ui, unread_msg)
+			um_box.style.size = {ui_pct(0.82, 0.0), ui_text_sz(0, 1.0)}
+			um_box.style.font = {size_dp = 10.5}
+			um_box.style.text_color = sh.theme.status_yellow
+			um_box.style.text_align = .Top_Right
+		}
 		if !near {
 			append(&sh.transcript_placeholders, Transcript_Placeholder{
 				entry_idx = idx,

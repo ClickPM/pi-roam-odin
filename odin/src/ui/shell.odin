@@ -129,6 +129,8 @@ Write_Call :: struct {
 	flag:         bool,
 	send_seq:     u64,
 	item:         i64,
+	// Non-owning slice (caller temp-allocates for the duration of `shell_send_write_call`).
+	mentions:     []proto.Send_Mention,
 }
 
 Withdraw_Call_Info :: struct {
@@ -301,6 +303,12 @@ Shell :: struct {
 	// Composer & Dropdown state
 	send_mode:           proto.Send_Mode,
 	dropdown:            Dropdown_State,
+	// S6-C File Mentions (per-session remembered mentions, highlight cache, non-blocking search popup)
+	session_mentions:       map[string]Session_Mentions,
+	composer_mention_cache: Mention_Highlight_Cache,
+	mention_popup:          Mention_Popup_State,
+	composer_card_box:      ^UI_Box,
+	composer_card_rect:     Rect,
 	// In-flight write call maps keyed by call_id -> session_id (kept separate so model switches, compactions, and stops can run concurrently).
 	model_switch_calls:      map[string]string,
 	compact_calls:           map[string]string,
@@ -488,6 +496,13 @@ shell_destroy :: proc(sh: ^Shell) {
 	delete(sh.titlebar_rects)
 	menu_destroy(&sh.menu)
 	dropdown_destroy(&sh.dropdown)
+	mention_popup_destroy(&sh.mention_popup)
+	mention_highlight_cache_destroy(&sh.composer_mention_cache)
+	for k, &sm in sh.session_mentions {
+		delete(k)
+		session_mentions_destroy(&sm)
+	}
+	delete(sh.session_mentions)
 	for k, v in sh.model_switch_calls {
 		delete(k)
 		delete(v)
@@ -2027,11 +2042,12 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 		ui_invalidate_occlusion_cache(&sh.ui)
 	}
 
-	// S6-B B9: Position 64dp bottom fade (leaving 10dp on right for scrollbar) and floating Dock (8dp above Composer top) on the same frame.
+	// S6-B B9 / S6-C C1: Position 64dp bottom fade (leaving 1dp on left for pane border and 10dp on right for scrollbar) and floating Dock (8dp above Composer top) on the same frame.
 	if fade := sh.transcript_fade_box; fade != nil {
 		fade_h := min(f32(64.0), vh)
-		fade_x1 := max(sb.rect.x0, sb.rect.x1 - 10.0)
-		fade.rect = Rect{sb.rect.x0, sb.rect.y1 - fade_h, fade_x1, sb.rect.y1}
+		fade_x0 := min(sb.rect.x1, sb.rect.x0 + 1.0)
+		fade_x1 := max(fade_x0, sb.rect.x1 - 10.0)
+		fade.rect = Rect{fade_x0, sb.rect.y1 - fade_h, fade_x1, sb.rect.y1}
 		fade.computed_size = {rect_w(fade.rect), rect_h(fade.rect)}
 		fade.scissor_rect = sb.scissor_rect
 	}
@@ -2164,6 +2180,9 @@ shell_sync_overlay_blockers :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	}
 	if sh.menu.open {
 		ui_push_overlay_blocker(&sh.ui, LAYER_CONTEXT_MENU, win_r)
+	}
+	if sh.mention_popup.open && !rect_is_empty(sh.mention_popup.rect) {
+		ui_push_overlay_blocker(&sh.ui, LAYER_DROPDOWN, sh.mention_popup.rect)
 	}
 }
 
@@ -2572,6 +2591,16 @@ shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store
 			sh.effects.dirty = true
 		}
 	}
+	// S6-C C6: Always close mention popup when switching route or session (late results for old session are discarded).
+	if sh.mention_popup.open {
+		if store.route_kind != .Coding_Session || sh.mention_popup.session_id != store.active_session_id {
+			mention_popup_close(&sh.mention_popup, dismiss_trigger = false)
+			sh.mention_popup.has_dismissed_trigger = false
+			sh.effects.dirty = true
+		}
+	} else {
+		sh.mention_popup.has_dismissed_trigger = false
+	}
 	// V1: Close session-scoped Command Palette subpages on route/session change.
 	// Right-click rename for another session stays open while that session remains in the list.
 	if sh.palette.open {
@@ -2774,6 +2803,10 @@ shell_sync_inbox_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 }
 
 shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if sh.mention_popup.open {
+		mention_popup_close(&sh.mention_popup, dismiss_trigger = false)
+		sh.effects.dirty = true
+	}
 	if sh.decline.state == .Sending {
 		sh.decline.disconnected_while_sending = true
 		if len(sh.decline.call_id) > 0 {
@@ -3118,7 +3151,13 @@ shell_handle_call_result :: proc(
 	call_text: string = "",
 	call_returned: []string = nil,
 	call_stop_error: string = "",
+	call_search_files: []proto.File_Search_Item = nil,
+	call_search_partial: bool = false,
 ) {
+	if call_kind == .Files_Search {
+		shell_handle_files_search_result(sh, store, call_id, call_target_id, call_search_files, call_search_partial)
+		return
+	}
 	// B3: Only match reject results as decline success; approve results must never trigger "Declined".
 	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
 	if sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && is_reject)) {
@@ -3276,7 +3315,12 @@ shell_handle_call_error :: proc(
 	call_decision: string,
 	error_msg: string,
 	call_target_id: string = "",
+	error_code: string = "",
 ) -> bool {
+	if call_kind == .Files_Search {
+		shell_handle_files_search_error(sh, store, call_id, call_target_id, error_code, error_msg)
+		return true
+	}
 	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
 	matched_active := sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && is_reject))
 	if matched_active {
@@ -3581,6 +3625,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	sh.transcript_has_dock = false
 	sh.dock_pulse_running_this_frame = false
 	sh.pending_jump_target_box = nil
+	sh.composer_card_box = nil
 	sh.composer_editor.last_box = nil
 	for _, rd in sh.request_drafts {
 		if rd != nil do rd.editor.last_box = nil
@@ -3700,6 +3745,26 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		menu_build_ui(&sh.menu, &sh.ui, &sh.theme, &sh.i18n, &sh.safe_tri_draw)
 	}
 
+	// S6-C C6: Non-blocking file mention search popup (close if any blocking overlay opened or composer is hidden/disconnected).
+	if sh.mention_popup.open {
+		if shell_has_blocking_overlay(sh, store) || store.route_kind != .Coding_Session ||
+		   len(store.active_session_id) == 0 || sh.mention_popup.session_id != store.active_session_id ||
+		   !store.connected || !store.hello_valid || !shell_composer_visible(sh, store) || !sh.composer_focused {
+			mention_popup_close(&sh.mention_popup, dismiss_trigger = false)
+			sh.effects.dirty = true
+		} else {
+			anchor := sh.composer_card_rect
+			if sh.composer_card_box != nil && !rect_is_empty(sh.composer_card_box.rect) {
+				anchor = sh.composer_card_box.rect
+			}
+			top_limit := sh.titlebar.height_dp + PANE_MARGIN_DP
+			picked := mention_popup_build_ui(&sh.mention_popup, &sh.ui, &sh.theme, &sh.i18n, anchor, top_limit)
+			if picked >= 0 {
+				shell_pick_mention_item(sh, store, picked)
+			}
+		}
+	}
+
 	shell_sync_ime_target(sh, store)
 
 	if decline_banner_visible(sh) {
@@ -3779,6 +3844,20 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 
 	// S6-A A3/A5: Update multiline editor drag selection, time-based edge auto-scroll, and scroll-to-caret.
 	shell_update_editor_interactions(sh, store, now_s, advance_clock)
+
+	// S6-C C6: Cache finalized Composer card rect and align mention popup 6dp above it on the same frame.
+	if sh.composer_card_box != nil && !rect_is_empty(sh.composer_card_box.rect) {
+		sh.composer_card_rect = sh.composer_card_box.rect
+		if sh.mention_popup.open && sh.mention_popup.panel_box != nil {
+			top_limit := sh.titlebar.height_dp + PANE_MARGIN_DP
+			target_r, _ := mention_popup_compute_rect(sh.composer_card_rect, top_limit, len(sh.mention_popup.items))
+			dy := target_r.y0 - sh.mention_popup.panel_box.rect.y0
+			if abs(dy) > 0.5 {
+				ui_shift_box_y_and_clip(sh.mention_popup.panel_box, dy, Rect{0, 0, sh.win_w, sh.win_h})
+			}
+			sh.mention_popup.rect = sh.mention_popup.panel_box.rect
+		}
+	}
 
 	// 5. Reset Draw_List with L1 premultiplied translucent clear (`theme.background * 0.50`)
 	l1_alpha: f32 = sh.backdrop == .None ? 1.0 : sh.theme.background_opacity
@@ -4858,6 +4937,15 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 		}
 	}
 
+	if ev.phase == 1 && ev.button == 1 && sh.mention_popup.open {
+		in_popup := !rect_is_empty(sh.mention_popup.rect) && rect_contains(sh.mention_popup.rect, p)
+		in_comp := !rect_is_empty(sh.composer_card_rect) && rect_contains(sh.composer_card_rect, p)
+		if !in_popup && !in_comp {
+			mention_popup_close(&sh.mention_popup, dismiss_trigger = true)
+			sh.effects.dirty = true
+		}
+	}
+
 	if sh.menu.open {
 		if ev.phase == 0 {
 			if menu_pointer_move(&sh.menu, p, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n) {
@@ -5077,6 +5165,14 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		}
 		if sh.dropdown.open {
 			dropdown_close(&sh.dropdown)
+			sh.effects.dirty = true
+			return true
+		}
+		if sh.mention_popup.open {
+			if shell_is_ime_composing(sh) {
+				return false
+			}
+			mention_popup_close(&sh.mention_popup, dismiss_trigger = true)
 			sh.effects.dirty = true
 			return true
 		}
@@ -5316,6 +5412,39 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	shell_sync_composer_visibility(sh, store)
 	if sh.composer_focused && shell_composer_visible(sh, store) {
 		mods := ev.modifiers & 0xF
+		// S6-C C6: Non-blocking mention popup keyboard handling (never intercepts while IME is composing).
+		if sh.mention_popup.open && !shell_is_composer_composing(sh, store) {
+			if mods == 0 && is_up && len(sh.mention_popup.items) > 0 {
+				if mention_popup_move_highlight(&sh.mention_popup, -1) {
+					sh.effects.dirty = true
+				}
+				return true
+			}
+			if mods == 0 && is_down && len(sh.mention_popup.items) > 0 {
+				if mention_popup_move_highlight(&sh.mention_popup, 1) {
+					sh.effects.dirty = true
+				}
+				return true
+			}
+			if mods == 0 && (is_enter || is_tab) {
+				if sh.mention_popup.loading {
+					// Never send while waiting for search results; pick first item once results arrive.
+					sh.mention_popup.pending_pick_on_load = true
+					sh.effects.dirty = true
+					return true
+				}
+				if len(sh.mention_popup.items) > 0 {
+					idx := clamp(sh.mention_popup.highlighted_idx, 0, len(sh.mention_popup.items) - 1)
+					shell_pick_mention_item(sh, store, idx)
+					return true
+				}
+				if is_tab {
+					return true
+				}
+				// Empty result or search error: close popup and let Enter send as usual.
+				mention_popup_close(&sh.mention_popup, dismiss_trigger = false)
+			}
+		}
 		if is_enter {
 			if shell_is_composer_composing(sh, store) {
 				return true
@@ -5325,6 +5454,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 				sh.composer_editor.affinity = .Downstream
 				sh.composer_editor.has_goal_x = false
 				sh.composer_editor.reveal_caret_pending = true
+				shell_sync_mention_trigger(sh, store)
 				sh.effects.dirty = true
 				return true
 			}
@@ -5343,6 +5473,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			return false
 		}
 		if handle_text_buffer_edit_key(sh, store, &sh.composer, &sh.composer_editor, platform, ev, now_s) {
+			shell_sync_mention_trigger(sh, store)
 			return true
 		}
 	}
@@ -5447,6 +5578,9 @@ shell_handle_editor_press :: proc(
 	ed.autoscroll_last_s = 0
 	ed.reveal_caret_pending = true
 	shell_clear_selection(sh)
+	if is_composer {
+		shell_sync_mention_trigger(sh, store)
+	}
 	sh.effects.dirty = true
 }
 
@@ -5749,8 +5883,25 @@ handle_text_buffer_edit_key :: proc(
 	}
 
 	// 10. Plain Backspace / Delete (unmodified or Shift)
+	// S6-C C5: In Composer with no selection, Backspace immediately after a mention or Delete immediately before one
+	// deletes the entire mention atomically in one undo step.
 	if (mods == 0 || mods == MOD_SHIFT) && key_is(platform, ev.key_code, .Backspace) {
-		if ime.text_buffer_backspace(buf) {
+		deleted := false
+		if buf == &sh.composer && !ime.text_buffer_has_selection(buf) && store != nil && store.route_kind == .Coding_Session && len(store.active_session_id) > 0 {
+			if sm := shell_get_session_mentions(sh, store.active_session_id); sm != nil && len(sm.items) > 0 {
+				mention_highlight_cache_sync(&sh.composer_mention_cache, ime.text_buffer_string(buf), buf.version, store.active_session_id, sm)
+				for m in sh.composer_mention_cache.matches {
+					if m.byte_end == buf.cursor {
+						deleted = ime.text_buffer_replace_range(buf, m.byte_start, m.byte_end, "", .Atomic)
+						break
+					}
+				}
+			}
+		}
+		if !deleted {
+			deleted = ime.text_buffer_backspace(buf)
+		}
+		if deleted {
 			if ed != nil {
 				ed.affinity = .Downstream
 				ed.has_goal_x = false
@@ -5761,7 +5912,22 @@ handle_text_buffer_edit_key :: proc(
 		return true
 	}
 	if (mods == 0 || mods == MOD_SHIFT) && key_is(platform, ev.key_code, .Delete) {
-		if ime.text_buffer_delete_forward(buf) {
+		deleted := false
+		if buf == &sh.composer && !ime.text_buffer_has_selection(buf) && store != nil && store.route_kind == .Coding_Session && len(store.active_session_id) > 0 {
+			if sm := shell_get_session_mentions(sh, store.active_session_id); sm != nil && len(sm.items) > 0 {
+				mention_highlight_cache_sync(&sh.composer_mention_cache, ime.text_buffer_string(buf), buf.version, store.active_session_id, sm)
+				for m in sh.composer_mention_cache.matches {
+					if m.byte_start == buf.cursor {
+						deleted = ime.text_buffer_replace_range(buf, m.byte_start, m.byte_end, "", .Atomic)
+						break
+					}
+				}
+			}
+		}
+		if !deleted {
+			deleted = ime.text_buffer_delete_forward(buf)
+		}
+		if deleted {
 			if ed != nil {
 				ed.affinity = .Downstream
 				ed.has_goal_x = false
@@ -6061,10 +6227,18 @@ shell_insert_text :: proc(sh: ^Shell, store: ^proto.Stream_Store, utf8_text: str
 		}
 		clean := sanitize_multiline_text(utf8_text)
 		if len(clean) > 0 {
+			if sh.mention_popup.has_dismissed_trigger {
+				sel_lo, sel_hi := ime.text_buffer_selection_range(&sh.composer)
+				if (sel_lo <= sh.mention_popup.dismissed_trigger_start && sel_hi > sh.mention_popup.dismissed_trigger_start) ||
+				   strings.contains(clean, "@") || strings.contains(clean, "＠") {
+					sh.mention_popup.has_dismissed_trigger = false
+				}
+			}
 			ime.text_buffer_insert(&sh.composer, clean, source)
 			sh.composer_editor.affinity = .Downstream
 			sh.composer_editor.has_goal_x = false
 			sh.composer_editor.reveal_caret_pending = true
+			shell_sync_mention_trigger(sh, store)
 			sh.effects.dirty = true
 		}
 	case .None:
@@ -6124,10 +6298,18 @@ shell_ime_commit :: proc(sh: ^Shell, store: ^proto.Stream_Store, committed_utf8:
 			sh.composer_restore_focus = false
 		}
 		clean := sanitize_multiline_text(committed_utf8)
+		if sh.mention_popup.has_dismissed_trigger {
+			sel_lo, sel_hi := ime.text_buffer_selection_range(&sh.composer)
+			if (sel_lo <= sh.mention_popup.dismissed_trigger_start && sel_hi > sh.mention_popup.dismissed_trigger_start) ||
+			   strings.contains(clean, "@") || strings.contains(clean, "＠") {
+				sh.mention_popup.has_dismissed_trigger = false
+			}
+		}
 		ime.composition_commit(&sh.ime_comp, &sh.composer, clean)
 		sh.composer_editor.affinity = .Downstream
 		sh.composer_editor.has_goal_x = false
 		sh.composer_editor.reveal_caret_pending = true
+		shell_sync_mention_trigger(sh, store)
 		sh.effects.dirty = true
 	case .None:
 		ime.composition_destroy(&sh.ime_comp)
@@ -6443,6 +6625,7 @@ shell_esc_can_stop_run :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
 	if store.transcript_run != .Busy || len(store.active_session_id) == 0 do return false
 	if !store.connected || !store.hello_valid || shell_is_stopping(sh, store.active_session_id) do return false
 	if shell_has_blocking_overlay(sh, store) do return false
+	if sh.mention_popup.open do return false
 	if len(sh.focused_answer_request_id) > 0 do return false
 	if !shell_composer_visible(sh, store) do return false
 	if len(ime.text_buffer_string(&sh.composer)) > 0 do return false
@@ -6492,7 +6675,9 @@ shell_execute_editor_context_action :: proc(
 		sh.composer_restore_focus = false
 		#partial switch kind {
 		case .Edit_Cut:
-			_ = shell_editor_cut_selection(sh, &sh.composer, &sh.composer_editor)
+			if shell_editor_cut_selection(sh, &sh.composer, &sh.composer_editor) {
+				shell_sync_mention_trigger(sh, store)
+			}
 		case .Edit_Copy:
 			_ = shell_editor_copy_selection(sh, &sh.composer)
 		case .Edit_Paste:
@@ -6703,7 +6888,7 @@ shell_send_write_call :: proc(sh: ^Shell, store: ^proto.Stream_Store, call: Writ
 	}
 	switch call.kind {
 	case .Transcript_Send:
-		emit_transport_msg(sh, proto.build_call_transcript_send(store, call.session_id, call.text, call.mode, call.send_seq))
+		emit_transport_msg(sh, proto.build_call_transcript_send(store, call.session_id, call.text, call.mode, call.send_seq, call.mentions))
 	case .Transcript_Stop:
 		emit_transport_msg(sh, proto.build_call_transcript_stop(store, call.session_id))
 	case .Transcript_Withdraw:
@@ -6833,12 +7018,33 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64, use_
 	sent: bool
 	if is_session_send {
 		eff_mode := use_mode_override ? mode_override : sh.send_mode
+		// S6-C C5: Compute sent mentions from the exact same `mention_find_matches` used for highlighting,
+		// with UTF-16 offsets against the trimmed sent text.
+		send_mentions: []proto.Send_Mention = nil
+		if sm := shell_get_session_mentions(sh, session_id); sm != nil && len(sm.items) > 0 {
+			matched := make([dynamic]Mention_Match, 0, 8, context.temp_allocator)
+			mention_find_matches(owned, sm.items[:], &matched)
+			if len(matched) > 0 {
+				out_m := make([dynamic]proto.Send_Mention, 0, len(matched), context.temp_allocator)
+				for m in matched {
+					it := sm.items[m.item_idx]
+					append(&out_m, proto.Send_Mention{
+						at      = mention_utf16_offset(owned, m.byte_start),
+						label   = it.label,
+						machine = it.machine,
+						path    = it.path,
+					})
+				}
+				send_mentions = out_m[:]
+			}
+		}
 		sent = shell_send_write_call(sh, store, Write_Call{
 			kind       = .Transcript_Send,
 			session_id = session_id,
 			text       = owned,
 			mode       = eff_mode,
 			send_seq   = send_seq,
+			mentions   = send_mentions,
 		})
 	} else {
 		sent = shell_send_write_call(sh, store, Write_Call{
@@ -6852,6 +7058,10 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64, use_
 		}
 	}
 	if sent {
+		if sh.mention_popup.open {
+			mention_popup_close(&sh.mention_popup, dismiss_trigger = false)
+		}
+		sh.mention_popup.has_dismissed_trigger = false
 		ime.text_buffer_clear(&sh.composer)
 		if shell_active_text_target(sh, store) == .Composer {
 			shell_cancel_ime_composition(sh)

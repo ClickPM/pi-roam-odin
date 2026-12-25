@@ -18,6 +18,8 @@ import {
 	ThingsList,
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
+import { Files } from "@earendil-works/pi-roam/v1/files";
+import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { type ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import type { InterfaceHolder, Things } from "@earendil-works/pi-roam/v1/server";
 import {
@@ -47,6 +49,7 @@ import {
 	type TopicParamsMap,
 	type TranscriptEntriesSnap,
 	type TranscriptOp,
+	validateAndSplitTranscriptMentions,
 } from "../protocol.ts";
 import {
 	buildSessionInfoSnapshot,
@@ -1670,13 +1673,21 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 			t.mock.timers.tick(SUBAGENTS_SETTLE_MS + 500);
 			assert.equal(ops.length, 1);
 
-			// Running drops 1 -> 0 and full 1500 ms elapses -> emits running: 0.
+			// Running drops 1 -> 0 and an unchanged-count push arrives mid-settle -> must NOT postpone the 1500 ms timer (C3).
 			await subListener?.({
 				kind: "value",
 				value: { rows: [row("alpha", "idle", 4000), row("beta", "failed", 4000)] },
 			});
 			assert.equal(ops.length, 1);
-			t.mock.timers.tick(SUBAGENTS_SETTLE_MS);
+			t.mock.timers.tick(SUBAGENTS_SETTLE_MS - 500);
+			assert.equal(ops.length, 1);
+			// Same counts ({total: 2, running: 0, failed: 1}), only timestamp updated.
+			await subListener?.({
+				kind: "value",
+				value: { rows: [row("alpha", "idle", 4500), row("beta", "failed", 4000)] },
+			});
+			assert.equal(ops.length, 1);
+			t.mock.timers.tick(500);
 			assert.equal(ops.length, 2);
 			assert.deepEqual(ops[1]!.subagents, { total: 2, running: 0, failed: 1 });
 
@@ -1765,5 +1776,350 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 		} finally {
 			t.mock.timers.reset();
 		}
+	});
+
+	it("validates and splits transcript.send mentions (S6-C C4)", () => {
+		// Undefined or empty mentions keep text intact.
+		assert.deepEqual(validateAndSplitTranscriptMentions("hello", undefined), { ok: true, parts: ["hello"] });
+		assert.deepEqual(validateAndSplitTranscriptMentions("hello", []), { ok: true, parts: ["hello"] });
+
+		// Valid mention with emoji before it (UTF-16 surrogate pair = 2 units), spaces, and Chinese label.
+		const text = "😀 查看 @设计 文档/说明.md 和 @src/main.odin 吧";
+		const at1 = text.indexOf("@设计");
+		const at2 = text.indexOf("@src/main.odin");
+		assert.equal(at1, 6);
+		const ok = validateAndSplitTranscriptMentions(text, [
+			{ at: at1, label: "设计 文档/说明.md", machine: "m1", path: "/work/设计 文档/说明.md" },
+			{ at: at2, label: "src/main.odin", machine: "m1", path: "/work/src/main.odin" },
+		]);
+		assert.equal(ok.ok, true);
+		if (ok.ok) {
+			assert.deepEqual(ok.parts, [
+				"😀 查看 ",
+				{
+					kind: "mention",
+					type: "pi.files.file",
+					subject: { machine: "m1", path: "/work/设计 文档/说明.md" },
+					label: "设计 文档/说明.md",
+				},
+				" 和 ",
+				{
+					kind: "mention",
+					type: "pi.files.file",
+					subject: { machine: "m1", path: "/work/src/main.odin" },
+					label: "src/main.odin",
+				},
+				" 吧",
+			]);
+		}
+
+		// Adjacent mentions emit no empty string parts.
+		const adj = validateAndSplitTranscriptMentions("@a.md@b.md", [
+			{ at: 0, label: "a.md", machine: "m1", path: "/work/a.md" },
+			{ at: 5, label: "b.md", machine: "m1", path: "/work/b.md" },
+		]);
+		assert.equal(adj.ok, true);
+		if (adj.ok) {
+			assert.equal(adj.parts.length, 2);
+		}
+
+		// Wrong offset (e.g. off by 1 due to counting code points instead of UTF-16 units).
+		const wrongAt = validateAndSplitTranscriptMentions("😀 @a.md", [
+			{ at: 2, label: "a.md", machine: "m1", path: "/work/a.md" },
+		]);
+		assert.equal(wrongAt.ok, false);
+
+		// Overlapping mentions.
+		const overlap = validateAndSplitTranscriptMentions("@a@b", [
+			{ at: 0, label: "a@b", machine: "m1", path: "/work/a@b" },
+			{ at: 2, label: "b", machine: "m1", path: "/work/b" },
+		]);
+		assert.equal(overlap.ok, false);
+
+		// Descending order.
+		const reversed = validateAndSplitTranscriptMentions("@a.md @b.md", [
+			{ at: 6, label: "b.md", machine: "m1", path: "/work/b.md" },
+			{ at: 0, label: "a.md", machine: "m1", path: "/work/a.md" },
+		]);
+		assert.equal(reversed.ok, false);
+
+		// Exactly 100 mentions accepted; 101 rejected.
+		const makeMany = (n: number) => {
+			let s = "";
+			const ms: Array<{ at: number; label: string; machine: string; path: string }> = [];
+			for (let i = 0; i < n; i++) {
+				if (i > 0) s += " ";
+				const label = `f${i}.txt`;
+				ms.push({ at: s.length, label, machine: "m1", path: `/w/${label}` });
+				s += `@${label}`;
+			}
+			return { s, ms };
+		};
+		const m100 = makeMany(100);
+		assert.equal(validateAndSplitTranscriptMentions(m100.s, m100.ms).ok, true);
+		const m101 = makeMany(101);
+		assert.equal(validateAndSplitTranscriptMentions(m101.s, m101.ms).ok, false);
+
+		// Wire parser rejects invalid files.search query and invalid mentions.
+		const badSearch = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "c1",
+				method: "files.search",
+				params: { session: "s1", query: "x".repeat(201) },
+			}),
+		);
+		assert.equal(badSearch.ok, false);
+		const okEmptySearch = parseClientFrame(
+			JSON.stringify({ kind: "call", callId: "c2", method: "files.search", params: { session: "s1", query: "" } }),
+		);
+		assert.equal(okEmptySearch.ok, true);
+		const badSend = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "c3",
+				method: "transcript.send",
+				params: {
+					session: "s1",
+					text: "hello @a.md",
+					mentions: [{ at: 0, label: "a.md", machine: "m1", path: "/w/a.md" }],
+				},
+			}),
+		);
+		assert.equal(badSend.ok, false);
+	});
+
+	it("cancels superseded files.search calls on the same socket and tracks unreadMentions (S6-C C4)", async () => {
+		const socket = new FakeStreamSocket();
+		let abortedFirst = false;
+		let resolveFirst: ((v: CallResultMap["files.search"]) => void) | undefined;
+		let resolveSecond: ((v: CallResultMap["files.search"]) => void) | undefined;
+
+		const backend: StreamBackend = {
+			hello: async () => ({ piName: "Demo", rootWorkspace: "ws_root" }),
+			subscribe: async () => () => {},
+			call: async <M extends CallMethod>(
+				method: M,
+				params: CallParamsMap[M],
+				signal: AbortSignal,
+			): Promise<CallResultMap[M]> => {
+				assert.equal(method, "files.search");
+				const q = (params as CallParamsMap["files.search"]).query;
+				return (await new Promise<CallResultMap["files.search"]>((resolve) => {
+					if (q === "first") {
+						signal.addEventListener("abort", () => {
+							abortedFirst = true;
+						});
+						resolveFirst = resolve;
+					} else {
+						resolveSecond = resolve;
+					}
+				})) as CallResultMap[M];
+			},
+		};
+
+		await handleOdinStream(socket, "person", backend);
+		socket.receiveText(
+			JSON.stringify({
+				kind: "call",
+				callId: "fs1",
+				method: "files.search",
+				params: { session: "ses_1", query: "first" },
+			}),
+		);
+		socket.receiveText(
+			JSON.stringify({
+				kind: "call",
+				callId: "fs2",
+				method: "files.search",
+				params: { session: "ses_1", query: "second" },
+			}),
+		);
+
+		assert.equal(abortedFirst, true);
+		const afterCancel = socket.sent;
+		assert.ok(afterCancel.some((f) => f.kind === "error" && f.callId === "fs1" && f.code === "cancelled"));
+
+		// Late settlement of the cancelled search must NOT emit a duplicate frame.
+		resolveFirst?.({ files: [{ label: "stale.ts", machine: "m1", path: "/w/stale.ts", kind: "file" }] });
+		resolveSecond?.({ files: [{ label: "fresh.ts", machine: "m1", path: "/w/fresh.ts", kind: "file" }] });
+		await new Promise((r) => setTimeout(r, 10));
+
+		const allFrames = socket.sent;
+		assert.equal(allFrames.filter((f) => "callId" in f && f.callId === "fs1").length, 1);
+		const fs2Res = allFrames.find((f) => f.kind === "result" && f.callId === "fs2");
+		assert.deepEqual(fs2Res, {
+			kind: "result",
+			callId: "fs2",
+			data: { files: [{ label: "fresh.ts", machine: "m1", path: "/w/fresh.ts", kind: "file" }] },
+		});
+		socket.close();
+
+		// unreadMentions: keeps only unavailable/failed in order, deduplicated; omits when none.
+		const makeView = (mentions: ReadonlyArray<{ label: string; outcome: string }>): ConversationView =>
+			({
+				entries: [
+					{
+						id: 1,
+						kind: INPUT_ENTRY,
+						data: {
+							author: { kind: "person", person: "p_1", name: "Ann" },
+							mentions: mentions.map((m, i) => ({
+								type: "pi.files.file",
+								subject: { machine: "m1", path: `/w/${m.label}` },
+								label: m.label,
+								at: i,
+								end: i + 1,
+								blocks: 0,
+								outcome: m.outcome,
+							})),
+						},
+						model: [
+							{
+								role: "user",
+								timestamp: 1000,
+								content: [
+									{ type: "text", text: "sender" },
+									{ type: "text", text: "check @a.md @b.md" },
+								],
+							},
+						],
+					},
+				],
+				before: [],
+				docs: {},
+			}) as unknown as ConversationView;
+
+		const snapUnread = buildTranscriptSnapshot(
+			"ses_1",
+			"1",
+			makeView([
+				{ label: "ok.md", outcome: "expanded" },
+				{ label: "a.md", outcome: "unavailable" },
+				{ label: "cut.md", outcome: "cut" },
+				{ label: "b.md", outcome: "failed" },
+				{ label: "a.md", outcome: "failed" },
+				{ label: "over.md", outcome: "over" },
+			]),
+		);
+		assert.deepEqual(snapUnread.entries[0]?.unreadMentions, ["a.md", "b.md"]);
+
+		const snapAllOk = buildTranscriptSnapshot("ses_1", "1", makeView([{ label: "ok.md", outcome: "expanded" }]));
+		assert.equal(snapAllOk.entries[0]?.unreadMentions, undefined);
+		const diffOps = diffTranscriptSnapshot(snapAllOk, snapUnread);
+		assert.equal(diffOps.length, 1);
+		assert.equal(diffOps[0]?.op, "upsert_entry");
+	});
+
+	it("calls Files.search with appendedPath, caps at 20, handles no location, and releases refs (S6-C C4)", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(obj: T) => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		let hasLocation = true;
+		let folderPath = "C:\\work";
+		let failSearch = false;
+		const mockCtx = {
+			principal: { kind: "person", person: "p_ann", name: "Ann", signIn: "si_1", owner: true },
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				if (Type.name === ThingsList.name && params?.kind === AgentKind.name) {
+					return trackRef({
+						list: {
+							async watch() {
+								return {
+									value: { rows: [{ thing: "ag_1", kind: AgentKind.name }] },
+									start() {},
+									async stop() {},
+								};
+							},
+						},
+					});
+				}
+				if (Type.name === AgentKind.contract.name) {
+					return trackRef({
+						location: {
+							value: hasLocation ? { machine: "m_win", folder: folderPath } : null,
+						},
+						conversations: {
+							async watch() {
+								return {
+									value: { rows: [] },
+									start() {},
+									async stop() {},
+								};
+							},
+						},
+					});
+				}
+				if (Type.name === Files.name) {
+					return trackRef({
+						search: async () => {
+							if (failSearch) throw new Error("disk error");
+							const files = Array.from({ length: 25 }, (_, i) => ({
+								path: i === 0 ? "src" : `src/file_${i}.ts`,
+								kind: (i === 0 ? "directory" : "file") as "directory" | "file",
+								score: 100 - i,
+							}));
+							return { files, partial: true };
+						},
+					});
+				}
+				throw forbidden(`unexpected ${Type.name}`);
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => undefined,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Demo",
+		});
+
+		const abort = new AbortController();
+		const res = await backend.call("files.search", { session: "ses_1", query: "src" }, abort.signal);
+		assert.equal(res.partial, true);
+		assert.equal(res.files.length, 20);
+		assert.deepEqual(res.files[0], {
+			label: "src/",
+			machine: "m_win",
+			path: "C:\\work\\src",
+			kind: "directory",
+		});
+		assert.deepEqual(res.files[1], {
+			label: "src/file_1.ts",
+			machine: "m_win",
+			path: "C:\\work\\src\\file_1.ts",
+			kind: "file",
+		});
+		assert.equal(openRefs, 0);
+
+		// POSIX folder joining.
+		folderPath = "/work";
+		const resPosix = await backend.call("files.search", { session: "ses_1", query: "src" }, abort.signal);
+		assert.equal(resPosix.files[1]?.path, "/work/src/file_1.ts");
+		assert.equal(openRefs, 0);
+
+		// Error in search still releases ref.
+		failSearch = true;
+		await assert.rejects(() => backend.call("files.search", { session: "ses_1", query: "src" }, abort.signal));
+		assert.equal(openRefs, 0);
+
+		// No location returns empty files without error.
+		failSearch = false;
+		hasLocation = false;
+		const emptyRes = await backend.call("files.search", { session: "ses_1", query: "" }, abort.signal);
+		assert.deepEqual(emptyRes, { files: [] });
+		assert.equal(openRefs, 0);
 	});
 });

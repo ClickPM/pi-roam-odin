@@ -1,0 +1,26 @@
+{
+	"kind": "result",
+	"callId": "c1",
+	"data": {
+		"files": [
+			{
+				"label": "src/",
+				"machine": "mach_live",
+				"path": "/work/src",
+				"kind": "directory"
+			},
+			{
+				"label": "gone.txt",
+				"machine": "mach_live",
+				"path": "/work/gone.txt",
+				"kind": "file"
+			},
+			{
+				"label": "notes.txt",
+				"machine": "mach_live",
+				"path": "/work/notes.txt",
+				"kind": "file"
+			}
+		]
+	}
+}
