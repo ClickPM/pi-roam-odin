@@ -41,6 +41,126 @@ ui_layout :: proc(ctx: ^UI_Context) {
 	handle_scrollbar_drag(ctx, ctx.root)
 }
 
+// Swaps `new_child` (just appended to `parent` via `ui_make_box`) into `old_child`'s exact
+// sibling slot, detaches and hides `old_child`, and lets `ui_end_frame` prune `old_child`.
+ui_replace_child_box :: proc(ctx: ^UI_Context, parent, old_child, new_child: ^UI_Box) {
+	if parent == nil || old_child == nil || new_child == nil || old_child == new_child do return
+
+	// Detach `new_child` from its current position in `parent`
+	if new_child.parent == parent {
+		if new_child.prev != nil {
+			new_child.prev.next = new_child.next
+		} else if parent.first_child == new_child {
+			parent.first_child = new_child.next
+		}
+		if new_child.next != nil {
+			new_child.next.prev = new_child.prev
+		} else if parent.last_child == new_child {
+			parent.last_child = new_child.prev
+		}
+		parent.child_count -= 1
+	}
+
+	// Splice `new_child` into `old_child`'s slot
+	new_child.parent = parent
+	new_child.prev = old_child.prev
+	new_child.next = old_child.next
+	if old_child.prev != nil {
+		old_child.prev.next = new_child
+	} else if parent.first_child == old_child {
+		parent.first_child = new_child
+	}
+	if old_child.next != nil {
+		old_child.next.prev = new_child
+	} else if parent.last_child == old_child {
+		parent.last_child = new_child
+	}
+
+	old_child.parent = nil
+	old_child.prev = nil
+	old_child.next = nil
+	old_child.flags += {.Hidden}
+	if ctx.frame_index > 0 {
+		old_child.last_frame_touched = ctx.frame_index - 1
+	}
+}
+
+// Lays out a newly materialized child subtree inside a precomputed `slot_rect` on the same
+// frame without re-running global scroll easing or touching sibling boxes (used by C3).
+ui_layout_box_in_slot :: proc(ctx: ^UI_Context, box: ^UI_Box, slot_rect: Rect, align_x: UI_Align, parent_clip: Rect) {
+	if box == nil do return
+	parent_layer := box.parent != nil ? box.parent.effective_layer : LAYER_MAIN
+	propagate_layers(box, parent_layer)
+	layout_standalone(ctx, box)
+
+	slot_w := max(0.0, rect_w(slot_rect))
+	slot_h := max(0.0, rect_h(slot_rect))
+	if box.style.size.width.kind == .Percent_Of_Parent {
+		box.computed_size[0] = slot_w * box.style.size.width.value
+	} else if box.style.size.width.kind == .Grow {
+		box.computed_size[0] = slot_w
+	}
+	if box.style.size.height.kind == .Percent_Of_Parent {
+		box.computed_size[1] = slot_h * box.style.size.height.value
+	} else if box.style.size.height.kind == .Grow {
+		box.computed_size[1] = slot_h
+	}
+	clamp_box_min_max(box, .X)
+	clamp_box_min_max(box, .Y)
+
+	layout_percent_top_down(box)
+	layout_children_sum(ctx, box, .X)
+	layout_resolve_axis(ctx, box, .X)
+	layout_wrap_text_pass(ctx, box)
+	layout_children_sum(ctx, box, .Y)
+	layout_resolve_axis(ctx, box, .Y)
+
+	bx := slot_rect.x0
+	if align_x == .End {
+		bx = slot_rect.x1 - box.computed_size[0]
+	} else if align_x == .Center {
+		bx = slot_rect.x0 + max(0.0, (slot_w - box.computed_size[0]) * 0.5)
+	}
+	box.rect = Rect{bx, slot_rect.y0, bx + box.computed_size[0], slot_rect.y0 + box.computed_size[1]}
+	box.scissor_rect = parent_clip
+	layout_position_children(ctx, box, parent_clip)
+}
+
+// Shifts a scroll container's `scroll.y` to `new_scroll_y` (clamped) and translates all of its
+// already-laid-out descendant rects on the SAME frame without re-running layout or double-stepping
+// animations (used by C8 follow-bottom, reader anchor preservation, C9 glide, and B7 jump).
+ui_shift_scroll_children_y :: proc(sb: ^UI_Box, new_scroll_y: f32) {
+	if sb == nil do return
+	max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
+	clamped := clamp(new_scroll_y, 0.0, max_sy)
+	dy := sb.scroll.y - clamped
+	sb.scroll.y = clamped
+	if abs(dy) < 1e-4 do return
+
+	shift_rec :: proc(box: ^UI_Box, dy: f32, parent_clip: Rect) {
+		box.rect.y0 += dy
+		box.rect.y1 += dy
+		box.scissor_rect = parent_clip
+		child_clip := parent_clip
+		if (.Clip in box.flags) && !(.No_Clip in box.flags) {
+			child_clip = rect_intersect(parent_clip, rect_expand_edges(box.rect, box.style.clip_overflow))
+		}
+		for c := box.first_child; c != nil; c = c.next {
+			if .Hidden in c.flags do continue
+			shift_rec(c, dy, child_clip)
+		}
+	}
+
+	sb_clip := sb.scissor_rect
+	if (.Clip in sb.flags) && !(.No_Clip in sb.flags) {
+		sb_clip = rect_intersect(sb_clip, rect_expand_edges(sb.rect, sb.style.clip_overflow))
+	}
+	for c := sb.first_child; c != nil; c = c.next {
+		if .Hidden in c.flags do continue
+		shift_rec(c, dy, sb_clip)
+	}
+}
+
 @(private)
 propagate_layers :: proc(box: ^UI_Box, inherited: i32) {
 	eff := max(inherited, box.style.layer_index)
@@ -814,23 +934,33 @@ handle_scrollbar_drag :: proc(ctx: ^UI_Context, box: ^UI_Box) {
 			if ctx.mouse_pressed[1] && rect_contains(hit_r, ctx.mouse) {
 				ctx.scrollbar_drag_key = box.key
 				ctx.scrollbar_drag_off = ctx.mouse.y - thumb_r.y0
+				ctx.scrollbar_drag_last_y = ctx.mouse.y
 			}
 			if ui_key_eq(ctx.scrollbar_drag_key, box.key) && ctx.mouse_down[1] {
 				vh := rect_h(box.rect)
 				ch := box.view_bounds.y
-				track_h := max(12.0, vh - 8.0)
-				thumb_h := clamp(track_h * (vh / ch), 24.0, track_h)
-				travel := max(1.0, track_h - thumb_h)
-				ratio := clamp((ctx.mouse.y - ctx.scrollbar_drag_off - (box.rect.y0 + 4.0)) / travel, 0.0, 1.0)
-				// Direct thumb manipulation is always instantaneous (1:1), never eased.
-				new_sy := ratio * max(0.0, ch - vh)
-				if abs(new_sy - box.scroll.y) > 0.01 {
-					box.scroll.y = new_sy
-					box.scroll_target.y = new_sy
-					ctx.animating = true
+				max_sy := max(0.0, ch - vh)
+				// C8: Holding the scrollbar steady must NEVER overwrite scroll position when content grows.
+				// Only recompute scroll position when the pointer actually moves.
+				if abs(ctx.mouse.y - ctx.scrollbar_drag_last_y) > 0.01 {
+					ctx.scrollbar_drag_last_y = ctx.mouse.y
+					track_h := max(12.0, vh - 8.0)
+					thumb_h := clamp(track_h * (vh / ch), 24.0, track_h)
+					travel := max(1.0, track_h - thumb_h)
+					ratio := clamp((ctx.mouse.y - ctx.scrollbar_drag_off - (box.rect.y0 + 4.0)) / travel, 0.0, 1.0)
+					// Direct thumb manipulation is always instantaneous (1:1), never eased.
+					new_sy := ratio * max_sy
+					if abs(new_sy - box.scroll.y) > 0.01 {
+						box.scroll.y = new_sy
+						box.scroll_target.y = new_sy
+						ctx.animating = true
+					} else {
+						box.scroll.y = new_sy
+						box.scroll_target.y = new_sy
+					}
 				} else {
-					box.scroll.y = new_sy
-					box.scroll_target.y = new_sy
+					box.scroll.y = clamp(box.scroll.y, 0.0, max_sy)
+					box.scroll_target.y = box.scroll.y
 				}
 			}
 		}

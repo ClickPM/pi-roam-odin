@@ -2170,7 +2170,106 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && view.shell.theme.is_dark && view.store.transcript_run == .Busy && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 68/68] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 68/71] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 69. 69-s5c-scroll-to-bottom-list-code-dark (C11: Dark, scrolled away from bottom showing Scroll-to-Bottom button + list with nested code block)
+	// =========================================================================
+	{
+		ui.shell_reset_transcript_scroll(&view.shell)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md69_u1","role":"user","text":"给出列表嵌套代码块的分步迁移指南，并说明贴底滚动的锚点规则。","createdAt":1766536500000},{"id":"md69_a1","role":"assistant","text":"## 分步迁移指南\n\n1. **准备增量缓存前缀**\n\n   列表与引用在后面又出现两个顶层块前不提前定稿，避免把缩进代码块拆成独立顶层块：\n\n   ` + "```odin\\n   md_entry_cache_sync :: proc(ec: ^Md_Entry_Cache, src: string) {\\n       // Keep open containers unsettled until two blocks follow\\n       ensure_prefix_equivalence(ec, src)\\n   }\\n   ```" + `\n\n2. **检查嵌套子项与缩进代码**\n   - 有序列表项里的围栏代码块对齐正文左缘。\n   - 列表结束后回归正常段距：\n\n     ` + "```sh\\n     odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1\\n     ```" + `\n\n3. **验证贴底与锚点**\n   - 读者向上滚轮或拖动滚动条 1 px 即离开底部，并固定第一条可见消息。\n   - 滚回距底部 4 dp 内自动恢复跟随。","createdAt":1766536560000},{"id":"md69_u2","role":"user","text":"那如果上方有工具输出或思考过程突然收起，视口里的消息会缺内容吗？","createdAt":1766536600000},{"id":"md69_a2","role":"assistant","text":"不会。布局阶段完成后，如果视口中存在尚未展开的占位条目，会在**同一帧**补齐真实控件与排版内容，不会画出一帧空白占位。\n\n### 验证清单\n\n1. 收起上方的长工具输出。\n2. 停留在读者锚点时，第一条可见消息保持在同一屏幕纵坐标。\n3. 点击底部的向下箭头按钮，300 ms 内减速滑到底部；静止后不再请求帧。","createdAt":1766536660000},{"id":"md69_u3","role":"user","text":"好的，我们把这条最新回复推到最底部来测试向上滚动后的按钮位置。","createdAt":1766536700000},{"id":"md69_a3","role":"assistant","text":"最新一条回复已追加在对话底部。\n\n> 当用户向上滚动离开底部后，消息区底部居中会出现 28 dp 圆形「滚动到底部」按钮，距消息区底部 8 dp，不遮挡输入框和排队消息按钮，点击时也不会误触底下的链接。\n\n如果此时还有新内容持续追加，按钮会一直保留，点击后按 300 ms 减速追到新的底部；超过一屏时会先跳到距底部一屏处再平滑滑入。","createdAt":1766536760000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md69_u1","role":"user","text":"Walk through the list-with-nested-code migration steps and the follow-bottom anchor rules.","createdAt":1766536500000},{"id":"md69_a1","role":"assistant","text":"## Step-by-Step Guide\n\n1. **Preserve incremental prefix equivalence**\n\n   Lists and block quotes remain unsettled until two subsequent top-level blocks confirm they are closed, so indented code blocks stay attached:\n\n   ` + "```odin\\n   md_entry_cache_sync :: proc(ec: ^Md_Entry_Cache, src: string) {\\n       // Keep open containers unsettled until two blocks follow\\n       ensure_prefix_equivalence(ec, src)\\n   }\\n   ```" + `\n\n2. **Verify nested items and code blocks**\n   - Fenced code inside a list item aligns cleanly under the item body.\n   - Run the full suite after updating the parser:\n\n     ` + "```sh\\n     odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1\\n     ```" + `\n\n3. **Check follow-bottom and reader anchors**\n   - Scrolling up by even 1 px detaches from the bottom and pins the first visible row.\n   - Returning within 4 dp of the end resumes follow-bottom automatically.","createdAt":1766536560000},{"id":"md69_u2","role":"user","text":"What if a tall tool output or thinking block collapses above the viewport?","createdAt":1766536600000},{"id":"md69_a2","role":"assistant","text":"Any virtualized placeholder that enters the viewport after layout or scroll sync is materialized in the **same frame**, so no blank frame is ever drawn.\n\n### Checks\n\n1. Collapse a tall tool output above the current reader anchor.\n2. Verify the first visible row stays fixed at its screen Y position.\n3. Click the circular down-arrow button to glide back to the bottom in 300 ms.","createdAt":1766536660000},{"id":"md69_u3","role":"user","text":"Great—append one more turn at the end so we can scroll up and inspect the floating button.","createdAt":1766536700000},{"id":"md69_a3","role":"assistant","text":"Latest reply appended at the bottom of the transcript.\n\n> Whenever the reader scrolls away from the bottom, a 28 dp circular Scroll-to-Bottom button fades in centered 8 dp above the bottom edge of the transcript pane without covering the composer or triggering links underneath.\n\nIf new content streams in during the glide, the animation chases the moving bottom smoothly and stops immediately if the reader wheels or presses inside the transcript.","createdAt":1766536760000}],"queue":[]}}`)
+		view.dirty = true
+
+		// First render at bottom, then wheel UP so we leave bottom and show the Scroll-to-Bottom button.
+		_ = pi.pi_odin_view_frame(view, 69.0)
+		if sb := view.shell.transcript_scroll_box; sb != nil {
+			cx := (sb.rect.x0 + sb.rect.x1) * 0.5
+			cy := (sb.rect.y0 + sb.rect.y1) * 0.5
+			wev := pi.Pointer_Event{
+				struct_size   = size_of(pi.Pointer_Event),
+				phase         = 4,
+				x             = cx,
+				y             = cy,
+				dy            = 16.0,
+				timestamp_sec = 69.05,
+			}
+			_ = pi.pi_odin_view_pointer(view, &wev)
+		}
+		// Advance past 100ms Scroll-to-Bottom fade and scroll easing so the frame is fully settled.
+		for step in 1 ..= 25 {
+			t := 69.05 + f64(step) * 0.04
+			_ = pi.pi_odin_view_frame(view, t)
+		}
+		view.dirty = true
+
+		base := "69-s5c-scroll-to-bottom-list-code-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 70.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.transcript_scroll_mode == .Reader_Place && view.shell.transcript_stb_alpha >= 0.99 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 69/71] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 70. 70-s5c-table-fit-light (C11: Light, table fitting body width with alignment, inline code, links, wrapping)
+	// =========================================================================
+	{
+		ui.shell_reset_transcript_scroll(&view.shell)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md70_u","role":"user","text":"列出 S5-C 渲染参数表，包含对齐方式、行内代码、链接和较长的折行说明。","createdAt":1766536800000},{"id":"md70_a","role":"assistant","text":"## 渲染参数对照\n\n下表在正文宽度内自适应铺满，演示左对齐、居中对齐与右对齐，以及行内代码、链接与单元格自动折行：\n\n| 组件 | 对齐 | 默认值 | 说明与规范链接 |\n| :--- | :---: | ---: | :--- |\n| 表格正文 | 左 | ` + "`11 dp`" + ` | 行高 ` + "`18 dp`" + `，单元格内边距上下 5、右 8、左 0；首列最多 24 字符、其余列最多 16 字符不折行，更宽列按剩余宽度自动折行，详见 [排版规范文档](https://example.com/docs/markdown#table) |\n| 回到底部 | 中 | ` + "`28 dp`" + ` | 距消息区底部 ` + "`8 dp`" + ` 居中悬浮，点击后按 300 ms 减速滑入底部，距离超过一屏时先跳到距底部一屏处，且按下时不误触下方链接 |\n| 贴底阈值 | 右 | ` + "`4 dp`" + ` | 读者滚回距底部 4 dp 内自动恢复跟随，鼠标按着滚动条时不改写滚动位置；参考 [上游列表实现](https://example.com/docs/transcript/plain-list) |\n| 单元格上限 | 中 | ` + "`20,000`" + ` | 最多支持 64 列与 20,000 个单元格，超出上限的部分安全退回纯文本展示，不丢字也不引起卡顿 |","createdAt":1766536860000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md70_u","role":"user","text":"Summarize the S5-C rendering parameters in a table with alignment, inline code, links, and wrapped descriptions.","createdAt":1766536800000},{"id":"md70_a","role":"assistant","text":"## Rendering Parameter Summary\n\nThis table fits within the transcript body width and demonstrates left, center, and right alignment alongside inline code, links, and wrapped cell copy:\n\n| Component | Align | Default | Notes & Reference |\n| :--- | :---: | ---: | :--- |\n| Table cell | Left | ` + "`11 dp`" + ` | Line height ` + "`18 dp`" + `, padding 5 / 8 / 5 / 0; columns past 24 / 16 chars share remaining width and wrap cleanly—see the [Markdown layout specification](https://example.com/docs/markdown#table) |\n| Scroll button | Center | ` + "`28 dp`" + ` | Centered ` + "`8 dp`" + ` above the transcript bottom; glides smoothly over 300 ms (jumping to one viewport away first when farther) without triggering links underneath |\n| Bottom snap | Right | ` + "`4 dp`" + ` | Resumes follow-bottom within 4 dp of the end while never overwriting scroll position while dragging the thumb; matches [upstream plain-list](https://example.com/docs/transcript/plain-list) |\n| Table limits | Center | ` + "`20,000`" + ` | Caps at 64 columns and 20,000 cells; any excess columns or trailing rows degrade safely to plain text without dropping characters |","createdAt":1766536860000}],"queue":[]}}`)
+		view.dirty = true
+
+		base := "70-s5c-table-fit-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 71.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 70/71] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 71. 71-s5c-table-hscroll-split-dark (C11: Dark, narrow split pane with horizontally scrolled wide table)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.42
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Files
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md71_u","role":"user","text":"在分屏窄窗格里检查宽表格的横向滚动与裁剪效果。","createdAt":1766536900000},{"id":"md71_a","role":"assistant","text":"## 宽表格横向滚动检查\n\n当多列表格超过窄窗格正文宽度时，表格自身独立横向滚动，不撑宽消息气泡，下方出现可拖动细滚动条：\n\n| 服务模块名称 | 协议订阅方法 | 运行状态 | P50 耗时 | P99 耗时 | 缓存命中率 | 所属工作区 | 文档与链路追踪 |\n| :--- | :--- | :---: | ---: | ---: | ---: | :--- | :--- |\n| ` + "`transcript.engine`" + ` | ` + "`entries.snap`" + ` | 正常 | 1.2 ms | 3.8 ms | 99.4% | ` + "`pi-roam-odin`" + ` | [查看详情](https://example.com/trace/transcript) |\n| ` + "`markdown.layout`" + ` | ` + "`cache.sync`" + ` | 正常 | 0.4 ms | 1.1 ms | 99.8% | ` + "`pi-roam-odin`" + ` | [基准报告](https://example.com/trace/markdown) |\n| ` + "`composer.queue`" + ` | ` + "`queue.withdraw`" + ` | 正常 | 2.6 ms | 6.4 ms | 98.1% | ` + "`pi-roam-odin`" + ` | [操作日志](https://example.com/trace/composer) |\n| ` + "`wgpu.glyph_atlas`" + ` | ` + "`glyph.shear`" + ` | 正常 | 0.2 ms | 0.7 ms | 99.9% | ` + "`glass-renderer`" + ` | [图集分析](https://example.com/trace/atlas) |","createdAt":1766536960000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md71_u","role":"user","text":"Check a wide table inside a narrow split pane with horizontal scrolling and clipping.","createdAt":1766536900000},{"id":"md71_a","role":"assistant","text":"## Wide Table Horizontal Scroll\n\nWhen a multi-column table exceeds the narrow split-pane width, it scrolls horizontally on its own with a draggable thin scrollbar without widening the message:\n\n| Service Module Name | Subscription RPC | State | P50 Latency | P99 Latency | Cache Hit | Workspace | Trace & Reference |\n| :--- | :--- | :---: | ---: | ---: | ---: | :--- | :--- |\n| ` + "`transcript.engine`" + ` | ` + "`entries.snap`" + ` | OK | 1.2 ms | 3.8 ms | 99.4% | ` + "`pi-roam-odin`" + ` | [Details](https://example.com/trace/transcript) |\n| ` + "`markdown.layout`" + ` | ` + "`cache.sync`" + ` | OK | 0.4 ms | 1.1 ms | 99.8% | ` + "`pi-roam-odin`" + ` | [Bench](https://example.com/trace/markdown) |\n| ` + "`composer.queue`" + ` | ` + "`queue.withdraw`" + ` | OK | 2.6 ms | 6.4 ms | 98.1% | ` + "`pi-roam-odin`" + ` | [Logs](https://example.com/trace/composer) |\n| ` + "`wgpu.glyph_atlas`" + ` | ` + "`glyph.shear`" + ` | OK | 0.2 ms | 0.7 ms | 99.9% | ` + "`glass-renderer`" + ` | [Atlas](https://example.com/trace/atlas) |","createdAt":1766536960000}],"queue":[]}}`)
+		view.dirty = true
+
+		// Render once to compute table layout, then scroll table partway right so clipping & scrollbar offset are visible.
+		_ = pi.pi_odin_view_frame(view, 72.0)
+		ui.shell_set_table_scroll_x(&view.shell, "md71_a:0", 140.0)
+		view.dirty = true
+
+		base := "71-s5c-table-hscroll-split-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 72.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		ec71 := view.shell.md_caches["md71_a"]
+		has_hscroll_71 := ec71 != nil && len(ec71.blocks) >= 3 && len(ec71.blocks[2].tables) == 1 && ec71.blocks[2].tables[0].has_hscroll
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.panes.split_count == 2 && has_hscroll_71 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 71/71] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

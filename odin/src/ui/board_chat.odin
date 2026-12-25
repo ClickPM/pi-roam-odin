@@ -21,6 +21,13 @@ anchor_matches_transcript_entry :: proc(anchor: proto.Inbox_Anchor, session_id, 
 }
 
 build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	// Wrapper holding both the scrollable transcript and the floating C9 Scroll-to-Bottom button
+	// (kept strictly above the Composer dock so the button never overlaps Composer).
+	tr_wrap := ui_make_box_s(&sh.ui, "##transcript_wrap", {})
+	tr_wrap.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+	tr_wrap.style.direction = .Y
+	ui_push_parent(&sh.ui, tr_wrap)
+
 	// Scrollable Transcript Stream (`max 760dp` centered column)
 	tr_scroll := ui_scroll_begin(&sh.ui, "##transcript_scroll", {20.0, 14.0, 20.0, 10.0}, 10.0)
 	sh.transcript_scroll_box = tr_scroll
@@ -260,6 +267,11 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			   len(entry.id) > 0 && entry.id == sh.pending_jump.entry_id &&
 			   (len(sh.pending_jump.conversation) == 0 || (len(store.transcript_conv) > 0 && sh.pending_jump.conversation == store.transcript_conv))
 			entry_box := build_transcript_entry_box(sh, store, entry, idx, tr_scroll, is_jump_target, now_s)
+			ek := len(entry.id) > 0 ? entry.id : fmt.tprintf("__idx_%d", idx)
+			append(&sh.transcript_rows, Transcript_Row_Ref{
+				anchor = ui_frame_string(&sh.ui, fmt.tprintf("e:%s", ek)),
+				box    = entry_box,
+			})
 			if is_jump_target {
 				sh.pending_jump_target_box = entry_box
 			}
@@ -346,6 +358,48 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 
 	ui_pop_parent(&sh.ui) // col
 	ui_scroll_end(&sh.ui)
+
+	// C9: Circular 28dp Scroll-to-Bottom button, centered 8dp above transcript bottom.
+	// Built at LAYER_MAIN + 1 so clicks never fall through to links underneath; final visibility,
+	// fade alpha, and exact rect are synced on the same frame in `shell_sync_transcript_scroll`.
+	stb_interactive := sh.transcript_scroll_mode == .Reader_Place && sh.transcript_stb_alpha > 0.01
+	ui_push_layer(&sh.ui, LAYER_MAIN + 1)
+	stb_flags: UI_Box_Flags = {.Float_X, .Float_Y, .Clickable, .Hoverable, .Focusable, .Draw_Background, .Draw_Border, .Draw_Drop_Shadow, .Draw_Outline}
+	if !stb_interactive {
+		stb_flags += {.Hidden}
+	}
+	stb_btn := ui_make_box_s(&sh.ui, "##transcript_scroll_to_bottom", stb_flags)
+	stb_btn.role = stb_interactive ? .Button : .None
+	stb_btn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Scroll_To_Bottom))
+	stb_btn.style.size = {ui_px(28.0, 1.0), ui_px(28.0, 1.0)}
+	stb_btn.style.border_radius = {14.0, 14.0, 14.0, 14.0}
+	stb_btn.style.border_width = 1.0
+	stb_btn.style.border_color = sh.theme.divider_color
+	stb_btn.style.shadow = UI_Shadow{
+		offset      = {0, 2.0},
+		blur_radius = 8.0,
+		color       = Color{0, 0, 0, sh.theme.is_dark ? 0.34 : 0.16},
+	}
+	stb_btn.style.cursor = .Pointer
+	stb_btn.icon = .Arrow_Down
+	stb_btn.icon_size = 14.0
+	stb_sig := ui_signal_from_box(&sh.ui, stb_btn)
+	stb_base_bg := sh.theme.surface_color
+	stb_hover_bg := sh.theme.surface_hover_color
+	stb_bg := color_lerp(stb_base_bg, stb_hover_bg, stb_btn.hot_t)
+	if stb_btn.active_t > 0.01 {
+		stb_bg = color_lerp(stb_bg, sh.theme.overlay_tint_color, 0.14 * stb_btn.active_t)
+	}
+	stb_btn.style.background_color = stb_bg
+	stb_btn.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, stb_btn.hot_t)
+	stb_btn.style.outline_color = stb_sig.focused ? sh.theme.outline_color : Color{}
+	if stb_interactive && stb_sig.clicked {
+		shell_start_transcript_glide(sh, now_s)
+	}
+	sh.transcript_stb_btn = stb_btn
+	ui_pop_layer(&sh.ui)
+
+	ui_pop_parent(&sh.ui) // tr_wrap
 
 	// Bottom Dock: optional Share action (when a session is active) + Flagship Composer
 	dock := ui_make_box_s(&sh.ui, "##composer_dock", {})
@@ -774,6 +828,234 @@ attach_cached_plain_wrap :: proc(sh: ^Shell, box: ^UI_Box, cache_key: string, te
 }
 
 @(private)
+build_user_timestamp_box :: proc(sh: ^Shell, u_ts: string, idx: int, entry_key: string) -> ^UI_Box {
+	who := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_u_who_%d_%s", idx, entry_key)
+	who.text = ui_frame_string(&sh.ui, u_ts)
+	who.style.size = {ui_text_sz(0, 1.0), ui_px(14.0)}
+	who.style.font = {size_dp = 9.5}
+	who.style.text_color = sh.theme.text_muted_color
+	return who
+}
+
+@(private)
+build_tool_header_box :: proc(sh: ^Shell, entry: proto.Transcript_Entry, idx: int, entry_key, fold_key: string, has_output, tool_open: bool) -> ^UI_Box {
+	thdr_flags := has_output ? UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} : UI_Box_Flags{}
+	thdr := ui_make_box_f(&sh.ui, thdr_flags, "##msg_th_%d_%s", idx, entry_key)
+	thdr.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
+	thdr.style.direction = .X
+	thdr.style.align = {.Start, .Center}
+	thdr.style.padding = {10.0, 0, 10.0, 0}
+	thdr.style.gap = 8.0
+	if has_output {
+		thdr.role = .Button
+		thdr.aria.label = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Transcript_Output))
+		thdr.aria.expanded = tool_open
+		thdr.style.cursor = .Pointer
+		tsig := ui_signal_from_box(&sh.ui, thdr)
+		thdr.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * thdr.hot_t)
+		if tsig.clicked {
+			shell_set_tool_expanded(sh, fold_key, !tool_open)
+			sh.effects.dirty = true
+		}
+	}
+	ui_push_parent(&sh.ui, thdr)
+
+	tic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tic_%d_%s", idx, entry_key)
+	tic.icon = .Terminal
+	tic.icon_size = 13.0
+	tic.icon_color = sh.theme.text_muted_color
+	tic.style.size = {ui_px(14.0), ui_px(14.0)}
+
+	tn := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##msg_tn_%d_%s", idx, entry_key)
+	tn.text = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Common_Details))
+	tn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+	tn.style.font = {size_dp = 11.0, is_mono = true}
+	tn.style.text_color = sh.theme.text_color
+
+	if len(entry.tool_status) > 0 {
+		st_lbl := ""
+		st_tone := Pill_Tone.Neutral
+		switch entry.tool_status {
+		case "running":
+			st_lbl = shell_tr(sh, .Transcript_Step_Running)
+			st_tone = .Accent
+		case "done", "ok":
+			st_lbl = shell_tr(sh, .Common_Done)
+			st_tone = .Green
+		case "error", "failed":
+			st_lbl = shell_tr(sh, .Transcript_Status_Failed)
+			st_tone = .Red
+		}
+		if len(st_lbl) > 0 {
+			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d_%s", idx, entry_key), st_lbl, st_tone)
+		}
+	}
+
+	if has_output {
+		tchev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tchev_%d_%s", idx, entry_key)
+		tchev.icon = tool_open ? .Chevron_Down : .Chevron_Right
+		tchev.icon_size = 12.0
+		tchev.icon_color = sh.theme.text_muted_color
+		tchev.style.size = {ui_px(13.0), ui_px(13.0)}
+	}
+	ui_pop_parent(&sh.ui) // thdr
+	return thdr
+}
+
+@(private)
+build_thinking_header_box :: proc(sh: ^Shell, idx: int, entry_key, fold_key: string, thk_open: bool) -> ^UI_Box {
+	th_hdr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable}, "##msg_thk_hdr_%d_%s", idx, entry_key)
+	th_hdr.role = .Button
+	th_hdr.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
+	th_hdr.aria.expanded = thk_open
+	th_hdr.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
+	th_hdr.style.direction = .X
+	th_hdr.style.align = {.Start, .Center}
+	th_hdr.style.gap = 5.0
+	th_hdr.style.cursor = .Pointer
+	tsig := ui_signal_from_box(&sh.ui, th_hdr)
+	if tsig.clicked {
+		shell_set_thinking_expanded(sh, fold_key, !thk_open)
+		sh.effects.dirty = true
+	}
+	ui_push_parent(&sh.ui, th_hdr)
+	chev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_thk_c_%d_%s", idx, entry_key)
+	chev.icon = thk_open ? .Chevron_Down : .Chevron_Right
+	chev.icon_size = 12.0
+	chev.icon_color = sh.theme.text_muted_color
+	chev.style.size = {ui_px(13.0), ui_px(13.0)}
+	tl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_thk_l_%d_%s", idx, entry_key)
+	tl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
+	tl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+	tl.style.font = {size_dp = 10.5}
+	tl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, th_hdr.hot_t)
+	ui_pop_parent(&sh.ui)
+	return th_hdr
+}
+
+@(private)
+build_assistant_footer_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: proto.Transcript_Entry, idx: int, entry_key: string, now_s: f64) -> ^UI_Box {
+	ft := ui_make_box_f(&sh.ui, {}, "##msg_a_ft_%d_%s", idx, entry_key)
+	ft.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
+	ft.style.direction = .X
+	ft.style.align = {.Start, .Center}
+	ft.style.gap = 4.0
+	ui_push_parent(&sh.ui, ft)
+
+	cp_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_cp_%d_%s", idx, entry_key), .Copy, shell_tr(sh, .Common_Copy), 20.0)
+	if cp_sig.clicked {
+		if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
+		sh.effects.clipboard_set = strings.clone(entry.text)
+		shell_show_toast(sh, shell_tr(sh, .Common_Copied), now_s)
+		sh.effects.dirty = true
+	}
+
+	qt_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_qt_%d_%s", idx, entry_key), .Quote, shell_tr(sh, .Common_Quote), 20.0)
+	if qt_sig.clicked {
+		shell_blur_inbox_answer(sh)
+		shell_sync_composer_draft(sh, store)
+		quoted := build_quoted_reply(entry.text)
+		cur_txt := ime.text_buffer_string(&sh.composer)
+		lo, _ := ime.text_buffer_selection_range(&sh.composer)
+		to_insert := quoted
+		if lo > 0 && cur_txt[lo - 1] != '\n' {
+			to_insert = strings.concatenate({"\n", quoted}, context.temp_allocator)
+		}
+		sh.composer_focused = true
+		shell_insert_text(sh, store, to_insert)
+		sh.effects.dirty = true
+	}
+
+	a_ts := shell_format_time(sh, entry.created_at_ms)
+	if len(a_ts) > 0 {
+		st := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_st_%d_%s", idx, entry_key)
+		st.text = ui_frame_string(&sh.ui, a_ts)
+		st.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
+		st.style.font = {size_dp = 9.5}
+		st.style.text_color = sh.theme.text_muted_color
+	}
+	ui_pop_parent(&sh.ui)
+	return ft
+}
+
+// C3: After layout (and any same-frame scroll correction), materialize any placeholder entry
+// that moved into the viewport (e.g., after collapsing thinking/tool output above, jumping,
+// or pinning to bottom) in-place on the SAME frame with zero extra frame requests.
+shell_materialize_visible_placeholders :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	tr_scroll := sh.transcript_scroll_box
+	if tr_scroll == nil || rect_is_empty(tr_scroll.rect) || len(sh.transcript_placeholders) == 0 {
+		return
+	}
+	vis_y0 := tr_scroll.rect.y0 - MD_OVERSCAN_DP
+	vis_y1 := tr_scroll.rect.y1 + MD_OVERSCAN_DP
+
+	for ph in sh.transcript_placeholders {
+		if ph.entry_box == nil || ph.entry_idx < 0 || ph.entry_idx >= len(store.transcript_entries) {
+			continue
+		}
+		if ph.entry_box.rect.y1 < vis_y0 || ph.entry_box.rect.y0 > vis_y1 {
+			continue
+		}
+
+		entry := store.transcript_entries[ph.entry_idx]
+		idx := ph.entry_idx
+		entry_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__idx_%d", idx)
+		clip := ph.entry_box.scissor_rect
+
+		ui_push_parent(&sh.ui, ph.entry_box)
+		switch entry.role {
+		case "user":
+			if ph.who_sp != nil {
+				u_ts := shell_format_time(sh, entry.created_at_ms)
+				if len(u_ts) > 0 {
+					slot := Rect{ph.entry_box.rect.x0, ph.who_sp.rect.y0, ph.entry_box.rect.x1, ph.who_sp.rect.y1}
+					who := build_user_timestamp_box(sh, u_ts, idx, entry_key)
+					ui_replace_child_box(&sh.ui, ph.entry_box, ph.who_sp, who)
+					ui_layout_box_in_slot(&sh.ui, who, slot, .End, clip)
+				}
+			}
+			if ph.bub_box != nil {
+				ph.bub_box.text = ui_frame_string(&sh.ui, entry.text)
+			}
+
+		case "tool":
+			fold_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__tool_%d", idx)
+			has_output := len(entry.text) > 0
+			tool_open := has_output && shell_is_tool_expanded(sh, fold_key, entry.tool_status)
+			if ph.thdr_sp != nil {
+				slot := ph.thdr_sp.rect
+				thdr := build_tool_header_box(sh, entry, idx, entry_key, fold_key, has_output, tool_open)
+				ui_replace_child_box(&sh.ui, ph.entry_box, ph.thdr_sp, thdr)
+				ui_layout_box_in_slot(&sh.ui, thdr, slot, .Start, clip)
+			}
+			if ph.tb_box != nil {
+				ph.tb_box.text = ui_frame_string(&sh.ui, entry.text)
+			}
+
+		case:
+			fold_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__asst_%d", idx)
+			if ph.thk_sp != nil {
+				thk_open := shell_is_thinking_expanded(sh, fold_key)
+				slot := ph.thk_sp.rect
+				th_hdr := build_thinking_header_box(sh, idx, entry_key, fold_key, thk_open)
+				ui_replace_child_box(&sh.ui, ph.entry_box, ph.thk_sp, th_hdr)
+				ui_layout_box_in_slot(&sh.ui, th_hdr, slot, .Start, clip)
+			}
+			if ph.thk_txt_box != nil {
+				ph.thk_txt_box.text = ui_frame_string(&sh.ui, entry.thinking)
+			}
+			if ph.ft_sp != nil {
+				slot := ph.ft_sp.rect
+				ft := build_assistant_footer_box(sh, store, entry, idx, entry_key, now_s)
+				ui_replace_child_box(&sh.ui, ph.entry_box, ph.ft_sp, ft)
+				ui_layout_box_in_slot(&sh.ui, ft, slot, .Start, clip)
+			}
+		}
+		ui_pop_parent(&sh.ui)
+	}
+}
+
+@(private)
 build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: proto.Transcript_Entry, idx: int, tr_scroll: ^UI_Box, force_full: bool, now_s: f64) -> ^UI_Box {
 	entry_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__idx_%d", idx)
 	switch entry.role {
@@ -786,17 +1068,14 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		near := force_full || transcript_entry_near_viewport(sh, tr_scroll, wrap)
 		ui_push_parent(&sh.ui, wrap)
 
+		who_sp: ^UI_Box = nil
 		u_ts := shell_format_time(sh, entry.created_at_ms)
 		if len(u_ts) > 0 {
 			if near {
-				who := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_u_who_%d_%s", idx, entry_key)
-				who.text = ui_frame_string(&sh.ui, u_ts)
-				who.style.size = {ui_text_sz(0, 1.0), ui_px(14.0)}
-				who.style.font = {size_dp = 9.5}
-				who.style.text_color = sh.theme.text_muted_color
+				_ = build_user_timestamp_box(sh, u_ts, idx, entry_key)
 			} else {
-				sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_u_who_sp_%d_%s", idx, entry_key)
-				sp.style.size = {ui_px(1.0), ui_px(14.0)}
+				who_sp = ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_u_who_sp_%d_%s", idx, entry_key)
+				who_sp.style.size = {ui_px(1.0), ui_px(14.0)}
 			}
 		}
 
@@ -815,6 +1094,14 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		bub.style.font = u_font
 		bub.style.text_color = sh.theme.text_color
 		attach_cached_plain_wrap(sh, bub, fmt.tprintf("u:%s", entry_key), entry.text, entry.content_version, u_font, sh.theme.text_color)
+		if !near {
+			append(&sh.transcript_placeholders, Transcript_Placeholder{
+				entry_idx = idx,
+				entry_box = wrap,
+				who_sp    = who_sp,
+				bub_box   = bub,
+			})
+		}
 		ui_pop_parent(&sh.ui)
 		return wrap
 
@@ -833,72 +1120,15 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		near := force_full || transcript_entry_near_viewport(sh, tr_scroll, card)
 		ui_push_parent(&sh.ui, card)
 
+		thdr_sp: ^UI_Box = nil
 		if near {
-			thdr_flags := has_output ? UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} : UI_Box_Flags{}
-			thdr := ui_make_box_f(&sh.ui, thdr_flags, "##msg_th_%d_%s", idx, entry_key)
-			thdr.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
-			thdr.style.direction = .X
-			thdr.style.align = {.Start, .Center}
-			thdr.style.padding = {10.0, 0, 10.0, 0}
-			thdr.style.gap = 8.0
-			if has_output {
-				thdr.role = .Button
-				thdr.aria.label = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Transcript_Output))
-				thdr.aria.expanded = tool_open
-				thdr.style.cursor = .Pointer
-				tsig := ui_signal_from_box(&sh.ui, thdr)
-				thdr.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * thdr.hot_t)
-				if tsig.clicked {
-					shell_set_tool_expanded(sh, fold_key, !tool_open)
-					sh.effects.dirty = true
-				}
-			}
-			ui_push_parent(&sh.ui, thdr)
-
-			tic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tic_%d_%s", idx, entry_key)
-			tic.icon = .Terminal
-			tic.icon_size = 13.0
-			tic.icon_color = sh.theme.text_muted_color
-			tic.style.size = {ui_px(14.0), ui_px(14.0)}
-
-			tn := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##msg_tn_%d_%s", idx, entry_key)
-			tn.text = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Common_Details))
-			tn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-			tn.style.font = {size_dp = 11.0, is_mono = true}
-			tn.style.text_color = sh.theme.text_color
-
-			if len(entry.tool_status) > 0 {
-				st_lbl := ""
-				st_tone := Pill_Tone.Neutral
-				switch entry.tool_status {
-				case "running":
-					st_lbl = shell_tr(sh, .Transcript_Step_Running)
-					st_tone = .Accent
-				case "done", "ok":
-					st_lbl = shell_tr(sh, .Common_Done)
-					st_tone = .Green
-				case "error", "failed":
-					st_lbl = shell_tr(sh, .Transcript_Status_Failed)
-					st_tone = .Red
-				}
-				if len(st_lbl) > 0 {
-					_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d_%s", idx, entry_key), st_lbl, st_tone)
-				}
-			}
-
-			if has_output {
-				tchev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tchev_%d_%s", idx, entry_key)
-				tchev.icon = tool_open ? .Chevron_Down : .Chevron_Right
-				tchev.icon_size = 12.0
-				tchev.icon_color = sh.theme.text_muted_color
-				tchev.style.size = {ui_px(13.0), ui_px(13.0)}
-			}
-			ui_pop_parent(&sh.ui) // thdr
+			_ = build_tool_header_box(sh, entry, idx, entry_key, fold_key, has_output, tool_open)
 		} else {
-			thdr_sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_th_sp_%d_%s", idx, entry_key)
+			thdr_sp = ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_th_sp_%d_%s", idx, entry_key)
 			thdr_sp.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
 		}
 
+		tb_box: ^UI_Box = nil
 		if tool_open {
 			_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##msg_td_%d_%s", idx, entry_key), true, true)
 			tb := ui_make_box_f(&sh.ui, {}, "##msg_tb_%d_%s", idx, entry_key)
@@ -911,6 +1141,15 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 			tb.style.font = t_font
 			tb.style.text_color = sh.theme.text_muted_color
 			attach_cached_plain_wrap(sh, tb, fmt.tprintf("t:%s", entry_key), entry.text, entry.content_version, t_font, sh.theme.text_muted_color)
+			tb_box = tb
+		}
+		if !near {
+			append(&sh.transcript_placeholders, Transcript_Placeholder{
+				entry_idx = idx,
+				entry_box = card,
+				thdr_sp   = thdr_sp,
+				tb_box    = tb_box,
+			})
 		}
 		ui_pop_parent(&sh.ui)
 		return card
@@ -924,38 +1163,15 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 		near := force_full || transcript_entry_near_viewport(sh, tr_scroll, grp)
 		ui_push_parent(&sh.ui, grp)
 
+		thk_sp: ^UI_Box = nil
+		thk_txt_box: ^UI_Box = nil
 		if len(entry.thinking) > 0 {
 			thk_open := shell_is_thinking_expanded(sh, fold_key)
 			if near {
-				th_hdr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable}, "##msg_thk_hdr_%d_%s", idx, entry_key)
-				th_hdr.role = .Button
-				th_hdr.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
-				th_hdr.aria.expanded = thk_open
-				th_hdr.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
-				th_hdr.style.direction = .X
-				th_hdr.style.align = {.Start, .Center}
-				th_hdr.style.gap = 5.0
-				th_hdr.style.cursor = .Pointer
-				tsig := ui_signal_from_box(&sh.ui, th_hdr)
-				if tsig.clicked {
-					shell_set_thinking_expanded(sh, fold_key, !thk_open)
-					sh.effects.dirty = true
-				}
-				ui_push_parent(&sh.ui, th_hdr)
-				chev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_thk_c_%d_%s", idx, entry_key)
-				chev.icon = thk_open ? .Chevron_Down : .Chevron_Right
-				chev.icon_size = 12.0
-				chev.icon_color = sh.theme.text_muted_color
-				chev.style.size = {ui_px(13.0), ui_px(13.0)}
-				tl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_thk_l_%d_%s", idx, entry_key)
-				tl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
-				tl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
-				tl.style.font = {size_dp = 10.5}
-				tl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, th_hdr.hot_t)
-				ui_pop_parent(&sh.ui)
+				_ = build_thinking_header_box(sh, idx, entry_key, fold_key, thk_open)
 			} else {
-				th_sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_thk_sp_%d_%s", idx, entry_key)
-				th_sp.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
+				thk_sp = ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_thk_sp_%d_%s", idx, entry_key)
+				thk_sp.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
 			}
 
 			if thk_open {
@@ -980,19 +1196,19 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 				th_txt.style.font = k_font
 				th_txt.style.text_color = sh.theme.text_muted_color
 				attach_cached_plain_wrap(sh, th_txt, fmt.tprintf("k:%s", entry_key), entry.thinking, entry.thinking_version, k_font, sh.theme.text_muted_color)
+				thk_txt_box = th_txt
 				ui_pop_parent(&sh.ui)
 			}
 		}
 
+		body_box: ^UI_Box = nil
+		ft_sp: ^UI_Box = nil
 		if len(entry.text) > 0 {
 			is_streaming := store.transcript_run == .Busy && idx == len(store.transcript_entries) - 1 && entry.role == "assistant"
 			md_cache := shell_get_md_cache(sh, entry_key)
 			fd := ui_frame_new(&sh.ui, Md_Body_Frame_Data)
 			body := ui_make_box_f(&sh.ui, {}, "##msg_a_txt_%d_%s", idx, entry_key)
 			body.role = .Paragraph
-			if near {
-				body.text = ui_frame_string(&sh.ui, entry.text)
-			}
 			body.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 			fd^ = Md_Body_Frame_Data{
 				sh                = sh,
@@ -1010,53 +1226,25 @@ build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry
 			body.custom_draw = md_body_custom_draw
 			body.custom_user = fd
 			append(&sh.md_frame_bodies, fd)
+			body_box = body
 
 			// Footer actions: Copy to clipboard (raw Markdown), Quote into Composer (raw Markdown), real timestamp
 			if near {
-				ft := ui_make_box_f(&sh.ui, {}, "##msg_a_ft_%d_%s", idx, entry_key)
-				ft.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
-				ft.style.direction = .X
-				ft.style.align = {.Start, .Center}
-				ft.style.gap = 4.0
-				ui_push_parent(&sh.ui, ft)
-
-				cp_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_cp_%d_%s", idx, entry_key), .Copy, shell_tr(sh, .Common_Copy), 20.0)
-				if cp_sig.clicked {
-					if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
-					sh.effects.clipboard_set = strings.clone(entry.text)
-					shell_show_toast(sh, shell_tr(sh, .Common_Copied), now_s)
-					sh.effects.dirty = true
-				}
-
-				qt_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_qt_%d_%s", idx, entry_key), .Quote, shell_tr(sh, .Common_Quote), 20.0)
-				if qt_sig.clicked {
-					shell_blur_inbox_answer(sh)
-					shell_sync_composer_draft(sh, store)
-					quoted := build_quoted_reply(entry.text)
-					cur_txt := ime.text_buffer_string(&sh.composer)
-					lo, _ := ime.text_buffer_selection_range(&sh.composer)
-					to_insert := quoted
-					if lo > 0 && cur_txt[lo - 1] != '\n' {
-						to_insert = strings.concatenate({"\n", quoted}, context.temp_allocator)
-					}
-					sh.composer_focused = true
-					shell_insert_text(sh, store, to_insert)
-					sh.effects.dirty = true
-				}
-
-				a_ts := shell_format_time(sh, entry.created_at_ms)
-				if len(a_ts) > 0 {
-					st := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_st_%d_%s", idx, entry_key)
-					st.text = ui_frame_string(&sh.ui, a_ts)
-					st.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
-					st.style.font = {size_dp = 9.5}
-					st.style.text_color = sh.theme.text_muted_color
-				}
-				ui_pop_parent(&sh.ui)
+				_ = build_assistant_footer_box(sh, store, entry, idx, entry_key, now_s)
 			} else {
-				ft_sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_a_ft_sp_%d_%s", idx, entry_key)
+				ft_sp = ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_a_ft_sp_%d_%s", idx, entry_key)
 				ft_sp.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
 			}
+		}
+		if !near {
+			append(&sh.transcript_placeholders, Transcript_Placeholder{
+				entry_idx   = idx,
+				entry_box   = grp,
+				thk_sp      = thk_sp,
+				thk_txt_box = thk_txt_box,
+				ft_sp       = ft_sp,
+				body_box    = body_box,
+			})
 		}
 		ui_pop_parent(&sh.ui)
 		return grp

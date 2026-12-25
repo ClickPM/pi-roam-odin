@@ -25,6 +25,25 @@ PANE_MARGIN_DP      :: f32(6.0)
 PANE_RADIUS_DP                   :: f32(6.0)
 INBOX_DECLINE_DELAY_S            :: f64(5.0)
 INBOX_NOT_SENT_TOAST_DURATION_S  :: f64(5.0)
+TRANSCRIPT_AT_END_DP             :: f32(4.0)
+TRANSCRIPT_GLIDE_DUR_S           :: f64(0.300)
+TRANSCRIPT_KEPT_ANCHORS          :: 3
+
+Transcript_Scroll_Mode :: enum u8 {
+	Follow_Bottom = 0,
+	Reader_Place,
+	Glide_To_Bottom,
+}
+
+Transcript_Row_Ref :: struct {
+	anchor: string,
+	box:    ^UI_Box,
+}
+
+Transcript_Anchor_Entry :: struct {
+	anchor: string,
+	top_dp: f32,
+}
 
 Inbox_Decline_State :: enum u8 {
 	None = 0,
@@ -50,6 +69,19 @@ Pending_Transcript_Jump :: struct {
 	session_id:   string,
 	conversation: string,
 	entry_id:     string,
+}
+
+Transcript_Placeholder :: struct {
+	entry_idx:   int,
+	entry_box:   ^UI_Box,
+	who_sp:      ^UI_Box,
+	bub_box:     ^UI_Box,
+	thdr_sp:     ^UI_Box,
+	tb_box:      ^UI_Box,
+	thk_sp:      ^UI_Box,
+	thk_txt_box: ^UI_Box,
+	ft_sp:       ^UI_Box,
+	body_box:    ^UI_Box,
 }
 
 Restored_Send :: struct {
@@ -280,11 +312,31 @@ Shell :: struct {
 	pending_jump_target_box:   ^UI_Box,
 	transcript_prev_scroll_y:  f32,
 
-	// S5-B Markdown & transcript wrap caches (per-entry keyed by entry ID, freed on session switch / shell_destroy)
+	// C8/C9: Follow-bottom, reader-anchored scrolling, and 300ms scroll-to-bottom glide
+	transcript_scroll_mode:        Transcript_Scroll_Mode,
+	transcript_scroll_reset_next:  bool,
+	transcript_anchors:            [dynamic]Transcript_Anchor_Entry,
+	transcript_rows:               [dynamic]Transcript_Row_Ref,
+	transcript_glide_from_y:       f32,
+	transcript_glide_start_s:      f64,
+	transcript_glide_pending:      bool,
+	transcript_stb_btn:            ^UI_Box,
+	transcript_stb_alpha:          f32,
+	transcript_stb_target:         f32,
+	transcript_stb_start_alpha:    f32,
+	transcript_stb_anim_start_s:   f64,
+	transcript_wheel_dy_frame:     f32,
+	transcript_reader_scrolled_dn: bool,
+	transcript_was_dragging_sb:    bool,
+
+	// S5-B/C Markdown & transcript wrap caches (per-entry keyed by entry ID, freed on session switch / shell_destroy)
 	md_caches:                 map[string]^Md_Entry_Cache,
 	plain_wrap_caches:         map[string]^Plain_Wrap_Cache,
+	md_table_scroll_x:         map[string]f32,
+	md_table_drag:             Md_Table_HScroll_Drag,
 	md_cache_session:          string,
 	md_frame_bodies:           [dynamic]^Md_Body_Frame_Data,
+	transcript_placeholders:   [dynamic]Transcript_Placeholder,
 	md_pressed_link:           Md_Pressed_Link,
 	md_stats:                  Md_Stats,
 
@@ -449,9 +501,15 @@ shell_destroy :: proc(sh: ^Shell) {
 	for &dc in sh.virtual_diff do virtual_diff_cache_destroy(&dc)
 	for &pc in sh.virtual_prompt do virtual_file_cache_destroy(&pc)
 	shell_clear_transcript_caches(sh)
+	shell_clear_transcript_anchors(sh)
+	delete(sh.transcript_anchors)
+	delete(sh.transcript_rows)
 	delete(sh.md_caches)
 	delete(sh.plain_wrap_caches)
+	delete(sh.md_table_scroll_x)
+	md_table_hscroll_drag_clear(&sh.md_table_drag)
 	delete(sh.md_frame_bodies)
+	delete(sh.transcript_placeholders)
 	if len(sh.md_cache_session) > 0 do delete(sh.md_cache_session)
 	for k in sh.plugin_pending_toggles do delete(k)
 	delete(sh.plugin_pending_toggles)
@@ -1429,7 +1487,30 @@ shell_clear_transcript_caches :: proc(sh: ^Shell) {
 		delete(k)
 	}
 	clear(&sh.plain_wrap_caches)
+	for k in sh.md_table_scroll_x {
+		delete(k)
+	}
+	clear(&sh.md_table_scroll_x)
+	md_table_hscroll_drag_clear(&sh.md_table_drag)
 	md_pressed_link_clear(&sh.md_pressed_link)
+}
+
+shell_get_table_scroll_x :: proc(sh: ^Shell, key: string, max_sx: f32) -> f32 {
+	if len(key) == 0 || max_sx <= 0.0 do return 0.0
+	if cur, ok := sh.md_table_scroll_x[key]; ok {
+		return clamp(cur, 0.0, max_sx)
+	}
+	return 0.0
+}
+
+shell_set_table_scroll_x :: proc(sh: ^Shell, key: string, val: f32) {
+	if len(key) == 0 do return
+	clamped := max(0.0, val)
+	if _, ok := sh.md_table_scroll_x[key]; ok {
+		sh.md_table_scroll_x[key] = clamped
+		return
+	}
+	sh.md_table_scroll_x[strings.clone(key)] = clamped
 }
 
 shell_md_stats_reset :: proc(sh: ^Shell) {
@@ -1523,6 +1604,20 @@ shell_prune_transcript_caches :: proc(sh: ^Shell, store: ^proto.Stream_Store, pr
 			delete(k)
 		}
 	}
+
+	stale_tbl := make([dynamic]string, 0, 4, context.temp_allocator)
+	for k in sh.md_table_scroll_x {
+		colon := strings.last_index_byte(k, ':')
+		ek := colon > 0 ? k[:colon] : k
+		if !live_md[ek] do append(&stale_tbl, k)
+	}
+	for k in stale_tbl {
+		if sh.md_table_drag.active && sh.md_table_drag.key == k {
+			md_table_hscroll_drag_clear(&sh.md_table_drag)
+		}
+		delete_key(&sh.md_table_scroll_x, k)
+		delete(k)
+	}
 }
 
 Active_Text_Target :: enum u8 {
@@ -1546,6 +1641,252 @@ shell_clear_transcript_jump :: proc(sh: ^Shell) {
 	if len(sh.pending_jump.entry_id) > 0 {
 		delete(sh.pending_jump.entry_id)
 		sh.pending_jump.entry_id = ""
+	}
+}
+
+shell_clear_transcript_anchors :: proc(sh: ^Shell) {
+	for a in sh.transcript_anchors {
+		if len(a.anchor) > 0 do delete(a.anchor)
+	}
+	clear(&sh.transcript_anchors)
+}
+
+shell_reset_transcript_scroll :: proc(sh: ^Shell) {
+	sh.transcript_scroll_mode = .Follow_Bottom
+	sh.transcript_scroll_reset_next = true
+	sh.transcript_glide_pending = false
+	sh.transcript_glide_from_y = 0
+	sh.transcript_glide_start_s = 0
+	sh.transcript_stb_alpha = 0
+	sh.transcript_stb_target = 0
+	sh.transcript_stb_start_alpha = 0
+	sh.transcript_stb_anim_start_s = 0
+	sh.transcript_wheel_dy_frame = 0
+	sh.transcript_reader_scrolled_dn = false
+	sh.transcript_was_dragging_sb = false
+	sh.transcript_prev_scroll_y = 0
+	shell_clear_transcript_anchors(sh)
+}
+
+shell_start_transcript_glide :: proc(sh: ^Shell, now_s: f64) {
+	shell_clear_transcript_jump(sh)
+	sh.transcript_glide_pending = true
+	sh.transcript_glide_start_s = now_s
+	sh.transcript_reader_scrolled_dn = false
+	sh.effects.dirty = true
+}
+
+@(private)
+shell_capture_transcript_anchors :: proc(sh: ^Shell, sb: ^UI_Box) {
+	if len(sh.transcript_rows) == 0 || sb == nil || rect_is_empty(sb.rect) do return
+	shell_clear_transcript_anchors(sh)
+	view_top := sb.rect.y0
+	for row in sh.transcript_rows {
+		if row.box == nil do continue
+		if row.box.rect.y1 <= view_top + 0.5 do continue
+		append(&sh.transcript_anchors, Transcript_Anchor_Entry{
+			anchor = strings.clone(row.anchor),
+			top_dp = row.box.rect.y0 - view_top,
+		})
+		if len(sh.transcript_anchors) >= TRANSCRIPT_KEPT_ANCHORS do break
+	}
+}
+
+// C8 + C9: Synchronizes transcript scroll position on the SAME frame after `ui_layout`
+// (follow-bottom pinning, reader-anchor preservation, 300ms glide, B7 jump, and C9 button).
+@(private)
+shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	sb := sh.transcript_scroll_box
+	if sb == nil || rect_is_empty(sb.rect) {
+		sh.transcript_wheel_dy_frame = 0
+		return
+	}
+
+	if sh.transcript_scroll_reset_next {
+		sh.transcript_scroll_reset_next = false
+		ui_shift_scroll_children_y(sb, 0.0)
+		sb.scroll_target.y = 0.0
+	}
+
+	vh := rect_h(sb.rect)
+	max_sy := max(0.0, sb.view_bounds.y - vh)
+	dragging_sb := ui_key_eq(sh.ui.scrollbar_drag_key, sb.key)
+
+	// 1. Newly triggered C9 Scroll-to-Bottom click
+	if sh.transcript_glide_pending {
+		sh.transcript_glide_pending = false
+		if sh.ui.animations_disabled || sh.ui.disable_animations_this_frame || sh.ui.in_live_resize {
+			ui_shift_scroll_children_y(sb, max_sy)
+			sb.scroll_target.y = sb.scroll.y
+			sh.transcript_scroll_mode = .Follow_Bottom
+		} else {
+			// If more than one viewport away from bottom, jump to one viewport away first (glide.ts).
+			from := max(sb.scroll.y, max(0.0, max_sy - vh))
+			sh.transcript_glide_from_y = from
+			sh.transcript_glide_start_s = now_s
+			sh.transcript_scroll_mode = .Glide_To_Bottom
+			ui_shift_scroll_children_y(sb, from)
+			sb.scroll_target.y = sb.scroll.y
+			if abs(max_sy - sb.scroll.y) <= 0.25 {
+				ui_shift_scroll_children_y(sb, max_sy)
+				sb.scroll_target.y = sb.scroll.y
+				sh.transcript_scroll_mode = .Follow_Bottom
+			} else {
+				sh.ui.animating = true
+			}
+		}
+	} else if sh.pending_jump.active &&
+	   store.route_kind == .Coding_Session &&
+	   store.active_session_id == sh.pending_jump.session_id &&
+	   proto.store_topic_status(store, .Transcript_Entries) == .Ready &&
+	   store.transcript_session == sh.pending_jump.session_id {
+		// 2. B7 Open-in-Session jump: counts as reader's place, or Follow_Bottom if at bottom.
+		new_sy := max_sy
+		if sh.pending_jump_target_box != nil {
+			target_content_y := (sh.pending_jump_target_box.rect.y0 - sb.rect.y0) + sb.scroll.y
+			new_sy = clamp(target_content_y - 24.0, 0.0, max_sy)
+		}
+		ui_shift_scroll_children_y(sb, new_sy)
+		sb.scroll_target.y = sb.scroll.y
+		shell_clear_transcript_jump(sh)
+		sh.transcript_scroll_mode = (max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP) ? .Follow_Bottom : .Reader_Place
+		sh.transcript_reader_scrolled_dn = false
+	} else if dragging_sb {
+		// 3. Mouse holding scrollbar thumb: never rewrite scroll position; detect upward drag.
+		if sh.transcript_scroll_mode == .Glide_To_Bottom {
+			sh.transcript_scroll_mode = .Reader_Place
+		} else if sh.transcript_scroll_mode == .Follow_Bottom && max_sy > TRANSCRIPT_AT_END_DP && sb.scroll.y < sh.transcript_prev_scroll_y - 0.5 {
+			sh.transcript_scroll_mode = .Reader_Place
+		}
+		sh.transcript_was_dragging_sb = true
+	} else if sh.transcript_was_dragging_sb {
+		// 4. Scrollbar thumb released: resume Follow_Bottom if within 4dp of end.
+		sh.transcript_was_dragging_sb = false
+		if max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
+			sh.transcript_scroll_mode = .Follow_Bottom
+			ui_shift_scroll_children_y(sb, max_sy)
+			sb.scroll_target.y = sb.scroll.y
+		} else {
+			sh.transcript_scroll_mode = .Reader_Place
+		}
+	} else {
+		switch sh.transcript_scroll_mode {
+		case .Follow_Bottom:
+			// Pin to exact bottom on the SAME frame (no easing, no stale-position frame).
+			ui_shift_scroll_children_y(sb, max_sy)
+			sb.scroll_target.y = sb.scroll.y
+
+		case .Glide_To_Bottom:
+			if sh.ui.animations_disabled || sh.ui.disable_animations_this_frame || sh.ui.in_live_resize {
+				ui_shift_scroll_children_y(sb, max_sy)
+				sb.scroll_target.y = sb.scroll.y
+				sh.transcript_scroll_mode = .Follow_Bottom
+			} else {
+				elapsed := max(0.0, now_s - sh.transcript_glide_start_s)
+				t := clamp(f32(elapsed / TRANSCRIPT_GLIDE_DUR_S), 0.0, 1.0)
+				eased := ease_out_cubic(t)
+				cur_y := sh.transcript_glide_from_y + (max_sy - sh.transcript_glide_from_y) * eased
+				ui_shift_scroll_children_y(sb, cur_y)
+				sb.scroll_target.y = sb.scroll.y
+				if t >= 1.0 || abs(max_sy - sb.scroll.y) < 0.25 {
+					ui_shift_scroll_children_y(sb, max_sy)
+					sb.scroll_target.y = sb.scroll.y
+					sh.transcript_scroll_mode = .Follow_Bottom
+				} else {
+					sh.ui.animating = true
+				}
+			}
+
+		case .Reader_Place:
+			if sh.transcript_wheel_dy_frame < -0.001 && max_sy - sb.scroll_target.y <= TRANSCRIPT_AT_END_DP {
+				// Reader wheeled down to within 4dp of bottom -> resume Follow_Bottom.
+				sh.transcript_scroll_mode = .Follow_Bottom
+				sh.transcript_reader_scrolled_dn = false
+				ui_shift_scroll_children_y(sb, max_sy)
+				sb.scroll_target.y = sb.scroll.y
+			} else {
+				// Keep the reader's first visible anchor row stationary when content above changes
+				// height or the window resizes (keep-row.ts).
+				anchor_found := false
+				for saved in sh.transcript_anchors {
+					for row in sh.transcript_rows {
+						if row.anchor != saved.anchor || row.box == nil do continue
+						cur_top := row.box.rect.y0 - sb.rect.y0
+						delta_content_y := (cur_top + sb.scroll.y) - (saved.top_dp + sh.transcript_prev_scroll_y)
+						if abs(delta_content_y) >= 0.5 {
+							new_sy := clamp(sb.scroll.y + delta_content_y, 0.0, max_sy)
+							sb.scroll_target.y = clamp(sb.scroll_target.y + delta_content_y, 0.0, max_sy)
+							ui_shift_scroll_children_y(sb, new_sy)
+						}
+						anchor_found = true
+						break
+					}
+					if anchor_found do break
+				}
+
+				if sh.transcript_reader_scrolled_dn && abs(sb.scroll_target.y - sb.scroll.y) <= 1e-3 {
+					sh.transcript_reader_scrolled_dn = false
+					if max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
+						sh.transcript_scroll_mode = .Follow_Bottom
+						ui_shift_scroll_children_y(sb, max_sy)
+						sb.scroll_target.y = sb.scroll.y
+					}
+				}
+			}
+		}
+	}
+
+	sh.transcript_prev_scroll_y = sb.scroll.y
+	sh.transcript_wheel_dy_frame = 0
+	shell_capture_transcript_anchors(sh, sb)
+
+	// C9: Sync Scroll-to-Bottom button visibility, 100ms fade alpha, and bottom-center rect.
+	away := sh.transcript_scroll_mode == .Reader_Place && max_sy > TRANSCRIPT_AT_END_DP && (max_sy - sb.scroll.y) > TRANSCRIPT_AT_END_DP
+	target_a: f32 = away ? 1.0 : 0.0
+	if sh.ui.animations_disabled || sh.ui.disable_animations_this_frame {
+		sh.transcript_stb_alpha = target_a
+		sh.transcript_stb_target = target_a
+		sh.transcript_stb_start_alpha = target_a
+	} else {
+		if target_a != sh.transcript_stb_target {
+			sh.transcript_stb_start_alpha = sh.transcript_stb_alpha
+			sh.transcript_stb_target = target_a
+			sh.transcript_stb_anim_start_s = now_s
+		}
+		if abs(sh.transcript_stb_alpha - sh.transcript_stb_target) > 1e-3 {
+			elapsed := max(0.0, now_s - sh.transcript_stb_anim_start_s)
+			t := clamp(f32(elapsed / POPUP_REVEAL_DURATION_S), 0.0, 1.0)
+			if t >= 1.0 {
+				sh.transcript_stb_alpha = sh.transcript_stb_target
+			} else {
+				sh.transcript_stb_alpha = sh.transcript_stb_start_alpha + (sh.transcript_stb_target - sh.transcript_stb_start_alpha) * ease_out_cubic(t)
+				sh.ui.animating = true
+			}
+		} else {
+			sh.transcript_stb_alpha = sh.transcript_stb_target
+		}
+	}
+
+	if stb := sh.transcript_stb_btn; stb != nil {
+		cx := (sb.rect.x0 + sb.rect.x1) * 0.5
+		by1 := sb.rect.y1 - 8.0
+		stb.rect = Rect{math.round(cx - 14.0), math.round(by1 - 28.0), math.round(cx + 14.0), math.round(by1)}
+		stb.computed_size = {28.0, 28.0}
+		stb.scissor_rect = sb.scissor_rect
+		if sh.transcript_stb_alpha <= 0.001 || vh < 48.0 {
+			stb.flags += {.Hidden}
+			stb.role = .None
+		} else {
+			stb.flags -= {.Hidden}
+			stb.style.opacity = sh.transcript_stb_alpha
+			if away {
+				stb.flags -= {.No_Touchy}
+				stb.role = .Button
+			} else {
+				stb.flags += {.No_Touchy}
+				stb.role = .None
+			}
+		}
 	}
 }
 
@@ -1899,6 +2240,7 @@ shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 		sh.git_diff_commit = ""
 	}
 	shell_clear_entry_folds(sh)
+	shell_reset_transcript_scroll(sh)
 }
 
 @(private)
@@ -3002,8 +3344,11 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 
 	ui_begin_frame(&sh.ui, sh.win_w, sh.win_h, sh.dpi_scale, now_s)
 	sh.transcript_scroll_box = nil
+	sh.transcript_stb_btn = nil
 	sh.pending_jump_target_box = nil
 	clear(&sh.md_frame_bodies)
+	clear(&sh.transcript_placeholders)
+	clear(&sh.transcript_rows)
 	shell_reclaim_a11y_session_ids(sh, store)
 	sh.ui.root.aria.label = len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : ui_frame_string(&sh.ui, shell_tr(sh, .Window_App_Title))
 	// Reset live caret every frame so non-text routes (Inbox, Home) clear stale IME coordinates (`M-14`, `W-04`)!
@@ -3157,29 +3502,12 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	// 4. 5-Pass Flex Layout Solver
 	ui_layout(&sh.ui)
 
-	// B7: Execute pending Open-in-Session jump once the target session's transcript is ready.
-	if sh.pending_jump.active &&
-	   sh.transcript_scroll_box != nil &&
-	   store.route_kind == .Coding_Session &&
-	   store.active_session_id == sh.pending_jump.session_id &&
-	   proto.store_topic_status(store, .Transcript_Entries) == .Ready &&
-	   store.transcript_session == sh.pending_jump.session_id {
-		sb := sh.transcript_scroll_box
-		max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
-		new_sy := max_sy
-		if sh.pending_jump_target_box != nil {
-			target_content_y := (sh.pending_jump_target_box.rect.y0 - sb.rect.y0) + sb.scroll.y
-			new_sy = clamp(target_content_y - 24.0, 0.0, max_sy)
-		}
-		sb.scroll.y = new_sy
-		sb.scroll_target.y = new_sy
-		shell_clear_transcript_jump(sh)
-		ui_layout(&sh.ui)
-	}
+	// C8/C9/B7: Same-frame follow-bottom, reader-anchor preservation, 300ms glide, jump, and Scroll-to-Bottom button.
+	shell_sync_transcript_scroll(sh, store, now_s)
 
-	if sh.transcript_scroll_box != nil {
-		sh.transcript_prev_scroll_y = sh.transcript_scroll_box.scroll.y
-	}
+	// C3: Materialize any offscreen placeholder entries that moved into the viewport
+	// during this frame's layout or scroll adjustment so no empty placeholder frame draws.
+	shell_materialize_visible_placeholders(sh, store, now_s)
 
 	// B5/B6: Populate visible Markdown interactive controls (code Copy buttons & link segments)
 	// using finalized post-layout rects so off-screen content allocates zero buttons/a11y nodes.
@@ -4219,10 +4547,44 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 
 	ui_feed_pointer(&sh.ui, ev)
 
-	// B7: User wheel scroll on the transcript cancels any pending Open-in-Session jump.
-	if sh.pending_jump.active && ev.phase == 4 && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001) {
-		if sh.transcript_scroll_box != nil && !rect_is_empty(sh.transcript_scroll_box.rect) && rect_contains(sh.transcript_scroll_box.rect, p) {
-			shell_clear_transcript_jump(sh)
+	// B7/C8/C9: User scroll or pointer press inside the transcript updates follow-bottom, glide, and pending jump.
+	if sb := sh.transcript_scroll_box; sb != nil && !rect_is_empty(sb.rect) && rect_contains(sb.rect, p) {
+		if ev.phase == 4 {
+			if sh.pending_jump.active && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001) {
+				shell_clear_transcript_jump(sh)
+			}
+			// Only vertical wheel affects transcript follow-bottom/glide; horizontal wheel (e.g. tables) does not.
+			if abs(ev.dy) > 0.001 {
+				sh.transcript_wheel_dy_frame += ev.dy
+				max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
+				if ev.dy > 0.001 {
+					// Reader wheeled UP: immediately leave bottom or stop glide.
+					sh.transcript_glide_pending = false
+					sh.transcript_reader_scrolled_dn = false
+					if sh.transcript_scroll_mode == .Glide_To_Bottom {
+						sh.transcript_scroll_mode = .Reader_Place
+					} else if sh.transcript_scroll_mode == .Follow_Bottom && max_sy > TRANSCRIPT_AT_END_DP {
+						sh.transcript_scroll_mode = .Reader_Place
+					}
+				} else {
+					// Reader wheeled DOWN: stop glide at current position; if already Follow_Bottom, stay Follow_Bottom.
+					sh.transcript_glide_pending = false
+					sh.transcript_reader_scrolled_dn = true
+					if sh.transcript_scroll_mode == .Glide_To_Bottom {
+						sb.scroll_target.y = sb.scroll.y
+						sh.transcript_scroll_mode = (max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP) ? .Follow_Bottom : .Reader_Place
+					}
+				}
+			}
+		} else if ev.phase == 1 && sh.transcript_scroll_mode == .Glide_To_Bottom {
+			// Pressing mouse inside the transcript (outside the Scroll-to-Bottom button) stops the glide where it is.
+			on_stb := sh.transcript_stb_btn != nil && !(.Hidden in sh.transcript_stb_btn.flags) && rect_contains(sh.transcript_stb_btn.rect, p)
+			if !on_stb {
+				max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
+				sb.scroll_target.y = sb.scroll.y
+				sh.transcript_glide_pending = false
+				sh.transcript_scroll_mode = (max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP) ? .Follow_Bottom : .Reader_Place
+			}
 		}
 	}
 

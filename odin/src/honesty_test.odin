@@ -299,6 +299,9 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 	}
 	for e in store.transcript_entries {
 		add(out, e.text)
+		if e.role != "user" && e.role != "tool" && len(e.text) > 0 {
+			add(out, ui.md_plain_text(e.text))
+		}
 		add(out, e.thinking)
 		add(out, e.tool_name)
 	}
@@ -617,6 +620,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	proto.store_begin_topic_sub(&store, .Transcript_Entries, "s3")
 	tr_snap := `{"kind":"snap","subId":"s3","topic":"transcript.entries","data":{"session":"__test_sid_q__","conversation":"__test_c__","run":"idle","entries":[{"id":"__test_e__","role":"assistant","text":"__test_msg__"}]}}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)tr_snap, true)
+	collect_store_backend_texts(&store, &backend_texts)
 	clear(&sh.panes.groups[0].tabs)
 	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
 	sh.panes.groups[0].active_tab = .Chat

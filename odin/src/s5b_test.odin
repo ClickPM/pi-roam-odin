@@ -43,6 +43,15 @@ s5b_collect_block_text :: proc(b: ^ui.Md_Block, out: ^strings.Builder) {
 			}
 		}
 	case .Thematic_Break:
+	case .Table:
+		for &c in b.table_head.cells {
+			for sp in c.inlines do strings.write_string(out, sp.text)
+		}
+		for &r in b.table_rows {
+			for &c in r.cells {
+				for sp in c.inlines do strings.write_string(out, sp.text)
+			}
+		}
 	}
 }
 
@@ -802,9 +811,21 @@ test_s5b_b3_viewport_virtualization_large_transcript_and_code :: proc(t: ^testin
 	s5b_send_transcript_snap(v, strings.to_string(b))
 	_ = view_render_frame(v, 2.0)
 
-	// Draw list MUST virtualize: 500 code lines + 119 entries must emit far fewer than 120 text cmds!
+	// Draw list MUST virtualize: opening at bottom (C8) draws tail entries, far fewer than 120 text cmds!
 	txt_cmds := s5b_dl_text_count(&v.shell.draw_list)
 	testing.expectf(t, txt_cmds < 120, "expected virtualized text cmds < 120, got %d", txt_cmds)
+	testing.expect(t, s5b_dl_contains_text(&v.shell.draw_list, "Entry 119"), "opening session at bottom must draw tail entry")
+	testing.expect(t, !s5b_dl_contains_text(&v.shell.draw_list, "line_000"), "offscreen top code lines must NOT be drawn at bottom")
+
+	// Jump to top entry `big_code`: top code lines draw while bottom code lines stay virtualized offscreen!
+	v.shell.pending_jump = ui.Pending_Transcript_Jump{
+		active       = true,
+		session_id   = strings.clone("ses_1"),
+		conversation = strings.clone("c1"),
+		entry_id     = strings.clone("big_code"),
+	}
+	v.dirty = true
+	_ = view_render_frame(v, 2.05)
 	testing.expect(t, s5b_dl_contains_text(&v.shell.draw_list, "line_000"), "top code lines must be drawn")
 	testing.expect(t, !s5b_dl_contains_text(&v.shell.draw_list, "line_499"), "offscreen bottom code lines must NOT be drawn")
 
@@ -822,10 +843,10 @@ test_s5b_b3_viewport_virtualization_large_transcript_and_code :: proc(t: ^testin
 	testing.expect(t, s5b_dl_contains_text(&v.shell.draw_list, "Entry 100"), "jumped entry must be visible immediately")
 	testing.expect(t, !s5b_dl_contains_text(&v.shell.draw_list, "line_000"), "scrolled-past code block must no longer draw")
 
-	// Idle frame after jump: zero parses, zero wraps, zero idle animation!
+	// Idle frame after jump & 100ms scroll-to-bottom button fade: zero parses, zero wraps, zero idle animation!
 	ui.shell_md_stats_reset(&v.shell)
 	v.dirty = true
-	more := view_render_frame(v, 2.2)
+	more := view_render_frame(v, 2.25)
 	testing.expect_value(t, v.shell.md_stats.parse_blocks, u64(0))
 	testing.expect_value(t, v.shell.md_stats.wrap_blocks, u64(0))
 	testing.expect(t, !more, "must settle to zero idle frames")
@@ -998,7 +1019,7 @@ test_s5b_b6_links_wrapped_drag_cancel_a11y_and_dangerous :: proc(t: ^testing.T) 
 	// Find body box & segments for link 0 (must wrap into >= 2 segments) and link 1
 	body: ^ui.UI_Box = nil
 	for _, b in v.shell.ui.box_cache {
-		if b.last_frame_touched == v.shell.ui.frame_index && b.role == .Paragraph && strings.has_prefix(b.text, "Read [this") {
+		if b.last_frame_touched == v.shell.ui.frame_index && b.role == .Paragraph && strings.has_prefix(b.aria.label, "Read this") {
 			body = b
 			break
 		}

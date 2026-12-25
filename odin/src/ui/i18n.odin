@@ -244,6 +244,7 @@ I18n_Key :: enum u16 {
 	Transcript_Compaction_Summary,
 	Transcript_Load_Failed,
 	Transcript_Output,
+	Transcript_Scroll_To_Bottom,
 
 	// changes.*
 	Changes_Title,
@@ -656,6 +657,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Transcript_Compaction_Summary = "transcript.compaction_summary",
 	.Transcript_Load_Failed      = "transcript.load_failed",
 	.Transcript_Output           = "transcript.output",
+	.Transcript_Scroll_To_Bottom = "transcript.scroll_to_bottom",
 
 	.Changes_Title               = "changes.title",
 	.Changes_Scope_Uncommitted   = "changes.scope.uncommitted",

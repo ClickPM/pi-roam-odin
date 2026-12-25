@@ -371,7 +371,8 @@ UI_Context :: struct {
 	focus_key:              UI_Key,
 	pending_a11y_click_key: UI_Key,
 	scrollbar_drag_key:     UI_Key,
-	scrollbar_drag_off: f32,
+	scrollbar_drag_off:     f32,
+	scrollbar_drag_last_y:  f32,
 	drag_start_mouse:   Vec2,
 	desired_cursor:     Ui_Cursor_Kind,
 

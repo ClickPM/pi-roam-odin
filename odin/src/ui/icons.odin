@@ -33,6 +33,7 @@ Icon_Kind :: enum u8 {
 	Radio_Dot,
 	X,
 	Arrow_Up,
+	Arrow_Down,
 	Square_Stop,
 	Terminal,
 	Pin,
@@ -290,6 +291,11 @@ draw_vector_icon :: proc(
 		line(dl, 12.0, 19.0, 12.0, 5.5, center, s, rotation_rad, sw, color, clip)
 		line(dl, 6.0, 11.5, 12.0, 5.5, center, s, rotation_rad, sw, color, clip)
 		line(dl, 18.0, 11.5, 12.0, 5.5, center, s, rotation_rad, sw, color, clip)
+
+	case .Arrow_Down:
+		line(dl, 12.0, 5.0, 12.0, 18.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 6.0, 12.5, 12.0, 18.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 18.0, 12.5, 12.0, 18.5, center, s, rotation_rad, sw, color, clip)
 
 	case .Square_Stop:
 		hs := 5.0 * s
