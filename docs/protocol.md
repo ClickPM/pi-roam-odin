@@ -244,3 +244,25 @@
 - **`session.set_model`**（上游 `AgentKind.setModel`）：作用于主对话，主对话的选择同时是新对话的默认值。模型不在列表里时上游返回 `forbidden`。
 - **`session.compact`**（上游 `AgentConversation.compact`）：压缩结束后才返回，可能要几十秒。内容太少、正在压缩或压缩失败时返回 `error`。`instructions` 长度 1–1 000 000，空白等于不带。
 - **`sessions.rename`**（上游 `Workspace.setName`）：`title` 去掉首尾空白后长度 1–200，否则返回 `invalid_params`。
+
+### 2.6 S6 扩展：用量与 Dock (`v1` 向后兼容扩展)
+
+| 主题 (`topic`) | 订阅参数 (`params`) | `snap.data` 结构 | 支持的 `ops` 操作 |
+| :--- | :--- | :--- | :--- |
+| `transcript.entries`（扩展） | 不变 | 增加 `usage?: { contextTokens?: number, cacheHitRate?: number, costUsd: number }` | `set_usage`（字段 `usage`，整体替换） |
+| `models.list`（扩展） | 不变 | `current` 增加 `billing?: "subscription"\|"api-key"` | 不变 |
+| `session.dock` | `{ session: string }` | `{ session, subagents?: { total, running, failed, name? }, elevations?: number }` | `replace_dock`（字段与 `snap.data` 相同，整体替换） |
+
+- **`transcript.entries` 的 `usage`**（上游 `ConversationView` 的 `entries`、`before` 与 `docs["pi.usage"]`）：
+  - 用插件已经持有的那份对话视图计算，不另外读取。算法照经典模式输入框下方的数字（`plugins/transcript/conversation-figures.ts`），是复制逻辑，升级上游时要核对。
+  - `contextTokens` 与 `session.info` 的同名字段算法相同，算不出时省略。
+  - `cacheHitRate` 是最近一次请求的 `cacheRead / (input + cacheRead + cacheWrite)`，范围 0–1。从末尾往前找第一条分母大于 0 的 `assistant` 消息，没有时省略。
+  - `costUsd` 是 `docs["pi.usage"]` 里 `models` 与 `tools` 各项 `cost.total` 之和，没有账目时为 `0`。不能用已加载的条目估算，那只是对话的一部分。
+  - 只随已提交的条目与账目变化，流式输出期间不发送。视图还没读到时省略 `usage`；没有这个字段的旧插件，界面不显示这组数字。
+- **`models.list` 的 `current.billing`**：与 `session.info` 的 `billing` 同义。读取它不能推迟首个 `snap`：先发列表，读到后用 `replace_models` 补上。Provider 不变时不重读，读不到时省略。
+- **`session.dock`**（上游 `AgentKind` 的 `subagents` 与 `@earendil-works/pi-roam/v1` 的 `SessionElevations { workspace: session }`，都以当前用户身份读取）：
+  - 单独一个主题，因为 `session.info` 太重，不能常驻订阅。
+  - `subagents` 只统计未归档的子 Agent，分组规则与上游 `plugins/subagents/agents.ts` 的 `groupOf` 相同：`failed` 计入 `failed`；`busy`，以及 `idle` 且从未有过活动（`lastActivityAt === NO_TIME`，刚启动）计入 `running`；其余只计入 `total`。`total` 为 1 时带上它的 `name`。
+  - `running` 从大于 0 变为 0 时，等 1.5 秒再推送，期间又有子 Agent 运行就不推送。上游界面也这样做，避免主 Agent 接着派活时闪烁。`total` 变为 0 时立即推送。
+  - `elevations` 是这个会话的 Agent 当前持有管理员权限的位置数。
+  - 两项各自独立：读不到哪一项就省略哪一项，不报错，也不用 `0` 代替。
