@@ -424,8 +424,12 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		}
 		view_mark_dirty(v)
 
+	case .Models_Updated:
+		ui.shell_on_models_updated(&v.shell, &v.store)
+		view_mark_dirty(v)
+
 	case .Transcript_Updated, .Files_Updated, .File_Content_Loaded,
-		.Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated, .Models_Updated:
+		.Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated:
 		view_mark_dirty(v)
 
 	case .Preferences_Updated:
@@ -476,7 +480,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Call_Result:
-		ui.shell_handle_call_result(&v.shell, ev.call_id, ev.call_kind, ev.call_target_id, ev.call_restart_needed)
+		ui.shell_handle_call_result(&v.shell, ev.call_id, ev.call_kind, ev.call_target_id, ev.call_restart_needed, v.store.active_session_id)
 		view_mark_dirty(v)
 
 	case .Sub_Error:
@@ -499,7 +503,7 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 			view_mark_dirty(v)
 			return
 		}
-		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id) {
+		if !ui.shell_handle_call_error(&v.shell, ev.call_id, ev.call_kind, ev.call_decision, ev.error_message, ev.call_target_id, v.store.active_session_id) {
 			msg := ui.shell_tr_fmt(&v.shell, .Status_Operation_Failed, {{key = "message", value = ev.error_message}})
 			ui.shell_show_toast(&v.shell, msg)
 		}

@@ -220,6 +220,50 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		}
 	}
 
+	if store.transcript_run == .Failed && store.transcript_has_run_error {
+		err_card := ui_make_box_s(&sh.ui, "##chat_run_error", {.Draw_Background, .Draw_Border})
+		err_card.role = .Status
+		err_card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		err_card.style.direction = .X
+		err_card.style.align = {.Start, .Start}
+		err_card.style.padding = {12.0, 9.0, 12.0, 9.0}
+		err_card.style.gap = 8.0
+		err_card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		err_card.style.background_color = color_with_alpha(sh.theme.status_red, 0.10)
+		err_card.style.border_color = color_with_alpha(sh.theme.status_red, 0.30)
+		err_card.style.border_width = 1.0
+		ui_push_parent(&sh.ui, err_card)
+
+		ric := ui_make_box_s(&sh.ui, "##chat_run_err_ic", {.No_Touchy})
+		ric.icon = .Alert_Circle
+		ric.icon_size = 14.0
+		ric.icon_color = sh.theme.status_red
+		ric.style.size = {ui_px(15.0), ui_px(18.0)}
+
+		rcol := ui_make_box_s(&sh.ui, "##chat_run_err_col", {})
+		rcol.style.size = {ui_grow(1.0, 0.0), ui_children_sum(1.0)}
+		rcol.style.direction = .Y
+		rcol.style.gap = 2.0
+		ui_push_parent(&sh.ui, rcol)
+
+		rtitle := ui_make_box_s(&sh.ui, "##chat_run_err_title", {.Draw_Text, .No_Touchy})
+		rtitle.text = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Status_Failed))
+		rtitle.style.size = {ui_pct(1.0, 0.0), ui_px(18.0)}
+		rtitle.style.font = {size_dp = 11.5, weight = 600}
+		rtitle.style.text_color = sh.theme.status_red
+
+		run_msg := len(store.transcript_run_error.detail) > 0 ? store.transcript_run_error.detail : store.transcript_run_error.reason
+		if len(run_msg) > 0 {
+			rdet := ui_make_box_s(&sh.ui, "##chat_run_err_detail", {.Draw_Text, .Text_Wrap})
+			rdet.text = ui_frame_string(&sh.ui, run_msg)
+			rdet.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+			rdet.style.font = {size_dp = 11.5}
+			rdet.style.text_color = sh.theme.text_color
+		}
+		ui_pop_parent(&sh.ui)
+		ui_pop_parent(&sh.ui)
+	}
+
 	ui_pop_parent(&sh.ui) // col
 	ui_scroll_end(&sh.ui)
 
@@ -266,6 +310,35 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 
 	has_modal := sh.palette.open || (sh.menu.open && sh.menu.show_search) || store.route_kind == .Settings_Center || store.route_kind == .Account_Modal
 	comp_active := sh.composer_focused && !has_modal
+
+	// A6: Static compacting status bar above the Composer (zero idle frames; shown only on the compacting session).
+	if !is_start && len(store.active_session_id) > 0 && shell_is_compacting(sh, store.active_session_id) {
+		cmp_bar := ui_make_box_s(&sh.ui, "##composer_compacting", {.Draw_Background, .Draw_Border})
+		cmp_bar.role = .Status
+		cmp_bar.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+		cmp_bar.style.direction = .X
+		cmp_bar.style.align = {.Start, .Center}
+		cmp_bar.style.padding = {10.0, 0, 10.0, 0}
+		cmp_bar.style.gap = 6.0
+		cmp_bar.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		cmp_bar.style.background_color = color_with_alpha(sh.theme.accent_color, 0.10)
+		cmp_bar.style.border_color = color_with_alpha(sh.theme.accent_color, 0.28)
+		cmp_bar.style.border_width = 1.0
+		ui_push_parent(&sh.ui, cmp_bar)
+
+		cic := ui_make_box_s(&sh.ui, "##composer_compacting_ic", {.No_Touchy})
+		cic.icon = .Clock
+		cic.icon_size = 12.0
+		cic.icon_color = sh.theme.accent_color
+		cic.style.size = {ui_px(13.0), ui_px(13.0)}
+
+		clbl := ui_make_box_s(&sh.ui, "##composer_compacting_lbl", {.Draw_Text, .No_Touchy})
+		clbl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Composer_Compact_Compacting))
+		clbl.style.size = {ui_grow(1.0, 0.0), ui_px(18.0)}
+		clbl.style.font = {size_dp = 11.0}
+		clbl.style.text_color = sh.theme.text_color
+		ui_pop_parent(&sh.ui)
+	}
 
 	comp_card := ui_make_box_s(&sh.ui, "##composer_card", {.Clickable, .Draw_Background, .Draw_Border})
 	comp_card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
@@ -404,6 +477,172 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	ui_pop_parent(&sh.ui) // send_pill
 	ui_pop_parent(&sh.ui) // cbar
 	ui_pop_parent(&sh.ui) // comp_card
+
+	// A2: Composer bottom bar (Model & Thinking Level) — only on active Coding sessions, reserving 24dp before first snap.
+	if !is_start && len(store.active_session_id) > 0 {
+		foot := ui_make_box_s(&sh.ui, "##composer_footer", {})
+		foot.style.size = {ui_pct(1.0, 0.0), ui_px(24.0, 1.0)}
+		foot.style.direction = .X
+		foot.style.align = {.Start, .Center}
+		foot.style.padding = {4.0, 0, 4.0, 0}
+		foot.style.gap = 8.0
+		ui_push_parent(&sh.ui, foot)
+
+		ml_status := proto.store_topic_status(store, .Models_List)
+		models_ready := ml_status == .Ready && store.models_session == store.active_session_id
+		disabled_fg := color_lerp(sh.theme.text_muted_color, sh.theme.background, 0.45)
+
+		if ml_status == .Failed || (models_ready && store.models_state == .Unavailable) {
+			reason := ml_status == .Failed ? proto.store_topic_error(store, .Models_List) : store.models_error
+			unav := ui_make_box_s(&sh.ui, "##composer_models_unavail", {.Draw_Text, .Text_Truncate, .Disabled})
+			unav.text = ui_frame_string(&sh.ui, shell_tr(sh, .Composer_Models_Unavailable))
+			unav.aria.label = unav.text
+			unav.aria.disabled = true
+			if len(reason) > 0 {
+				unav.aria.description = ui_frame_string(&sh.ui, reason)
+			}
+			unav.style.size = {ui_text_sz(6.0, 0.0), ui_px(20.0)}
+			unav.style.max_size = {360.0, 20.0}
+			unav.style.font = {size_dp = 11.0}
+			unav.style.text_color = disabled_fg
+		} else if models_ready && store.models_state == .Normal {
+			model_lbl := shell_tr(sh, .Composer_No_Model)
+			if store.models_has_current {
+				cur_row, _, found := models_find_current(store)
+				if found && len(cur_row.name) > 0 {
+					model_lbl = cur_row.name
+				} else if len(store.models_current.model) > 0 {
+					model_lbl = store.models_current.model
+				}
+			}
+
+			show_thinking := models_thinking_levels_shown(store)
+			cur_thinking := len(store.models_current.thinking) > 0 ? store.models_current.thinking : DEFAULT_THINKING_LEVEL
+			thinking_lbl := show_thinking ? thinking_level_label(&sh.i18n, cur_thinking) : ""
+
+			can_set := store.models_can_set
+			pending := shell_is_model_switch_pending(sh, store.active_session_id)
+
+			if !can_set {
+				mlbl := ui_make_box_s(&sh.ui, "##composer_model_static", {.Draw_Text, .Text_Truncate, .No_Touchy})
+				mlbl.text = ui_frame_string(&sh.ui, model_lbl)
+				mlbl.style.size = {ui_text_sz(6.0, 0.0), ui_px(20.0)}
+				mlbl.style.max_size = {260.0, 20.0}
+				mlbl.style.font = {size_dp = 11.0}
+				mlbl.style.text_color = sh.theme.text_muted_color
+
+				if show_thinking {
+					trow := ui_make_box_s(&sh.ui, "##composer_thinking_static", {.No_Touchy})
+					trow.style.size = {ui_children_sum(1.0), ui_px(20.0)}
+					trow.style.direction = .X
+					trow.style.align = {.Start, .Center}
+					trow.style.gap = 4.0
+					ui_push_parent(&sh.ui, trow)
+
+					tic := ui_make_box_s(&sh.ui, "##composer_thinking_sic", {.No_Touchy})
+					tic.icon = .Brain
+					tic.icon_size = 11.5
+					tic.icon_color = sh.theme.text_muted_color
+					tic.style.size = {ui_px(12.0), ui_px(12.0)}
+
+					tlbl := ui_make_box_s(&sh.ui, "##composer_thinking_slbl", {.Draw_Text, .Text_Truncate, .No_Touchy})
+					tlbl.text = ui_frame_string(&sh.ui, thinking_lbl)
+					tlbl.style.size = {ui_text_sz(4.0, 0.0), ui_px(20.0)}
+					tlbl.style.max_size = {160.0, 20.0}
+					tlbl.style.font = {size_dp = 11.0}
+					tlbl.style.text_color = sh.theme.text_muted_color
+					ui_pop_parent(&sh.ui)
+				}
+			} else {
+				mflags: UI_Box_Flags = pending ? {.Draw_Background, .Disabled} : {.Clickable, .Hoverable, .Draw_Background}
+				mbtn := ui_make_box_s(&sh.ui, "##composer_model_btn", mflags)
+				mbtn.role = .Button
+				mbtn.aria.label = ui_frame_string(&sh.ui, model_lbl)
+				mbtn.aria.expanded = sh.dropdown.open && sh.dropdown.kind == .Model
+				mbtn.aria.disabled = pending
+				mbtn.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
+				mbtn.style.max_size = {280.0, 24.0}
+				mbtn.style.direction = .X
+				mbtn.style.align = {.Start, .Center}
+				mbtn.style.padding = {6.0, 0, 5.0, 0}
+				mbtn.style.gap = 4.0
+				mbtn.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+				mbtn.style.cursor = pending ? .Default : .Pointer
+				msig := ui_signal_from_box(&sh.ui, mbtn)
+				m_open := sh.dropdown.open && sh.dropdown.kind == .Model
+				mbtn.style.background_color = pending ? Color{} : color_with_alpha(sh.theme.overlay_tint_color, m_open ? 0.10 : 0.08 * mbtn.hot_t)
+				if !pending && msig.clicked {
+					dropdown_open(&sh.dropdown, .Model, mbtn.rect, sh.win_w, sh.win_h, now_s, "", store, &sh.i18n, sh.send_mode, store.active_session_id)
+					sh.effects.dirty = true
+				}
+				ui_push_parent(&sh.ui, mbtn)
+
+				mlbl := ui_make_box_s(&sh.ui, "##composer_model_lbl", {.Draw_Text, .Text_Truncate, .No_Touchy})
+				mlbl.text = ui_frame_string(&sh.ui, model_lbl)
+				mlbl.style.size = {ui_text_sz(0, 0.0), ui_px(18.0)}
+				mlbl.style.max_size = {244.0, 18.0}
+				mlbl.style.font = {size_dp = 11.0}
+				mlbl.style.text_color = pending ? disabled_fg : color_lerp(sh.theme.text_muted_color, sh.theme.text_color, max(mbtn.hot_t, m_open ? f32(1.0) : f32(0.0)))
+
+				mch := ui_make_box_s(&sh.ui, "##composer_model_ch", {.No_Touchy})
+				mch.icon = .Chevron_Down
+				mch.icon_size = 11.0
+				mch.icon_color = pending ? disabled_fg : sh.theme.text_muted_color
+				mch.icon_rotation = f32(math.PI) * ui_anim_toward(&sh.ui, mch, m_open ? 1.0 : 0.0, DROPDOWN_CHEVRON_DURATION_S)
+				mch.style.size = {ui_px(12.0), ui_px(12.0)}
+				ui_pop_parent(&sh.ui)
+
+				if show_thinking {
+					tflags: UI_Box_Flags = pending ? {.Draw_Background, .Disabled} : {.Clickable, .Hoverable, .Draw_Background}
+					tbtn := ui_make_box_s(&sh.ui, "##composer_thinking_btn", tflags)
+					tbtn.role = .Button
+					tbtn.aria.label = ui_frame_string(&sh.ui, thinking_lbl)
+					tbtn.aria.expanded = sh.dropdown.open && sh.dropdown.kind == .Thinking_Level
+					tbtn.aria.disabled = pending
+					tbtn.style.size = {ui_children_sum(1.0), ui_px(24.0, 1.0)}
+					tbtn.style.max_size = {180.0, 24.0}
+					tbtn.style.direction = .X
+					tbtn.style.align = {.Start, .Center}
+					tbtn.style.padding = {6.0, 0, 5.0, 0}
+					tbtn.style.gap = 4.0
+					tbtn.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+					tbtn.style.cursor = pending ? .Default : .Pointer
+					tsig := ui_signal_from_box(&sh.ui, tbtn)
+					t_open := sh.dropdown.open && sh.dropdown.kind == .Thinking_Level
+					tbtn.style.background_color = pending ? Color{} : color_with_alpha(sh.theme.overlay_tint_color, t_open ? 0.10 : 0.08 * tbtn.hot_t)
+					if !pending && tsig.clicked {
+						dropdown_open(&sh.dropdown, .Thinking_Level, tbtn.rect, sh.win_w, sh.win_h, now_s, "", store, &sh.i18n, sh.send_mode, store.active_session_id)
+						sh.effects.dirty = true
+					}
+					ui_push_parent(&sh.ui, tbtn)
+
+					tic := ui_make_box_s(&sh.ui, "##composer_thinking_ic", {.No_Touchy})
+					tic.icon = .Brain
+					tic.icon_size = 11.5
+					tic.icon_color = pending ? disabled_fg : sh.theme.text_muted_color
+					tic.style.size = {ui_px(12.0), ui_px(12.0)}
+
+					tlbl := ui_make_box_s(&sh.ui, "##composer_thinking_lbl", {.Draw_Text, .Text_Truncate, .No_Touchy})
+					tlbl.text = ui_frame_string(&sh.ui, thinking_lbl)
+					tlbl.style.size = {ui_text_sz(0, 0.0), ui_px(18.0)}
+					tlbl.style.max_size = {130.0, 18.0}
+					tlbl.style.font = {size_dp = 11.0}
+					tlbl.style.text_color = pending ? disabled_fg : color_lerp(sh.theme.text_muted_color, sh.theme.text_color, max(tbtn.hot_t, t_open ? f32(1.0) : f32(0.0)))
+
+					tch := ui_make_box_s(&sh.ui, "##composer_thinking_ch", {.No_Touchy})
+					tch.icon = .Chevron_Down
+					tch.icon_size = 11.0
+					tch.icon_color = pending ? disabled_fg : sh.theme.text_muted_color
+					tch.icon_rotation = f32(math.PI) * ui_anim_toward(&sh.ui, tch, t_open ? 1.0 : 0.0, DROPDOWN_CHEVRON_DURATION_S)
+					tch.style.size = {ui_px(12.0), ui_px(12.0)}
+					ui_pop_parent(&sh.ui)
+				}
+			}
+		}
+
+		ui_pop_parent(&sh.ui) // foot
+	}
+
 	ui_pop_parent(&sh.ui) // wrap
 }
 

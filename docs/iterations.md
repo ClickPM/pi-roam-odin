@@ -740,38 +740,38 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 文件：`plugin/stream.ts`（只有 U1）、`subscriptions.odin`、`engine.odin`、`ui/menu.odin`、`ui/shell.odin`、`ui/board_coding.odin`、`i18n-tokens.json`、`odin/tools/visual_review/`。协议不变。
 
-- [ ] **U1 S3 收尾遗留**（读代码发现，目前走不到）— `plugin/stream.ts`
+- [x] **U1 S3 收尾遗留**（读代码发现，目前走不到）— `plugin/stream.ts`
   - `subscribeModelsList` 等 `complete` 的 `Promise` 里，提前结束的分支会在 `const timer` 声明之前调用 `finish()`，一旦走到就抛 `ReferenceError`。外层已有同样的判断，删掉这个分支即可。`settings.apply_plugins` 等 `ApplyRecord` 的地方是同样的写法，一起改。
-- [ ] **A1 开启 `models.list`** — `subscriptions.odin`
+- [x] **A1 开启 `models.list`** — `subscriptions.odin`
   - 加入 `ENABLED_TOPICS`，两处断言"默认不发送"的测试改为默认发送。换会话重订、离开 Coding 退订的行为不变。
-- [ ] **A2 Composer 底栏** — `board_coding.odin`，对照 `Composer` 画板，整页看 `Main` 与 `WinMain`
+- [x] **A2 Composer 底栏** — `board_coding.odin`，对照 `Composer` 画板，整页看 `Main` 与 `WinMain`
   - 对话页的输入框卡片下方加一行：模型、思考级别。Start 页不加，`sessions.create` 不能选模型。
   - 模型显示 `providers` 里对应的名称；列表里没有当前模型时显示模型 id。`current` 为 `null` 时显示 `composer.no_model`。
   - 思考级别只在当前模型 `reasoning` 为 `true` 或列表里找不到该模型时显示（与上游 `levelsShown` 一致）。
   - 还没有首个 `snap` 时不显示文字，但保留行高，避免跳动。`unavailable` 或订阅失败时显示不可点的灰字，原因放进无障碍描述。
   - `canSet` 为 `false` 时只显示文字，没有箭头，也不能点。
   - 上下文用量与费用本轮不做：只有 `session.info` 有这些数据，而它每次变化都会重发整个 Trace 与提示词，不适合常驻订阅。留给 S6，见 S6。
-- [ ] **A3 模型与思考级别下拉框** — `menu.odin`，对照 `Dropdown` 画板
+- [x] **A3 模型与思考级别下拉框** — `menu.odin`，对照 `Dropdown` 画板
   - 行内容是模型名与右侧的上下文窗口（`1M`、`272K`），当前项打勾。Provider 多于一个时按 Provider 分组，组名用 `providerName`。思考级别是上游的 7 档，不认识的当前值原样显示。
   - 列表最高 320 dp，也不超出窗口；超出时可以滚动，打开时滚到当前项。
   - 打开时方向键移动高亮，`Enter` 选择，`Esc` 关闭，这些键不再传给 Composer。所有下拉框一起生效。
   - `partial` 为 `true` 时列表末尾显示"仍在读取"，不能显示"没有模型"。读完仍为空时显示 `settings.providers.empty`，并提供打开设置的一项。
   - 打开期间收到 `replace_models` 时更新列表，不关闭，也不丢失高亮的那一项。
-- [ ] **A4 切换** — `shell.odin`
+- [x] **A4 切换** — `shell.odin`
   - 选模型时沿用当前的思考级别，没有时用 `medium`（与上游 `ModelPicker` 一致）；选级别时模型不变。选中的就是当前值时只关闭，不发请求。
   - 等结果期间两个触发器都不能再点。收到结果、出错或断线后恢复。出错时提示后端原因。
-- [ ] **A5 命令面板与会话菜单** — `menu.odin`、`shell.odin`
+- [x] **A5 命令面板与会话菜单** — `menu.odin`、`shell.odin`
   - 命令面板增加四项，各是一个子页：更换模型、思考级别、压缩上下文、重命名会话。只在 Coding 页有当前会话时出现；没有权限改模型时不出现前两项，模型不支持思考时不出现第二项。
   - 压缩：输入的文字就是给摘要的要求，不是筛选词。没有输入时列出"立即压缩"，有输入时列出"按以下要求压缩：…"。
   - 重命名：打开时填入当前标题，可以直接改。去掉首尾空白后为空、与原标题相同或超过 200 个字符（按 JavaScript 的 `length` 计）时不能提交。会话右键菜单也加"重命名…"，打开同一个子页，对象是被点的那个会话，可以不是当前会话。
   - 子页打开时记下会话 id，执行时用它。
   - 输入法组字时按 `Enter` 不能执行。选中项始终滚动到可见范围内。
-- [ ] **A6 压缩状态** — `shell.odin`、`board_coding.odin`
+- [x] **A6 压缩状态** — `shell.odin`、`board_coding.odin`
   - 等 `session.compact` 返回期间，在输入框上方显示 `composer.compact.compacting`，换到别的会话时不显示，切回来仍然显示。静止时不请求帧。
   - 失败时提示后端原因，例如"没有可压缩的内容"。断线后去掉该提示，不说成功或失败。成功时不另外提示，对话里会出现压缩条目。
-- [ ] **A7 运行失败的原因** — `board_coding.odin`
+- [x] **A7 运行失败的原因** — `board_coding.odin`
   - `transcript_run_error` 已经解析，但界面还没有用到，用户只看到停止了。在对话末尾显示"失败"与 `detail`，没有 `detail` 时显示 `reason`。下一次运行开始后消失。
-- [ ] **A8 测试与截图**
+- [x] **A8 测试与截图**
   - A2–A7 的每条规则都有测试，尤其是：结果返回时已经换了会话；等待期间断线；打开下拉框时列表变化；级别超出 7 档；200 与 201 个字符，包括 emoji；组字期间的 `Enter`。
   - 插件的真实 Pi 测试补一项：切换模型后发一条消息，确认这次运行由新模型执行。
   - 截图：底栏（正常、无模型、只读）、模型下拉框（两个 Provider、超过 320 dp）、思考级别下拉框、四个子页、正在压缩、运行失败。中英文各一套，并抽查 Windows 外壳与浅色主题。

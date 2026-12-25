@@ -207,6 +207,49 @@ describe("the data plane on a real Pi", () => {
 		});
 	});
 
+	it("runs the next message with the newly selected model after switching", async () => {
+		await withPi(["First reply.", "Second reply."], async ({ ann, provider }) => {
+			const session = await answered(ann, "First turn");
+			const info = await ann.sub("session.info", { session });
+			assert.equal(info.snap.overview.model, "faux-1");
+			assert.ok(info.snap.trace.some(({ step }) => step === "assistant:faux-1"));
+			assert.ok(!info.snap.trace.some(({ step }) => step === "assistant:faux-thinking"));
+
+			const models = await ann.sub("models.list", { session });
+			assert.equal(models.snap.current?.model, "faux-1");
+
+			assert.deepEqual(
+				await ann.call("session.set_model", {
+					session,
+					provider,
+					model: "faux-thinking",
+					thinking: "medium",
+				}),
+				{ ok: true },
+			);
+			await models.op("replace_models", ({ current }) => current?.model === "faux-thinking");
+
+			const transcript = await ann.sub("transcript.entries", { session });
+			assert.deepEqual(await ann.call("transcript.send", { session, text: "Second turn" }), { ok: true });
+			await transcript.op(
+				"upsert_entry",
+				({ entry }) => entry.role === "assistant" && entry.text === "Second reply.",
+			);
+			if (transcript.snap.run === "busy") {
+				await transcript.op("set_run", ({ run }) => run !== "busy");
+			}
+
+			const updated = await info.op("replace_session_info", ({ trace }) =>
+				trace.some(({ step }) => step === "assistant:faux-thinking"),
+			);
+			assert.equal(updated.overview.model, "faux-thinking");
+			const assistantSteps = updated.trace
+				.filter(({ step }) => step.startsWith("assistant:"))
+				.map(({ step }) => step);
+			assert.deepEqual(assistantSteps, ["assistant:faux-1", "assistant:faux-thinking"]);
+		});
+	});
+
 	it("shows queued messages apart from the transcript, and withdraws one", async () => {
 		await withPi(["Hello.", HOLD, "Done."], async ({ ann, join: joinPi }) => {
 			const session = await answered(ann, "Hi");

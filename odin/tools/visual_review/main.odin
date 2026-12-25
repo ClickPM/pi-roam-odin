@@ -1493,7 +1493,227 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.route_kind == .Inbox && view.shell.inbox_history_tab && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 39/39] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 39/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// S4-A Visual Review Scenarios (40..48: Composer footer, Model/Thinking dropdowns,
+	// 4 Palette subpages, Compacting bar, Run failed card — Dark + Light + Windows shell)
+	// =========================================================================
+
+	// =========================================================================
+	// 40. 40-s4a-composer-footer-compacting-dark (A2 normal footer + A6 compacting bar, Dark)
+	// =========================================================================
+	{
+		view.shell.inbox_history_tab = false
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 40.02)
+		feed_deploy_transcript(view)
+		send_sub_snap(view, .Models_List, `{"kind":"snap","subId":"$SUB","topic":"models.list","data":{"session":"ses_deploy","current":{"provider":"prov_anth","model":"claude-sonnet-4-6","thinking":"high"},"canSet":true,"providers":[{"provider":"prov_anth","name":"Anthropic","providerName":"Anthropic","models":[{"model":"claude-opus-4-6","name":"Claude Opus 4.6","reasoning":true,"contextWindow":1000000},{"model":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"contextWindow":200000},{"model":"claude-haiku-4-5","name":"Claude Haiku 4.5","reasoning":false,"contextWindow":200000}]}]}}`)
+		// Trigger active compaction state on ses_deploy (A6)
+		view.shell.compact_calls[strings.clone("vr_cmp_1")] = strings.clone("ses_deploy")
+		view.dirty = true
+
+		base := "40-s4a-composer-footer-compacting-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 40.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ui.shell_is_compacting(&view.shell, "ses_deploy") && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if ck, cv := delete_key(&view.shell.compact_calls, "vr_cmp_1"); len(ck) > 0 {
+			delete(ck)
+			delete(cv)
+		}
+		fmt.printf("[%s 40/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 41. 41-s4a-composer-readonly-run-failed-light (A2 canSet:false + A7 runError card, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		send_sub_snap(view, .Models_List, `{"kind":"snap","subId":"$SUB","topic":"models.list","data":{"session":"ses_deploy","current":{"provider":"prov_anth","model":"claude-sonnet-4-6","thinking":"medium"},"canSet":false,"providers":[{"provider":"prov_anth","name":"Anthropic","providerName":"Anthropic","models":[{"model":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"contextWindow":200000}]}]}}`)
+		send_sub_snap(view, .Transcript_Entries, `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"failed","runError":{"reason":"rate_limit","detail":"Provider rate limit exceeded — retry in 30s"},"entries":[{"id":"m1","role":"user","text":"Run the full visual regression suite and summarize failures.","createdAt":1766536320000}]}}`)
+		view.dirty = true
+
+		base := "41-s4a-composer-readonly-run-failed-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 41.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.transcript_run == .Failed && view.store.transcript_has_run_error && !view.store.models_can_set && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 41/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 42. 42-s4a-composer-nomodel-dark (A2 current == null -> "No model selected", Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		feed_deploy_transcript(view)
+		send_sub_snap(view, .Models_List, `{"kind":"snap","subId":"$SUB","topic":"models.list","data":{"session":"ses_deploy","current":null,"canSet":true,"providers":[]}}`)
+		view.dirty = true
+
+		base := "42-s4a-composer-nomodel-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 42.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.store.models_has_current && view.store.models_can_set && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 42/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 43. 43-s4a-dropdown-models-scrolled-dark (A3: 2 providers, >320dp scrolled to current, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_sub_snap(view, .Models_List, `{"kind":"snap","subId":"$SUB","topic":"models.list","data":{"session":"ses_deploy","current":{"provider":"prov_oai","model":"gpt-5.4-codex","thinking":"high"},"canSet":true,"providers":[{"provider":"prov_anth","name":"Anthropic","providerName":"Anthropic","models":[{"model":"claude-opus-4-6","name":"Claude Opus 4.6","reasoning":true,"contextWindow":1000000},{"model":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","reasoning":true,"contextWindow":200000},{"model":"claude-haiku-4-5","name":"Claude Haiku 4.5","reasoning":false,"contextWindow":200000},{"model":"claude-3-7-sonnet","name":"Claude 3.7 Sonnet","reasoning":true,"contextWindow":200000},{"model":"claude-3-5-sonnet","name":"Claude 3.5 Sonnet","reasoning":false,"contextWindow":200000},{"model":"claude-3-5-haiku","name":"Claude 3.5 Haiku","reasoning":false,"contextWindow":200000},{"model":"claude-3-opus","name":"Claude 3 Opus","reasoning":false,"contextWindow":200000},{"model":"claude-3-sonnet","name":"Claude 3 Sonnet","reasoning":false,"contextWindow":200000}]},{"provider":"prov_oai","name":"OpenAI","providerName":"OpenAI","models":[{"model":"gpt-5.4","name":"GPT-5.4","reasoning":true,"contextWindow":272000},{"model":"gpt-5.4-mini","name":"GPT-5.4 Mini","reasoning":true,"contextWindow":272000},{"model":"gpt-5.3","name":"GPT-5.3","reasoning":true,"contextWindow":200000},{"model":"gpt-5.2","name":"GPT-5.2","reasoning":true,"contextWindow":200000},{"model":"o3-pro","name":"o3 Pro","reasoning":true,"contextWindow":200000},{"model":"o4-mini","name":"o4-mini","reasoning":true,"contextWindow":200000},{"model":"gpt-5.4-codex","name":"GPT-5.4 Codex","reasoning":true,"contextWindow":272000},{"model":"gpt-4o","name":"GPT-4o","reasoning":false,"contextWindow":128000}]}]}}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 43.05)
+		anchor := ui.Rect{468, 860, 588, 884}
+		for _, b in view.shell.ui.box_cache {
+			if b.last_frame_touched == view.shell.ui.frame_index && b.role == .Button && b.aria.label == "GPT-5.4 Codex" {
+				anchor = b.rect
+				break
+			}
+		}
+		ui.dropdown_open(&view.shell.dropdown, .Model, anchor, 1440, 900, 43.08, "", &view.store, &view.shell.i18n, view.shell.send_mode, "ses_deploy")
+		view.dirty = true
+
+		base := "43-s4a-dropdown-models-scrolled-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 43.25)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.dropdown.open && view.shell.dropdown.last_scroll_y > 50.0 && ui.rect_h(view.shell.dropdown.rect) <= ui.DROPDOWN_MAX_H_DP + 0.5 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		ui.dropdown_close(&view.shell.dropdown)
+		fmt.printf("[%s 43/48] %s (%dx%d, %.1fms, scrollY=%.1f, ok=%v)\n", lang_tag, sr.name, w, h, ms, view.shell.dropdown.last_scroll_y, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 44. 44-s4a-dropdown-thinking-light (A3: Thinking level dropdown, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 44.05)
+		anchor := ui.Rect{596, 860, 676, 884}
+		t_lbl := ui.thinking_level_label(&view.shell.i18n, "high")
+		for _, b in view.shell.ui.box_cache {
+			if b.last_frame_touched == view.shell.ui.frame_index && b.role == .Button && b.aria.label == t_lbl {
+				anchor = b.rect
+				break
+			}
+		}
+		ui.dropdown_open(&view.shell.dropdown, .Thinking_Level, anchor, 1440, 900, 44.08, "", &view.store, &view.shell.i18n, view.shell.send_mode, "ses_deploy")
+		view.dirty = true
+
+		base := "44-s4a-dropdown-thinking-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 44.25)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.dropdown.open && len(view.shell.dropdown.options) == 7 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		ui.dropdown_close(&view.shell.dropdown)
+		fmt.printf("[%s 44/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 45. 45-s4a-palette-change-model-dark (A5: Palette Change Model subpage, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		ui.palette_open(&view.shell.palette, 45.05, view.shell.theme.id, &view.store, &view.shell.catalog, &view.shell.i18n, .Change_Model, "ses_deploy")
+		view.dirty = true
+
+		base := "45-s4a-palette-change-model-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 45.25)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.palette.open && len(view.shell.palette.entries) == 16 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		_ = ui.palette_close(&view.shell.palette)
+		fmt.printf("[%s 45/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 46. 46-s4a-palette-thinking-level-light (A5: Palette Thinking Level subpage, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		ui.palette_open(&view.shell.palette, 46.05, view.shell.theme.id, &view.store, &view.shell.catalog, &view.shell.i18n, .Thinking_Level, "ses_deploy")
+		view.dirty = true
+
+		base := "46-s4a-palette-thinking-level-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 46.25)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.palette.open && len(view.shell.palette.entries) == 7 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		_ = ui.palette_close(&view.shell.palette)
+		fmt.printf("[%s 46/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 47. 47-s4a-palette-compact-dark (A5: Palette Compact Context parameter subpage, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		ui.palette_open(&view.shell.palette, 47.05, view.shell.theme.id, &view.store, &view.shell.catalog, &view.shell.i18n, .Compact_Context, "ses_deploy")
+		send_text(view, lang_pref == .Zh_Hans ? "保留协议字段与测试结论" : "Keep protocol fields and test results")
+		view.dirty = true
+
+		base := "47-s4a-palette-compact-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 47.25)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.palette.open && len(view.shell.palette.entries) == 1 && !view.shell.palette.entries[0].disabled && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		_ = ui.palette_close(&view.shell.palette)
+		fmt.printf("[%s 47/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 48. 48-s4a-palette-rename-light (A5: Palette Rename Session subpage, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		ui.palette_open_rename(&view.shell.palette, 48.05, view.shell.theme.id, "ses_deploy", &view.store, &view.shell.catalog, &view.shell.i18n)
+		send_text(view, lang_pref == .Zh_Hans ? " · 已复核" : " (verified)")
+		view.dirty = true
+
+		base := "48-s4a-palette-rename-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 48.25)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.palette.open && len(view.shell.palette.entries) == 1 && !view.shell.palette.entries[0].disabled && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		_ = ui.palette_close(&view.shell.palette)
+		fmt.printf("[%s 48/48] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

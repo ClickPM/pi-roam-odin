@@ -114,6 +114,11 @@ Menu_Action_Kind :: enum u8 {
 	Set_Send_Mode,
 	Set_Start_Project,
 	Set_Language,
+	Set_Model,
+	Set_Thinking_Level,
+	Compact_Session,
+	Rename_Session,
+	Open_Rename_Palette,
 	Open_Pane_View,
 	Split_Pane_Right,
 	Toggle_Zoom_Pane,
@@ -127,10 +132,127 @@ Menu_Action_Kind :: enum u8 {
 Menu_Action :: struct {
 	kind:      Menu_Action_Kind,
 	arg_str:   string,
+	arg_str2:  string,
+	arg_str3:  string,
 	arg_bool:  bool,
 	pane:      Pane_Kind,
 	backdrop:  proto.Backdrop_Kind,
 	send_mode: proto.Send_Mode,
+}
+
+menu_action_clone :: proc(act: Menu_Action, allocator := context.allocator) -> Menu_Action {
+	out := act
+	if len(act.arg_str) > 0 do out.arg_str = strings.clone(act.arg_str, allocator)
+	if len(act.arg_str2) > 0 do out.arg_str2 = strings.clone(act.arg_str2, allocator)
+	if len(act.arg_str3) > 0 do out.arg_str3 = strings.clone(act.arg_str3, allocator)
+	return out
+}
+
+menu_action_destroy :: proc(act: ^Menu_Action) {
+	if len(act.arg_str) > 0 {
+		delete(act.arg_str)
+		act.arg_str = ""
+	}
+	if len(act.arg_str2) > 0 {
+		delete(act.arg_str2)
+		act.arg_str2 = ""
+	}
+	if len(act.arg_str3) > 0 {
+		delete(act.arg_str3)
+		act.arg_str3 = ""
+	}
+}
+
+// ============================================================================
+// Model, Thinking Level & UTF-16 Validation Helpers (S4-A)
+// ============================================================================
+
+THINKING_LEVELS :: [7]string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+DEFAULT_THINKING_LEVEL :: "medium"
+RENAME_MAX_UTF16_UNITS :: 200
+
+thinking_level_is_known :: proc(level: string) -> bool {
+	for lvl in THINKING_LEVELS {
+		if lvl == level do return true
+	}
+	return false
+}
+
+thinking_level_label :: proc(i18n: ^I18n_State, level: string) -> string {
+	if i18n == nil do return level
+	switch level {
+	case "off":     return i18n_tr(i18n, .Common_Off)
+	case "minimal": return i18n_tr(i18n, .Common_Level_Minimal)
+	case "low":     return i18n_tr(i18n, .Common_Level_Low)
+	case "medium":  return i18n_tr(i18n, .Common_Level_Medium)
+	case "high":    return i18n_tr(i18n, .Common_Level_High)
+	case "xhigh":   return i18n_tr(i18n, .Common_Level_Xhigh)
+	case "max":     return i18n_tr(i18n, .Common_Level_Max)
+	}
+	// Preserve unrecognized upstream thinking levels verbatim.
+	return level
+}
+
+// Compact token window count (e.g. `1M`, `272K`, `128K`, `32.8K`) matching English compact notation.
+format_context_window :: proc(tokens: int, allocator := context.temp_allocator) -> string {
+	if tokens <= 0 do return ""
+	if tokens >= 999_500 {
+		tenths := (tokens + 50_000) / 100_000
+		if tenths % 10 == 0 {
+			return fmt.aprintf("%dM", tenths / 10, allocator = allocator)
+		}
+		return fmt.aprintf("%d.%dM", tenths / 10, tenths % 10, allocator = allocator)
+	}
+	if tokens >= 1_000 {
+		if tokens >= 100_000 || tokens % 1_000 == 0 {
+			return fmt.aprintf("%dK", (tokens + 500) / 1_000, allocator = allocator)
+		}
+		tenths := (tokens + 50) / 100
+		if tenths % 10 == 0 {
+			return fmt.aprintf("%dK", tenths / 10, allocator = allocator)
+		}
+		return fmt.aprintf("%d.%dK", tenths / 10, tenths % 10, allocator = allocator)
+	}
+	return fmt.aprintf("%d", tokens, allocator = allocator)
+}
+
+// Counts UTF-16 code units (matching JavaScript `string.length`, where supplementary runes like emoji count as 2).
+utf16_code_unit_len :: proc(s: string) -> int {
+	units := 0
+	for r in s {
+		units += r > 0xFFFF ? 2 : 1
+	}
+	return units
+}
+
+models_find_current :: proc(store: ^proto.Stream_Store) -> (row: proto.Model_Row, provider_name: string, found: bool) {
+	if store == nil || !store.models_has_current do return {}, "", false
+	for pr in store.models_providers {
+		if pr.provider != store.models_current.provider do continue
+		for m in pr.models {
+			if m.model == store.models_current.model {
+				pname := len(pr.provider_name) > 0 ? pr.provider_name : (len(pr.name) > 0 ? pr.name : pr.provider)
+				return m, pname, true
+			}
+		}
+	}
+	return {}, "", false
+}
+
+// Matches upstream `levelsShown(chosen)`: show thinking levels iff a current model is selected
+// AND either it is not in `providers` or `chosen.reasoning` is true.
+models_thinking_levels_shown :: proc(store: ^proto.Stream_Store) -> bool {
+	if store == nil || !store.models_has_current do return false
+	row, _, found := models_find_current(store)
+	return !found || row.reasoning
+}
+
+models_has_any_offered :: proc(store: ^proto.Stream_Store) -> bool {
+	if store == nil do return false
+	for pr in store.models_providers {
+		if len(pr.models) > 0 do return true
+	}
+	return false
 }
 
 Menu_Submenu_Id :: enum u64 {
@@ -466,7 +588,7 @@ menu_update_search_query :: proc(
 				cloned := it
 				if len(cloned.label) > 0 do cloned.label = strings.clone(cloned.label)
 				if len(cloned.shortcut) > 0 do cloned.shortcut = strings.clone(cloned.shortcut)
-				if len(cloned.action.arg_str) > 0 do cloned.action.arg_str = strings.clone(cloned.action.arg_str)
+				cloned.action = menu_action_clone(cloned.action)
 				append(&lvl.items, cloned)
 				if len(lvl.items) >= 16 do break
 			}
@@ -649,10 +771,7 @@ menu_pointer_click :: proc(m: ^Menu_State, pos: Vec2) -> (consumed: bool, action
 				if item.separator || item.disabled || item.submenu_id != .None {
 					return true, {}, ""
 				}
-				act := item.action
-				if len(act.arg_str) > 0 {
-					act.arg_str = strings.clone(act.arg_str, context.temp_allocator)
-				}
+				act := menu_action_clone(item.action, context.temp_allocator)
 				if act.kind == .Set_Theme {
 					if len(m.preview_theme_id) > 0 {
 						delete(m.preview_theme_id)
@@ -1020,7 +1139,7 @@ populate_submenu_items :: proc(
 		it := item
 		if len(it.label) > 0 do it.label = strings.clone(it.label)
 		if len(it.shortcut) > 0 do it.shortcut = strings.clone(it.shortcut)
-		if len(it.action.arg_str) > 0 do it.action.arg_str = strings.clone(it.action.arg_str)
+		it.action = menu_action_clone(it.action)
 		append(&lvl.items, it)
 	}
 	push_theme :: proc(lvl: ^Menu_Level, t: Theme, active_id: string) {
@@ -1085,6 +1204,7 @@ populate_submenu_items :: proc(
 		}
 
 	case .Root_Session:
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Rename_Session), icon = .Pencil, action = {kind = .Open_Rename_Palette, arg_str = session_id}})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Open_Session_Settings), icon = .Settings, action = {kind = .Open_Session_Settings, arg_str = session_id}})
 		push(lvl, Menu_Item{
 			label   = is_pinned ? tr(i18n, .Menu_Unpin_Session) : tr(i18n, .Menu_Pin_Session),
@@ -1156,7 +1276,7 @@ clear_menu_level_items :: proc(lvl: ^Menu_Level) {
 	for &it in lvl.items {
 		if len(it.label) > 0 do delete(it.label)
 		if len(it.shortcut) > 0 do delete(it.shortcut)
-		if len(it.action.arg_str) > 0 do delete(it.action.arg_str)
+		menu_action_destroy(&it.action)
 	}
 	clear(&lvl.items)
 }
@@ -1237,33 +1357,60 @@ layout_menu_rect :: proc(items: []Menu_Item, anchor: Vec2, win_w, win_h: f32, is
 // Dropdown Popup (`layer = 1005`, `(0.5, 0)` `100ms` reveal, `8dp` glass)
 // ============================================================================
 
+DROPDOWN_MAX_H_DP      :: f32(320.0)
+DROPDOWN_HEADER_H_DP   :: f32(20.0)
+DROPDOWN_OPTION_H_DP   :: f32(26.0)
+
 Dropdown_Kind :: enum u8 {
 	None = 0,
 	Send_Mode,
 	Project,
 	Language,
+	Model,
+	Thinking_Level,
 }
 
 Dropdown_Option :: struct {
-	label:    string,
-	note:     string,
-	shortcut: string,
-	icon:     Icon_Kind,
-	selected: bool,
-	action:   Menu_Action,
+	label:        string,
+	note:         string,
+	shortcut:     string,
+	icon:         Icon_Kind,
+	selected:     bool,
+	is_header:    bool,
+	is_disabled:  bool,
+	identity_key: string,
+	action:       Menu_Action,
 }
 
 Dropdown_State :: struct {
-	open:         bool,
-	kind:         Dropdown_Kind,
-	open_time_s:  f64,
-	rect:         Rect,
-	anchor_rect:  Rect,
-	active_val:   string,
-	active_mode:  proto.Send_Mode,
-	built_locale: Locale,
-	built_pseudo: bool,
-	options:      [dynamic]Dropdown_Option,
+	open:               bool,
+	kind:               Dropdown_Kind,
+	open_time_s:        f64,
+	rect:               Rect,
+	anchor_rect:        Rect,
+	opened_above:       bool,
+	win_w:              f32,
+	win_h:              f32,
+	active_val:         string,
+	active_mode:        proto.Send_Mode,
+	session_id:         string,
+	highlighted_idx:    int,
+	scroll_to_idx:      int,
+	scroll_center_once: bool,
+	last_scroll_y:      f32,
+	built_locale:       Locale,
+	built_pseudo:       bool,
+	options:            [dynamic]Dropdown_Option,
+}
+
+@(private)
+dropdown_option_selectable :: proc(opt: Dropdown_Option) -> bool {
+	return !opt.is_header && !opt.is_disabled
+}
+
+@(private)
+dropdown_option_height :: proc(opt: Dropdown_Option) -> f32 {
+	return opt.is_header ? DROPDOWN_HEADER_H_DP : DROPDOWN_OPTION_H_DP
 }
 
 @(private)
@@ -1272,7 +1419,8 @@ dropdown_clear_options :: proc(dd: ^Dropdown_State) {
 		if len(opt.label) > 0 do delete(opt.label)
 		if len(opt.note) > 0 do delete(opt.note)
 		if len(opt.shortcut) > 0 do delete(opt.shortcut)
-		if len(opt.action.arg_str) > 0 do delete(opt.action.arg_str)
+		if len(opt.identity_key) > 0 do delete(opt.identity_key)
+		menu_action_destroy(&opt.action)
 	}
 	clear(&dd.options)
 }
@@ -1283,7 +1431,8 @@ dropdown_append_opt :: proc(dd: ^Dropdown_State, opt: Dropdown_Option) {
 	if len(opt.label) > 0 do owned.label = strings.clone(opt.label)
 	if len(opt.note) > 0 do owned.note = strings.clone(opt.note)
 	if len(opt.shortcut) > 0 do owned.shortcut = strings.clone(opt.shortcut)
-	if len(opt.action.arg_str) > 0 do owned.action.arg_str = strings.clone(opt.action.arg_str)
+	if len(opt.identity_key) > 0 do owned.identity_key = strings.clone(opt.identity_key)
+	owned.action = menu_action_clone(opt.action)
 	append(&dd.options, owned)
 }
 
@@ -1294,16 +1443,92 @@ dropdown_destroy :: proc(dd: ^Dropdown_State) {
 		delete(dd.active_val)
 		dd.active_val = ""
 	}
+	if len(dd.session_id) > 0 {
+		delete(dd.session_id)
+		dd.session_id = ""
+	}
 }
 
 dropdown_close :: proc(dd: ^Dropdown_State) {
 	dd.open = false
 	dd.kind = .None
+	dd.highlighted_idx = -1
+	dd.scroll_to_idx = -1
+	dd.scroll_center_once = false
+	dd.last_scroll_y = 0
 	dropdown_clear_options(dd)
 	if len(dd.active_val) > 0 {
 		delete(dd.active_val)
 		dd.active_val = ""
 	}
+	if len(dd.session_id) > 0 {
+		delete(dd.session_id)
+		dd.session_id = ""
+	}
+}
+
+@(private)
+dropdown_pick_default_highlight :: proc(dd: ^Dropdown_State) -> int {
+	for opt, i in dd.options {
+		if opt.selected && dropdown_option_selectable(opt) {
+			return i
+		}
+	}
+	for opt, i in dd.options {
+		if dropdown_option_selectable(opt) {
+			return i
+		}
+	}
+	return -1
+}
+
+@(private)
+dropdown_compute_rect :: proc(dd: ^Dropdown_State) {
+	win_w := dd.win_w > 0 ? dd.win_w : 1440.0
+	win_h := dd.win_h > 0 ? dd.win_h : 900.0
+	content_h: f32 = MENU_PADDING_DP * 2.0
+	max_w: f32 = max(rect_w(dd.anchor_rect), dd.kind == .Thinking_Level ? 184.0 : 240.0)
+	for opt in dd.options {
+		content_h += dropdown_option_height(opt)
+		if opt.is_header {
+			lw := fallback_measure_text(opt.label, 9.5, false, true) + 28.0
+			if lw > max_w do max_w = lw
+		} else {
+			lw := fallback_measure_text(opt.label, 11.0, false) + 46.0
+			if len(opt.note) > 0 {
+				lw += fallback_measure_text(opt.note, 9.5, false) + 18.0
+			}
+			if len(opt.shortcut) > 0 {
+				lw += fallback_measure_text(opt.shortcut, 9.5, false) + 14.0
+			}
+			if lw > max_w do max_w = lw
+		}
+	}
+	max_h := min(DROPDOWN_MAX_H_DP, max(80.0, win_h - 16.0))
+	need_scroll := content_h > max_h + 0.5
+	if need_scroll {
+		max_w += 12.0
+	}
+	w := min(max_w, min(360.0, max(180.0, win_w - 16.0)))
+	h := min(content_h, max_h)
+
+	avail_below := win_h - dd.anchor_rect.y1 - 8.0
+	avail_above := dd.anchor_rect.y0 - 8.0
+	x := clamp(dd.anchor_rect.x0, 8.0, max(8.0, win_w - w - 8.0))
+	y: f32
+	if h <= avail_below {
+		y = dd.anchor_rect.y1 + 4.0
+		dd.opened_above = false
+	} else if avail_above >= avail_below {
+		h = min(h, max(60.0, avail_above - 4.0))
+		y = max(8.0, dd.anchor_rect.y0 - h - 4.0)
+		dd.opened_above = true
+	} else {
+		h = min(h, max(60.0, avail_below - 4.0))
+		y = dd.anchor_rect.y1 + 4.0
+		dd.opened_above = false
+	}
+	dd.rect = Rect{x, y, x + w, y + h}
 }
 
 @(private)
@@ -1326,54 +1551,212 @@ dropdown_populate_options :: proc(
 		fu_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Follow_Up_Desc) : ""
 		chat_lbl := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat) : ""
 		chat_desc := i18n != nil ? i18n_tr(i18n, .Composer_Mode_Chat_Desc) : ""
-		dropdown_append_opt(dd, Dropdown_Option{label = steer_lbl, note = steer_desc, icon = .Send, selected = dd.active_mode == .Steer, action = {kind = .Set_Send_Mode, send_mode = .Steer}})
-		dropdown_append_opt(dd, Dropdown_Option{label = fu_lbl, note = fu_desc, icon = .Clock, selected = dd.active_mode == .Follow_Up, action = {kind = .Set_Send_Mode, send_mode = .Follow_Up}})
-		dropdown_append_opt(dd, Dropdown_Option{label = chat_lbl, note = chat_desc, icon = .Users, selected = dd.active_mode == .Chat, action = {kind = .Set_Send_Mode, send_mode = .Chat}})
+		dropdown_append_opt(dd, Dropdown_Option{label = steer_lbl, note = steer_desc, icon = .Send, selected = dd.active_mode == .Steer, identity_key = "mode:steer", action = {kind = .Set_Send_Mode, send_mode = .Steer}})
+		dropdown_append_opt(dd, Dropdown_Option{label = fu_lbl, note = fu_desc, icon = .Clock, selected = dd.active_mode == .Follow_Up, identity_key = "mode:follow-up", action = {kind = .Set_Send_Mode, send_mode = .Follow_Up}})
+		dropdown_append_opt(dd, Dropdown_Option{label = chat_lbl, note = chat_desc, icon = .Users, selected = dd.active_mode == .Chat, identity_key = "mode:chat", action = {kind = .Set_Send_Mode, send_mode = .Chat}})
 	case .Project:
 		if store != nil {
 			for proj in store.projects {
 				if proj.archived do continue
 				dropdown_append_opt(dd, Dropdown_Option{
-					label    = len(proj.name) > 0 ? proj.name : proj.id,
-					icon     = .Folder,
-					selected = len(dd.active_val) > 0 && dd.active_val == proj.id,
-					action   = {kind = .Set_Start_Project, arg_str = proj.id},
+					label        = len(proj.name) > 0 ? proj.name : proj.id,
+					icon         = .Folder,
+					selected     = len(dd.active_val) > 0 && dd.active_val == proj.id,
+					identity_key = fmt.tprintf("proj:%s", proj.id),
+					action       = {kind = .Set_Start_Project, arg_str = proj.id},
 				})
 			}
 		}
 		no_proj_lbl := i18n != nil ? i18n_tr(i18n, .Start_No_Project) : ""
 		dropdown_append_opt(dd, Dropdown_Option{
-			label    = no_proj_lbl,
-			icon     = .Message_Square,
-			selected = len(dd.active_val) == 0,
-			action   = {kind = .Set_Start_Project, arg_str = ""},
+			label        = no_proj_lbl,
+			icon         = .Message_Square,
+			selected     = len(dd.active_val) == 0,
+			identity_key = "proj:",
+			action       = {kind = .Set_Start_Project, arg_str = ""},
 		})
 	case .Language:
 		sys_lbl := i18n != nil ? i18n_tr(i18n, .Account_Preferences_Language_System) : ""
 		zh_lbl := i18n != nil ? i18n_tr(i18n, .Account_Preferences_Language_Zh_Hans) : ""
 		en_lbl := i18n != nil ? i18n_tr(i18n, .Account_Preferences_Language_En) : ""
 		dropdown_append_opt(dd, Dropdown_Option{
-			label    = sys_lbl,
-			selected = len(dd.active_val) == 0,
-			action   = {kind = .Set_Language, arg_str = ""},
+			label        = sys_lbl,
+			selected     = len(dd.active_val) == 0,
+			identity_key = "lang:",
+			action       = {kind = .Set_Language, arg_str = ""},
 		})
 		dropdown_append_opt(dd, Dropdown_Option{
-			label    = zh_lbl,
-			selected = dd.active_val == "zh-Hans",
-			action   = {kind = .Set_Language, arg_str = "zh-Hans"},
+			label        = zh_lbl,
+			selected     = dd.active_val == "zh-Hans",
+			identity_key = "lang:zh-Hans",
+			action       = {kind = .Set_Language, arg_str = "zh-Hans"},
 		})
 		dropdown_append_opt(dd, Dropdown_Option{
-			label    = en_lbl,
-			selected = dd.active_val == "en",
-			action   = {kind = .Set_Language, arg_str = "en"},
+			label        = en_lbl,
+			selected     = dd.active_val == "en",
+			identity_key = "lang:en",
+			action       = {kind = .Set_Language, arg_str = "en"},
 		})
+	case .Model:
+		non_empty_providers := 0
+		if store != nil {
+			for pr in store.models_providers {
+				if len(pr.models) > 0 do non_empty_providers += 1
+			}
+		}
+		show_groups := non_empty_providers > 1
+		if store != nil {
+			for pr in store.models_providers {
+				if len(pr.models) == 0 do continue
+				if show_groups {
+					grp_lbl := len(pr.provider_name) > 0 ? pr.provider_name : (len(pr.name) > 0 ? pr.name : pr.provider)
+					dropdown_append_opt(dd, Dropdown_Option{
+						label     = grp_lbl,
+						is_header = true,
+					})
+				}
+				for m in pr.models {
+					is_cur := store.models_has_current && store.models_current.provider == pr.provider && store.models_current.model == m.model
+					lbl := len(m.name) > 0 ? m.name : m.model
+					ctx_note := format_context_window(m.context_window)
+					dropdown_append_opt(dd, Dropdown_Option{
+						label        = lbl,
+						note         = ctx_note,
+						selected     = is_cur,
+						identity_key = fmt.tprintf("m:%s\x1f%s", pr.provider, m.model),
+						action       = {kind = .Set_Model, arg_str = dd.session_id, arg_str2 = pr.provider, arg_str3 = m.model},
+					})
+				}
+			}
+		}
+		if store != nil && store.models_partial {
+			dropdown_append_opt(dd, Dropdown_Option{
+				label        = i18n != nil ? i18n_tr(i18n, .Composer_Models_Loading) : "",
+				icon         = .Clock,
+				is_disabled  = true,
+				identity_key = "__partial",
+			})
+		} else if non_empty_providers == 0 {
+			dropdown_append_opt(dd, Dropdown_Option{
+				label        = i18n != nil ? i18n_tr(i18n, .Settings_Providers_Empty) : "",
+				is_disabled  = true,
+				identity_key = "__empty",
+			})
+			dropdown_append_opt(dd, Dropdown_Option{
+				label        = i18n != nil ? i18n_tr(i18n, .Rail_Open_Settings) : "",
+				icon         = .Settings,
+				identity_key = "__open_settings",
+				action       = {kind = .Open_Settings},
+			})
+		}
+	case .Thinking_Level:
+		cur_lvl := (store != nil && store.models_has_current) ? store.models_current.thinking : ""
+		if len(cur_lvl) > 0 && !thinking_level_is_known(cur_lvl) {
+			dropdown_append_opt(dd, Dropdown_Option{
+				label        = cur_lvl,
+				selected     = true,
+				identity_key = fmt.tprintf("t:%s", cur_lvl),
+				action       = {kind = .Set_Thinking_Level, arg_str = dd.session_id, arg_str2 = cur_lvl},
+			})
+		}
+		for lvl in THINKING_LEVELS {
+			dropdown_append_opt(dd, Dropdown_Option{
+				label        = thinking_level_label(i18n, lvl),
+				selected     = cur_lvl == lvl,
+				identity_key = fmt.tprintf("t:%s", lvl),
+				action       = {kind = .Set_Thinking_Level, arg_str = dd.session_id, arg_str2 = lvl},
+			})
+		}
 	}
+}
+
+@(private)
+dropdown_restore_highlight :: proc(dd: ^Dropdown_State, prev_key: string) {
+	if len(prev_key) > 0 {
+		for opt, i in dd.options {
+			if dropdown_option_selectable(opt) && opt.identity_key == prev_key {
+				dd.highlighted_idx = i
+				return
+			}
+		}
+	}
+	dd.highlighted_idx = dropdown_pick_default_highlight(dd)
 }
 
 dropdown_refresh_locale :: proc(dd: ^Dropdown_State, store: ^proto.Stream_Store, i18n: ^I18n_State) {
 	if !dd.open || i18n == nil do return
 	if dd.built_locale == i18n.locale && dd.built_pseudo == i18n.pseudo_mode do return
+	prev_key := (dd.highlighted_idx >= 0 && dd.highlighted_idx < len(dd.options)) ? strings.clone(dd.options[dd.highlighted_idx].identity_key, context.temp_allocator) : ""
 	dropdown_populate_options(dd, store, i18n)
+	dropdown_compute_rect(dd)
+	dropdown_restore_highlight(dd, prev_key)
+}
+
+// Updates an open Model or Thinking_Level dropdown in-place on live `replace_models` pushes
+// without closing or losing the currently highlighted item (A3).
+dropdown_refresh_models :: proc(dd: ^Dropdown_State, store: ^proto.Stream_Store, i18n: ^I18n_State) {
+	if !dd.open || (dd.kind != .Model && dd.kind != .Thinking_Level) do return
+	prev_key := (dd.highlighted_idx >= 0 && dd.highlighted_idx < len(dd.options)) ? strings.clone(dd.options[dd.highlighted_idx].identity_key, context.temp_allocator) : ""
+	dropdown_populate_options(dd, store, i18n)
+	dropdown_compute_rect(dd)
+	dropdown_restore_highlight(dd, prev_key)
+}
+
+dropdown_move_highlight :: proc(dd: ^Dropdown_State, delta: int) -> bool {
+	if !dd.open || len(dd.options) == 0 || delta == 0 do return false
+	n := len(dd.options)
+	step := delta > 0 ? 1 : -1
+	start := dd.highlighted_idx
+	if start < 0 || start >= n {
+		start = step > 0 ? -1 : n
+	}
+	for k in 1 ..= n {
+		idx := ((start + step * k) % n + n) % n
+		if dropdown_option_selectable(dd.options[idx]) {
+			dd.highlighted_idx = idx
+			dd.scroll_to_idx = idx
+			dd.scroll_center_once = false
+			return true
+		}
+	}
+	return false
+}
+
+dropdown_jump_highlight :: proc(dd: ^Dropdown_State, to_end: bool) -> bool {
+	if !dd.open || len(dd.options) == 0 do return false
+	if to_end {
+		for i := len(dd.options) - 1; i >= 0; i -= 1 {
+			if dropdown_option_selectable(dd.options[i]) {
+				dd.highlighted_idx = i
+				dd.scroll_to_idx = i
+				dd.scroll_center_once = false
+				return true
+			}
+		}
+	} else {
+		for i in 0 ..< len(dd.options) {
+			if dropdown_option_selectable(dd.options[i]) {
+				dd.highlighted_idx = i
+				dd.scroll_to_idx = i
+				dd.scroll_center_once = false
+				return true
+			}
+		}
+	}
+	return false
+}
+
+dropdown_activate_highlighted :: proc(dd: ^Dropdown_State) -> (ok: bool, act: Menu_Action) {
+	if !dd.open || dd.highlighted_idx < 0 || dd.highlighted_idx >= len(dd.options) {
+		return false, {}
+	}
+	opt := dd.options[dd.highlighted_idx]
+	if !dropdown_option_selectable(opt) {
+		return false, {}
+	}
+	act = menu_action_clone(opt.action, context.temp_allocator)
+	dropdown_close(dd)
+	return true, act
 }
 
 dropdown_open :: proc(
@@ -1386,6 +1769,7 @@ dropdown_open :: proc(
 	store: ^proto.Stream_Store = nil,
 	i18n: ^I18n_State = nil,
 	active_mode: proto.Send_Mode = .Steer,
+	session_id: string = "",
 ) {
 	if dd.open && dd.kind == kind {
 		dropdown_close(dd)
@@ -1396,20 +1780,20 @@ dropdown_open :: proc(
 	dd.kind = kind
 	dd.open_time_s = now_s
 	dd.anchor_rect = anchor_rect
+	dd.win_w = win_w
+	dd.win_h = win_h
 	if len(dd.active_val) > 0 do delete(dd.active_val)
 	dd.active_val = len(active_val) > 0 ? strings.clone(active_val) : ""
 	dd.active_mode = active_mode
+	if len(dd.session_id) > 0 do delete(dd.session_id)
+	eff_sid := len(session_id) > 0 ? session_id : (store != nil ? store.active_session_id : "")
+	dd.session_id = len(eff_sid) > 0 ? strings.clone(eff_sid) : ""
 
 	dropdown_populate_options(dd, store, i18n)
-
-	w := max(rect_w(anchor_rect), 240.0)
-	h := MENU_PADDING_DP * 2.0 + f32(len(dd.options)) * 26.0
-	x := clamp(anchor_rect.x0, 8.0, max(8.0, win_w - w - 8.0))
-	y := anchor_rect.y1 + 4.0
-	if y + h > win_h - 8.0 {
-		y = max(8.0, anchor_rect.y0 - h - 4.0)
-	}
-	dd.rect = Rect{x, y, x + w, y + h}
+	dropdown_compute_rect(dd)
+	dd.highlighted_idx = dropdown_pick_default_highlight(dd)
+	dd.scroll_to_idx = dd.highlighted_idx
+	dd.scroll_center_once = true
 }
 
 dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) -> (chosen: bool, act: Menu_Action, dismissed: bool) {
@@ -1430,10 +1814,18 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 		return
 	}
 
+	total_content_h: f32 = 0.0
+	for opt in dd.options {
+		total_content_h += dropdown_option_height(opt)
+	}
+	view_h := max(DROPDOWN_OPTION_H_DP, rect_h(dd.rect) - MENU_PADDING_DP * 2.0)
+	need_scroll := total_content_h > view_h + 0.5
+
 	panel := ui_make_box_s(ctx, fmt.tprintf("###UI__Dropdown_%d", int(dd.kind)), {
 		.Float_X, .Float_Y, .Clip, .Mouse_Sink,
 		.Draw_Background, .Draw_Border, .Draw_Drop_Shadow, .Draw_Backdrop_Blur,
 	})
+	panel.role = .Listbox
 	panel.float_pos = {dd.rect.x0, dd.rect.y0}
 	panel.style.size = {ui_px(rect_w(dd.rect), 1.0), ui_px(rect_h(dd.rect), 1.0)}
 	panel.style.direction = .Y
@@ -1444,12 +1836,84 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 	panel.style.shadow = UI_Shadow{offset = {0, 4.0}, blur_radius = 12.0, color = Color{0, 0, 0, theme.is_dark ? 0.35 : 0.16}}
 	ui_set_backdrop_blur(ctx, panel, theme.surface_color, MENU_BLUR_SIGMA_DP, MENU_GLASS_ALPHA)
 	panel.first_time_touched = dd.open_time_s
-	_ = ui_popup_reveal(ctx, panel, Vec2{0.5, 0.0}, is_modal = false, duration_s = POPUP_REVEAL_DURATION_S)
+	reveal_anchor := dd.opened_above ? Vec2{0.5, 1.0} : Vec2{0.5, 0.0}
+	_ = ui_popup_reveal(ctx, panel, reveal_anchor, is_modal = false, duration_s = POPUP_REVEAL_DURATION_S)
 
 	ui_push_parent(ctx, panel)
+	sc := ui_scroll_begin(ctx, fmt.tprintf("##dd_scroll_%d", int(dd.kind)), {0, 0, need_scroll ? 10.0 : 0.0, 0}, 0)
+
+	if dd.scroll_to_idx >= 0 && dd.scroll_to_idx < len(dd.options) {
+		target_y0: f32 = 0.0
+		for j in 0 ..< dd.scroll_to_idx {
+			target_y0 += dropdown_option_height(dd.options[j])
+		}
+		row_h := dropdown_option_height(dd.options[dd.scroll_to_idx])
+		target_y1 := target_y0 + row_h
+		max_sy := max(0.0, total_content_h - view_h)
+		if dd.scroll_center_once {
+			next_sy := clamp(target_y0 - (view_h - row_h) * 0.5, 0.0, max_sy)
+			sc.scroll.y = next_sy
+			sc.scroll_target.y = next_sy
+			dd.scroll_center_once = false
+		} else {
+			cur_sy := sc.scroll_target.y
+			if target_y0 < cur_sy {
+				next_sy := clamp(target_y0, 0.0, max_sy)
+				sc.scroll.y = next_sy
+				sc.scroll_target.y = next_sy
+			} else if target_y1 > cur_sy + view_h {
+				next_sy := clamp(target_y1 - view_h, 0.0, max_sy)
+				sc.scroll.y = next_sy
+				sc.scroll_target.y = next_sy
+			}
+		}
+		dd.scroll_to_idx = -1
+	}
+	dd.last_scroll_y = sc.scroll.y
+
 	for opt, i in dd.options {
+		if opt.is_header {
+			gh := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##dd_hdr_%d", i)
+			gh.text = ui_frame_string(ctx, opt.label)
+			gh.style.size = {ui_pct(1.0, 0.0), ui_px(DROPDOWN_HEADER_H_DP, 1.0)}
+			gh.style.padding = {6.0, 3.0, 6.0, 1.0}
+			gh.style.font = {size_dp = 9.5, weight = 600}
+			gh.style.text_color = theme.text_muted_color
+			gh.style.text_align = .Center_Left
+			continue
+		}
+
+		if opt.is_disabled {
+			info_row := ui_make_box_f(ctx, {.No_Touchy}, "##dd_info_%d", i)
+			info_row.style.size = {ui_pct(1.0, 0.0), ui_px(DROPDOWN_OPTION_H_DP, 1.0)}
+			info_row.style.direction = .X
+			info_row.style.align = {.Start, .Center}
+			info_row.style.padding = {6.0, 0, 6.0, 0}
+			info_row.style.gap = 6.0
+			ui_push_parent(ctx, info_row)
+			disabled_col := color_lerp(theme.text_muted_color, theme.surface_color, 0.50)
+			if opt.icon != .None {
+				sl := ui_make_box_f(ctx, {.No_Touchy}, "##dd_isl_%d", i)
+				sl.style.size = {ui_px(14.0), ui_px(14.0)}
+				sl.icon = opt.icon
+				sl.icon_size = 13.0
+				sl.icon_color = disabled_col
+			}
+			il := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##dd_il_%d", i)
+			il.text = ui_frame_string(ctx, opt.label)
+			il.style.size = {ui_grow(1.0, 0.0), ui_px(24.0)}
+			il.style.font = {size_dp = 10.5}
+			il.style.text_color = disabled_col
+			ui_pop_parent(ctx)
+			continue
+		}
+
+		is_hi := i == dd.highlighted_idx
 		row := ui_make_box_f(ctx, {.Clickable, .Hoverable, .Draw_Background}, "##dd_opt_%d", i)
-		row.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+		row.role = .Option
+		row.aria.label = ui_frame_string(ctx, opt.label)
+		row.aria.selected = opt.selected
+		row.style.size = {ui_pct(1.0, 0.0), ui_px(DROPDOWN_OPTION_H_DP, 1.0)}
 		row.style.direction = .X
 		row.style.align = {.Start, .Center}
 		row.style.padding = {6.0, 0, 6.0, 0}
@@ -1457,13 +1921,14 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 		row.style.border_radius = {4.0, 4.0, 4.0, 4.0}
 		row.style.cursor = .Pointer
 		sig := ui_signal_from_box(ctx, row)
-		row.style.background_color = color_with_alpha(theme.overlay_tint_color, 0.12 * row.hot_t)
+		if sig.hovered && i != dd.highlighted_idx {
+			dd.highlighted_idx = i
+			is_hi = true
+		}
+		row.style.background_color = color_with_alpha(theme.overlay_tint_color, is_hi ? 0.12 : 0.12 * row.hot_t)
 		if sig.clicked {
 			chosen = true
-			act = opt.action
-			if len(act.arg_str) > 0 {
-				act.arg_str = strings.clone(act.arg_str, context.temp_allocator)
-			}
+			act = menu_action_clone(opt.action, context.temp_allocator)
 		}
 
 		ui_push_parent(ctx, row)
@@ -1499,6 +1964,7 @@ dropdown_build_ui :: proc(dd: ^Dropdown_State, ctx: ^UI_Context, theme: ^Theme) 
 		}
 		ui_pop_parent(ctx)
 	}
+	ui_scroll_end(ctx)
 	ui_pop_parent(ctx)
 	return
 }
@@ -1517,29 +1983,43 @@ Palette_Page :: enum u8 {
 	Root = 0,
 	Switch_Session,
 	Switch_Theme,
+	Change_Model,
+	Thinking_Level,
+	Compact_Context,
+	Rename_Session,
 }
 
 palette_page_label :: proc(pg: Palette_Page, i18n: ^I18n_State) -> string {
 	if i18n == nil do return ""
 	switch pg {
-	case .Root:           return ""
-	case .Switch_Session: return i18n_tr(i18n, .Palette_Cmd_Switch_Session)
-	case .Switch_Theme:   return i18n_tr(i18n, .Menu_Switch_Theme)
+	case .Root:            return ""
+	case .Switch_Session:  return i18n_tr(i18n, .Palette_Cmd_Switch_Session)
+	case .Switch_Theme:    return i18n_tr(i18n, .Menu_Switch_Theme)
+	case .Change_Model:    return i18n_tr(i18n, .Palette_Cmd_Change_Model)
+	case .Thinking_Level:  return i18n_tr(i18n, .Palette_Cmd_Thinking_Level)
+	case .Compact_Context: return i18n_tr(i18n, .Palette_Cmd_Compact_Context)
+	case .Rename_Session:  return i18n_tr(i18n, .Common_Rename)
 	}
 	return ""
 }
 
+palette_page_is_param_input :: proc(pg: Palette_Page) -> bool {
+	return pg == .Compact_Context || pg == .Rename_Session
+}
+
 Palette_Entry :: struct {
-	group:      string,
-	title:      string,
-	subtitle:   string,
-	shortcut:   string,
-	icon:       Icon_Kind,
-	has_swatch: bool,
-	swatch:     [3]Color,
-	is_checked: bool,
-	subpage:    Palette_Page, // non-.Root pushes breadcrumb chip
-	action:     Menu_Action,
+	group:        string,
+	title:        string,
+	subtitle:     string,
+	shortcut:     string,
+	icon:         Icon_Kind,
+	has_swatch:   bool,
+	swatch:       [3]Color,
+	is_checked:   bool,
+	disabled:     bool,
+	identity_key: string,
+	subpage:      Palette_Page, // non-.Root pushes breadcrumb chip
+	action:       Menu_Action,
 }
 
 Palette_Hit_Draw :: struct {
@@ -1568,25 +2048,69 @@ palette_highlight_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_
 }
 
 Command_Palette :: struct {
-	open:             bool,
-	open_time_s:      f64,
-	page_stack:       [dynamic]Palette_Page,
-	query:            ime.Text_Buffer,
-	selected_idx:     int,
-	panel_rect:       Rect,
-	input_rect:       Rect,
-	entries:          [dynamic]Palette_Entry,
-	saved_theme_id:   string,
-	previewing_theme: bool,
-	built_locale:     Locale,
-	built_pseudo:     bool,
-	input_draw_data:  Text_Input_Draw_Data,
-	hl_draws:         [dynamic]Palette_Hit_Draw,
+	open:               bool,
+	open_time_s:        f64,
+	page_stack:         [dynamic]Palette_Page,
+	query:              ime.Text_Buffer,
+	query_scroll_x:     f32,
+	selected_idx:       int,
+	scroll_to_selected: bool,
+	last_scroll_y:      f32,
+	panel_rect:         Rect,
+	input_rect:         Rect,
+	entries:            [dynamic]Palette_Entry,
+	target_session_id:  string,
+	rename_orig_title:  string,
+	saved_theme_id:     string,
+	previewing_theme:   bool,
+	built_locale:       Locale,
+	built_pseudo:       bool,
+	input_draw_data:    Text_Input_Draw_Data,
+	hl_draws:           [dynamic]Palette_Hit_Draw,
+}
+
+@(private)
+palette_clear_session_target :: proc(p: ^Command_Palette) {
+	if len(p.target_session_id) > 0 {
+		delete(p.target_session_id)
+		p.target_session_id = ""
+	}
+	if len(p.rename_orig_title) > 0 {
+		delete(p.rename_orig_title)
+		p.rename_orig_title = ""
+	}
+}
+
+@(private)
+palette_prepare_session_subpage :: proc(p: ^Command_Palette, pg: Palette_Page, session_id: string, store: ^proto.Stream_Store) {
+	if pg != .Change_Model && pg != .Thinking_Level && pg != .Compact_Context && pg != .Rename_Session {
+		return
+	}
+	palette_clear_session_target(p)
+	eff_sid := len(session_id) > 0 ? session_id : (store != nil ? store.active_session_id : "")
+	if len(eff_sid) > 0 {
+		p.target_session_id = strings.clone(eff_sid)
+	}
+	if pg == .Rename_Session && store != nil && len(p.target_session_id) > 0 {
+		orig := ""
+		for row in store.sessions {
+			if row.id == p.target_session_id {
+				orig = row.title
+				break
+			}
+		}
+		if len(orig) > 0 {
+			p.rename_orig_title = strings.clone(orig)
+			ime.text_buffer_clear(&p.query)
+			ime.text_buffer_insert(&p.query, orig)
+		}
+	}
 }
 
 palette_destroy :: proc(p: ^Command_Palette) {
 	ime.text_buffer_destroy(&p.query)
 	palette_clear_entries(p)
+	palette_clear_session_target(p)
 	delete(p.entries)
 	delete(p.page_stack)
 	delete(p.hl_draws)
@@ -1596,34 +2120,50 @@ palette_destroy :: proc(p: ^Command_Palette) {
 	}
 }
 
-palette_open :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State, initial_page: Palette_Page = .Root) {
+palette_open :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State, initial_page: Palette_Page = .Root, session_id: string = "") {
 	p.open = true
 	p.open_time_s = now_s
 	clear(&p.page_stack)
-	if initial_page != .Root {
-		append(&p.page_stack, initial_page)
-	}
+	palette_clear_session_target(p)
 	ime.text_buffer_clear(&p.query)
+	p.query_scroll_x = 0
 	p.selected_idx = 0
+	p.scroll_to_selected = true
 	p.previewing_theme = false
 	if len(p.saved_theme_id) > 0 do delete(p.saved_theme_id)
 	p.saved_theme_id = strings.clone(current_theme_id)
+	if initial_page != .Root {
+		append(&p.page_stack, initial_page)
+		palette_prepare_session_subpage(p, initial_page, session_id, store)
+	}
 	palette_rebuild_entries(p, store, catalog, i18n)
 }
 
-palette_push_page :: proc(p: ^Command_Palette, pg: Palette_Page, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
+palette_open_rename :: proc(p: ^Command_Palette, now_s: f64, current_theme_id: string, session_id: string, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
+	palette_open(p, now_s, current_theme_id, store, catalog, i18n, .Rename_Session, session_id)
+}
+
+palette_push_page :: proc(p: ^Command_Palette, pg: Palette_Page, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State, session_id: string = "") {
 	if pg == .Root do return
 	append(&p.page_stack, pg)
 	ime.text_buffer_clear(&p.query)
+	p.query_scroll_x = 0
 	p.selected_idx = 0
+	p.scroll_to_selected = true
+	palette_prepare_session_subpage(p, pg, session_id, store)
 	palette_rebuild_entries(p, store, catalog, i18n)
 }
 
 palette_pop_page :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) -> bool {
 	if len(p.page_stack) == 0 do return false
 	pop(&p.page_stack)
+	if len(p.page_stack) == 0 {
+		palette_clear_session_target(p)
+	}
 	ime.text_buffer_clear(&p.query)
+	p.query_scroll_x = 0
 	p.selected_idx = 0
+	p.scroll_to_selected = true
 	palette_rebuild_entries(p, store, catalog, i18n)
 	return true
 }
@@ -1631,7 +2171,10 @@ palette_pop_page :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalo
 palette_close :: proc(p: ^Command_Palette) -> (restore_theme_id: string) {
 	p.open = false
 	clear(&p.page_stack)
+	palette_clear_session_target(p)
 	ime.text_buffer_clear(&p.query)
+	p.query_scroll_x = 0
+	p.scroll_to_selected = false
 	if p.previewing_theme && len(p.saved_theme_id) > 0 {
 		p.previewing_theme = false
 		return p.saved_theme_id
@@ -1649,10 +2192,45 @@ palette_current_page :: proc(p: ^Command_Palette) -> Palette_Page {
 	return p.page_stack[len(p.page_stack) - 1]
 }
 
+palette_move_selection :: proc(p: ^Command_Palette, delta: int) -> bool {
+	if !p.open || len(p.entries) == 0 || delta == 0 do return false
+	n := len(p.entries)
+	step := delta > 0 ? 1 : -1
+	start := p.selected_idx
+	if start < 0 || start >= n {
+		start = step > 0 ? -1 : n
+	}
+	for k in 1 ..= n {
+		idx := ((start + step * k) % n + n) % n
+		if !p.entries[idx].disabled {
+			p.selected_idx = idx
+			p.scroll_to_selected = true
+			return true
+		}
+	}
+	return false
+}
+
 palette_refresh_locale :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
 	if !p.open || i18n == nil do return
 	if p.built_locale == i18n.locale && p.built_pseudo == i18n.pseudo_mode do return
 	palette_rebuild_entries(p, store, catalog, i18n)
+}
+
+palette_refresh_models :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
+	if !p.open do return
+	pg := palette_current_page(p)
+	if pg != .Root && pg != .Change_Model && pg != .Thinking_Level do return
+	prev_key := (p.selected_idx >= 0 && p.selected_idx < len(p.entries)) ? strings.clone(p.entries[p.selected_idx].identity_key, context.temp_allocator) : ""
+	palette_rebuild_entries(p, store, catalog, i18n)
+	if len(prev_key) > 0 {
+		for ent, i in p.entries {
+			if !ent.disabled && ent.identity_key == prev_key {
+				p.selected_idx = i
+				break
+			}
+		}
+	}
 }
 
 palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) {
@@ -1670,11 +2248,12 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		return i18n_tr(i18n, key)
 	}
 
-	add_entry :: proc(p: ^Command_Palette, q: string, e: Palette_Entry) {
-		if len(q) > 0 {
+	add_entry :: proc(p: ^Command_Palette, q: string, e: Palette_Entry, extra_search: string = "", bypass_filter: bool = false) {
+		if !bypass_filter && len(q) > 0 {
 			lt := strings.to_lower(e.title, context.temp_allocator)
 			ls := strings.to_lower(e.subtitle, context.temp_allocator)
-			if !strings.contains(lt, q) && !strings.contains(ls, q) {
+			le := len(extra_search) > 0 ? strings.to_lower(extra_search, context.temp_allocator) : ""
+			if !strings.contains(lt, q) && !strings.contains(ls, q) && !strings.contains(le, q) {
 				return
 			}
 		}
@@ -1683,7 +2262,8 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		if len(ne.title) > 0 do ne.title = strings.clone(ne.title)
 		if len(ne.subtitle) > 0 do ne.subtitle = strings.clone(ne.subtitle)
 		if len(ne.shortcut) > 0 do ne.shortcut = strings.clone(ne.shortcut)
-		if len(ne.action.arg_str) > 0 do ne.action.arg_str = strings.clone(ne.action.arg_str)
+		if len(ne.identity_key) > 0 do ne.identity_key = strings.clone(ne.identity_key)
+		ne.action = menu_action_clone(ne.action)
 		append(&p.entries, ne)
 	}
 
@@ -1695,13 +2275,14 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		light_lbl := tr(i18n, .Common_Light)
 		for t in catalog.palettes {
 			add_entry(p, q, Palette_Entry{
-				group      = t.is_dark ? dark_grp : light_grp,
-				title      = t.name,
-				subtitle   = t.is_dark ? dark_lbl : light_lbl,
-				has_swatch = true,
-				swatch     = {t.background, t.surface_color, t.accent_color},
-				is_checked = t.id == p.saved_theme_id,
-				action     = {kind = .Set_Theme, arg_str = t.id},
+				group        = t.is_dark ? dark_grp : light_grp,
+				title        = t.name,
+				subtitle     = t.is_dark ? dark_lbl : light_lbl,
+				has_swatch   = true,
+				swatch       = {t.background, t.surface_color, t.accent_color},
+				is_checked   = t.id == p.saved_theme_id,
+				identity_key = fmt.tprintf("theme:%s", t.id),
+				action       = {kind = .Set_Theme, arg_str = t.id},
 			})
 		}
 
@@ -1711,23 +2292,193 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 			if row.archived do continue
 			title := session_display_title(row, i18n)
 			add_entry(p, q, Palette_Entry{
-				group    = sess_grp,
-				title    = title,
-				subtitle = row.project_name,
-				icon     = .Message_Square,
-				action   = {kind = .Select_Session, arg_str = row.id},
+				group        = sess_grp,
+				title        = title,
+				subtitle     = row.project_name,
+				icon         = .Message_Square,
+				identity_key = fmt.tprintf("sess:%s", row.id),
+				action       = {kind = .Select_Session, arg_str = row.id},
 			})
+		}
+
+	case .Change_Model:
+		models_grp := tr(i18n, .Palette_Group_Models)
+		non_empty_providers := 0
+		if store != nil {
+			for pr in store.models_providers {
+				if len(pr.models) > 0 do non_empty_providers += 1
+			}
+		}
+		multi_prov := non_empty_providers > 1
+		if store != nil {
+			for pr in store.models_providers {
+				if len(pr.models) == 0 do continue
+				prov_lbl := len(pr.provider_name) > 0 ? pr.provider_name : (len(pr.name) > 0 ? pr.name : pr.provider)
+				grp := multi_prov ? prov_lbl : models_grp
+				for m in pr.models {
+					is_cur := store.models_has_current && store.models_current.provider == pr.provider && store.models_current.model == m.model
+					title := len(m.name) > 0 ? m.name : m.model
+					ctx_str := format_context_window(m.context_window)
+					search_extra := fmt.tprintf("%s %s", prov_lbl, m.model)
+					add_entry(p, q, Palette_Entry{
+						group        = grp,
+						title        = title,
+						subtitle     = ctx_str,
+						icon         = .Cpu,
+						is_checked   = is_cur,
+						identity_key = fmt.tprintf("m:%s\x1f%s", pr.provider, m.model),
+						action       = {kind = .Set_Model, arg_str = p.target_session_id, arg_str2 = pr.provider, arg_str3 = m.model},
+					}, extra_search = search_extra)
+				}
+			}
+		}
+		if store != nil && store.models_partial {
+			add_entry(p, q, Palette_Entry{
+				group        = models_grp,
+				title        = tr(i18n, .Composer_Models_Loading),
+				icon         = .Clock,
+				disabled     = true,
+				identity_key = "__partial",
+			}, bypass_filter = true)
+		} else if non_empty_providers == 0 {
+			add_entry(p, q, Palette_Entry{
+				group        = models_grp,
+				title        = tr(i18n, .Settings_Providers_Empty),
+				icon         = .Cpu,
+				disabled     = true,
+				identity_key = "__empty",
+			}, bypass_filter = true)
+			add_entry(p, q, Palette_Entry{
+				group        = models_grp,
+				title        = tr(i18n, .Rail_Open_Settings),
+				icon         = .Settings,
+				identity_key = "__open_settings",
+				action       = {kind = .Open_Settings},
+			}, bypass_filter = true)
+		}
+
+	case .Thinking_Level:
+		grp := tr(i18n, .Common_Thinking_Level)
+		if store == nil || !store.models_has_current {
+			add_entry(p, q, Palette_Entry{
+				group        = grp,
+				title        = tr(i18n, .Composer_No_Model),
+				icon         = .Brain,
+				disabled     = true,
+				identity_key = "__no_model",
+			}, bypass_filter = true)
+		} else if !models_thinking_levels_shown(store) {
+			add_entry(p, q, Palette_Entry{
+				group        = grp,
+				title        = tr(i18n, .Composer_No_Thinking_Levels),
+				icon         = .Brain,
+				disabled     = true,
+				identity_key = "__no_levels",
+			}, bypass_filter = true)
+		} else {
+			cur := store.models_current.thinking
+			if len(cur) > 0 && !thinking_level_is_known(cur) {
+				add_entry(p, q, Palette_Entry{
+					group        = grp,
+					title        = cur,
+					icon         = .Brain,
+					is_checked   = true,
+					identity_key = fmt.tprintf("t:%s", cur),
+					action       = {kind = .Set_Thinking_Level, arg_str = p.target_session_id, arg_str2 = cur},
+				})
+			}
+			for lvl in THINKING_LEVELS {
+				add_entry(p, q, Palette_Entry{
+					group        = grp,
+					title        = thinking_level_label(i18n, lvl),
+					icon         = .Brain,
+					is_checked   = cur == lvl,
+					identity_key = fmt.tprintf("t:%s", lvl),
+					action       = {kind = .Set_Thinking_Level, arg_str = p.target_session_id, arg_str2 = lvl},
+				}, extra_search = lvl)
+			}
+		}
+
+	case .Compact_Context:
+		// Input text is the optional summary instructions parameter, NOT a search filter.
+		instr := strings.trim_space(q_raw)
+		grp := tr(i18n, .Palette_Compact_Title)
+		title := len(instr) == 0 ? tr(i18n, .Composer_Compact_Now) : (i18n != nil ? i18n_tr_fmt(i18n, .Palette_Compact_With_Instructions, {{key = "instructions", value = instr}}) : instr)
+		add_entry(p, q, Palette_Entry{
+			group        = grp,
+			title        = title,
+			icon         = .Layers,
+			identity_key = "__compact",
+			action       = {kind = .Compact_Session, arg_str = p.target_session_id, arg_str2 = instr},
+		}, bypass_filter = true)
+
+	case .Rename_Session:
+		// Input text is the new title parameter, NOT a search filter.
+		cur_name := strings.trim_space(p.rename_orig_title)
+		heading_name := len(cur_name) > 0 ? cur_name : tr(i18n, .Common_Session)
+		grp := i18n != nil ? i18n_tr_fmt(i18n, .Palette_Rename_Heading, {{key = "name", value = heading_name}}) : heading_name
+		trimmed := strings.trim_space(q_raw)
+		if utf16_code_unit_len(trimmed) > RENAME_MAX_UTF16_UNITS {
+			add_entry(p, q, Palette_Entry{
+				group        = grp,
+				title        = tr(i18n, .Palette_Rename_Too_Long),
+				icon         = .Alert_Circle,
+				disabled     = true,
+				identity_key = "__rename_invalid",
+			}, bypass_filter = true)
+		} else if len(trimmed) == 0 {
+			add_entry(p, q, Palette_Entry{
+				group        = grp,
+				title        = tr(i18n, .Palette_Rename_Empty),
+				icon         = .Pencil,
+				disabled     = true,
+				identity_key = "__rename_invalid",
+			}, bypass_filter = true)
+		} else if trimmed == cur_name {
+			add_entry(p, q, Palette_Entry{
+				group        = grp,
+				title        = tr(i18n, .Palette_Rename_Unchanged),
+				icon         = .Pencil,
+				disabled     = true,
+				identity_key = "__rename_invalid",
+			}, bypass_filter = true)
+		} else {
+			title := i18n != nil ? i18n_tr_fmt(i18n, .Palette_Rename_To, {{key = "name", value = trimmed}}) : trimmed
+			add_entry(p, q, Palette_Entry{
+				group        = grp,
+				title        = title,
+				icon         = .Pencil,
+				identity_key = "__rename_submit",
+				action       = {kind = .Rename_Session, arg_str = p.target_session_id, arg_str2 = trimmed},
+			}, bypass_filter = true)
 		}
 
 	case .Root:
 		cmd_grp := tr(i18n, .Palette_Group_Commands)
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_New_Session), shortcut = "⌘N", icon = .Plus, action = {kind = .Open_Start}})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Session), icon = .Message_Square, subpage = .Switch_Session})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Theme), icon = .Palette, subpage = .Switch_Theme})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Inbox), icon = .Inbox, action = {kind = .Open_Inbox}})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Settings), shortcut = "⌘,", icon = .Settings, action = {kind = .Open_Settings}})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Window_Engine_Toggle), shortcut = "F5", icon = .Globe, action = {kind = .Toggle_Classic}})
-		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Hide), shortcut = "⌘B", icon = .Panel_Left, action = {kind = .Toggle_Rail}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_New_Session), shortcut = "⌘N", icon = .Plus, identity_key = "cmd:new", action = {kind = .Open_Start}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Session), icon = .Message_Square, identity_key = "cmd:switch_session", subpage = .Switch_Session})
+
+		in_coding_session := store != nil && store.route_kind == .Coding_Session && len(store.active_session_id) > 0
+		if in_coding_session {
+			can_change_model := proto.store_topic_showable(store, .Models_List) &&
+				store.models_session == store.active_session_id &&
+				store.models_state == .Normal &&
+				store.models_can_set
+			if can_change_model {
+				add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Change_Model), icon = .Cpu, identity_key = "cmd:change_model", subpage = .Change_Model})
+				if models_thinking_levels_shown(store) {
+					add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Thinking_Level), icon = .Brain, identity_key = "cmd:thinking_level", subpage = .Thinking_Level})
+				}
+			}
+			add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Compact_Context), icon = .Layers, identity_key = "cmd:compact", subpage = .Compact_Context})
+			add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Rename_Session), icon = .Pencil, identity_key = "cmd:rename", subpage = .Rename_Session})
+		}
+
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Theme), icon = .Palette, identity_key = "cmd:switch_theme", subpage = .Switch_Theme})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Inbox), icon = .Inbox, identity_key = "cmd:inbox", action = {kind = .Open_Inbox}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Open_Settings), shortcut = "⌘,", icon = .Settings, identity_key = "cmd:settings", action = {kind = .Open_Settings}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Window_Engine_Toggle), shortcut = "F5", icon = .Globe, identity_key = "cmd:classic", action = {kind = .Toggle_Classic}})
+		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Rail_Hide), shortcut = "⌘B", icon = .Panel_Left, identity_key = "cmd:rail", action = {kind = .Toggle_Rail}})
 
 		// Real non-archived sessions
 		sess_grp := tr(i18n, .Rail_Sessions)
@@ -1737,11 +2488,12 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 			if len(q) == 0 && sess_added >= 5 do break
 			title := session_display_title(row, i18n)
 			add_entry(p, q, Palette_Entry{
-				group    = sess_grp,
-				title    = title,
-				subtitle = row.project_name,
-				icon     = .Message_Square,
-				action   = {kind = .Select_Session, arg_str = row.id},
+				group        = sess_grp,
+				title        = title,
+				subtitle     = row.project_name,
+				icon         = .Message_Square,
+				identity_key = fmt.tprintf("sess:%s", row.id),
+				action       = {kind = .Select_Session, arg_str = row.id},
 			})
 			sess_added += 1
 		}
@@ -1752,10 +2504,11 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 			if proj.archived do continue
 			title := len(proj.name) > 0 ? proj.name : proj.id
 			add_entry(p, q, Palette_Entry{
-				group  = proj_grp,
-				title  = title,
-				icon   = .Folder,
-				action = {kind = .Set_Start_Project, arg_str = proj.id},
+				group        = proj_grp,
+				title        = title,
+				icon         = .Folder,
+				identity_key = fmt.tprintf("proj:%s", proj.id),
+				action       = {kind = .Set_Start_Project, arg_str = proj.id},
 			})
 		}
 	}
@@ -1764,26 +2517,35 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 		p.selected_idx = 0
 	} else {
 		p.selected_idx = clamp(p.selected_idx, 0, len(p.entries) - 1)
+		// If clamped entry is disabled, land on the first selectable entry if one exists.
+		if p.entries[p.selected_idx].disabled {
+			for ent, i in p.entries {
+				if !ent.disabled {
+					p.selected_idx = i
+					break
+				}
+			}
+		}
 	}
 }
 
 palette_activate_selected :: proc(p: ^Command_Palette, store: ^proto.Stream_Store, catalog: ^Theme_Catalog, i18n: ^I18n_State) -> (closed: bool, act: Menu_Action) {
 	if !p.open || p.selected_idx < 0 || p.selected_idx >= len(p.entries) {
-		p.open = false
-		return true, {}
+		return false, {}
 	}
 	ent := p.entries[p.selected_idx]
+	if ent.disabled {
+		return false, {}
+	}
 	if ent.subpage != .Root {
 		palette_push_page(p, ent.subpage, store, catalog, i18n)
 		return false, {}
 	}
-	act = ent.action
-	if len(act.arg_str) > 0 {
-		act.arg_str = strings.clone(act.arg_str, context.temp_allocator)
-	}
+	act = menu_action_clone(ent.action, context.temp_allocator)
 	p.previewing_theme = false
 	p.open = false
 	clear(&p.page_stack)
+	palette_clear_session_target(p)
 	return true, act
 }
 
@@ -1809,16 +2571,16 @@ palette_build_ui :: proc(
 
 	pw := min(PALETTE_WIDTH_DP, max(340.0, ctx.win_w - 48.0))
 	pg := palette_current_page(p)
-	est_list_h: f32 = 10.0
+	est_list_h: f32 = 16.0
 	vis_count := 0
 	last_grp := ""
 	for ent in p.entries {
 		if vis_count >= PALETTE_MAX_VISIBLE do break
 		if len(ent.group) > 0 && ent.group != last_grp {
-			est_list_h += 22.0
+			est_list_h += 24.0
 			last_grp = ent.group
 		}
-		est_list_h += PALETTE_ITEM_H_DP
+		est_list_h += PALETTE_ITEM_H_DP + 2.0
 		vis_count += 1
 	}
 	if vis_count == 0 do est_list_h = 56.0
@@ -1882,7 +2644,7 @@ palette_build_ui :: proc(
 
 	ui_push_parent(ctx, hdr)
 	ic := ui_make_box_s(ctx, "##pal_search_ic", {.No_Touchy})
-	ic.icon = .Search
+	ic.icon = pg == .Rename_Session ? .Pencil : (pg == .Compact_Context ? .Layers : .Search)
 	ic.icon_size = 15.0
 	ic.icon_color = theme.text_muted_color
 	ic.style.size = {ui_px(16.0), ui_px(16.0)}
@@ -1917,8 +2679,12 @@ palette_build_ui :: proc(
 	}
 	if pop_to_idx >= 0 {
 		resize(&p.page_stack, pop_to_idx)
+		if len(p.page_stack) == 0 do palette_clear_session_target(p)
 		ime.text_buffer_clear(&p.query)
+		p.query_scroll_x = 0
+		p.scroll_to_selected = true
 		palette_rebuild_entries(p, store, catalog, i18n)
+		pg = palette_current_page(p)
 	}
 
 	ed := ui_make_box_s(ctx, "##pal_input_ed", {.Text_Input, .Clip})
@@ -1926,9 +2692,14 @@ palette_build_ui :: proc(
 	ed.style.padding = {0, 14.0, 4.0, 10.0}
 	ed.style.cursor = .IBeam
 	ph_text := i18n_tr(i18n, .Palette_Search_Placeholder)
-	if pg == .Switch_Theme {
+	#partial switch pg {
+	case .Switch_Theme:
 		ph_text = i18n_tr(i18n, .Palette_Theme_Preview_Hint)
-	} else if pg != .Root {
+	case .Compact_Context:
+		ph_text = i18n_tr(i18n, .Palette_Compact_Placeholder)
+	case .Rename_Session:
+		ph_text = i18n_tr(i18n, .Palette_Rename_Placeholder)
+	case .Switch_Session, .Change_Model, .Thinking_Level:
 		ph_text = i18n_tr(i18n, .Palette_Filter_Placeholder)
 	}
 	p.input_draw_data = Text_Input_Draw_Data{
@@ -1939,6 +2710,7 @@ palette_build_ui :: proc(
 		font_size   = 12.5,
 		focused     = true,
 		caret_out   = caret_out,
+		scroll_x    = &p.query_scroll_x,
 	}
 	ed.custom_draw = ui_text_input_custom_draw
 	ed.custom_user = &p.input_draw_data
@@ -1951,8 +2723,49 @@ palette_build_ui :: proc(
 
 	// Scrollable grouped results list
 	q_str := ime.text_buffer_string(&p.query)
+	highlight_query := !palette_page_is_param_input(pg) && len(q_str) > 0
 	cmd_grp := i18n_tr(i18n, .Palette_Group_Commands)
-	_ = ui_scroll_begin(ctx, "##pal_list", {5.0, 5.0, 12.0, 5.0}, 1.0)
+	pal_sc := ui_scroll_begin(ctx, "##pal_list", {5.0, 5.0, 12.0, 5.0}, 1.0)
+
+	// Compute content height and selected item vertical bounds for scroll-into-view (A5).
+	if p.scroll_to_selected && len(p.entries) > 0 && p.selected_idx >= 0 && p.selected_idx < len(p.entries) {
+		y_cur: f32 = 5.0
+		sel_y0: f32 = 0.0
+		sel_y1: f32 = 0.0
+		scan_grp := ""
+		first_child := true
+		for ent, i in p.entries {
+			if len(ent.group) > 0 && ent.group != scan_grp {
+				if !first_child do y_cur += 1.0
+				y_cur += 21.0
+				first_child = false
+				scan_grp = ent.group
+			}
+			if !first_child do y_cur += 1.0
+			if i == p.selected_idx {
+				sel_y0 = y_cur
+				sel_y1 = y_cur + PALETTE_ITEM_H_DP
+			}
+			y_cur += PALETTE_ITEM_H_DP
+			first_child = false
+		}
+		total_h := y_cur + 5.0
+		list_view_h := !rect_is_empty(pal_sc.rect) ? rect_h(pal_sc.rect) : max(PALETTE_ITEM_H_DP, ph - PALETTE_INPUT_H_DP - footer_h - 4.0)
+		max_sy := max(0.0, total_h - list_view_h)
+		cur_sy := pal_sc.scroll_target.y
+		if sel_y0 < cur_sy {
+			next_sy := clamp(sel_y0 - 4.0, 0.0, max_sy)
+			pal_sc.scroll.y = next_sy
+			pal_sc.scroll_target.y = next_sy
+		} else if sel_y1 > cur_sy + list_view_h {
+			next_sy := clamp(sel_y1 - list_view_h + 4.0, 0.0, max_sy)
+			pal_sc.scroll.y = next_sy
+			pal_sc.scroll_target.y = next_sy
+		}
+		p.scroll_to_selected = false
+	}
+	p.last_scroll_y = pal_sc.scroll.y
+
 	if len(p.entries) == 0 {
 		empty := ui_make_box_s(ctx, "##pal_empty", {.Draw_Text, .No_Touchy})
 		empty.text = ui_frame_string(ctx, i18n_tr(i18n, .Palette_No_Matches))
@@ -1973,11 +2786,13 @@ palette_build_ui :: proc(
 				gh.style.text_color = theme.text_muted_color
 			}
 
-			is_sel := i == p.selected_idx
-			row := ui_make_box_f(ctx, {.Clickable, .Hoverable, .Draw_Background}, "##pal_row_%d", i)
+			is_sel := i == p.selected_idx && !ent.disabled
+			row_flags := ent.disabled ? UI_Box_Flags{.No_Touchy} : UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background}
+			row := ui_make_box_f(ctx, row_flags, "##pal_row_%d", i)
 			row.role = .Option
 			row.aria.label = ui_frame_string(ctx, ent.title)
 			row.aria.selected = is_sel
+			row.aria.disabled = ent.disabled
 			row.a11y_id = a11y.NODE_PALETTE_ITEM_BASE + u64(i)
 			row.style.size = {ui_pct(1.0, 0.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
 			row.style.direction = .X
@@ -1985,23 +2800,27 @@ palette_build_ui :: proc(
 			row.style.padding = {9.0, 0, 8.0, 0}
 			row.style.gap = 10.0
 			row.style.border_radius = {5.0, 5.0, 5.0, 5.0}
-			row.style.cursor = .Pointer
+			row.style.cursor = ent.disabled ? .Default : .Pointer
 
-			sig := ui_signal_from_box(ctx, row)
-			if sig.hovered && i != p.selected_idx {
-				p.selected_idx = i
-				is_sel = true
-				hovered_changed = true
-			}
-			row.style.background_color = color_with_alpha(theme.overlay_tint_color, is_sel ? 0.12 : 0.10 * row.hot_t)
-			if sig.clicked {
-				p.selected_idx = i
-				closed, chosen_act := palette_activate_selected(p, store, catalog, i18n)
-				if closed {
-					act = chosen_act
-					activated = true
+			if !ent.disabled {
+				sig := ui_signal_from_box(ctx, row)
+				if sig.hovered && i != p.selected_idx {
+					p.selected_idx = i
+					is_sel = true
+					hovered_changed = true
+				}
+				row.style.background_color = color_with_alpha(theme.overlay_tint_color, is_sel ? 0.12 : 0.10 * row.hot_t)
+				if sig.clicked {
+					p.selected_idx = i
+					closed, chosen_act := palette_activate_selected(p, store, catalog, i18n)
+					if closed {
+						act = chosen_act
+						activated = true
+					}
 				}
 			}
+
+			txt_col := ent.disabled ? color_lerp(theme.text_muted_color, theme.surface_color, 0.50) : theme.text_color
 
 			ui_push_parent(ctx, row)
 			if ent.has_swatch {
@@ -2028,17 +2847,17 @@ palette_build_ui :: proc(
 				ric := ui_make_box_f(ctx, {.No_Touchy}, "##pal_ric_%d", i)
 				ric.icon = ent.icon
 				ric.icon_size = 14.0
-				ric.icon_color = is_sel ? theme.text_color : theme.text_muted_color
+				ric.icon_color = ent.disabled ? txt_col : (is_sel ? theme.text_color : theme.text_muted_color)
 				ric.style.size = {ui_px(16.0), ui_px(16.0)}
 			}
 
-			if len(q_str) > 0 {
+			if highlight_query && !ent.disabled {
 				ttl := ui_make_box_f(ctx, {.Clip, .No_Touchy}, "##pal_ttl_hl_%d", i)
 				ttl.style.size = {ui_grow(1.0, 0.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
 				append(&p.hl_draws, Palette_Hit_Draw{
 					text      = ui_frame_string(ctx, ent.title),
 					query     = ui_frame_string(ctx, q_str),
-					color     = theme.text_color,
+					color     = txt_col,
 					highlight = theme.highlight_color,
 					font_size = 11.5,
 				})
@@ -2049,7 +2868,7 @@ palette_build_ui :: proc(
 				ttl.text = ui_frame_string(ctx, ent.title)
 				ttl.style.size = {ui_grow(1.0, 0.0), ui_px(PALETTE_ITEM_H_DP, 1.0)}
 				ttl.style.font = {size_dp = 11.5}
-				ttl.style.text_color = theme.text_color
+				ttl.style.text_color = txt_col
 				ttl.style.text_align = .Center_Left
 			}
 
@@ -2129,7 +2948,8 @@ palette_clear_entries :: proc(p: ^Command_Palette) {
 		if len(e.title) > 0 do delete(e.title)
 		if len(e.subtitle) > 0 do delete(e.subtitle)
 		if len(e.shortcut) > 0 do delete(e.shortcut)
-		if len(e.action.arg_str) > 0 do delete(e.action.arg_str)
+		if len(e.identity_key) > 0 do delete(e.identity_key)
+		menu_action_destroy(&e.action)
 	}
 	clear(&p.entries)
 }

@@ -369,6 +369,10 @@
       "en": "Dark",
       "zh-Hans": "深色"
     },
+    "common.level.minimal": {
+      "en": "Minimal",
+      "zh-Hans": "极低"
+    },
     "common.level.low": {
       "en": "Low",
       "zh-Hans": "低"
@@ -380,6 +384,10 @@
     "common.level.high": {
       "en": "High",
       "zh-Hans": "高"
+    },
+    "common.level.xhigh": {
+      "en": "Extra high",
+      "zh-Hans": "极高"
     },
     "common.level.max": {
       "en": "Max",
@@ -821,6 +829,10 @@
       "en": "Unpin session",
       "zh-Hans": "取消置顶会话"
     },
+    "menu.rename_session": {
+      "en": "Rename…",
+      "zh-Hans": "重命名…"
+    },
     "menu.open_session_settings": {
       "en": "Open Session Settings",
       "zh-Hans": "打开会话设置"
@@ -929,9 +941,49 @@
       "en": "Compact context…",
       "zh-Hans": "压缩上下文…"
     },
+    "palette.cmd.rename_session": {
+      "en": "Rename session…",
+      "zh-Hans": "重命名会话…"
+    },
     "palette.cmd.detail_level": {
       "en": "Detail level…",
       "zh-Hans": "详细程度…"
+    },
+    "palette.compact.title": {
+      "en": "Custom instructions for the summary (optional)",
+      "zh-Hans": "摘要的自定义指令（可选）"
+    },
+    "palette.compact.placeholder": {
+      "en": "Optional instructions for the summary…",
+      "zh-Hans": "输入摘要的自定义指令（可选）…"
+    },
+    "palette.compact.with_instructions": {
+      "en": "Compact with: {instructions}",
+      "zh-Hans": "按以下指令压缩：{instructions}"
+    },
+    "palette.rename.heading": {
+      "en": "New name for “{name}”",
+      "zh-Hans": "“{name}”的新名称"
+    },
+    "palette.rename.placeholder": {
+      "en": "Enter a new session name…",
+      "zh-Hans": "输入新的会话名称…"
+    },
+    "palette.rename.to": {
+      "en": "Rename to “{name}”",
+      "zh-Hans": "重命名为“{name}”"
+    },
+    "palette.rename.empty": {
+      "en": "Enter a name to rename this session.",
+      "zh-Hans": "请输入新的名称。"
+    },
+    "palette.rename.unchanged": {
+      "en": "Enter a different name.",
+      "zh-Hans": "请输入与当前不同的名称。"
+    },
+    "palette.rename.too_long": {
+      "en": "Name cannot exceed 200 characters.",
+      "zh-Hans": "名称不能超过 200 个字符。"
     },
     "palette.hint.subpage": {
       "en": "Subpage",
@@ -1204,6 +1256,14 @@
     "composer.no_thinking_levels": {
       "en": "This model has no thinking levels.",
       "zh-Hans": "此模型没有思考级别。"
+    },
+    "composer.models_loading": {
+      "en": "Still loading models…",
+      "zh-Hans": "仍在读取模型…"
+    },
+    "composer.models_unavailable": {
+      "en": "Models unavailable",
+      "zh-Hans": "模型不可用"
     },
     "composer.billing_subscription": {
       "en": "(sub)",

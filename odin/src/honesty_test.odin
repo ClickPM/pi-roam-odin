@@ -180,6 +180,31 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 	add(out, proto.store_topic_error(store, .Home_Overview))
 	add(out, proto.store_topic_error(store, .Settings_Overview))
 	add(out, proto.store_topic_error(store, .Preferences))
+	add(out, proto.store_topic_error(store, .Models_List))
+	add(out, store.models_error)
+	if store.models_has_current {
+		add(out, store.models_current.provider)
+		add(out, store.models_current.model)
+		if len(store.models_current.thinking) > 0 && !ui.thinking_level_is_known(store.models_current.thinking) {
+			add(out, store.models_current.thinking)
+		}
+	}
+	for pr in store.models_providers {
+		add(out, pr.provider)
+		add(out, pr.name)
+		add(out, pr.provider_name)
+		for m in pr.models {
+			add(out, m.model)
+			add(out, m.name)
+			if m.context_window > 0 {
+				add(out, ui.format_context_window(m.context_window))
+			}
+		}
+	}
+	if store.transcript_has_run_error {
+		add(out, store.transcript_run_error.reason)
+		add(out, store.transcript_run_error.detail)
+	}
 	add(out, store.files_path)
 	add(out, store.files_root_path)
 	add(out, store.files_error)
@@ -863,6 +888,47 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	pop_store.session_info.state = .Unavailable
 	run_screen(t, &sh, &pop_store, &tree, "Coding/SessionInfo_Unavailable", "board_collab", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 	pop_store.session_info.state = .Normal
+
+	// S4-A: Honesty & pseudo-locale audit for Composer model/thinking bar, Model/Thinking dropdowns,
+	// 4 new Palette subpages, Compacting bar, and Run Error card.
+	pop_store.route_kind = .Coding_Session
+	clear(&sh.panes.groups[0].tabs)
+	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
+	sh.panes.groups[0].active_tab = .Chat
+	proto.store_set_active_session(&pop_store, "ses_live")
+	proto.store_begin_topic_sub(&pop_store, .Models_List, "s1")
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_MODELS_LIST, true)
+	proto.store_begin_topic_sub(&pop_store, .Transcript_Entries, "s2")
+	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_TRANSCRIPT_FAILED, true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+
+	run_screen(t, &sh, &pop_store, &tree, "Coding/S4A_Models_And_RunFailed", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+
+	// Compacting bar
+	sh.compact_calls[strings.clone("c_honesty_cmp")] = strings.clone("ses_live")
+	run_screen(t, &sh, &pop_store, &tree, "Coding/S4A_Compacting", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	if ck, cv := delete_key(&sh.compact_calls, "c_honesty_cmp"); len(ck) > 0 {
+		delete(ck)
+		delete(cv)
+	}
+
+	// Model & Thinking dropdowns populated (including unknown level & partial loading)
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"ops","subId":"s1","ops":[{"op":"replace_models","session":"ses_live","current":{"provider":"prov_faux","model":"faux-thinking","thinking":"turbo"},"canSet":true,"partial":true,"providers":[{"provider":"prov_faux","name":"Faux","providerName":"Faux","models":[{"model":"faux-thinking","name":"faux-thinking","reasoning":true,"contextWindow":128000}]}]}]}`), true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+	ui.dropdown_open(&sh.dropdown, .Model, ui.Rect{300, 820, 460, 844}, 1440, 900, t_now, "", &pop_store, &sh.i18n, sh.send_mode, "ses_live")
+	run_screen(t, &sh, &pop_store, &tree, "Dropdown/S4A_Model_Populated", "menu", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	ui.dropdown_close(&sh.dropdown)
+
+	ui.dropdown_open(&sh.dropdown, .Thinking_Level, ui.Rect{470, 820, 580, 844}, 1440, 900, t_now, "", &pop_store, &sh.i18n, sh.send_mode, "ses_live")
+	run_screen(t, &sh, &pop_store, &tree, "Dropdown/S4A_Thinking_Unknown", "menu", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	ui.dropdown_close(&sh.dropdown)
+
+	// New Palette subpages populated
+	for pg in ([?]ui.Palette_Page{.Change_Model, .Thinking_Level, .Compact_Context, .Rename_Session}) {
+		ui.palette_open(&sh.palette, t_now, sh.theme.id, &pop_store, &sh.catalog, &sh.i18n, pg, "ses_live")
+		run_screen(t, &sh, &pop_store, &tree, fmt.tprintf("Palette/S4A_%v", pg), "menu", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+		_ = ui.palette_close(&sh.palette)
+	}
 
 	// Verify NO exemption entry is stale (tables may only shrink, never retain obsolete entries).
 	for ex, ei in FAKE_DATA_EXEMPTIONS {

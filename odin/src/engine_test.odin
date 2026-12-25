@@ -6814,39 +6814,40 @@ test_k2_coding_pane_subscription_lifecycle_and_stale_subid :: proc(t: ^testing.T
 	v.shell.panes.groups[0].active_tab = .Chat
 	v.shell.panes.groups[1].active_tab = .Changes
 
-	// Open ses_1 with Changes visible -> sessions.list + inbox.list + preferences + transcript + git.status + git.diff = 6
+	// Open ses_1 with Changes visible -> sessions.list + inbox.list + preferences + transcript + models.list + git.status + git.diff = 7
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`))
 	apply_server_frames(&mock, &processed, &server_subs)
-	testing.expect_value(t, len(server_subs), 6)
+	testing.expect_value(t, len(server_subs), 7)
+	testing.expect_value(t, count_topic(&server_subs, "models.list"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "git.status"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 1)
 
 	old_gs_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Git_Status))
 	defer delete(old_gs_sub)
 
-	// Hide Changes by switching right pane to Files -> git.status & git.diff unsub, files.tree sub (total = 5)
+	// Hide Changes by switching right pane to Files -> git.status & git.diff unsub, files.tree sub (total = 6)
 	v.shell.panes.groups[1].active_tab = .Files
 	sync_subscriptions(v)
 	apply_server_frames(&mock, &processed, &server_subs)
-	testing.expect_value(t, len(server_subs), 5)
+	testing.expect_value(t, len(server_subs), 6)
 	testing.expect_value(t, count_topic(&server_subs, "git.status"), 0)
 	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 0)
 	testing.expect_value(t, count_topic(&server_subs, "files.tree"), 1)
 
-	// Switch to Terminals -> files.tree unsub, terminals.list sub (total = 5)
+	// Switch to Terminals -> files.tree unsub, terminals.list sub (total = 6)
 	v.shell.panes.groups[1].active_tab = .Terminals
 	sync_subscriptions(v)
 	apply_server_frames(&mock, &processed, &server_subs)
-	testing.expect_value(t, len(server_subs), 5)
+	testing.expect_value(t, len(server_subs), 6)
 	testing.expect_value(t, count_topic(&server_subs, "files.tree"), 0)
 	testing.expect_value(t, count_topic(&server_subs, "terminals.list"), 1)
 
-	// Collapse to single pane (Chat only) -> terminals.list unsub (total = 4)
+	// Collapse to single pane (Chat only) -> terminals.list unsub (total = 5)
 	v.shell.panes.split_count = 1
 	v.shell.panes.active_group = 0
 	sync_subscriptions(v)
 	apply_server_frames(&mock, &processed, &server_subs)
-	testing.expect_value(t, len(server_subs), 4)
+	testing.expect_value(t, len(server_subs), 5)
 	testing.expect_value(t, count_topic(&server_subs, "terminals.list"), 0)
 
 	// Restore split with Changes and switch across 3 sessions: ses_1 -> ses_2 -> ses_3
@@ -6856,7 +6857,8 @@ test_k2_coding_pane_subscription_lifecycle_and_stale_subid :: proc(t: ^testing.T
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`))
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_3?app=pi.coding.app"}`))
 	apply_server_frames(&mock, &processed, &server_subs)
-	testing.expect_value(t, len(server_subs), 6)
+	testing.expect_value(t, len(server_subs), 7)
+	testing.expect_value(t, count_topic(&server_subs, "models.list"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "transcript.entries"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "git.status"), 1)
 	testing.expect_value(t, count_topic(&server_subs, "git.diff"), 1)

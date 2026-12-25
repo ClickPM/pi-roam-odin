@@ -21,6 +21,7 @@ ENABLED_TOPICS :: proto.Topic_Set{
 	.Home_Overview,
 	.Settings_Overview,
 	.Preferences,
+	.Models_List,
 }
 
 ALL_TOPICS :: proto.Topic_Set{

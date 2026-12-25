@@ -1615,10 +1615,6 @@ async function subscribeModelsList(
 						resolve();
 					};
 					initialWaitResolve = finish;
-					if (completeWatch.value || initialWaitDone || bag.closed || liveCtx.abortSignal?.aborted) {
-						finish();
-						return;
-					}
 					const timer = setTimeout(finish, MODELS_COMPLETE_WAIT_MS);
 					timer.unref?.();
 					liveCtx.abortSignal?.addEventListener("abort", finish, { once: true });
@@ -4791,10 +4787,6 @@ async function callSettingsApplyPlugins(
 					resolve();
 				};
 				waitResolve = finish;
-				if (latestRecord !== null && latestRecord.seq >= targetSeq!) {
-					finish();
-					return;
-				}
 				const timer = setTimeout(finish, 5_000);
 				timer.unref?.();
 				callCtx.abortSignal?.addEventListener("abort", finish, { once: true });

@@ -65,17 +65,24 @@ Write_Call_Kind :: enum u8 {
 	Sessions_Create,
 	Sessions_Pin,
 	Sessions_Archive,
+	Session_Set_Model,
+	Session_Compact,
+	Sessions_Rename,
 }
 
 Write_Call :: struct {
-	kind:       Write_Call_Kind,
-	session_id: string,
-	project_id: string,
-	title:      string,
-	text:       string,
-	mode:       proto.Send_Mode,
-	flag:       bool,
-	send_seq:   u64,
+	kind:         Write_Call_Kind,
+	session_id:   string,
+	project_id:   string,
+	title:        string,
+	text:         string,
+	provider:     string,
+	model:        string,
+	thinking:     string,
+	instructions: string,
+	mode:         proto.Send_Mode,
+	flag:         bool,
+	send_seq:     u64,
 }
 
 Ui_Hit_Kind :: enum i32 {
@@ -214,6 +221,9 @@ Shell :: struct {
 	// Composer & Dropdown state
 	send_mode:           proto.Send_Mode,
 	dropdown:            Dropdown_State,
+	// In-flight write call maps keyed by call_id -> session_id (kept separate so model switches and compactions can run concurrently).
+	model_switch_calls:  map[string]string,
+	compact_calls:       map[string]string,
 
 	// Board 4 Inbox state
 	inbox_history_tab:       bool,
@@ -337,6 +347,16 @@ shell_destroy :: proc(sh: ^Shell) {
 	delete(sh.titlebar_rects)
 	menu_destroy(&sh.menu)
 	dropdown_destroy(&sh.dropdown)
+	for k, v in sh.model_switch_calls {
+		delete(k)
+		delete(v)
+	}
+	delete(sh.model_switch_calls)
+	for k, v in sh.compact_calls {
+		delete(k)
+		delete(v)
+	}
+	delete(sh.compact_calls)
 	palette_destroy(&sh.palette)
 	panes_destroy(&sh.panes)
 	for k in sh.collapsed_projects {
@@ -1146,12 +1166,45 @@ shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store
 	shell_sync_coding_session_state(sh, store)
 	shell_sync_composer_draft(sh, store)
 	shell_sync_composer_visibility(sh, store)
+	// Close session-scoped Composer dropdowns when leaving the session they were opened for.
+	if sh.dropdown.open && (sh.dropdown.kind == .Model || sh.dropdown.kind == .Thinking_Level) {
+		if store.route_kind != .Coding_Session || sh.dropdown.session_id != store.active_session_id {
+			dropdown_close(&sh.dropdown)
+			sh.effects.dirty = true
+		}
+	}
 	// The disable-self confirmation belongs to the Plugins page; leaving the page dismisses it unanswered.
 	if sh.plugin_confirm_disable_self {
 		if _, page_kind := proto.overlay_page_route(store, context.temp_allocator); page_kind != .Plugins_Page {
 			sh.plugin_confirm_disable_self = false
 		}
 	}
+}
+
+shell_is_model_switch_pending :: proc(sh: ^Shell, session_id: string) -> bool {
+	if len(session_id) == 0 do return false
+	for _, sid in sh.model_switch_calls {
+		if sid == session_id do return true
+	}
+	return false
+}
+
+shell_is_compacting :: proc(sh: ^Shell, session_id: string) -> bool {
+	if len(session_id) == 0 do return false
+	for _, sid in sh.compact_calls {
+		if sid == session_id do return true
+	}
+	return false
+}
+
+shell_on_models_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
+	if sh.dropdown.open && (sh.dropdown.kind == .Model || sh.dropdown.kind == .Thinking_Level) {
+		dropdown_refresh_models(&sh.dropdown, store, &sh.i18n)
+	}
+	if sh.palette.open {
+		palette_refresh_models(&sh.palette, store, &sh.catalog, &sh.i18n)
+	}
+	sh.effects.dirty = true
 }
 
 // Reclaims accessibility node IDs of sessions that disappeared from `store.sessions`.
@@ -1323,6 +1376,23 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	}
 	if sh.pref_lang_saving {
 		sh.pref_lang_saving = false
+		sh.effects.dirty = true
+	}
+	// S4-A: Clear in-flight model switch and compaction tracking on disconnect so buttons never stay stuck.
+	if len(sh.model_switch_calls) > 0 {
+		for k, v in sh.model_switch_calls {
+			delete(k)
+			delete(v)
+		}
+		clear(&sh.model_switch_calls)
+		sh.effects.dirty = true
+	}
+	if len(sh.compact_calls) > 0 {
+		for k, v in sh.compact_calls {
+			delete(k)
+			delete(v)
+		}
+		clear(&sh.compact_calls)
 		sh.effects.dirty = true
 	}
 
@@ -1520,7 +1590,9 @@ shell_handle_call_result :: proc(
 	call_kind: proto.Pending_Call_Kind,
 	call_target_id: string = "",
 	restart_needed: bool = false,
+	active_session_id: string = "",
 ) {
+	_ = active_session_id
 	if sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && call_kind == .Inbox_Respond)) {
 		shell_clear_decline(sh)
 		shell_show_toast(sh, shell_tr(sh, .Inbox_Declined), 0)
@@ -1547,6 +1619,18 @@ shell_handle_call_result :: proc(
 		sh.pref_lang_saving = false
 		shell_clear_pref_lang_error(sh)
 		sh.effects.dirty = true
+	} else if call_kind == .Session_Set_Model {
+		if k, v := delete_key(&sh.model_switch_calls, call_id); len(k) > 0 {
+			delete(k)
+			delete(v)
+		}
+		sh.effects.dirty = true
+	} else if call_kind == .Session_Compact {
+		if k, v := delete_key(&sh.compact_calls, call_id); len(k) > 0 {
+			delete(k)
+			delete(v)
+		}
+		sh.effects.dirty = true
 	}
 }
 
@@ -1557,6 +1641,7 @@ shell_handle_call_error :: proc(
 	call_decision: string,
 	error_msg: string,
 	call_target_id: string = "",
+	active_session_id: string = "",
 ) -> bool {
 	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
 	matched_active := sh.decline.state == .Sending && (sh.decline.call_id == call_id || (len(sh.decline.call_id) == 0 && is_reject))
@@ -1596,6 +1681,40 @@ shell_handle_call_error :: proc(
 		} else {
 			sh.pref_lang_error = strings.clone(shell_tr(sh, .Common_Unavailable))
 		}
+		sh.effects.dirty = true
+		return true
+	}
+	if call_kind == .Session_Set_Model {
+		orig_sid := call_target_id
+		if k, v := delete_key(&sh.model_switch_calls, call_id); len(k) > 0 {
+			orig_sid = strings.clone(v, context.temp_allocator)
+			delete(k)
+			delete(v)
+		}
+		if len(active_session_id) == 0 || len(orig_sid) == 0 || orig_sid == active_session_id {
+			msg := len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable)
+			shell_show_toast(sh, msg, 0)
+		}
+		sh.effects.dirty = true
+		return true
+	}
+	if call_kind == .Session_Compact {
+		orig_sid := call_target_id
+		if k, v := delete_key(&sh.compact_calls, call_id); len(k) > 0 {
+			orig_sid = strings.clone(v, context.temp_allocator)
+			delete(k)
+			delete(v)
+		}
+		if len(active_session_id) == 0 || len(orig_sid) == 0 || orig_sid == active_session_id {
+			msg := len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable)
+			shell_show_toast(sh, msg, 0)
+		}
+		sh.effects.dirty = true
+		return true
+	}
+	if call_kind == .Sessions_Rename {
+		msg := len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable)
+		shell_show_toast(sh, msg, 0)
 		sh.effects.dirty = true
 		return true
 	}
@@ -1861,9 +1980,11 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 			ime.composition_destroy(&sh.ime_comp)
 			restore_id := palette_close(&sh.palette)
 			if len(restore_id) > 0 do shell_set_theme_by_id(sh, restore_id)
+			shell_sync_composer_visibility(sh, store)
 			sh.effects.dirty = true
 		} else if activated {
 			ime.composition_destroy(&sh.ime_comp)
+			shell_sync_composer_visibility(sh, store)
 			execute_menu_action(sh, store, pact, now_s)
 			sh.effects.dirty = true
 		} else if hov_changed {
@@ -3165,8 +3286,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		if is_enter && sh.menu.levels[0].open && sh.menu.levels[0].hovered_idx >= 0 && sh.menu.levels[0].hovered_idx < len(sh.menu.levels[0].items) {
 			it := sh.menu.levels[0].items[sh.menu.levels[0].hovered_idx]
 			if !it.separator && !it.disabled && it.submenu_id == .None {
-				act := it.action
-				if len(act.arg_str) > 0 do act.arg_str = strings.clone(act.arg_str, context.temp_allocator)
+				act := menu_action_clone(it.action, context.temp_allocator)
 				_ = menu_close(&sh.menu)
 				execute_menu_action(sh, store, act, now_s)
 				sh.effects.dirty = true
@@ -3175,23 +3295,124 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		}
 	}
 
+	// Open dropdowns own directional keys and Enter so they never leak into the Composer underneath.
+	if sh.dropdown.open {
+		if is_up {
+			_ = dropdown_move_highlight(&sh.dropdown, -1)
+			sh.effects.dirty = true
+			return true
+		}
+		if is_down {
+			_ = dropdown_move_highlight(&sh.dropdown, 1)
+			sh.effects.dirty = true
+			return true
+		}
+		if is_home {
+			_ = dropdown_jump_highlight(&sh.dropdown, false)
+			sh.effects.dirty = true
+			return true
+		}
+		if is_end {
+			_ = dropdown_jump_highlight(&sh.dropdown, true)
+			sh.effects.dirty = true
+			return true
+		}
+		if is_left || is_right {
+			return true
+		}
+		if is_enter {
+			if sh.ime_comp.active || len(sh.ime_comp.marked) > 0 {
+				return true
+			}
+			if ok, act := dropdown_activate_highlighted(&sh.dropdown); ok {
+				execute_menu_action(sh, store, act, now_s)
+			}
+			sh.effects.dirty = true
+			return true
+		}
+	}
+
 	if sh.palette.open {
 		if is_up && len(sh.palette.entries) > 0 {
-			sh.palette.selected_idx = (sh.palette.selected_idx - 1 + len(sh.palette.entries)) % len(sh.palette.entries)
-			preview_palette_selection(sh)
-			sh.effects.dirty = true
+			if palette_move_selection(&sh.palette, -1) {
+				preview_palette_selection(sh)
+				sh.effects.dirty = true
+			}
 			return true
 		}
 		if is_down && len(sh.palette.entries) > 0 {
-			sh.palette.selected_idx = (sh.palette.selected_idx + 1) % len(sh.palette.entries)
-			preview_palette_selection(sh)
-			sh.effects.dirty = true
+			if palette_move_selection(&sh.palette, 1) {
+				preview_palette_selection(sh)
+				sh.effects.dirty = true
+			}
 			return true
 		}
 		if is_enter || is_tab {
+			if sh.ime_comp.active || len(sh.ime_comp.marked) > 0 {
+				return true
+			}
+			if is_tab {
+				if sh.palette.selected_idx >= 0 && sh.palette.selected_idx < len(sh.palette.entries) && sh.palette.entries[sh.palette.selected_idx].subpage != .Root {
+					closed, act := palette_activate_selected(&sh.palette, store, &sh.catalog, &sh.i18n)
+					if closed {
+						shell_sync_composer_visibility(sh, store)
+						execute_menu_action(sh, store, act, now_s)
+					}
+					sh.effects.dirty = true
+				}
+				return true
+			}
 			closed, act := palette_activate_selected(&sh.palette, store, &sh.catalog, &sh.i18n)
-			if closed do execute_menu_action(sh, store, act, now_s)
+			if closed {
+				shell_sync_composer_visibility(sh, store)
+				execute_menu_action(sh, store, act, now_s)
+			}
 			sh.effects.dirty = true
+			return true
+		}
+		if primary_mod && is_a {
+			ime.text_buffer_select_all(&sh.palette.query)
+			sh.effects.dirty = true
+			return true
+		}
+		if primary_mod && is_c {
+			sel := ime.text_buffer_selected_string(&sh.palette.query)
+			if len(sel) == 0 do sel = ime.text_buffer_string(&sh.palette.query)
+			if len(sel) > 0 {
+				if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
+				sh.effects.clipboard_set = strings.clone(sel)
+			}
+			return true
+		}
+		if primary_mod && is_v {
+			sh.effects.request_paste = true
+			return true
+		}
+		if is_left {
+			ime.text_buffer_move_left(&sh.palette.query, shift)
+			sh.effects.dirty = true
+			return true
+		}
+		if is_right {
+			ime.text_buffer_move_right(&sh.palette.query, shift)
+			sh.effects.dirty = true
+			return true
+		}
+		if is_home {
+			ime.text_buffer_move_home(&sh.palette.query, shift)
+			sh.effects.dirty = true
+			return true
+		}
+		if is_end {
+			ime.text_buffer_move_end(&sh.palette.query, shift)
+			sh.effects.dirty = true
+			return true
+		}
+		if is_del {
+			if ime.text_buffer_delete_forward(&sh.palette.query) {
+				palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
+				sh.effects.dirty = true
+			}
 			return true
 		}
 		if is_bs {
@@ -3516,6 +3737,65 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		}
 	case .Set_Language:
 		shell_set_language_preference(sh, store, act.arg_str)
+	case .Set_Model:
+		sid := len(act.arg_str) > 0 ? act.arg_str : store.active_session_id
+		if len(sid) == 0 || len(act.arg_str2) == 0 || len(act.arg_str3) == 0 do break
+		if shell_is_model_switch_pending(sh, sid) do break
+		if store.models_session == sid && store.models_has_current &&
+		   store.models_current.provider == act.arg_str2 &&
+		   store.models_current.model == act.arg_str3 {
+			break
+		}
+		thinking := DEFAULT_THINKING_LEVEL
+		if store.models_session == sid && store.models_has_current && len(store.models_current.thinking) > 0 {
+			thinking = store.models_current.thinking
+		}
+		_ = shell_send_write_call(sh, store, Write_Call{
+			kind       = .Session_Set_Model,
+			session_id = sid,
+			provider   = act.arg_str2,
+			model      = act.arg_str3,
+			thinking   = thinking,
+		})
+	case .Set_Thinking_Level:
+		sid := len(act.arg_str) > 0 ? act.arg_str : store.active_session_id
+		if len(sid) == 0 || len(act.arg_str2) == 0 do break
+		if shell_is_model_switch_pending(sh, sid) do break
+		if store.models_session != sid || !store.models_has_current do break
+		if store.models_current.thinking == act.arg_str2 do break
+		_ = shell_send_write_call(sh, store, Write_Call{
+			kind       = .Session_Set_Model,
+			session_id = sid,
+			provider   = store.models_current.provider,
+			model      = store.models_current.model,
+			thinking   = act.arg_str2,
+		})
+	case .Compact_Session:
+		sid := len(act.arg_str) > 0 ? act.arg_str : store.active_session_id
+		if len(sid) == 0 do break
+		_ = shell_send_write_call(sh, store, Write_Call{
+			kind         = .Session_Compact,
+			session_id   = sid,
+			instructions = act.arg_str2,
+		})
+	case .Rename_Session:
+		sid := len(act.arg_str) > 0 ? act.arg_str : store.active_session_id
+		trimmed := strings.trim_space(act.arg_str2)
+		if len(sid) == 0 || len(trimmed) == 0 || utf16_code_unit_len(trimmed) > RENAME_MAX_UTF16_UNITS do break
+		_ = shell_send_write_call(sh, store, Write_Call{
+			kind       = .Sessions_Rename,
+			session_id = sid,
+			title      = trimmed,
+		})
+	case .Open_Rename_Palette:
+		sid := len(act.arg_str) > 0 ? act.arg_str : store.active_session_id
+		if len(sid) == 0 do break
+		restore := menu_close(&sh.menu)
+		if len(restore) > 0 do shell_set_theme_by_id(sh, restore)
+		dropdown_close(&sh.dropdown)
+		ime.composition_destroy(&sh.ime_comp)
+		palette_open_rename(&sh.palette, now_s, sh.theme.id, sid, store, &sh.catalog, &sh.i18n)
+		shell_sync_composer_visibility(sh, store)
 	case .Open_Pane_View:
 		navigate_to_coding(sh, store)
 		panes_open_tab(&sh.panes, act.pane)
@@ -3698,6 +3978,20 @@ shell_send_write_call :: proc(sh: ^Shell, store: ^proto.Stream_Store, call: Writ
 		emit_transport_msg(sh, proto.build_call_sessions_pin(store, call.session_id, call.flag))
 	case .Sessions_Archive:
 		emit_transport_msg(sh, proto.build_call_sessions_archive(store, call.session_id, call.flag))
+	case .Session_Set_Model:
+		emit_transport_msg(sh, proto.build_call_session_set_model(store, call.session_id, call.provider, call.model, call.thinking))
+		cid := proto.last_pending_call_id(store)
+		if len(cid) > 0 && len(call.session_id) > 0 {
+			sh.model_switch_calls[strings.clone(cid)] = strings.clone(call.session_id)
+		}
+	case .Session_Compact:
+		emit_transport_msg(sh, proto.build_call_session_compact(store, call.session_id, call.instructions))
+		cid := proto.last_pending_call_id(store)
+		if len(cid) > 0 && len(call.session_id) > 0 {
+			sh.compact_calls[strings.clone(cid)] = strings.clone(call.session_id)
+		}
+	case .Sessions_Rename:
+		emit_transport_msg(sh, proto.build_call_sessions_rename(store, call.session_id, call.title))
 	}
 	return true
 }

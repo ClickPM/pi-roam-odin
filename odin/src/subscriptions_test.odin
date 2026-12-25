@@ -282,9 +282,9 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Home_Overview, .Settings_Overview, .Preferences},
 			expected_ws     = "ws_root",
 		},
-		// Row 14: Q3 ENABLED_TOPICS keeps models.list disabled by default on Coding_Session
+		// Row 14: A1 ENABLED_TOPICS enables models.list by default on Coding_Session
 		{
-			name            = "q3_enabled_default_omits_models_list",
+			name            = "a1_enabled_default_includes_models_list",
 			connected       = true,
 			hello_valid     = true,
 			root_workspace  = "ws_root",
@@ -295,7 +295,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ENABLED_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 	}
@@ -1028,20 +1028,13 @@ test_q3_models_list_subscription_lifecycle :: proc(t: ^testing.T) {
 	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
 	_ = drain(t, &mock, &srv)
 
-	// 1. Default ENABLED_TOPICS must NOT subscribe models.list even on an active Coding session!
+	// 1. Default ENABLED_TOPICS subscribes models.list on an active Coding session (A1).
 	r_s1 := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
 	pi_odin_view_page_message(view, string_to_str(r_s1))
 	_ = drain(t, &mock, &srv)
-	testing.expect(t, !(.Models_List in ENABLED_TOPICS), "models.list must remain disabled in ENABLED_TOPICS")
+	testing.expect(t, .Models_List in ENABLED_TOPICS, "models.list must be enabled in ENABLED_TOPICS")
 	testing.expect(t, .Models_List in ALL_TOPICS, "models.list must be included in ALL_TOPICS")
-	testing.expect(t, !view.subs.active[.Models_List].subscribed, "default config must not send models.list sub")
-	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, view.subs.enabled), "default_disabled")
-
-	// 2. Enable models.list -> subscribes for ses_1.
-	view.subs.enabled += {.Models_List}
-	sync_subscriptions(view)
-	_ = drain(t, &mock, &srv)
-	testing.expect(t, view.subs.active[.Models_List].subscribed, "enabled models.list must subscribe on active Coding session")
+	testing.expect(t, view.subs.active[.Models_List].subscribed, "default config must subscribe models.list on active Coding session")
 	testing.expect_value(t, view.subs.active[.Models_List].params.session, "ses_1")
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, view.subs.enabled), "enabled_ses_1")
 
