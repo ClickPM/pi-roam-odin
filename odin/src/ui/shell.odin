@@ -421,6 +421,7 @@ Shell :: struct {
 	glyph_around:        Pixel_Glyph_Draw,
 	safe_tri_draw:       Safe_Tri_Draw_Data,
 	pod_bridge_draws:    [2]Tab_Bridge_Draw,
+	pane_pod_boxes:      [2]^UI_Box, // D4: frame-only pointers synced to panes.groups[g].rect after ui_layout
 	last_reported_dark:  bool,
 	has_reported_dark:   bool,
 	last_modal_open:     bool,
@@ -2491,6 +2492,7 @@ shell_set_files_browse_path :: proc(sh: ^Shell, store: ^proto.Stream_Store, path
 	// S7-B B3: Changing root cancels any in-flight or failed symlink lookup.
 	files_tree_clear_link(&sh.files_tree)
 	if sh.files_browse_path == path do return
+	files_tree_clear_saved_tree_scroll(&sh.files_tree)
 	if len(sh.files_browse_path) > 0 {
 		delete(sh.files_browse_path)
 		sh.files_browse_path = ""
@@ -2523,9 +2525,13 @@ shell_request_file_read :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: st
 		return false
 	}
 	if len(store.active_session_id) == 0 || len(path) == 0 do return false
-	// S7-B B3: Opening another file cancels any in-flight or failed symlink lookup.
+	// S7-B B3 + D3: Opening another file cancels any in-flight or failed symlink lookup and
+	// invalidates the previous file's saved viewer scroll position.
 	if !preserve_existing {
 		files_tree_clear_link(&sh.files_tree)
+		if sh.files_tree.has_saved_viewer_scroll && sh.files_tree.saved_viewer_scroll_path != path {
+			files_tree_clear_saved_viewer_scroll(&sh.files_tree)
+		}
 	}
 	emit_transport_msg(sh, proto.build_call_files_read(store, store.active_session_id, path, preserve_existing))
 	sh.effects.dirty = true
@@ -2616,6 +2622,13 @@ shell_sync_coding_session_state :: proc(sh: ^Shell, store: ^proto.Stream_Store) 
 		sh.selected_file_name = ""
 	}
 	files_tree_clear(&sh.files_tree)
+	for &vc in sh.virtual_file {
+		if len(vc.last_path) > 0 {
+			delete(vc.last_path)
+			vc.last_path = ""
+		}
+		vc.prev_scroll_y = 0
+	}
 	if sh.dropdown.open && sh.dropdown.kind == .Files_Path {
 		dropdown_close(&sh.dropdown)
 	}
@@ -3724,6 +3737,16 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	sh.ui.measure_ud = sh.measure_ud
 	sh.hover_tooltip_text = ""
 	sh.hover_tooltip_anchor = {}
+	// D2/D3/D4: Clear per-frame box pointers and Changes hit rects at the start of every frame so
+	// switching tabs, routes, or entering empty states never leaves stale rects behind.
+	sh.changes.sticky_header_box = nil
+	sh.changes.diff_scroll_box = nil
+	sh.changes.nav_scroll_box = nil
+	sh.changes.last_sticky_header_rect = {}
+	sh.changes.last_diff_scroll_rect = {}
+	sh.files_tree.tree_scroll_box = nil
+	sh.files_tree.viewer_scroll_box = nil
+	sh.pane_pod_boxes = {}
 	sync_menu_context(sh, store)
 
 	// Craft: major route/mode transitions snap all continuous animation state 1:1 this frame.
@@ -4047,6 +4070,16 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	ui_layout(&sh.ui)
 	sh.sel_targets_built_frame = sh.ui.frame_index
 
+	// D2/D4: Sync post-layout Changes hit rects and pane pod rects immediately after `ui_layout`
+	// (before selection/pointer checks) so they reflect exactly what was drawn this frame.
+	sh.changes.last_sticky_header_rect = sh.changes.sticky_header_box != nil ? sh.changes.sticky_header_box.rect : {}
+	sh.changes.last_diff_scroll_rect = sh.changes.diff_scroll_box != nil ? sh.changes.diff_scroll_box.rect : {}
+	sh.changes.sticky_header_box = nil
+	for g in 0 ..< 2 {
+		sh.panes.groups[g].rect = sh.pane_pod_boxes[g] != nil ? sh.pane_pod_boxes[g].rect : {}
+		sh.pane_pod_boxes[g] = nil
+	}
+
 	// C8/C9/B7: Same-frame follow-bottom, reader-anchor preservation, 300ms glide, jump, and Scroll-to-Bottom button.
 	shell_sync_transcript_scroll(sh, store, now_s)
 
@@ -4064,6 +4097,44 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 
 	// S6-A A3/A5: Update multiline editor drag selection, time-based edge auto-scroll, and scroll-to-caret.
 	shell_update_editor_interactions(sh, store, now_s, advance_clock)
+
+	// D3: Persist live scroll positions for Changes (diffs & nav) and Files (tree & viewer) after
+	// layout, wheel easing, scrollbar drag, and selection edge-autoscroll have all updated `scroll.y`.
+	if sh.changes.diff_scroll_box != nil {
+		if len(sh.changes.range_key) > 0 {
+			sh.changes.saved_diff_scroll_y = sh.changes.diff_scroll_box.scroll.y
+			sh.changes.has_saved_diff_scroll = true
+			changes_set_owned_str(&sh.changes.saved_diff_scroll_range_key, sh.changes.range_key)
+			changes_set_owned_str(&sh.changes.saved_diff_scroll_picked, sh.changes.many_files_picked)
+		}
+		sh.changes.diff_scroll_box = nil
+	}
+	if sh.changes.nav_scroll_box != nil {
+		if len(sh.changes.range_key) > 0 {
+			sh.changes.saved_nav_scroll_y = sh.changes.nav_scroll_box.scroll.y
+			sh.changes.has_saved_nav_scroll = true
+			changes_set_owned_str(&sh.changes.saved_nav_scroll_range_key, sh.changes.range_key)
+		}
+		sh.changes.nav_scroll_box = nil
+	}
+	if sh.files_tree.tree_scroll_box != nil {
+		if store != nil && len(store.active_session_id) > 0 && len(store.files_path) > 0 {
+			sh.files_tree.saved_tree_scroll_y = sh.files_tree.tree_scroll_box.scroll.y
+			sh.files_tree.has_saved_tree_scroll = true
+			files_tree_set_owned_str(&sh.files_tree.saved_tree_scroll_session, store.active_session_id)
+			files_tree_set_owned_str(&sh.files_tree.saved_tree_scroll_root, store.files_path)
+		}
+		sh.files_tree.tree_scroll_box = nil
+	}
+	if sh.files_tree.viewer_scroll_box != nil {
+		if store != nil && len(store.active_session_id) > 0 && len(store.open_file_path) > 0 {
+			sh.files_tree.saved_viewer_scroll_y = sh.files_tree.viewer_scroll_box.scroll.y
+			sh.files_tree.has_saved_viewer_scroll = true
+			files_tree_set_owned_str(&sh.files_tree.saved_viewer_scroll_session, store.active_session_id)
+			files_tree_set_owned_str(&sh.files_tree.saved_viewer_scroll_path, store.open_file_path)
+		}
+		sh.files_tree.viewer_scroll_box = nil
+	}
 
 	// D1/D2: Re-sync mention popup after drag selection updates so creating a selection closes & hides
 	// the popup on the exact same frame (O(1) no-op when Composer state did not change).
@@ -4470,6 +4541,7 @@ build_pane_group_column :: proc(
 		sh.panes.active_group = g_idx
 	}
 	grp.rect = pod.rect
+	sh.pane_pod_boxes[g_idx] = pod
 
 	ui_push_parent(&sh.ui, pod)
 	vp_cur := panes_visible(&sh.panes, sh.win_w)
@@ -4479,7 +4551,7 @@ build_pane_group_column :: proc(
 	switch grp.active_tab {
 	case .Chat:             build_chat_pane(sh, store, now_s)
 	case .Changes:          build_changes_pane(sh, store, g_idx, live_pane_w, live_pane_h)
-	case .Files:            build_files_pane(sh, store, g_idx)
+	case .Files:            build_files_pane(sh, store, g_idx, live_pane_h)
 	case .Terminals:        build_terminals_pane(sh, store, g_idx)
 	case .Markdown:         build_markdown_pane(sh, store, g_idx)
 	case .Canvas:           build_canvas_pane(sh, store, g_idx)
@@ -5175,6 +5247,28 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 	if sh.changes.jump_active && (ev.phase == 1 || (ev.phase == 4 && (abs(ev.dy) > 0.001 || abs(ev.dx) > 0.001))) {
 		if !rect_is_empty(sh.changes.last_diff_scroll_rect) && rect_contains(sh.changes.last_diff_scroll_rect, p) && !ui_point_occluded(&sh.ui, p, LAYER_MAIN) {
 			changes_clear_jump(&sh.changes)
+		}
+	}
+
+	// D4: Pressing primary mouse anywhere inside a visible pane pod (including buttons, list rows,
+	// and scrollbars) makes it the active pane group without altering text-input focus, split divider
+	// dragging, tab bar dragging, or context menus. Ignored when covered by a menu, modal, dropdown, or toast.
+	if ev.phase == 1 && ev.button == 1 && store != nil && store.route_kind == .Coding_Session && !ui_point_occluded(&sh.ui, p, LAYER_MAIN) {
+		vp := panes_visible(&sh.panes, sh.win_w)
+		if vp.show_two {
+			div_r := sh.panes.divider.rect
+			on_divider := !rect_is_empty(div_r) && rect_contains(Rect{div_r.x0 - 3.0, div_r.y0, div_r.x1 + 3.0, div_r.y1}, p)
+			if !on_divider {
+				for g in 0 ..< 2 {
+					if !rect_is_empty(sh.panes.groups[g].rect) && rect_contains(sh.panes.groups[g].rect, p) {
+						if sh.panes.active_group != g {
+							sh.panes.active_group = g
+							sh.effects.dirty = true
+						}
+						break
+					}
+				}
+			}
 		}
 	}
 

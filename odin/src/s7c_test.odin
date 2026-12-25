@@ -2,8 +2,10 @@ package pi_odin
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:log"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import ime "ime"
 import proto "proto"
 import ui "ui"
@@ -1561,4 +1563,1024 @@ test_s7c_c17_expanded_random_fuzz :: proc(t: ^testing.T) {
 		testing.expectf(t, in_flight_left == 0, "C17 fuzz round %d end: %d requests still in-flight", round, in_flight_left)
 		testing.expectf(t, stuck_near_loading == 0, "C17 fuzz round %d end: %d near-viewport sections stuck Loading", round, stuck_near_loading)
 	}
+}
+
+// ============================================================================
+// S7 Closing Round (D1–D6) Verification Suite
+// ============================================================================
+
+@(private)
+s7d_find_changes_nav :: proc(v: ^View) -> ^ui.UI_Box {
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched == v.shell.ui.frame_index && (.Scroll_Y in b.flags) &&
+		   ui.rect_w(b.rect) > 208.0 && ui.rect_w(b.rect) < 216.0 {
+			return b
+		}
+	}
+	return nil
+}
+
+@(private)
+s7d_find_diff_line_rel_y :: proc(v: ^View, needle: string) -> (rel_y: f32, found: bool) {
+	sb := s7b_find_diff_scroll(v)
+	if sb == nil do return 0, false
+	best := f32(1e9)
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched != v.shell.ui.frame_index do continue
+		if b.text != needle do continue
+		if b.rect.x0 < sb.rect.x0 do continue
+		if b.rect.y0 < best {
+			best = b.rect.y0
+			found = true
+		}
+	}
+	if !found do return 0, false
+	return best - sb.rect.y0, true
+}
+
+@(private)
+s7d_build_added_file_patch :: proc(path: string, lines: []string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(0, len(lines) * 24 + 128, allocator)
+	fmt.sbprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", path, path, path, len(lines))
+	for ln in lines {
+		strings.write_byte(&b, '+')
+		strings.write_string(&b, ln)
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+// D1: Duplicate lines (empty lines / `}`) at the viewport top must NOT mismatch by line number
+// when lines are inserted above or in both prefix and suffix; holds for both Unified and Split.
+@(test)
+test_s7d_d1_duplicate_lines_anchor_matches_correctly :: proc(t: ^testing.T) {
+	for plat in ([?]proto.Platform_Kind{.MacOS, .Windows}) {
+		for lay in ([?]ui.Changes_Diff_Layout{.Unified, .Split}) {
+			eng, v, hs := s7b_setup_changes_view(plat, .En, 1200, 600)
+			defer s7a_teardown(eng, v, hs)
+
+			now := 2.0
+			ui.shell_set_changes_layout(&v.shell, lay)
+
+			// Build an added file where 1/3 of lines are `}` or "" interleaved with unique lines.
+			// Pattern per 3 lines: "fn_NNN() {", "}", "" -> every 3rd line is `}` or "".
+			base_lines := make([dynamic]string, 0, 180, context.temp_allocator)
+			for i in 0 ..< 60 {
+				append(&base_lines, fmt.tprintf("uniq_fn_%03d() {{", i))
+				append(&base_lines, "}")
+				append(&base_lines, "")
+			}
+
+			s7c_send_snap(v, 1, add = len(base_lines))
+			s7c_settle(v, &now)
+			idx := 0
+			cids, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", base_lines[:]))
+			}
+			s7c_settle(v, &now)
+
+			sb := s7b_find_diff_scroll(v)
+			testing.expect(t, sb != nil)
+			if sb == nil do continue
+
+			// Scroll so a `}` line (block 25, line index 76) is right at the sticky bottom!
+			// Each code row is 20dp; locate "uniq_fn_025() {" then scroll 20dp past it so `}` is at top!
+			sb.scroll.y = 1520.0
+			sb.scroll_target.y = 1520.0
+			s7c_settle(v, &now)
+			u25_y, ok_u25 := s7d_find_diff_line_rel_y(v, "uniq_fn_025() {")
+			testing.expect(t, ok_u25, "D1 setup: uniq_fn_025 should be visible")
+			if !ok_u25 do continue
+			// Shift so `uniq_fn_025() {` is 20dp ABOVE sticky bottom (32dp) -> `}` sits right at sticky bottom (32dp)!
+			sb.scroll.y = sb.scroll.y + (u25_y - 32.0) + 20.0
+			sb.scroll_target.y = sb.scroll.y
+			s7c_settle(v, &now)
+
+			u26_y_before, ok_u26_before := s7d_find_diff_line_rel_y(v, "uniq_fn_026() {")
+			testing.expect(t, ok_u26_before, "D1 setup: uniq_fn_026 should be visible right below `}` and blank line")
+			if !ok_u26_before do continue
+
+			// Case 1: Insert 10 lines (including `}` and blank) at the top of the file!
+			ins_lines := make([dynamic]string, 0, len(base_lines) + 10, context.temp_allocator)
+			for k in 0 ..< 10 {
+				if k % 3 == 1 {
+					append(&ins_lines, "}")
+				} else if k % 3 == 2 {
+					append(&ins_lines, "")
+				} else {
+					append(&ins_lines, fmt.tprintf("prepended_%d()", k))
+				}
+			}
+			for ln in base_lines do append(&ins_lines, ln)
+
+			s7c_send_replace(v, 1, add = len(ins_lines))
+			s7c_settle(v, &now, 1)
+			cids2, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids2 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", ins_lines[:]))
+			}
+			now += 0.02
+			_ = view_render_frame(v, now)
+
+			u26_y_after1, ok_u26_after1 := s7d_find_diff_line_rel_y(v, "uniq_fn_026() {")
+			testing.expect(t, ok_u26_after1, fmt.tprintf("D1 (%v/%v) prefix insert: uniq_fn_026 vanished from viewport!", plat, lay))
+			testing.expect(t, abs(u26_y_after1 - u26_y_before) < 2.0,
+				fmt.tprintf("D1 (%v/%v) prefix insert: uniq_fn_026 jumped from y=%.1f to y=%.1f", plat, lay, u26_y_before, u26_y_after1))
+
+			// Case 2: Middle-region edit (insert 6 lines above AND 6 lines below simultaneously) while top row is `}`!
+			mid_lines := make([dynamic]string, 0, len(ins_lines) + 12, context.temp_allocator)
+			for k in 0 ..< 6 do append(&mid_lines, fmt.tprintf("top_edit_%d()", k))
+			for ln in ins_lines do append(&mid_lines, ln)
+			for k in 0 ..< 6 do append(&mid_lines, fmt.tprintf("bot_edit_%d()", k))
+
+			s7c_send_replace(v, 1, add = len(mid_lines))
+			s7c_settle(v, &now, 1)
+			cids3, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids3 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", mid_lines[:]))
+			}
+			now += 0.02
+			_ = view_render_frame(v, now)
+
+			u26_y_after2, ok_u26_after2 := s7d_find_diff_line_rel_y(v, "uniq_fn_026() {")
+			testing.expect(t, ok_u26_after2, fmt.tprintf("D1 (%v/%v) middle edit: uniq_fn_026 vanished from viewport!", plat, lay))
+			testing.expect(t, abs(u26_y_after2 - u26_y_before) < 2.0,
+				fmt.tprintf("D1 (%v/%v) middle edit: uniq_fn_026 jumped from y=%.1f to y=%.1f", plat, lay, u26_y_before, u26_y_after2))
+
+			// Case 3: Deleted anchor row falls back to the nearest surviving row after it!
+			// Locate `uniq_fn_026() {` right at sticky bottom (32dp), then delete `uniq_fn_026() {`!
+			sb.scroll.y = sb.scroll.y + (u26_y_after2 - 32.0)
+			sb.scroll_target.y = sb.scroll.y
+			s7c_settle(v, &now)
+			u27_y_before, ok_u27_before := s7d_find_diff_line_rel_y(v, "uniq_fn_027() {")
+			testing.expect(t, ok_u27_before)
+			del_lines := make([dynamic]string, 0, len(mid_lines), context.temp_allocator)
+			for ln in mid_lines {
+				if ln == "uniq_fn_026() {" do continue
+				append(&del_lines, ln)
+			}
+			s7c_send_replace(v, 1, add = len(del_lines))
+			s7c_settle(v, &now, 1)
+			cids4, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids4 {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", del_lines[:]))
+			}
+			now += 0.02
+			_ = view_render_frame(v, now)
+			// Deleting `uniq_fn_026() {` shifts the surviving line immediately after it (`}`) to the anchor spot,
+			// so `uniq_fn_027() {` moves up by exactly 1 line (20dp), not jumping to another section!
+			u27_y_after, ok_u27_after := s7d_find_diff_line_rel_y(v, "uniq_fn_027() {")
+			testing.expect(t, ok_u27_after, "D1 deleted anchor: uniq_fn_027 must remain visible")
+			testing.expect(t, abs(u27_y_after - (u27_y_before - 20.0)) < 2.0,
+				fmt.tprintf("D1 (%v/%v) deleted anchor: expected uniq_fn_027 at y=%.1f, got %.1f", plat, lay, u27_y_before - 20.0, u27_y_after))
+
+			// Case 4: `@@` hunk row participates in D1 matching (ignoring hunk line numbers)!
+			pb_hunk1 := strings.builder_make(0, 4096, context.temp_allocator)
+			strings.write_string(&pb_hunk1, "diff --git a/src/f_000.odin b/src/f_000.odin\n--- a/src/f_000.odin\n+++ b/src/f_000.odin\n@@ -1,40 +1,40 @@ func_top\n")
+			for i in 0 ..< 40 do fmt.sbprintf(&pb_hunk1, "+h1_line_%02d\n", i)
+			strings.write_string(&pb_hunk1, "@@ -100,40 +100,40 @@ func_mid\n")
+			for i in 0 ..< 40 do fmt.sbprintf(&pb_hunk1, "+h2_line_%02d\n", i)
+			s7c_send_replace(v, 1, add = 80)
+			s7c_settle(v, &now, 1)
+			cids5, _ := s7b_collect_patch_calls(hs, idx)
+			idx = len(hs.transport_sends)
+			for c in cids5 do s7b_send_patch_result(v, c, strings.to_string(pb_hunk1))
+			s7c_settle(v, &now)
+
+			// Position `@@ -100,40 +100,40 @@ func_mid` right at sticky bottom (32dp).
+			sb.scroll.y = 850.0
+			sb.scroll_target.y = 850.0
+			s7c_settle(v, &now)
+			h2_y_before, ok_h2_before := s7d_find_diff_line_rel_y(v, "h2_line_00")
+			testing.expect(t, ok_h2_before)
+			if ok_h2_before {
+				// Shift so the `@@` hunk row (22dp above h2_line_00) sits right at sticky bottom (32dp).
+				sb.scroll.y = sb.scroll.y + (h2_y_before - 22.0 - 32.0)
+				sb.scroll_target.y = sb.scroll.y
+				s7c_settle(v, &now)
+				h2_y_pinned, ok_h2_p := s7d_find_diff_line_rel_y(v, "h2_line_00")
+				testing.expect(t, ok_h2_p)
+
+				// Insert 8 lines in hunk 1 AND change hunk 2 line numbers from 100 to 108!
+				pb_hunk2 := strings.builder_make(0, 4096, context.temp_allocator)
+				strings.write_string(&pb_hunk2, "diff --git a/src/f_000.odin b/src/f_000.odin\n--- a/src/f_000.odin\n+++ b/src/f_000.odin\n@@ -1,48 +1,48 @@ func_top\n")
+				for i in 0 ..< 8 do fmt.sbprintf(&pb_hunk2, "+h1_ins_%02d\n", i)
+				for i in 0 ..< 40 do fmt.sbprintf(&pb_hunk2, "+h1_line_%02d\n", i)
+				strings.write_string(&pb_hunk2, "@@ -108,40 +108,40 @@ func_mid\n")
+				for i in 0 ..< 40 do fmt.sbprintf(&pb_hunk2, "+h2_line_%02d\n", i)
+				s7c_send_replace(v, 1, add = 88)
+				s7c_settle(v, &now, 1)
+				cids6, _ := s7b_collect_patch_calls(hs, idx)
+				idx = len(hs.transport_sends)
+				for c in cids6 do s7b_send_patch_result(v, c, strings.to_string(pb_hunk2))
+				now += 0.02
+				_ = view_render_frame(v, now)
+
+				h2_y_after, ok_h2_a := s7d_find_diff_line_rel_y(v, "h2_line_00")
+				testing.expect(t, ok_h2_a, "D1 hunk anchor: h2_line_00 must stay visible")
+				testing.expect(t, abs(h2_y_after - h2_y_pinned) < 2.0,
+					fmt.tprintf("D1 (%v/%v) hunk anchor: h2_line_00 jumped from %.1f to %.1f", plat, lay, h2_y_pinned, h2_y_after))
+			}
+		}
+	}
+}
+
+// D2: `last_sticky_header_rect` and `last_diff_scroll_rect` must be empty on any frame where
+// Changes does not draw them (switching to Files, empty state, route switch), so Files text at the
+// same Y coordinate remains selectable.
+@(test)
+test_s7d_d2_sticky_header_rect_cleared_when_not_drawn :: proc(t: ^testing.T) {
+	for plat in ([?]proto.Platform_Kind{.MacOS, .Windows}) {
+		eng, v, hs := s7b_setup_changes_view(plat, .En, 1200, 600)
+		defer s7a_teardown(eng, v, hs)
+
+		now := 2.0
+		s7c_send_snap(v, 3, add = 80)
+		s7c_settle(v, &now)
+		_ = s7c_answer_all_patches(v, hs, 0, lines = 80)
+		s7c_settle(v, &now)
+
+		sb := s7b_find_diff_scroll(v)
+		testing.expect(t, sb != nil)
+		if sb == nil do continue
+		sb.scroll.y = 400.0
+		sb.scroll_target.y = 400.0
+		s7c_settle(v, &now)
+
+		sticky_r := v.shell.changes.last_sticky_header_rect
+		testing.expect(t, !ui.rect_is_empty(sticky_r), "D2 setup: sticky header rect must be active while scrolled in Changes")
+		testing.expect(t, !ui.rect_is_empty(v.shell.changes.last_diff_scroll_rect), "D2 setup: diff_scroll rect must be active")
+
+		// Click the sticky header path button to jump into Files pane (exact repro path).
+		path_btn: ^ui.UI_Box
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched == v.shell.ui.frame_index && b.role == .Button &&
+			   b.text == "src/f_000.odin" && b.rect.y0 >= sb.rect.y0 - 1.0 && b.rect.y1 <= sb.rect.y0 + 34.0 {
+				path_btn = b
+				break
+			}
+		}
+		testing.expect(t, path_btn != nil, "D2 setup: sticky header path button must exist")
+		if path_btn == nil do continue
+
+		mark := len(hs.transport_sends)
+		px := (path_btn.rect.x0 + path_btn.rect.x1) * 0.5
+		py := (path_btn.rect.y0 + path_btn.rect.y1) * 0.5
+		s7c_ptr(v, 1, px, py, now)
+		s7c_ptr(v, 2, px, py, now + 0.01)
+		now += 0.05
+		_ = view_render_frame(v, now)
+
+		// Deliver Files tree + multi-line file content so text fills the exact Y band where sticky_r was!
+		ft_sub := proto.store_topic_sub_id(&v.store, .Files_Tree)
+		if len(ft_sub) > 0 {
+			ft_snap := fmt.tprintf(`{{"kind":"snap","subId":"%s","topic":"files.tree","data":{{"session":"ses_1","path":"/repo","entries":[{{"name":"f_000.odin","path":"/repo/src/f_000.odin","kind":"file","size":800}}]}}}}`, ft_sub)
+			view_handle_transport_frame(v, transmute([]u8)ft_snap, true)
+		}
+		cid, _ := s7a_find_call_id(hs, "files.read", "/repo/src/f_000.odin", mark)
+		testing.expect(t, len(cid) > 0)
+		fb := strings.builder_make(0, 2048, context.temp_allocator)
+		for i in 0 ..< 40 {
+			fmt.sbprintf(&fb, "selectable_file_line_%02d := 12345\\n", i)
+		}
+		res := fmt.tprintf(`{{"kind":"result","callId":"%s","data":{{"path":"/repo/src/f_000.odin","content":"%s","size":1000,"binary":false,"truncated":false}}}}`, cid, strings.to_string(fb))
+		view_handle_transport_frame(v, transmute([]u8)res, true)
+		s7c_settle(v, &now, 2)
+
+		// Both Changes rects MUST be cleared now that Files is displayed!
+		testing.expect(t, ui.rect_is_empty(v.shell.changes.last_sticky_header_rect), "D2: last_sticky_header_rect must be empty on Files tab")
+		testing.expect(t, ui.rect_is_empty(v.shell.changes.last_diff_scroll_rect), "D2: last_diff_scroll_rect must be empty on Files tab")
+
+		// Drag-select in Files viewer right inside the Y range that used to hold the Changes sticky header!
+		viewer := s7b_find_files_viewer_box(v)
+		testing.expect(t, viewer != nil)
+		if viewer == nil do continue
+		drag_y := clamp((sticky_r.y0 + sticky_r.y1) * 0.5, viewer.rect.y0 + 36.0, viewer.rect.y1 - 10.0)
+		// If sticky_r overlaps viewer's top lines (typical: viewer top is 38+36=74, sticky_r is 38+36+36=110..142 -> exact overlap!)
+		if sticky_r.y0 >= viewer.rect.y0 + 30.0 && sticky_r.y1 <= viewer.rect.y1 {
+			drag_y = (sticky_r.y0 + sticky_r.y1) * 0.5
+		}
+		drag_x0 := viewer.rect.x0 + 50.0
+		drag_x1 := viewer.rect.x0 + 160.0
+		s7c_ptr(v, 1, drag_x0, drag_y, now + 0.05)
+		s7c_ptr(v, 0, drag_x1, drag_y, now + 0.06)
+		s7c_ptr(v, 2, drag_x1, drag_y, now + 0.07)
+		s7c_settle(v, &now, 1)
+
+		testing.expect(t, v.shell.selection.active && v.shell.selection.region == .File,
+			fmt.tprintf("D2 (%v): dragging in Files viewer at sticky header Y=%.1f must select text", plat, drag_y))
+
+		// Switch back to Changes and enter an empty state -> rects must also be empty!
+		ui.panes_open_tab(&v.shell.panes, .Changes, 1)
+		s7c_settle(v, &now, 1)
+		s7c_send_snap(v, 0)
+		s7c_settle(v, &now, 2)
+		testing.expect(t, ui.rect_is_empty(v.shell.changes.last_sticky_header_rect), "D2: sticky rect must be empty in Changes empty state")
+		testing.expect(t, ui.rect_is_empty(v.shell.changes.last_diff_scroll_rect), "D2: diff_scroll rect must be empty in Changes empty state")
+	}
+}
+
+// D3: Switching tabs (Changes <-> Files) must restore scroll positions on the VERY FIRST frame
+// for all 4 scrollers: Changes diffs (with D1 anchor on update), Changes left nav, Files tree, Files viewer;
+// while scope/commit/file/root/session changes still reset to 0.
+@(test)
+test_s7d_d3_tab_switch_preserves_scroll_positions :: proc(t: ^testing.T) {
+	for plat in ([?]proto.Platform_Kind{.MacOS, .Windows}) {
+		eng, v, hs := s7b_setup_changes_view(plat, .En, 1280, 640)
+		defer s7a_teardown(eng, v, hs)
+
+		now := 2.0
+		// Branch scope with 30 files -> both ##chg_nav_ and ##diff_scroll_ are tall and scrollable.
+		commits_extra := `,"commits":[{"id":"c1","short":"1111111","title":"Commit 1","author":"Dev","at":1766563200000},{"id":"c2","short":"2222222","title":"Commit 2","author":"Dev","at":1766563100000}]`
+		s7c_send_snap(v, 30, "branch", "main", "c1", commits_extra, add = 40)
+		idx := 0
+		s7c_settle(v, &now)
+		for _ in 0 ..< 4 {
+			idx = s7c_answer_all_patches(v, hs, idx, lines = 40)
+			s7c_settle(v, &now, 2)
+		}
+
+		sb := s7b_find_diff_scroll(v)
+		nav := s7d_find_changes_nav(v)
+		testing.expect(t, sb != nil && nav != nil)
+		if sb == nil || nav == nil do continue
+
+		sb.scroll.y = 1200.0
+		sb.scroll_target.y = 1200.0
+		nav.scroll.y = 260.0
+		nav.scroll_target.y = 260.0
+		s7c_settle(v, &now)
+		idx = s7c_answer_all_patches(v, hs, idx, lines = 40)
+		s7c_settle(v, &now)
+
+		diff_y_before := sb.scroll.y
+		nav_y_before := nav.scroll.y
+		testing.expect(t, diff_y_before > 1000.0 && nav_y_before > 200.0, "D3 setup: Changes diff & nav must be scrolled")
+
+		// Switch to Files tab -> let Changes boxes get pruned!
+		ui.panes_open_tab(&v.shell.panes, .Files, 1)
+		s7c_settle(v, &now, 2)
+
+		// Populate Files tree (60 items) + open file (120 lines), scroll both!
+		ft_sub := proto.store_topic_sub_id(&v.store, .Files_Tree)
+		if len(ft_sub) > 0 {
+			snap60 := s7b_make_files_snap(ft_sub, "/repo", 60)
+			view_handle_transport_frame(v, transmute([]u8)snap60, true)
+		}
+		mark := len(hs.transport_sends)
+		_ = ui.shell_request_file_read(&v.shell, &v.store, "/repo/file_000.odin")
+		flush_shell_effects(v)
+		fcid, _ := s7a_find_call_id(hs, "files.read", "/repo/file_000.odin", mark)
+		fb := strings.builder_make(0, 4096, context.temp_allocator)
+		for i in 0 ..< 120 {
+			fmt.sbprintf(&fb, "file_code_line_%03d := %d\\n", i, i)
+		}
+		fres := fmt.tprintf(`{{"kind":"result","callId":"%s","data":{{"path":"/repo/file_000.odin","content":"%s","size":3000,"binary":false,"truncated":false}}}}`, fcid, strings.to_string(fb))
+		view_handle_transport_frame(v, transmute([]u8)fres, true)
+		s7c_settle(v, &now, 2)
+
+		tree := s7b_find_files_tree_box(v)
+		viewer := s7b_find_files_viewer_box(v)
+		testing.expect(t, tree != nil && viewer != nil)
+		if tree == nil || viewer == nil do continue
+		tree.scroll.y = 700.0
+		tree.scroll_target.y = 700.0
+		viewer.scroll.y = 900.0
+		viewer.scroll_target.y = 900.0
+		s7c_settle(v, &now, 2)
+		tree_y_before := tree.scroll.y
+		viewer_y_before := viewer.scroll.y
+		testing.expect(t, tree_y_before > 600.0 && viewer_y_before > 800.0, "D3 setup: Files tree & viewer must be scrolled")
+
+		// Switch back to Changes and render ONE frame -> diff & nav MUST restore on frame 1!
+		ui.panes_open_tab(&v.shell.panes, .Changes, 1)
+		now += 0.02
+		v.dirty = true
+		_ = view_render_frame(v, now)
+
+		sb2 := s7b_find_diff_scroll(v)
+		nav2 := s7d_find_changes_nav(v)
+		testing.expect(t, sb2 != nil && nav2 != nil)
+		if sb2 != nil && nav2 != nil {
+			testing.expect(t, abs(sb2.scroll.y - diff_y_before) < 2.0,
+				fmt.tprintf("D3 (%v): Changes diff scroll lost on tab return (%.1f -> %.1f)", plat, diff_y_before, sb2.scroll.y))
+			testing.expect(t, abs(nav2.scroll.y - nav_y_before) < 2.0,
+				fmt.tprintf("D3 (%v): Changes nav scroll lost on tab return (%.1f -> %.1f)", plat, nav_y_before, nav2.scroll.y))
+		}
+		// Verify zero idle frames after restoring scroll positions!
+		for _ in 0 ..< 15 {
+			now += 0.05
+			if !view_render_frame(v, now) do break
+		}
+		testing.expect(t, !view_render_frame(v, now + 0.5), "D3: restored Changes scrollers must produce 0 idle frames")
+
+		// Test update-while-hidden: capture anchored file & top line, switch to Files, update anchored patch (+5 lines at top),
+		// switch back to Changes -> frame 1 must restore AND apply D1 anchor so top line stays at same Y!
+		if sb2 != nil && v.shell.changes.anchor.valid && v.shell.changes.anchor.row_kind == .Line {
+			anc_path := strings.clone(v.shell.changes.anchor.path, context.temp_allocator)
+			top_txt_raw, top_rel_before := s7c_top_diff_text(v)
+			top_txt := strings.clone(top_txt_raw, context.temp_allocator)
+			if len(top_txt) > 0 && strings.has_prefix(top_txt, "code_") {
+				ui.panes_open_tab(&v.shell.panes, .Files, 1)
+				s7c_settle(v, &now, 2)
+				// Simulate patch update arriving for the anchored file while Changes was hidden.
+				if pe, has_pe := &v.shell.changes.patches[anc_path]; has_pe {
+					pb_upd := strings.builder_make(0, 2048, context.temp_allocator)
+					fmt.sbprintf(&pb_upd, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,45 @@\n", anc_path, anc_path, anc_path, anc_path)
+					for k in 0 ..< 5 do fmt.sbprintf(&pb_upd, "+new_hidden_%d\n", k)
+					for k in 0 ..< 40 do fmt.sbprintf(&pb_upd, "+code_%d\n", k)
+					// Mark synthetic call_id matching pe's request identity so changes_handle_patch_result accepts it.
+					if len(pe.latest_call_id) > 0 do delete(pe.latest_call_id)
+					pe.latest_call_id = strings.clone("d3_hidden_upd")
+					ui.changes_handle_patch_result(&v.shell, &v.store, "d3_hidden_upd", "ses_1", anc_path, strings.to_string(pb_upd), false)
+					flush_shell_effects(v)
+				}
+				ui.panes_open_tab(&v.shell.panes, .Changes, 1)
+				now += 0.02
+				v.dirty = true
+				_ = view_render_frame(v, now)
+				top_rel_after, ok_top_after := s7d_find_diff_line_rel_y(v, top_txt)
+				testing.expect(t, ok_top_after && abs(top_rel_after - top_rel_before) < 2.0,
+					fmt.tprintf("D3 (%v): hidden diff update must restore + D1-anchor %q (%.1f -> %.1f)", plat, top_txt, top_rel_before, top_rel_after))
+			}
+		}
+
+		// Switch back to Files and render ONE frame -> tree & viewer MUST restore on frame 1!
+		ui.panes_open_tab(&v.shell.panes, .Files, 1)
+		now += 0.02
+		v.dirty = true
+		_ = view_render_frame(v, now)
+
+		tree2 := s7b_find_files_tree_box(v)
+		viewer2 := s7b_find_files_viewer_box(v)
+		testing.expect(t, tree2 != nil && viewer2 != nil)
+		if tree2 != nil && viewer2 != nil {
+			testing.expect(t, abs(tree2.scroll.y - tree_y_before) < 2.0,
+				fmt.tprintf("D3 (%v): Files tree scroll lost on tab return (%.1f -> %.1f)", plat, tree_y_before, tree2.scroll.y))
+			testing.expect(t, abs(viewer2.scroll.y - viewer_y_before) < 2.0,
+				fmt.tprintf("D3 (%v): Files viewer scroll lost on tab return (%.1f -> %.1f)", plat, viewer_y_before, viewer2.scroll.y))
+		}
+
+		// Opening ANOTHER file must still reset viewer to 0 while keeping tree at 700!
+		mark2 := len(hs.transport_sends)
+		_ = ui.shell_request_file_read(&v.shell, &v.store, "/repo/file_001.odin")
+		flush_shell_effects(v)
+		fcid2, _ := s7a_find_call_id(hs, "files.read", "/repo/file_001.odin", mark2)
+		fres2 := fmt.tprintf(`{{"kind":"result","callId":"%s","data":{{"path":"/repo/file_001.odin","content":"%s","size":3000,"binary":false,"truncated":false}}}}`, fcid2, strings.to_string(fb))
+		view_handle_transport_frame(v, transmute([]u8)fres2, true)
+		now += 0.02
+		_ = view_render_frame(v, now)
+		viewer3 := s7b_find_files_viewer_box(v)
+		testing.expect(t, viewer3 != nil && viewer3.scroll.y < 1.0, "D3: opening another file must reset viewer scroll to 0")
+
+		// Changing Files root folder must reset tree scroll to 0!
+		ui.shell_set_files_browse_path(&v.shell, &v.store, "/repo/sub")
+		flush_shell_effects(v)
+		s7c_settle(v, &now, 1)
+		ft_sub2 := proto.store_topic_sub_id(&v.store, .Files_Tree)
+		if len(ft_sub2) > 0 {
+			snap_sub := s7b_make_files_snap(ft_sub2, "/repo/sub", 60)
+			view_handle_transport_frame(v, transmute([]u8)snap_sub, true)
+		}
+		now += 0.02
+		_ = view_render_frame(v, now)
+		tree3 := s7b_find_files_tree_box(v)
+		testing.expect(t, tree3 != nil && tree3.scroll.y < 1.0, "D3: changing root folder must reset tree scroll to 0")
+
+		// Switching Changes scope must reset Changes diff scroll to 0!
+		ui.panes_open_tab(&v.shell.panes, .Changes, 1)
+		ui.shell_set_git_scope(&v.shell, &v.store, .Uncommitted)
+		flush_shell_effects(v)
+		s7c_send_snap(v, 10, "uncommitted", "HEAD", "working", add = 40)
+		now += 0.02
+		_ = view_render_frame(v, now)
+		sb3 := s7b_find_diff_scroll(v)
+		testing.expect(t, sb3 != nil && sb3.scroll.y < 1.0, "D3: switching scope must reset Changes diff scroll to 0")
+	}
+}
+
+// D4: Pressing mouse anywhere inside a visible pane (buttons, file list rows, scrollbars) must
+// make it the active pane group without changing Composer focus; occluded overlays must not activate it.
+@(test)
+test_s7d_d4_clicking_inside_pane_activates_pane_group :: proc(t: ^testing.T) {
+	for plat in ([?]proto.Platform_Kind{.MacOS, .Windows}) {
+		eng, v, hs := s7b_setup_changes_view(plat, .En, 1280, 640)
+		defer s7a_teardown(eng, v, hs)
+
+		// Configure real 2-pane split: Group 0 = Chat, Group 1 = Changes!
+		v.shell.panes.split_count = 2
+		clear(&v.shell.panes.groups[0].tabs)
+		append(&v.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
+		v.shell.panes.groups[0].active_tab = .Chat
+		clear(&v.shell.panes.groups[1].tabs)
+		append(&v.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes, ui.Pane_Kind.Files)
+		v.shell.panes.groups[1].active_tab = .Changes
+		v.shell.panes.active_group = 0
+		v.shell.composer_focused = true
+		sync_subscriptions(v)
+
+		now := 2.0
+		s7c_send_snap(v, 8, add = 60)
+		s7c_settle(v, &now)
+		_ = s7c_answer_all_patches(v, hs, 0, lines = 60)
+		s7c_settle(v, &now)
+
+		testing.expect_value(t, v.shell.panes.active_group, 0)
+		testing.expect(t, v.shell.composer_focused, "D4 setup: Composer must be focused")
+
+		// 1. Click a file row button in Changes' summary list (inside group 1).
+		file_row_btn: ^ui.UI_Box
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched == v.shell.ui.frame_index && b.role == .Button && b.aria.label == "src/f_001.odin" {
+				file_row_btn = b
+				break
+			}
+		}
+		testing.expect(t, file_row_btn != nil, "D4 setup: summary file row button must exist")
+		if file_row_btn == nil do continue
+
+		rx := (file_row_btn.rect.x0 + file_row_btn.rect.x1) * 0.5
+		ry := (file_row_btn.rect.y0 + file_row_btn.rect.y1) * 0.5
+		s7c_ptr(v, 1, rx, ry, now)
+		s7c_ptr(v, 2, rx, ry, now + 0.01)
+		now += 0.05
+		_ = view_render_frame(v, now)
+
+		testing.expect_value(t, v.shell.panes.active_group, 1)
+		testing.expect(t, v.shell.composer_focused, "D4: clicking in Changes must NOT steal Composer focus")
+
+		// Now PageDown must scroll Changes!
+		sb := s7b_find_diff_scroll(v)
+		testing.expect(t, sb != nil)
+		if sb == nil do continue
+		y_before := sb.scroll.y
+		_ = view_handle_key(v, Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(plat, .Page_Down)})
+		testing.expect(t, sb.scroll.y > y_before + 50.0,
+			fmt.tprintf("D4 (%v): PageDown after clicking file row must scroll Changes (%.0f -> %.0f)", plat, y_before, sb.scroll.y))
+
+		// 2. Press on Changes scrollbar track when group 0 is active -> activates group 1!
+		v.shell.panes.active_group = 0
+		s7c_settle(v, &now, 1)
+		sbar_x := sb.rect.x1 - 4.0
+		sbar_y := (sb.rect.y0 + sb.rect.y1) * 0.5
+		s7c_ptr(v, 1, sbar_x, sbar_y, now)
+		s7c_ptr(v, 2, sbar_x, sbar_y, now + 0.01)
+		now += 0.05
+		_ = view_render_frame(v, now)
+		testing.expect_value(t, v.shell.panes.active_group, 1)
+
+		// 3. When occluded by a context menu, pressing inside group 1 must NOT switch active_group!
+		v.shell.panes.active_group = 0
+		ui.menu_open_quick(&v.shell.menu, ui.Vec2{200, 200}, v.shell.win_w, v.shell.win_h, now, v.shell.theme.id, v.shell.backdrop, v.shell.rail_collapsed, &v.shell.catalog, &v.shell.i18n)
+		s7c_settle(v, &now, 1)
+		testing.expect(t, v.shell.menu.open)
+		s7c_ptr(v, 1, sbar_x - 40.0, sbar_y, now)
+		s7c_ptr(v, 2, sbar_x - 40.0, sbar_y, now + 0.01)
+		now += 0.05
+		_ = view_render_frame(v, now)
+		testing.expect_value(t, v.shell.panes.active_group, 0)
+
+		// 4. When occluded by a Toast overlapping pane 1, pressing on the Toast must NOT switch active_group!
+		v.shell.panes.active_group = 0
+		ui.shell_show_toast(&v.shell, "Toast covering pane seam for D4 check", now)
+		s7c_settle(v, &now, 1)
+		toast_box: ^ui.UI_Box
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched == v.shell.ui.frame_index && b.role == .Status && !ui.rect_is_empty(b.rect) {
+				toast_box = b
+				break
+			}
+		}
+		if toast_box != nil && toast_box.rect.x1 > v.shell.panes.groups[1].rect.x0 + 4.0 {
+			tx := min(toast_box.rect.x1 - 4.0, (max(toast_box.rect.x0, v.shell.panes.groups[1].rect.x0) + toast_box.rect.x1) * 0.5)
+			ty := (toast_box.rect.y0 + toast_box.rect.y1) * 0.5
+			s7c_ptr(v, 1, tx, ty, now)
+			s7c_ptr(v, 2, tx, ty, now + 0.01)
+			now += 0.05
+			_ = view_render_frame(v, now)
+			testing.expect_value(t, v.shell.panes.active_group, 0)
+		}
+
+		// 5. Right-click inside pane 1 still opens context menu without breaking!
+		_ = view_handle_pointer(v, Pointer_Event{
+			struct_size   = size_of(Pointer_Event),
+			phase         = 1,
+			button        = 2,
+			x             = sbar_x - 40.0,
+			y             = sbar_y,
+			click_count   = 1,
+			timestamp_sec = now + 0.05,
+		})
+		testing.expect(t, v.shell.menu.open, "D4: right-click inside pane must still open context menu")
+	}
+}
+
+// D5: When the file currently being read disappears from git_changed_files (committed or reverted),
+// the first surviving file after it is pinned to the top of the viewport; if none remain after it,
+// scroll goes to the bottom.
+@(test)
+test_s7d_d5_disappeared_file_pins_next_surviving_file_to_top :: proc(t: ^testing.T) {
+	for plat in ([?]proto.Platform_Kind{.MacOS, .Windows}) {
+		eng, v, hs := s7b_setup_changes_view(plat, .En, 1200, 600)
+		defer s7a_teardown(eng, v, hs)
+
+		now := 2.0
+		s7c_send_snap(v, 6, add = 40)
+		idx := 0
+		s7c_settle(v, &now)
+		for y := f32(0); y <= 6000; y += 500 {
+			sb := s7b_find_diff_scroll(v)
+			sb.scroll.y = y
+			sb.scroll_target.y = y
+			s7c_settle(v, &now, 2)
+			n := len(hs.transport_sends)
+			cids, paths := s7b_collect_patch_calls(hs, idx)
+			idx = n
+			for c, i in cids {
+				// Distinct line prefix per file so we can verify exact top visible line of f_004!
+				s7b_send_patch_result(v, c, s7b_make_simple_patch(paths[i], 40, paths[i]))
+			}
+		}
+
+		sb := s7b_find_diff_scroll(v)
+		testing.expect(t, sb != nil)
+		if sb == nil do continue
+
+		// Scroll into the middle of f_003 (4th file, ~350dp below its header).
+		ui.changes_jump_to_file(&v.shell, &v.store, "src/f_003.odin")
+		s7c_settle(v, &now)
+		ui.changes_clear_jump(&v.shell.changes)
+		sb.scroll.y += 350.0
+		sb.scroll_target.y = sb.scroll.y
+		s7c_settle(v, &now)
+
+		// Remove f_003 via replace_git -> leaves [f_000, f_001, f_002, f_004, f_005].
+		send_subset :: proc(v: ^View, paths: []string) {
+			b := strings.builder_make(0, 1024, context.temp_allocator)
+			sid := proto.store_topic_sub_id(&v.store, .Git_Status)
+			fmt.sbprintf(&b, `{{"kind":"ops","subId":"%s","ops":[{{"op":"replace_git","rev":2,"scope":"uncommitted","machine":"m1","root":"/repo","range":{{"from":"HEAD","to":"working"}},"branch":"feat/s7c","baseBranch":"main","changedFiles":[`, sid)
+			for p, i in paths {
+				if i > 0 do strings.write_byte(&b, ',')
+				fmt.sbprintf(&b, `{{"path":"%s","status":"modified","additions":40,"deletions":0}}`, p)
+			}
+			strings.write_string(&b, `]}]}`)
+			raw := strings.to_string(b)
+			view_handle_transport_frame(v, transmute([]u8)raw, true)
+		}
+
+		send_subset(v, []string{"src/f_000.odin", "src/f_001.odin", "src/f_002.odin", "src/f_004.odin", "src/f_005.odin"})
+		now += 0.02
+		_ = view_render_frame(v, now)
+
+		// f_004 MUST sit right at the top of diff_scroll (NOT scrolled past its header into line 17)!
+		testing.expect_value(t, v.shell.changes.sticky_section_path, "")
+		f4_l0_y, ok_f4_l0 := s7d_find_diff_line_rel_y(v, "src/f_004.odin_0")
+		testing.expect(t, ok_f4_l0, fmt.tprintf("D5 (%v): first line of f_004 must be visible at viewport top (not scrolled into middle!)", plat))
+		if ok_f4_l0 {
+			// Header (32dp) + hunk (22dp) = 54dp -> first line sits right around 54dp!
+			testing.expect(t, f4_l0_y >= 50.0 && f4_l0_y <= 60.0,
+				fmt.tprintf("D5 (%v): expected f_004 line 0 around y=54dp, got y=%.1f (scroll=%.1f)", plat, f4_l0_y, sb.scroll.y))
+		}
+
+		// Now scroll into the middle of the LAST file (f_005) and remove f_005 -> must land at the bottom!
+		ui.changes_jump_to_file(&v.shell, &v.store, "src/f_005.odin")
+		s7c_settle(v, &now)
+		ui.changes_clear_jump(&v.shell.changes)
+		sb.scroll.y += 200.0
+		sb.scroll_target.y = sb.scroll.y
+		s7c_settle(v, &now)
+
+		send_subset(v, []string{"src/f_000.odin", "src/f_001.odin", "src/f_002.odin", "src/f_004.odin"})
+		now += 0.02
+		_ = view_render_frame(v, now)
+
+		max_sy := max(0.0, sb.view_bounds.y - ui.rect_h(sb.rect))
+		testing.expect(t, abs(sb.scroll.y - max_sy) < 2.0,
+			fmt.tprintf("D5 (%v): removing last file must land at bottom (scroll=%.1f, max=%.1f)", plat, sb.scroll.y, max_sy))
+	}
+}
+
+// D6: Randomized D1 anchor stability test — 500 Unified + 500 Split iterations (both platforms).
+// ~1/3 of lines are empty lines or `}`; each step applies 1–3 random insertions/deletions of 1–6 lines.
+// Verification rule:
+//   Let `top_idx` be the anchored top row in the patch and `first_uniq_idx >= top_idx` be the first
+//   unique-content row at or below the top.
+//   - When `first_uniq_idx` is not deleted and the scroll is not clamped against viewport top/bottom:
+//     * If NO edits fell inside `[top_idx, first_uniq_idx]` (so the 0..k visible lines above
+//       `first_uniq_idx` were untouched), `first_uniq_idx` MUST move by <= 1 row (<= 20dp).
+//     * If `band_edits` lines were inserted or deleted inside `[top_idx, first_uniq_idx]` itself,
+//       `first_uniq_idx` may shift by at most `(band_edits + 1) * 20dp`.
+@(test)
+test_s7d_d6_d1_random_edits_anchor_stability :: proc(t: ^testing.T) {
+	rng: u64 = 0x57d6_a11c_0de5_9876
+	next_u32 :: proc(state: ^u64) -> u32 {
+		x := state^
+		x ~= x << 13
+		x ~= x >> 7
+		x ~= x << 17
+		state^ = x
+		return u32(x & 0xffff_ffff)
+	}
+
+	layouts := [2]ui.Changes_Diff_Layout{.Unified, .Split}
+	plats := [2]proto.Platform_Kind{.MacOS, .Windows}
+
+	for lay, li in layouts {
+		plat := plats[li]
+		eng, v, hs := s7b_setup_changes_view(plat, .En, 1200, 600)
+		defer s7a_teardown(eng, v, hs)
+
+		now := 2.0
+		ui.shell_set_changes_layout(&v.shell, lay)
+
+		// Maintain a dynamic line buffer where ~1/3 are `""` or `"}"` and ~2/3 are unique `u_<id>`.
+		lines := make([dynamic]string, 0, 200)
+		defer {
+			for s in lines do delete(s)
+			delete(lines)
+		}
+		next_uid := 1
+		make_line :: proc(rng: ^u64, uid: ^int) -> string {
+			r := next_u32(rng) % 6
+			if r == 0 do return strings.clone("")
+			if r == 1 do return strings.clone("}")
+			id := uid^
+			uid^ += 1
+			return fmt.aprintf("u_%06d := %d", id, id)
+		}
+		for _ in 0 ..< 140 {
+			append(&lines, make_line(&rng, &next_uid))
+		}
+
+		s7c_send_snap(v, 1, add = len(lines))
+		s7c_settle(v, &now)
+		send_idx := 0
+		c0, _ := s7b_collect_patch_calls(hs, send_idx)
+		send_idx = len(hs.transport_sends)
+		for c in c0 {
+			s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", lines[:]))
+		}
+		s7c_settle(v, &now, 2)
+
+		sb := s7b_find_diff_scroll(v)
+		testing.expect(t, sb != nil)
+		if sb == nil do continue
+
+		checked_steps := 0
+		for step in 0 ..< 500 {
+			// Pick a mid-file scroll position safely away from top/bottom clamp boundaries.
+			max_sy := max(0.0, sb.view_bounds.y - ui.rect_h(sb.rect))
+			if max_sy < 400.0 do break
+			min_pick := f32(220.0)
+			max_pick := max(min_pick + 20.0, max_sy - 220.0)
+			pick_y := min_pick + f32(next_u32(&rng) % u32(max(1, int(max_pick - min_pick))))
+			sb.scroll.y = pick_y
+			sb.scroll_target.y = pick_y
+			v.dirty = true
+			now += 0.02
+			_ = view_render_frame(v, now)
+
+			if !v.shell.changes.anchor.valid || v.shell.changes.anchor.row_kind != .Line do continue
+			top_line_idx := int(v.shell.changes.anchor.patch_row_idx) - 1 // row 0 is `@@`
+			if top_line_idx < 0 || top_line_idx >= len(lines) do continue
+
+			// Locate the first unique-content line at or below `top_line_idx`.
+			first_uniq_idx := -1
+			for k := top_line_idx; k < len(lines) && k < top_line_idx + 12; k += 1 {
+				if strings.has_prefix(lines[k], "u_") {
+					first_uniq_idx = k
+					break
+				}
+			}
+			if first_uniq_idx < 0 do continue
+			uniq_str := strings.clone(lines[first_uniq_idx], context.temp_allocator)
+			rel_y_before, ok_before := s7d_find_diff_line_rel_y(v, uniq_str)
+			if !ok_before do continue
+
+			// Apply 1–3 random insertions/deletions of 1–6 lines each, tracking edits inside `[top_line_idx, first_uniq_idx]`.
+			n_edits := 1 + int(next_u32(&rng) % 3)
+			cur_top := top_line_idx
+			cur_uniq := first_uniq_idx
+			uniq_deleted := false
+			band_edits := 0
+
+			for _ in 0 ..< n_edits {
+				do_insert := (next_u32(&rng) % 2) == 0
+				if len(lines) < 90 do do_insert = true
+				if len(lines) > 190 do do_insert = false
+				cnt := 1 + int(next_u32(&rng) % 6)
+				if do_insert {
+					pos := int(next_u32(&rng) % u32(len(lines) + 1))
+					if pos <= cur_top {
+						cur_top += cnt
+						if !uniq_deleted do cur_uniq += cnt
+					} else if !uniq_deleted && pos <= cur_uniq {
+						band_edits += cnt
+						cur_uniq += cnt
+					}
+					for _ in 0 ..< cnt {
+						inject_at(&lines, pos, make_line(&rng, &next_uid))
+					}
+				} else {
+					if len(lines) <= cnt + 20 do continue
+					pos := int(next_u32(&rng) % u32(len(lines) - cnt))
+					del_end := pos + cnt
+					if !uniq_deleted && pos <= cur_uniq && cur_uniq < del_end {
+						uniq_deleted = true
+					} else if !uniq_deleted {
+						// Count deleted lines overlapping `[cur_top, cur_uniq]`
+						ov_lo := max(pos, cur_top)
+						ov_hi := min(del_end, cur_uniq + 1)
+						if ov_hi > ov_lo {
+							band_edits += (ov_hi - ov_lo)
+						}
+						if del_end <= cur_top {
+							cur_top -= cnt
+							cur_uniq -= cnt
+						} else if pos < cur_top {
+							cur_top = pos
+							cur_uniq -= cnt
+						} else if pos < cur_uniq {
+							cur_uniq -= cnt
+						}
+					}
+					for _ in 0 ..< cnt {
+						delete(lines[pos])
+						ordered_remove(&lines, pos)
+					}
+				}
+			}
+
+			// Deliver updated diff via real replace_git + git.patch result flow.
+			s7c_send_replace(v, 1, add = len(lines))
+			now += 0.02
+			v.dirty = true
+			_ = view_render_frame(v, now)
+			cids, _ := s7b_collect_patch_calls(hs, send_idx)
+			send_idx = len(hs.transport_sends)
+			for c in cids {
+				s7b_send_patch_result(v, c, s7d_build_added_file_patch("src/f_000.odin", lines[:]))
+			}
+			now += 0.02
+			_ = view_render_frame(v, now)
+
+			if !uniq_deleted {
+				new_max_sy := max(0.0, sb.view_bounds.y - ui.rect_h(sb.rect))
+				not_clamped := sb.scroll.y > 1.0 && sb.scroll.y < new_max_sy - 1.0
+				if not_clamped {
+					rel_y_after, ok_after := s7d_find_diff_line_rel_y(v, uniq_str)
+					tol := f32(band_edits + 1) * ui.CHANGES_CODE_ROW_H_DP + 1.0
+					testing.expectf(t, ok_after,
+						"D6 (%v) step %d: unique line %q vanished (band_edits=%d, scroll=%.1f)",
+						lay, step, uniq_str, band_edits, sb.scroll.y)
+					if ok_after {
+						drift := abs(rel_y_after - rel_y_before)
+						testing.expectf(t, drift <= tol,
+							"D6 (%v) step %d: unique line %q drifted by %.1fdp > tol %.1fdp (before=%.1f, after=%.1f, band_edits=%d)",
+							lay, step, uniq_str, drift, tol, rel_y_before, rel_y_after, band_edits)
+					}
+					checked_steps += 1
+				}
+			}
+
+			if len(hs.transport_sends) > 128 {
+				for s in hs.transport_sends do delete(s)
+				clear(&hs.transport_sends)
+				send_idx = 0
+			}
+			free_all(context.temp_allocator)
+		}
+		testing.expectf(t, checked_steps >= 400, "D6 (%v): expected >= 400 verified random edit steps, got %d", lay, checked_steps)
+	}
+}
+
+// D6: 50,000-line ALL-WRAPPED diff single-update latency & correctness benchmark.
+// Every single one of the 50,000 lines wraps into >= 2 visual rows (~100,000 visual rows),
+// with edits at both ends so the middle-region anchor mapping runs over the full 50,000 rows.
+@(test)
+test_s7d_d6_50k_wrapped_diff_update_benchmark :: proc(t: ^testing.T) {
+	eng, v, hs := s7b_setup_changes_view(.MacOS, .En, 900, 600)
+	defer s7a_teardown(eng, v, hs)
+
+	N_LINES :: 50_000
+	// ~130 chars per line -> wraps into 2 visual lines in a 900dp pane (code_avail_w ~ 540dp).
+	pad_tail := " alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa_lambda_mu_nu_xi_omicron_pi_rho_sigma_tau_upsilon"
+
+	build_50k_patch :: proc(ins_top, ins_bot: int, tail: string) -> string {
+		total := N_LINES + ins_top + ins_bot
+		b := strings.builder_make(0, total * 130 + 256)
+		fmt.sbprintf(&b, "diff --git a/src/f_000.odin b/src/f_000.odin\nnew file mode 100644\n--- /dev/null\n+++ b/src/f_000.odin\n@@ -0,0 +1,%d @@\n", total)
+		for i in 0 ..< ins_top {
+			fmt.sbprintf(&b, "+top_inserted_wrapped_%05d%s\n", i, tail)
+		}
+		for i in 0 ..< N_LINES {
+			if i % 3 == 1 {
+				fmt.sbprintf(&b, "+}} // repeated_wrapped_brace_comment_filler%s\n", tail)
+			} else if i % 3 == 2 {
+				fmt.sbprintf(&b, "+// repeated_wrapped_blank_separator_line_filler%s\n", tail)
+			} else {
+				fmt.sbprintf(&b, "+wline_%05d%s\n", i, tail)
+			}
+		}
+		for i in 0 ..< ins_bot {
+			fmt.sbprintf(&b, "+bot_inserted_wrapped_%05d%s\n", i, tail)
+		}
+		return strings.to_string(b)
+	}
+
+	patch_v1 := build_50k_patch(0, 0, pad_tail)
+	defer delete(patch_v1)
+	patch_v2 := build_50k_patch(5, 5, pad_tail)
+	defer delete(patch_v2)
+
+	now := 2.0
+	ui.changes_set_opened(&v.shell, "src/f_000.odin", true)
+	s7c_send_snap(v, 1, add = N_LINES)
+	v.shell.changes.large_shown[strings.clone("src/f_000.odin")] = true
+	s7c_settle(v, &now)
+
+	send_idx := 0
+	c0, _ := s7b_collect_patch_calls(hs, send_idx)
+	send_idx = len(hs.transport_sends)
+	for c in c0 {
+		s7b_send_patch_result(v, c, patch_v1)
+	}
+	now += 0.02
+	_ = view_render_frame(v, now)
+
+	wc := v.shell.changes.section_wraps["src/f_000.odin"]
+	testing.expectf(t, len(wc.rows) >= 2 * N_LINES,
+		"D6 50k: expected all 50,000 lines to wrap (>= 100,000 visual rows), got %d", len(wc.rows))
+
+	// Scroll to the middle (~line 25,000, on a repeated brace line!) so D1 runs its middle-region matcher.
+	sb := s7b_find_diff_scroll(v)
+	testing.expect(t, sb != nil)
+	if sb == nil do return
+	mid_row := 25_000
+	mid_vri := 0
+	for vr, vri in wc.rows {
+		if vr.kind == .Line && int(vr.patch_row_idx) == mid_row {
+			mid_vri = vri
+			break
+		}
+	}
+	sb.scroll.y = wc.y_offsets[mid_vri] + 80.0
+	sb.scroll_target.y = sb.scroll.y
+	v.dirty = true
+	now += 0.02
+	_ = view_render_frame(v, now)
+	// Step 1 row further so the repeated `}` line right after wline_24999 is anchored at top!
+	top_anchor_before := int(v.shell.changes.anchor.patch_row_idx)
+	scroll_before := sb.scroll.y
+
+	// Trigger update via replace_git, then time the FULL update (changes_handle_patch_result + D1 map + re-wrap + render frame)!
+	s7c_send_replace(v, 1, add = N_LINES + 10)
+	now += 0.02
+	v.dirty = true
+	_ = view_render_frame(v, now)
+	c1, _ := s7b_collect_patch_calls(hs, send_idx)
+	testing.expect(t, len(c1) == 1)
+
+	t0 := time.tick_now()
+	for c in c1 {
+		ui.changes_handle_patch_result(&v.shell, &v.store, c, "ses_1", "src/f_000.odin", patch_v2, false)
+	}
+	flush_shell_effects(v)
+	t_after_patch := time.tick_now()
+	now += 0.02
+	_ = view_render_frame(v, now)
+	t_after_render := time.tick_now()
+
+	handle_ms := time.duration_milliseconds(time.tick_diff(t0, t_after_patch))
+	render_ms := time.duration_milliseconds(time.tick_diff(t_after_patch, t_after_render))
+	total_ms := time.duration_milliseconds(time.tick_diff(t0, t_after_render))
+	wc2 := v.shell.changes.section_wraps["src/f_000.odin"]
+	log.infof("D6 50k wrapped diff update: handle+D1_map=%.2f ms, rewrap+render=%.2f ms, total=%.2f ms (visual_rows=%d)",
+		handle_ms, render_ms, total_ms, len(wc2.rows))
+
+	// Verify exact shift: +5 wrapped lines inserted above -> anchor patch_row_idx increased by 5,
+	// and scroll.y shifted by the exact height of those 5 inserted wrapped lines!
+	top_anchor_after := int(v.shell.changes.anchor.patch_row_idx)
+	testing.expect_value(t, top_anchor_after, top_anchor_before + 5)
+	ins_visual_rows := len(wc2.rows) - len(wc.rows)
+	expected_shift := f32(ins_visual_rows / 2) * ui.CHANGES_CODE_ROW_H_DP // 5 inserted at top, 5 at bottom (identical wrap width)
+	testing.expectf(t, abs((sb.scroll.y - scroll_before) - expected_shift) < 2.0,
+		"D6 50k: expected scroll shift +%.1fdp for 5 wrapped lines above, got %.1fdp", expected_shift, sb.scroll.y - scroll_before)
+
+	// Verify bounded UI_Box count and 0 idle frames after settling!
+	live_boxes := 0
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched == v.shell.ui.frame_index do live_boxes += 1
+	}
+	testing.expectf(t, live_boxes < 700, "D6 50k: live UI_Box count %d >= 700", live_boxes)
+	for _ in 0 ..< 15 {
+		now += 0.05
+		if !view_render_frame(v, now) do break
+	}
+	testing.expect(t, !view_render_frame(v, now + 0.5), "D6 50k: must produce 0 idle frames after settling")
 }

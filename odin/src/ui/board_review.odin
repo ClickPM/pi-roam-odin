@@ -85,11 +85,23 @@ Files_Tree_State :: struct {
 	flat_recompute_cnt: u64,
 
 	// A7: Link lookup (`files.info`) — latest click wins, discarded on session switch.
-	link_call_id:       string, // owned
-	link_session_id:    string, // owned
-	link_path:          string, // owned
-	link_error:         string, // owned
-	link_failed:        bool,
+	link_call_id:               string, // owned
+	link_session_id:            string, // owned
+	link_path:                  string, // owned
+	link_error:                 string, // owned
+	link_failed:                bool,
+
+	// D3: Saved scroll positions restored on first frame when scrollers reappear (bound to session/root/file)
+	saved_tree_scroll_y:        f32,
+	has_saved_tree_scroll:      bool,
+	saved_tree_scroll_session:  string, // owned
+	saved_tree_scroll_root:     string, // owned
+	saved_viewer_scroll_y:      f32,
+	has_saved_viewer_scroll:    bool,
+	saved_viewer_scroll_session: string, // owned
+	saved_viewer_scroll_path:   string, // owned
+	tree_scroll_box:            ^UI_Box, // frame-only pointer synced after ui_layout
+	viewer_scroll_box:          ^UI_Box, // frame-only pointer synced after ui_layout
 }
 
 @(private)
@@ -142,6 +154,20 @@ files_tree_clear_link :: proc(ft: ^Files_Tree_State) {
 	ft.link_failed = false
 }
 
+files_tree_clear_saved_tree_scroll :: proc(ft: ^Files_Tree_State) {
+	ft.saved_tree_scroll_y = 0
+	ft.has_saved_tree_scroll = false
+	files_tree_set_owned_str(&ft.saved_tree_scroll_session, "")
+	files_tree_set_owned_str(&ft.saved_tree_scroll_root, "")
+}
+
+files_tree_clear_saved_viewer_scroll :: proc(ft: ^Files_Tree_State) {
+	ft.saved_viewer_scroll_y = 0
+	ft.has_saved_viewer_scroll = false
+	files_tree_set_owned_str(&ft.saved_viewer_scroll_session, "")
+	files_tree_set_owned_str(&ft.saved_viewer_scroll_path, "")
+}
+
 files_tree_clear :: proc(ft: ^Files_Tree_State) {
 	if len(ft.session_id) > 0 {
 		delete(ft.session_id)
@@ -165,6 +191,10 @@ files_tree_clear :: proc(ft: ^Files_Tree_State) {
 	ft.flat_tree_version = 0
 	ft.tree_version += 1
 	files_tree_clear_link(ft)
+	files_tree_clear_saved_tree_scroll(ft)
+	files_tree_clear_saved_viewer_scroll(ft)
+	ft.tree_scroll_box = nil
+	ft.viewer_scroll_box = nil
 }
 
 files_tree_destroy :: proc(ft: ^Files_Tree_State) {
@@ -542,7 +572,7 @@ files_tree_sync_flat :: proc(ft: ^Files_Tree_State, store: ^proto.Stream_Store) 
 	ft.flat_recompute_cnt += 1
 }
 
-build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
+build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int, pane_h: f32 = 0) {
 	classic_target := len(store.active_session_id) > 0 ? proto.route_session_side(store.active_session_id, "pi.files.pane") : proto.route_home()
 	ft_status := proto.store_topic_status(store, .Files_Tree)
 	ft_error := proto.store_topic_error(store, .Files_Tree)
@@ -815,6 +845,24 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 	tree.style.gap = FILES_TREE_ROW_GAP_DP
 	tree.style.edge_fade = {0.0, 14.0, 0.0, 14.0}
 	_ = ui_signal_from_box(&sh.ui, tree)
+	// D3: Restore tree scroll on the first frame it reappears for the same session & root folder;
+	// reset to 0 if root folder changed while tree stayed mounted.
+	if len(store.active_session_id) > 0 && len(store.files_path) > 0 {
+		if tree.first_frame_touched == sh.ui.frame_index {
+			if sh.files_tree.has_saved_tree_scroll &&
+			   sh.files_tree.saved_tree_scroll_session == store.active_session_id &&
+			   sh.files_tree.saved_tree_scroll_root == store.files_path {
+				tree.scroll.y = sh.files_tree.saved_tree_scroll_y
+				tree.scroll_target.y = sh.files_tree.saved_tree_scroll_y
+			}
+		} else if sh.files_tree.has_saved_tree_scroll &&
+		          (sh.files_tree.saved_tree_scroll_session != store.active_session_id ||
+		           sh.files_tree.saved_tree_scroll_root != store.files_path) {
+			tree.scroll.y = 0
+			tree.scroll_target.y = 0
+		}
+	}
+	sh.files_tree.tree_scroll_box = tree
 	ui_push_parent(&sh.ui, tree)
 
 	files_tree_sync_flat(&sh.files_tree, store)
@@ -830,7 +878,8 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 		emp.style.text_color = sh.theme.text_muted_color
 	} else {
 		// S7-B B1: Clamp scroll offset to the new total height BEFORE computing visible rows.
-		view_h := !rect_is_empty(tree.rect) ? rect_h(tree.rect) : max(sh.win_h - 120.0, 300.0)
+		eff_body_h := pane_h > 38.0 ? max(60.0, pane_h - 37.0) : max(sh.win_h - 120.0, 300.0)
+		view_h := !rect_is_empty(tree.rect) ? rect_h(tree.rect) : eff_body_h
 		total_tree_h := f32(n_rows) * FILES_TREE_STRIDE_DP - FILES_TREE_ROW_GAP_DP + tree.style.padding[1] + tree.style.padding[3]
 		max_tree_scroll := max(0.0, total_tree_h - view_h)
 		tree.scroll.y = clamp(tree.scroll.y, 0.0, max_tree_scroll)
@@ -1120,15 +1169,24 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 			row_w := !rect_is_empty(vlist.rect) ? rect_w(vlist.rect) : max(sh.win_w * 0.5 - 220.0, 220.0)
 			code_avail_w := max(48.0, row_w - 38.0 - 12.0)
 
-			// S7-B B5: Reset scroll only when switching to a different file; refreshing the same path
-			// keeps scroll position (clamped to the new height below).
+			// S7-B B5 + D3: Reset scroll when switching to a different file; restore saved scroll on the
+			// first frame the text viewer reappears for the same session & file path (clamped below).
 			if fcache.last_path != store.open_file_path {
 				if len(fcache.last_path) > 0 do delete(fcache.last_path)
 				fcache.last_path = len(store.open_file_path) > 0 ? strings.clone(store.open_file_path) : ""
 				viewer.scroll.y = 0
 				viewer.scroll_target.y = 0
 				fcache.prev_scroll_y = 0
+				files_tree_clear_saved_viewer_scroll(&sh.files_tree)
+			} else if (viewer.first_frame_touched == sh.ui.frame_index || vlist.first_frame_touched == sh.ui.frame_index) &&
+			          sh.files_tree.has_saved_viewer_scroll &&
+			          len(store.active_session_id) > 0 &&
+			          sh.files_tree.saved_viewer_scroll_session == store.active_session_id &&
+			          sh.files_tree.saved_viewer_scroll_path == store.open_file_path {
+				viewer.scroll.y = sh.files_tree.saved_viewer_scroll_y
+				viewer.scroll_target.y = sh.files_tree.saved_viewer_scroll_y
 			}
+			sh.files_tree.viewer_scroll_box = viewer
 			virtual_file_cache_sync(fcache, &sh.ui, store.open_file_content, store.open_file_rev, code_avail_w, code_font)
 			cur_lsig := Virtual_Layout_Sig{
 				win_w       = sh.win_w,
@@ -1144,8 +1202,9 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) 
 
 			total_h := len(fcache.y_offsets) > 0 ? fcache.y_offsets[len(fcache.y_offsets) - 1] : 0.0
 			vlist.style.size = {ui_pct(1.0, 0.0), ui_px(total_h, 1.0)}
-			// Clamp viewer scroll against the new total content height BEFORE computing visible rows (B1/B5).
-			viewer_h := !rect_is_empty(viewer.rect) ? rect_h(viewer.rect) : max(sh.win_h - 120.0, 300.0)
+			// Clamp viewer scroll against the new total content height BEFORE computing visible rows (B1/B5/D3).
+			eff_viewer_h := pane_h > 38.0 ? max(60.0, pane_h - 37.0) : max(sh.win_h - 120.0, 300.0)
+			viewer_h := !rect_is_empty(viewer.rect) ? rect_h(viewer.rect) : eff_viewer_h
 			viewer_prefix := viewer.style.padding[1] + viewer.style.padding[3]
 			if len(store.open_file_path) > 0 do viewer_prefix += 26.0
 			if store.open_file_truncated do viewer_prefix += 32.0

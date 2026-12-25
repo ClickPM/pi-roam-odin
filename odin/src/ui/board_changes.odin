@@ -159,30 +159,18 @@ Diff_Anchor_Row_Kind :: enum u8 {
 	Line,
 }
 
-Anchor_Row_Sig :: struct {
-	kind:      proto.Diff_Row_Kind,
-	change:    proto.Diff_Change,
-	has_old:   bool,
-	has_new:   bool,
-	old_line:  int,
-	new_line:  int,
-	text_hash: u64,
-	text_len:  int,
-}
-
 Changes_Scroll_Anchor :: struct {
 	valid:          bool,
 	path:           string, // owned
 	row_kind:       Diff_Anchor_Row_Kind,
 	abs_y0:         f32,                 // absolute Y in diff_scroll content when captured
 	row_y0_in_sec:  f32,                 // offset inside section rows_y0 for O(1) fast path
-	content_rev:    u64,                 // fast-path stamp
+	content_rev:    u64,                 // fast-path stamp (rev when abs_y0 / row_y0_in_sec were captured)
 	wrap_w:         f32,                 // fast-path stamp
 	layout:         Changes_Diff_Layout, // fast-path stamp (C13 layout switch)
-	patch_row_idx:  u32,                 // fast-path index
-	sig:            Anchor_Row_Sig,
-	next_sigs:      [4]Anchor_Row_Sig,
-	next_sig_count: int,
+	patch_row_idx:  u32,                 // original row index when captured
+	mapped_rev:     u64,                 // `pe.content_rev` that `mapped_row_idx` corresponds to
+	mapped_row_idx: int,                 // row index mapped across patch updates before next render
 }
 
 Changes_Path_Draw_Data :: struct {
@@ -223,13 +211,30 @@ Changes_State :: struct {
 	jump_active:           bool,
 	jump_target_path:      string, // owned
 
-	// Unified same-frame scroll positioning (C3 sticky collapse pin + C4 top-row anchor)
-	pin_section_path:        string, // owned (one-shot pin to section top on sticky collapse)
-	sticky_section_path:     string, // owned (section currently pinned sticky on last frame)
-	last_sticky_header_rect: Rect,   // C10: blocks starting diff text selection under sticky header
-	anchor:                  Changes_Scroll_Anchor,
-	last_diff_scroll_key:    UI_Key,
-	last_diff_scroll_rect:   Rect,
+	// Unified same-frame scroll positioning (C3 sticky collapse pin + C4/D1 top-row anchor + D5 disappeared file)
+	pin_section_path:            string, // owned (one-shot pin to section top on sticky collapse)
+	sticky_section_path:         string, // owned (section currently pinned sticky on last frame)
+	last_sticky_header_rect:     Rect,   // C10/D2: blocks starting diff text selection under sticky header (empty when not drawn)
+	anchor:                      Changes_Scroll_Anchor,
+	last_diff_scroll_key:        UI_Key,
+	last_diff_scroll_rect:       Rect,   // D2: empty when diff_scroll is not drawn on the frame
+	sticky_header_box:           ^UI_Box, // frame-only pointer synced to last_sticky_header_rect after ui_layout
+	diff_scroll_box:             ^UI_Box, // frame-only pointer synced after ui_layout
+	nav_scroll_box:              ^UI_Box, // frame-only pointer synced after ui_layout
+
+	// D3: Saved scroll positions restored on first frame when scroller reappears (bound to range_key/picked)
+	saved_diff_scroll_y:         f32,
+	has_saved_diff_scroll:       bool,
+	saved_diff_scroll_range_key: string, // owned
+	saved_diff_scroll_picked:    string, // owned
+	saved_nav_scroll_y:          f32,
+	has_saved_nav_scroll:        bool,
+	saved_nav_scroll_range_key:  string, // owned
+
+	// D5: Ordered list of displayed file paths from the last rendered frame (updated only when list changes)
+	displayed_paths:             [dynamic]string, // owned strings
+	displayed_paths_read_seq:    u64,
+	displayed_paths_single:      bool,
 
 	// Cached folded file tree for Branch / >100 files navigator
 	tree_version:          u64,
@@ -309,6 +314,27 @@ changes_clear_anchor :: proc(ch: ^Changes_State) {
 	ch.anchor = {}
 }
 
+@(private)
+changes_clear_saved_scrolls :: proc(ch: ^Changes_State) {
+	ch.saved_diff_scroll_y = 0
+	ch.has_saved_diff_scroll = false
+	changes_set_owned_str(&ch.saved_diff_scroll_range_key, "")
+	changes_set_owned_str(&ch.saved_diff_scroll_picked, "")
+	ch.saved_nav_scroll_y = 0
+	ch.has_saved_nav_scroll = false
+	changes_set_owned_str(&ch.saved_nav_scroll_range_key, "")
+}
+
+@(private)
+changes_clear_displayed_paths :: proc(ch: ^Changes_State) {
+	for p in ch.displayed_paths {
+		if len(p) > 0 do delete(p)
+	}
+	clear(&ch.displayed_paths)
+	ch.displayed_paths_read_seq = 0
+	ch.displayed_paths_single = false
+}
+
 changes_clear_session :: proc(ch: ^Changes_State) {
 	changes_set_owned_str(&ch.session_id, "")
 	for k in ch.viewed do delete(k)
@@ -331,11 +357,16 @@ changes_clear_session :: proc(ch: ^Changes_State) {
 	ch.dwell_deadline_s = 0
 	changes_clear_jump(ch)
 	changes_clear_anchor(ch)
+	changes_clear_saved_scrolls(ch)
+	changes_clear_displayed_paths(ch)
 	changes_set_owned_str(&ch.pin_section_path, "")
 	changes_set_owned_str(&ch.sticky_section_path, "")
 	ch.last_sticky_header_rect = {}
 	ch.last_diff_scroll_key = {}
 	ch.last_diff_scroll_rect = {}
+	ch.sticky_header_box = nil
+	ch.diff_scroll_box = nil
+	ch.nav_scroll_box = nil
 	changes_free_tree_rows(ch)
 	ch.tree_version += 1
 }
@@ -350,6 +381,7 @@ changes_destroy :: proc(ch: ^Changes_State) {
 	delete(ch.section_wraps)
 	delete(ch.tree_rows)
 	delete(ch.tree_y_offsets)
+	delete(ch.displayed_paths)
 	ch^ = {}
 }
 
@@ -474,6 +506,9 @@ changes_jump_to_file :: proc(sh: ^Shell, store: ^proto.Stream_Store, path: strin
 		changes_set_owned_str(&ch.many_files_picked, path)
 		changes_clear_jump(ch)
 		changes_clear_anchor(ch)
+		ch.saved_diff_scroll_y = 0
+		ch.has_saved_diff_scroll = false
+		changes_set_owned_str(&ch.saved_diff_scroll_picked, "")
 		if ch.last_diff_scroll_key.u64 != 0 {
 			if sb, ok := sh.ui.box_cache[ch.last_diff_scroll_key]; ok && sb != nil {
 				sb.scroll.y = 0
@@ -728,6 +763,12 @@ changes_handle_scroll_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, key_id
 	if abs(next_y - sb.scroll.y) > 0.01 || was_jump {
 		sb.scroll.y = next_y
 		sb.scroll_target.y = next_y
+		if len(ch.range_key) > 0 {
+			ch.saved_diff_scroll_y = next_y
+			ch.has_saved_diff_scroll = true
+			changes_set_owned_str(&ch.saved_diff_scroll_range_key, ch.range_key)
+			changes_set_owned_str(&ch.saved_diff_scroll_picked, ch.many_files_picked)
+		}
 		sh.effects.dirty = true
 		return true
 	}
@@ -777,7 +818,7 @@ changes_on_git_status_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 
 	new_rk := changes_compute_range_key(sh, store, context.temp_allocator)
 	if new_rk != ch.range_key {
-		// Scope/commit/repo/session changed: drop old patches & jump/anchor state.
+		// Scope/commit/repo/session changed: drop old patches, saved scrolls, displayed list & jump/anchor state.
 		changes_set_owned_str(&ch.range_key, new_rk)
 		changes_free_patches(ch)
 		ch.dwell_deadline_s = 0
@@ -787,6 +828,8 @@ changes_on_git_status_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		clear(&ch.large_shown)
 		changes_clear_jump(ch)
 		changes_clear_anchor(ch)
+		changes_clear_saved_scrolls(ch)
+		changes_clear_displayed_paths(ch)
 		changes_set_owned_str(&ch.pin_section_path, "")
 		changes_set_owned_str(&ch.sticky_section_path, "")
 		if ch.last_diff_scroll_key.u64 != 0 {
@@ -945,13 +988,24 @@ changes_handle_patch_result :: proc(
 	pe.status = .Ready
 	pe.loaded_read_seq = pe.req_read_seq > 0 ? pe.req_read_seq : pe.want_read_seq
 	if !unchanged {
+		new_parsed := proto.parse_patch(patch_text, clone_raw = true)
+		next_rev := pe.content_rev + 1
+		// D1: Map anchored row from old patch to new patch BEFORE freeing `pe.parsed`!
+		if pe.has_loaded &&
+		   ch.anchor.valid &&
+		   ch.anchor.row_kind != .Section_Header &&
+		   ch.anchor.path == path &&
+		   ch.anchor.mapped_rev == pe.content_rev {
+			ch.anchor.mapped_row_idx = changes_map_row_between_patches(&pe.parsed, &new_parsed, ch.anchor.mapped_row_idx)
+			ch.anchor.mapped_rev = next_rev
+		}
 		proto.parsed_patch_destroy(&pe.parsed)
-		pe.parsed = proto.parse_patch(patch_text, clone_raw = true)
+		pe.parsed = new_parsed
 		pe.has_loaded = true
 		pe.cut = patch_cut
 		pe.raw_hash = new_hash
 		pe.raw_len = new_len
-		pe.content_rev += 1
+		pe.content_rev = next_rev
 		sh.effects.dirty = true
 	}
 
@@ -1525,24 +1579,153 @@ changes_attach_path_draw :: proc(
 }
 
 // ============================================================================
-// Unified Same-Frame Scroll Positioning Helpers (C3 + C4)
+// Unified Same-Frame Scroll Positioning Helpers (C3 + C4 + D1)
 // ============================================================================
 
+CHANGES_ANCHOR_CTX_RADIUS :: 16
+
 @(private)
-changes_row_sig :: proc(pp: ^proto.Parsed_Patch, row_idx: int) -> Anchor_Row_Sig {
-	if pp == nil || row_idx < 0 || row_idx >= len(pp.rows) do return {}
-	r := pp.rows[row_idx]
-	txt := r.kind == .Line ? changes_strip_cr(proto.patch_row_text(pp, r)) : proto.patch_row_text(pp, r)
-	return Anchor_Row_Sig{
-		kind      = r.kind,
-		change    = r.change,
-		has_old   = r.has_old,
-		has_new   = r.has_new,
-		old_line  = r.old_line,
-		new_line  = r.new_line,
-		text_hash = ui_hash_str64(txt),
-		text_len  = len(txt),
+changes_patch_rows_equal :: #force_inline proc(
+	a_pp: ^proto.Parsed_Patch,
+	a_idx: int,
+	b_pp: ^proto.Parsed_Patch,
+	b_idx: int,
+) -> bool {
+	ra := a_pp.rows[a_idx]
+	rb := b_pp.rows[b_idx]
+	if ra.kind != rb.kind do return false
+	if ra.kind == .Line {
+		if ra.change != rb.change do return false
+		ta := changes_strip_cr(proto.patch_row_text(a_pp, ra))
+		tb := changes_strip_cr(proto.patch_row_text(b_pp, rb))
+		return ta == tb
 	}
+	// `.Hunk`: compare section text only (ignore old/new hunk line numbers per D1).
+	return proto.patch_row_text(a_pp, ra) == proto.patch_row_text(b_pp, rb)
+}
+
+@(private)
+changes_patch_row_hash :: #force_inline proc(pp: ^proto.Parsed_Patch, idx: int) -> u64 {
+	r := pp.rows[idx]
+	txt := r.kind == .Line ? changes_strip_cr(proto.patch_row_text(pp, r)) : proto.patch_row_text(pp, r)
+	h := ui_hash_str64(txt)
+	tag := (u64(r.kind) << 8) | (r.kind == .Line ? u64(r.change) : 0)
+	return (h ~ tag) * 1099511628211
+}
+
+@(private)
+changes_find_best_mid_match :: proc(
+	old_pp, new_pp: ^proto.Parsed_Patch,
+	old_row_idx: int,
+	new_lo, new_hi: int,
+) -> int {
+	old_n := len(old_pp.rows)
+	new_n := len(new_pp.rows)
+	best_j := -1
+	best_score := -1
+	best_dist := max(int)
+
+	for j := new_lo; j < new_hi; j += 1 {
+		if !changes_patch_rows_equal(old_pp, old_row_idx, new_pp, j) do continue
+
+		score := 0
+		for d := 1; d <= CHANGES_ANCHOR_CTX_RADIUS; d += 1 {
+			if old_row_idx - d < 0 || j - d < 0 do break
+			if !changes_patch_rows_equal(old_pp, old_row_idx - d, new_pp, j - d) do break
+			score += 1
+		}
+		for d := 1; d <= CHANGES_ANCHOR_CTX_RADIUS; d += 1 {
+			if old_row_idx + d >= old_n || j + d >= new_n do break
+			if !changes_patch_rows_equal(old_pp, old_row_idx + d, new_pp, j + d) do break
+			score += 1
+		}
+
+		dist := abs(j - old_row_idx)
+		if score > best_score || (score == best_score && dist < best_dist) {
+			best_score = score
+			best_dist = dist
+			best_j = j
+		}
+	}
+	return best_j
+}
+
+// D1: Maps `old_idx` in `old_pp.rows` to its corresponding row index in `new_pp.rows` while both
+// patches are alive. Compares kind, change (+/-), and text without line numbers (including `@@` rows):
+// 1. Strip identical prefix and suffix -> rows inside either map 1:1 immediately.
+// 2. Rows in the changed middle pick the matching row with the most contiguous matching neighboring
+//    rows before + after (tie-break: closest to `old_idx`).
+// 3. If `old_idx` disappeared, map the nearest surviving row after it (O(N) via temp hash index).
+@(private)
+changes_map_row_between_patches :: proc(
+	old_pp, new_pp: ^proto.Parsed_Patch,
+	old_idx: int,
+) -> int {
+	old_n := len(old_pp.rows)
+	new_n := len(new_pp.rows)
+	if new_n == 0 do return -1
+	if old_n == 0 do return 0
+	oi := clamp(old_idx, 0, old_n - 1)
+
+	pre := 0
+	max_pre := min(old_n, new_n)
+	for pre < max_pre && changes_patch_rows_equal(old_pp, pre, new_pp, pre) {
+		pre += 1
+	}
+	if oi < pre {
+		return oi
+	}
+
+	suf := 0
+	max_suf := min(old_n - pre, new_n - pre)
+	for suf < max_suf && changes_patch_rows_equal(old_pp, old_n - 1 - suf, new_pp, new_n - 1 - suf) {
+		suf += 1
+	}
+	old_mid_end := old_n - suf
+	new_mid_end := new_n - suf
+	if oi >= old_mid_end {
+		return new_n - (old_n - oi)
+	}
+
+	if new_mid_end > pre {
+		if j := changes_find_best_mid_match(old_pp, new_pp, oi, pre, new_mid_end); j >= 0 {
+			return j
+		}
+
+		// Anchor row disappeared from the middle: find the nearest surviving row after it in O(N).
+		mid_len := new_mid_end - pre
+		idx_map := make(map[u64]int, mid_len, context.temp_allocator)
+		for j := pre; j < new_mid_end; j += 1 {
+			h := changes_patch_row_hash(new_pp, j)
+			if _, exists := idx_map[h]; exists {
+				idx_map[h] = -2
+			} else {
+				idx_map[h] = j
+			}
+		}
+
+		multi_scans := 0
+		for k := oi + 1; k < old_mid_end; k += 1 {
+			h := changes_patch_row_hash(old_pp, k)
+			slot, exists := idx_map[h]
+			if !exists do continue
+			if slot >= 0 {
+				if changes_patch_rows_equal(old_pp, k, new_pp, slot) {
+					return slot
+				}
+			} else if multi_scans < 4 {
+				multi_scans += 1
+				if j := changes_find_best_mid_match(old_pp, new_pp, k, pre, new_mid_end); j >= 0 {
+					return j
+				}
+			}
+		}
+	}
+
+	if suf > 0 {
+		return new_mid_end
+	}
+	return clamp(oi, 0, new_n - 1)
 }
 
 @(private)
@@ -1577,77 +1760,6 @@ changes_visual_row_for_patch_idx :: proc(wc: ^Section_Wrap_Cache, target_patch_i
 		}
 	}
 	return -1
-}
-
-// S7-C C4: Finds the matching row in `pp` for `anchor` ONLY on content/width/layout-change frames.
-// Priority: (1) exact old/new line + content, (2) matching content + either line, (3) matching content
-// closest to old line numbers (handles insertions above!), (4) first surviving subsequent row (`next_sigs`),
-// (5) nearest line at or after the anchored line number.
-@(private)
-changes_find_anchored_patch_row :: proc(pp: ^proto.Parsed_Patch, anc: ^Changes_Scroll_Anchor) -> int {
-	if pp == nil || len(pp.rows) == 0 do return -1
-
-	sig := anc.sig
-	best_tier := 99
-	best_dist := max(int)
-	best_idx := -1
-
-	line_dist :: proc(r: proto.Diff_Row, s: Anchor_Row_Sig) -> int {
-		if r.has_new && s.has_new do return abs(r.new_line - s.new_line)
-		if r.has_old && s.has_old do return abs(r.old_line - s.old_line)
-		return 1_000_000
-	}
-
-	for r, ri in pp.rows {
-		if r.kind != sig.kind do continue
-		if r.kind == .Line && r.change != sig.change do continue
-		txt := r.kind == .Line ? changes_strip_cr(proto.patch_row_text(pp, r)) : proto.patch_row_text(pp, r)
-		if len(txt) != sig.text_len || ui_hash_str64(txt) != sig.text_hash do continue
-
-		exact_old := r.has_old == sig.has_old && (!r.has_old || r.old_line == sig.old_line)
-		exact_new := r.has_new == sig.has_new && (!r.has_new || r.new_line == sig.new_line)
-		tier := 3
-		if exact_old && exact_new {
-			tier = 1
-		} else if (r.has_new && sig.has_new && r.new_line == sig.new_line) ||
-		          (r.has_old && sig.has_old && r.old_line == sig.old_line) {
-			tier = 2
-		}
-		d := line_dist(r, sig)
-		if tier < best_tier || (tier == best_tier && d < best_dist) {
-			best_tier = tier
-			best_dist = d
-			best_idx = ri
-			if tier == 1 && d == 0 do return ri
-		}
-	}
-	if best_idx >= 0 do return best_idx
-
-	// Fallback 1: Anchor row disappeared — try the next surviving subsequent rows captured right after it.
-	for ni := 0; ni < anc.next_sig_count; ni += 1 {
-		ns := anc.next_sigs[ni]
-		n_best := -1
-		n_dist := max(int)
-		for r, ri in pp.rows {
-			if r.kind != ns.kind do continue
-			if r.kind == .Line && r.change != ns.change do continue
-			txt := r.kind == .Line ? changes_strip_cr(proto.patch_row_text(pp, r)) : proto.patch_row_text(pp, r)
-			if len(txt) != ns.text_len || ui_hash_str64(txt) != ns.text_hash do continue
-			d := line_dist(r, ns)
-			if d < n_dist {
-				n_dist = d
-				n_best = ri
-			}
-		}
-		if n_best >= 0 do return n_best
-	}
-
-	// Fallback 2: First row at or after the anchored old/new line number.
-	for r, ri in pp.rows {
-		if sig.has_new && r.has_new && r.new_line >= sig.new_line do return ri
-		if sig.has_old && r.has_old && r.old_line >= sig.old_line do return ri
-	}
-	return len(pp.rows) - 1
 }
 
 // Emits a single file section header (`32dp`) — used both inline and when floating sticky inside `diff_scroll`!
@@ -2296,6 +2408,15 @@ build_changes_navigator :: proc(
 	nav.style.gap = 2.0
 	nav.style.edge_fade = {0.0, 12.0, 0.0, 12.0}
 	_ = ui_signal_from_box(&sh.ui, nav)
+	// D3: Restore left navigator scroll on the first frame it reappears for the same scope/commit.
+	if nav.first_frame_touched == sh.ui.frame_index &&
+	   ch.has_saved_nav_scroll &&
+	   len(ch.range_key) > 0 &&
+	   ch.saved_nav_scroll_range_key == ch.range_key {
+		nav.scroll.y = ch.saved_nav_scroll_y
+		nav.scroll_target.y = ch.saved_nav_scroll_y
+	}
+	ch.nav_scroll_box = nav
 	ui_push_parent(&sh.ui, nav)
 
 	commits_prefix_h: f32 = 0.0
@@ -2602,7 +2723,8 @@ build_changes_diffs_area :: proc(
 	is_narrow: bool = false,
 ) {
 	ch := &sh.changes
-	ch.last_sticky_header_rect = {}
+	ch.sticky_header_box = nil
+	ch.diff_scroll_box = nil
 
 	// Viewport wrapper (clips floating sticky section header cleanly!)
 	diff_vp := ui_make_box_f(&sh.ui, {.Clip}, "##chg_dvp_%d", pane_idx)
@@ -2616,8 +2738,18 @@ build_changes_diffs_area :: proc(
 	diff_scroll.style.padding = {0, 0, 0, 12.0}
 	diff_scroll.style.edge_fade = {0.0, 12.0, 0.0, 12.0}
 	_ = ui_signal_from_box(&sh.ui, diff_scroll)
+	// D3: Restore diff scroller position on the first frame it reappears for the same scope/commit/picked file
+	// (before step 3 so same-frame pin, jump, D1 anchor adjustment, and clamping all compose cleanly!).
+	if diff_scroll.first_frame_touched == sh.ui.frame_index &&
+	   ch.has_saved_diff_scroll &&
+	   len(ch.range_key) > 0 &&
+	   ch.saved_diff_scroll_range_key == ch.range_key &&
+	   ch.saved_diff_scroll_picked == ch.many_files_picked {
+		diff_scroll.scroll.y = ch.saved_diff_scroll_y
+		diff_scroll.scroll_target.y = ch.saved_diff_scroll_y
+	}
 	ch.last_diff_scroll_key = diff_scroll.key
-	ch.last_diff_scroll_rect = diff_scroll.rect
+	ch.diff_scroll_box = diff_scroll
 
 	// Determine which files are shown as sections in the diff scroller.
 	single_mode := false
@@ -2781,8 +2913,10 @@ build_changes_diffs_area :: proc(
 			changes_clear_jump(ch)
 		}
 	} else if ch.anchor.valid && len(ch.anchor.path) > 0 && diff_scroll.scroll.y > 0.5 {
+		found_anchor_sec := false
 		for m in metrics {
 			if store.git_changed_files[m.file_idx].path != ch.anchor.path do continue
+			found_anchor_sec = true
 			new_abs_y0 := m.y0
 			if ch.anchor.row_kind != .Section_Header && m.show_rows {
 				pe := &ch.patches[ch.anchor.path]
@@ -2791,10 +2925,18 @@ build_changes_diffs_area :: proc(
 					// O(1) fast path: zero scanning on normal scroll/idle/other-section-load frames!
 					new_abs_y0 = m.rows_y0 + ch.anchor.row_y0_in_sec
 				} else {
-					// Content, width, or layout changed this frame: locate exact same row (or next surviving row).
+					// Content, width, or layout changed this frame: locate exact mapped row (D1).
 					match_pr := int(ch.anchor.patch_row_idx)
-					if pe.content_rev != ch.anchor.content_rev || match_pr >= len(pe.parsed.rows) {
-						match_pr = changes_find_anchored_patch_row(&pe.parsed, &ch.anchor)
+					if pe.content_rev != ch.anchor.content_rev {
+						if ch.anchor.mapped_rev == pe.content_rev {
+							match_pr = ch.anchor.mapped_row_idx
+						} else if len(pe.parsed.rows) > 0 {
+							match_pr = clamp(match_pr, 0, len(pe.parsed.rows) - 1)
+						} else {
+							match_pr = -1
+						}
+					} else if match_pr >= len(pe.parsed.rows) {
+						match_pr = len(pe.parsed.rows) - 1
 					}
 					if match_pr >= 0 {
 						vri := changes_visual_row_for_patch_idx(wc, u32(match_pr))
@@ -2811,6 +2953,49 @@ build_changes_diffs_area :: proc(
 			}
 			break
 		}
+		if !found_anchor_sec && len(ch.displayed_paths) > 0 && len(metrics) > 0 {
+			// D5: The anchored file disappeared (committed/reverted). Pin the first surviving file
+			// that came after it to the top of the viewport; if none remain after it, scroll to bottom.
+			old_pos := -1
+			for p, pi in ch.displayed_paths {
+				if p == ch.anchor.path {
+					old_pos = pi
+					break
+				}
+			}
+			if old_pos >= 0 {
+				metric_by_path := make(map[string]int, len(metrics), context.temp_allocator)
+				for m, mi in metrics {
+					metric_by_path[store.git_changed_files[m.file_idx].path] = mi
+				}
+				pinned_next := false
+				for pi := old_pos + 1; pi < len(ch.displayed_paths); pi += 1 {
+					if mi, ok := metric_by_path[ch.displayed_paths[pi]]; ok {
+						target_sy := clamp(metrics[mi].y0, 0.0, max_scroll)
+						diff_scroll.scroll.y = target_sy
+						diff_scroll.scroll_target.y = target_sy
+						pinned_next = true
+						break
+					}
+				}
+				if !pinned_next {
+					diff_scroll.scroll.y = max_scroll
+					diff_scroll.scroll_target.y = max_scroll
+				}
+			}
+		}
+	}
+
+	// D5: Record current displayed file order only when the list or mode changes (0 work on normal scroll frames).
+	if ch.displayed_paths_read_seq != store.git_read_seq ||
+	   ch.displayed_paths_single != single_mode ||
+	   len(ch.displayed_paths) != len(displayed_indices) {
+		changes_clear_displayed_paths(ch)
+		for fi in displayed_indices {
+			append(&ch.displayed_paths, strings.clone(store.git_changed_files[fi].path))
+		}
+		ch.displayed_paths_read_seq = store.git_read_seq
+		ch.displayed_paths_single = single_mode
 	}
 
 	// Clamp BEFORE computing sticky header, anchor, and visible rows (B1 + C3 + C4)!
@@ -2891,13 +3076,8 @@ build_changes_diffs_area :: proc(
 					ch.anchor.wrap_w = wc.avail_w
 					ch.anchor.layout = wc.layout
 					ch.anchor.patch_row_idx = pri
-					ch.anchor.sig = changes_row_sig(&pe.parsed, int(pri))
-					ns := 0
-					for next_i := int(pri) + 1; next_i < len(pe.parsed.rows) && ns < len(ch.anchor.next_sigs); next_i += 1 {
-						ch.anchor.next_sigs[ns] = changes_row_sig(&pe.parsed, next_i)
-						ns += 1
-					}
-					ch.anchor.next_sig_count = ns
+					ch.anchor.mapped_rev = pe.content_rev
+					ch.anchor.mapped_row_idx = int(pri)
 				} else {
 					ch.anchor.row_kind = .Section_Header
 					ch.anchor.abs_y0 = m.y0
@@ -3524,9 +3704,7 @@ build_changes_diffs_area :: proc(
 		sm := metrics[sticky_si]
 		scf := store.git_changed_files[sm.file_idx]
 		shdr := build_changes_section_header(sh, store, scf, pane_idx, sticky_si, sm.open, sm.is_viewed, single_mode, true, sticky_y, max_scroll > 0.5)
-		if shdr != nil {
-			ch.last_sticky_header_rect = shdr.rect
-		}
+		ch.sticky_header_box = shdr
 	}
 
 	ui_pop_parent(&sh.ui) // diff_scroll
