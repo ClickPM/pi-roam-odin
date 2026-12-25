@@ -1,6 +1,7 @@
 package pi_odin_ui
 
 import "core:fmt"
+import "core:strings"
 import proto "../proto"
 
 // Board 6: Settings Center (`80%` High-Readability Glass, `layer 1003`),
@@ -85,13 +86,13 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 
 	ui_push_parent(&sh.ui, panel)
 
-	// ---- Left Grouped Navigation (`216dp`, collapses to `52dp` icon rail when `win_w < 620dp` per B3) ----
+	// ---- Left Grouped Navigation (`212dp` per `SettingsNav.dc.html`, collapses to `52dp` icon rail when `win_w < 620dp` per B3) ----
 	nav := ui_make_box_s(&sh.ui, "##set_nav", {.Clip, .Scroll_Y})
-	nav.style.size = {ui_px(compact_nav ? 52.0 : 216.0, 1.0), ui_pct(1.0, 0.0)}
+	nav.style.size = {ui_px(compact_nav ? 52.0 : 212.0, 1.0), ui_pct(1.0, 0.0)}
 	nav.style.direction = .Y
 	nav.style.align = {compact_nav ? .Center : .Start, .Start}
-	nav.style.padding = compact_nav ? [4]f32{6.0, 6.0, 6.0, 6.0} : [4]f32{8.0, 14.0, 8.0, 12.0}
-	nav.style.gap = compact_nav ? 2.0 : 2.0
+	nav.style.padding = compact_nav ? [4]f32{6.0, 6.0, 6.0, 6.0} : [4]f32{8.0, 12.0, 8.0, 12.0}
+	nav.style.gap = 2.0
 	ui_push_parent(&sh.ui, nav)
 
 	if compact_nav {
@@ -189,15 +190,14 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	body := ui_make_box_s(&sh.ui, "##set_body", {})
 	body.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	body.style.direction = .Y
-	body.style.padding = {0, 0, 0, 8.0} // Breathing inset so bottom scroll edge never hard-cuts against modal border (`W-18`)
 	ui_push_parent(&sh.ui, body)
 
 	body_pad_x: f32 = compact_nav ? 14.0 : 24.0
 	bh := ui_make_box_s(&sh.ui, "##set_bhdr", {})
-	bh.style.size = {ui_pct(1.0, 0.0), ui_px(compact_nav ? 42.0 : 48.0, 1.0)}
+	bh.style.size = {ui_pct(1.0, 0.0), ui_px(compact_nav ? 42.0 : 52.0, 1.0)}
 	bh.style.direction = .X
 	bh.style.align = {.Start, .Center}
-	bh.style.padding = {body_pad_x, 0, 12.0, 0}
+	bh.style.padding = compact_nav ? [4]f32{body_pad_x, 0, 12.0, 0} : [4]f32{body_pad_x, 14.0, 12.0, 10.0}
 	ui_push_parent(&sh.ui, bh)
 	sec_title_keys := [Settings_Section]I18n_Key{
 		.Providers     = .Settings_Nav_Model_Providers,
@@ -221,7 +221,7 @@ build_settings_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	}
 	ui_pop_parent(&sh.ui) // bh
 
-	_ = ui_scroll_begin(&sh.ui, "##set_scroll", {body_pad_x, 4.0, body_pad_x, compact_nav ? 16.0 : 24.0}, 8.0)
+	_ = ui_scroll_begin(&sh.ui, "##set_scroll", {body_pad_x, 0.0, body_pad_x, compact_nav ? 16.0 : 24.0}, 8.0)
 	if sh.settings_section == .Providers {
 		build_providers_list_section(sh, store, "##set_prov", show_header = false)
 	} else {
@@ -522,8 +522,8 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 
 	max_mw := max(240.0, sh.win_w - 24.0)
 	max_mh := max(200.0, sh.win_h - 24.0)
-	mw := min(max_mw, min(980.0, max(620.0, sh.win_w - 140.0)))
-	mh := min(max_mh, min(650.0, max(420.0, sh.win_h - 120.0)))
+	mw := min(max_mw, min(1000.0, max(640.0, sh.win_w - 120.0)))
+	mh := min(max_mh, min(676.0, max(440.0, sh.win_h - 110.0)))
 	mx := (sh.win_w - mw) * 0.5
 	my := (sh.win_h - mh) * 0.5
 	mrect := Rect{mx, my, mx + mw, my + mh}
@@ -562,46 +562,77 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 
 	ui_push_parent(&sh.ui, panel)
 
-	// Left Nav (`210dp`, collapses to `52dp` icon rail when `win_w < 620dp` per B3)
+	// Left Nav (`212dp` per `AccountNav.dc.html`, collapses to `52dp` icon rail when `win_w < 620dp` per B3)
 	nav := ui_make_box_s(&sh.ui, "##acc_nav", {.Clip, .Scroll_Y})
-	nav.style.size = {ui_px(compact_nav ? 52.0 : 210.0, 1.0), ui_pct(1.0, 0.0)}
+	nav.style.size = {ui_px(compact_nav ? 52.0 : 212.0, 1.0), ui_pct(1.0, 0.0)}
 	nav.style.direction = .Y
 	nav.style.align = {compact_nav ? .Center : .Start, .Start}
-	nav.style.padding = compact_nav ? [4]f32{6.0, 10.0, 6.0, 10.0} : [4]f32{10.0, 14.0, 10.0, 12.0}
-	nav.style.gap = compact_nav ? 4.0 : 3.0
+	nav.style.padding = compact_nav ? [4]f32{6.0, 10.0, 6.0, 10.0} : [4]f32{8.0, 12.0, 8.0, 12.0}
+	nav.style.gap = compact_nav ? 4.0 : 2.0
 	ui_push_parent(&sh.ui, nav)
 
+	trimmed_user := strings.trim_space(store.user_name)
 	pro := ui_make_box_s(&sh.ui, "##acc_head", {})
-	pro.style.size = {ui_pct(1.0, 0.0), ui_px(compact_nav ? 34.0 : 38.0)}
+	pro.style.size = {ui_pct(1.0, 0.0), ui_px(compact_nav ? 34.0 : 38.0, 1.0)}
 	pro.style.direction = .X
 	pro.style.align = {compact_nav ? .Center : .Start, .Center}
+	pro.style.padding = compact_nav ? [4]f32{0, 0, 0, 0} : [4]f32{8.0, 2.0, 8.0, 4.0}
 	pro.style.gap = compact_nav ? 0.0 : 10.0
 	ui_push_parent(&sh.ui, pro)
 
-	av := ui_make_box_s(&sh.ui, "##acc_av", {.Draw_Background, .No_Touchy})
-	av.icon = .User
-	av.icon_size = 15.0
-	av.icon_color = sh.theme.text_color
-	av.style.size = {ui_px(30.0, 1.0), ui_px(30.0, 1.0)}
-	av.style.border_radius = {15.0, 15.0, 15.0, 15.0}
-	av.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.12)
+	if len(trimmed_user) > 0 {
+		av := ui_make_box_s(&sh.ui, "##acc_av", {.Draw_Background, .Draw_Text, .No_Touchy})
+		av.text = ui_frame_string(&sh.ui, user_avatar_initial(trimmed_user))
+		av.style.size = {ui_px(32.0, 1.0), ui_px(32.0, 1.0)}
+		av.style.border_radius = {16.0, 16.0, 16.0, 16.0}
+		av.style.background_color = COLOR_PI_DOT_SKY
+		av.style.font = {size_dp = 14.0, weight = 600}
+		av.style.text_color = Color{0.03, 0.06, 0.10, 1.0}
+		av.style.text_align = .Center
 
-	if !compact_nav {
-		un := ui_make_box_s(&sh.ui, "##acc_un", {.Draw_Text, .No_Touchy})
-		un.text = ui_frame_string(&sh.ui, shell_tr(sh, .Account_Nav_You))
-		un.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
-		un.style.font = {size_dp = 14.0, weight = 600}
-		un.style.text_color = sh.theme.text_color
+		if !compact_nav {
+			un := ui_make_box_s(&sh.ui, "##acc_un", {.Draw_Text, .Text_Truncate, .No_Touchy})
+			un.text = ui_frame_string(&sh.ui, trimmed_user)
+			un.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
+			un.style.font = {size_dp = 14.0, weight = 600}
+			un.style.text_color = sh.theme.text_color
+		}
+	} else {
+		av := ui_make_box_s(&sh.ui, "##acc_av", {.Draw_Background, .No_Touchy})
+		av.icon = .User
+		av.icon_size = 15.0
+		av.icon_color = sh.theme.text_color
+		av.style.size = {ui_px(32.0, 1.0), ui_px(32.0, 1.0)}
+		av.style.border_radius = {16.0, 16.0, 16.0, 16.0}
+		av.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.12)
+
+		if !compact_nav {
+			un := ui_make_box_s(&sh.ui, "##acc_un", {.Draw_Text, .No_Touchy})
+			un.text = ui_frame_string(&sh.ui, shell_tr(sh, .Account_Nav_You))
+			un.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
+			un.style.font = {size_dp = 14.0, weight = 600}
+			un.style.text_color = sh.theme.text_color
+		}
 	}
 	ui_pop_parent(&sh.ui)
 
-	acc_items := [?]struct{ s: Account_Section, ic: Icon_Kind, key: I18n_Key }{
-		{.Profile, .User, .Account_Nav_Profile},
-		{.Preferences, .Settings, .Account_Nav_Prefs},
-		{.Shortcuts, .Keyboard, .Account_Nav_Keys},
-		{.Signins, .Key_Round, .Account_Nav_Signins},
+	Acc_Nav_Item :: struct {
+		s:       Account_Section,
+		has_grp: bool,
+		grp_key: I18n_Key,
+		ic:      Icon_Kind,
+		key:     I18n_Key,
+	}
+	acc_items := [?]Acc_Nav_Item{
+		{.Profile, true, .Account_Nav_You, .User, .Account_Nav_Profile},
+		{.Preferences, true, .Account_Nav_Yours, .Settings, .Account_Nav_Prefs},
+		{.Shortcuts, false, .Common_Close, .Keyboard, .Account_Nav_Keys},
+		{.Signins, true, .Account_Nav_Security, .Key_Round, .Account_Nav_Signins},
 	}
 	for it, i in acc_items {
+		if it.has_grp && !compact_nav {
+			_ = ui_section_heading(&sh.ui, &sh.theme, fmt.tprintf("##ang_%d", i), shell_tr(sh, it.grp_key), 8.0)
+		}
 		on := sh.account_section == it.s
 		lbl := shell_tr(sh, it.key)
 		rflags := compact_nav ? UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} : UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Text}
@@ -615,7 +646,7 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 			r.style.align = {.Center, .Center}
 		} else {
 			r.text = ui_frame_string(&sh.ui, lbl)
-			r.style.size = {ui_pct(1.0, 0.0), ui_px(28.0)}
+			r.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
 			r.style.padding = {8.0, 0, 8.0, 0}
 			r.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
 		}
@@ -649,10 +680,10 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 
 	body_pad_x: f32 = compact_nav ? 14.0 : 24.0
 	bh := ui_make_box_s(&sh.ui, "##acc_bh", {})
-	bh.style.size = {ui_pct(1.0, 0.0), ui_px(compact_nav ? 42.0 : 48.0)}
+	bh.style.size = {ui_pct(1.0, 0.0), ui_px(compact_nav ? 42.0 : 52.0, 1.0)}
 	bh.style.direction = .X
 	bh.style.align = {.Start, .Center}
-	bh.style.padding = {body_pad_x, 0, 12.0, 0}
+	bh.style.padding = compact_nav ? [4]f32{body_pad_x, 0, 12.0, 0} : [4]f32{body_pad_x, 14.0, 12.0, 10.0}
 	ui_push_parent(&sh.ui, bh)
 	bt := ui_make_box_s(&sh.ui, "##acc_bt", {.Draw_Text, .Text_Truncate, .No_Touchy})
 	bt.text = ui_frame_string(&sh.ui, sec_title)
@@ -666,9 +697,9 @@ build_account_modal_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_
 	}
 	ui_pop_parent(&sh.ui)
 
-	scroll_gap: f32 = sh.account_section == .Shortcuts ? 4.0 : 8.0
-	scroll_pad_b: f32 = sh.account_section == .Shortcuts ? 12.0 : (compact_nav ? 16.0 : 24.0)
-	_ = ui_scroll_begin(&sh.ui, "##acc_scroll", {body_pad_x, 4.0, body_pad_x, scroll_pad_b}, scroll_gap)
+	scroll_gap: f32 = sh.account_section == .Shortcuts ? 6.0 : 8.0
+	scroll_pad_b: f32 = compact_nav ? 16.0 : 24.0
+	_ = ui_scroll_begin(&sh.ui, "##acc_scroll", {body_pad_x, 0.0, body_pad_x, scroll_pad_b}, scroll_gap)
 	if sh.account_section == .Preferences {
 		build_account_preferences_form(sh, store, now_s)
 	} else if sh.account_section == .Shortcuts {
@@ -702,12 +733,10 @@ build_account_shortcuts_page :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 
 	for gs, gi in groups {
 		_ = ui_section_heading(&sh.ui, &sh.theme, fmt.tprintf("##akg_h_%d", gi), shell_tr(sh, gs.title))
-		card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##akg_c_%d", gi)
+		card := ui_make_box_f(&sh.ui, {.Clip, .Draw_Border}, "##akg_c_%d", gi)
 		card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		card.style.direction = .Y
-		card.style.padding = {14.0, 2.0, 14.0, 2.0}
 		card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
-		card.style.background_color = sh.theme.background
 		card.style.border_color = sh.theme.hairline_color
 		card.style.border_width = 1.0
 		ui_push_parent(&sh.ui, card)
@@ -722,10 +751,12 @@ build_account_shortcuts_page :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 			shown += 1
 
 			row := ui_make_box_f(&sh.ui, {}, "##ak_%d", int(cmd))
-			row.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+			row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+			row.style.min_size = {0, 40.0}
 			row.style.direction = .X
 			row.style.align = {.Start, .Center}
-			row.style.gap = 8.0
+			row.style.padding = {12.0, 7.0, 12.0, 7.0}
+			row.style.gap = 12.0
 			ui_push_parent(&sh.ui, row)
 
 			l := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##akl_%d", int(cmd))
@@ -735,10 +766,10 @@ build_account_shortcuts_page :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 			l.style.text_color = sh.theme.text_color
 
 			caps := ui_make_box_f(&sh.ui, {.No_Touchy}, "##akc_%d", int(cmd))
-			caps.style.size = {ui_children_sum(1.0), ui_px(22.0, 1.0)}
+			caps.style.size = {ui_children_sum(1.0), ui_px(20.0, 1.0)}
 			caps.style.direction = .X
 			caps.style.align = {.End, .Center}
-			caps.style.gap = 4.0
+			caps.style.gap = 3.0
 			ui_push_parent(&sh.ui, caps)
 
 			c1, c2, two := shortcut_format_keycaps(plat, cmd)
@@ -777,78 +808,156 @@ build_account_shortcuts_page :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	ui_pop_parent(&sh.ui) // foot
 }
 
-// B10: Account Preferences — Featured Appearance themes + OS Backdrop Material selector +
-// Language (`preferences` topic + RPC) above the fold, followed by the full built-in palette grid.
+// B10 + C8: Account Preferences — Featured Appearance theme cards (`AccountPreferences.dc.html`),
+// OS Backdrop Material card, Language card (`172dp` dropdown), followed by the full built-in palette grid.
 @(private)
 build_account_preferences_form :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	// 1. Featured Appearance themes (4 cards matching AccountPreferences canvas)
+	compact_nav := sh.win_w < 620.0
+
+	// 1. Featured Appearance themes (4 cards matching `AccountPreferences.dc.html`)
 	_ = ui_section_heading(&sh.ui, &sh.theme, "##acc_pref_app_h", shell_tr(sh, .Account_Preferences_Appearance))
-	featured_ids := [?]string{"default_dark", "merino_dark", "default_light", "merino_light"}
-	feat_cols := sh.win_w < 620.0 ? 2 : 4
-	feat_rows := (len(featured_ids) + feat_cols - 1) / feat_cols
+	Featured_Theme :: struct {
+		id:        string,
+		label_key: I18n_Key,
+	}
+	featured := [?]Featured_Theme{
+		{"default_dark", .Account_Preferences_Theme_Default_Dark},
+		{"merino_dark", .Account_Preferences_Theme_Merino_Dark},
+		{"default_light", .Account_Preferences_Theme_Default_Light},
+		{"merino_light", .Account_Preferences_Theme_Merino_Light},
+	}
+	feat_cols := compact_nav ? 2 : 4
+	feat_rows := (len(featured) + feat_cols - 1) / feat_cols
 	for fri in 0 ..< feat_rows {
 		frow := ui_make_box_f(&sh.ui, {}, "##acc_pref_feat_%d", fri)
-		frow.style.size = {ui_pct(1.0, 0.0), ui_px(64.0, 1.0)}
+		frow.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		frow.style.direction = .X
-		frow.style.gap = 8.0
+		frow.style.gap = 10.0
 		ui_push_parent(&sh.ui, frow)
 		for fci in 0 ..< feat_cols {
 			fi := fri * feat_cols + fci
-			if fi >= len(featured_ids) do continue
-			pal, found := theme_catalog_find(&sh.catalog, featured_ids[fi])
+			if fi >= len(featured) do continue
+			ft := featured[fi]
+			pal, found := theme_catalog_find(&sh.catalog, ft.id)
 			if !found do continue
 			on := pal.id == sh.theme.id
+			disp_lbl := shell_tr(sh, ft.label_key)
 			card := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Border}, "##acc_feat_%d", fi)
 			card.role = .Button
-			card.aria.label = ui_frame_string(&sh.ui, pal.name)
+			card.aria.label = ui_frame_string(&sh.ui, disp_lbl)
 			card.aria.selected = on
-			card.style.size = {ui_grow(1.0, 0.0), ui_px(64.0, 1.0)}
+			card.style.size = {ui_grow(1.0, 0.0), ui_children_sum(1.0)}
 			card.style.direction = .Y
-			card.style.padding = {10.0, 8.0, 10.0, 8.0}
-			card.style.gap = 6.0
-			card.style.border_radius = {7.0, 7.0, 7.0, 7.0}
-			card.style.background_color = pal.background
-			card.style.border_color = on ? sh.theme.accent_color : sh.theme.divider_color
-			card.style.border_width = on ? 1.8 : 1.0
+			card.style.padding = {6.0, 6.0, 6.0, 6.0}
+			card.style.gap = 0.0
+			card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+			card.style.border_color = on ? sh.theme.accent_color : sh.theme.hairline_color
+			card.style.border_width = on ? 1.5 : 1.0
 			card.style.cursor = .Pointer
 			sig := ui_signal_from_box(&sh.ui, card)
+			card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.04 * card.hot_t)
 			if sig.clicked {
 				shell_apply_theme(sh, pal)
-				shell_show_toast(sh, shell_tr_fmt(sh, .Status_Theme_Changed, {{key = "name", value = pal.name}}), now_s)
+				shell_show_toast(sh, shell_tr_fmt(sh, .Status_Theme_Changed, {{key = "name", value = disp_lbl}}), now_s)
 			}
 			ui_push_parent(&sh.ui, card)
-			sbar := ui_make_box_f(&sh.ui, {.No_Touchy}, "##acc_fsb_%d", fi)
-			sbar.style.size = {ui_pct(1.0, 0.0), ui_px(14.0)}
-			sbar.style.direction = .X
-			sbar.style.align = {.Start, .Center}
-			sbar.style.gap = 4.0
-			ui_push_parent(&sh.ui, sbar)
-			for sc, sci in ([3]Color{pal.surface_color, pal.accent_color, pal.foreground}) {
-				dot := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .No_Touchy}, "##acc_fd_%d_%d", fi, sci)
-				dot.style.size = {ui_px(sci == 0 ? 24.0 : 12.0), ui_px(10.0)}
-				dot.style.border_radius = {2.5, 2.5, 2.5, 2.5}
-				dot.style.background_color = sc
-				dot.style.border_color = pal.divider_color
-				dot.style.border_width = 1.0
-			}
-			ui_pop_parent(&sh.ui)
+
+			// 64dp color preview block with 3 bars (text ink, surface panel, accent)
+			prev := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .No_Touchy}, "##acc_fprev_%d", fi)
+			prev.style.size = {ui_pct(1.0, 0.0), ui_px(64.0, 1.0)}
+			prev.style.direction = .Y
+			prev.style.padding = {9.0, 9.0, 9.0, 9.0}
+			prev.style.gap = 7.0
+			prev.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+			prev.style.background_color = pal.background
+			prev.style.border_color = Color{0.5, 0.5, 0.5, 0.25}
+			prev.style.border_width = 1.0
+			ui_push_parent(&sh.ui, prev)
+
+			b1 := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##acc_fb1_%d", fi)
+			b1.style.size = {ui_pct(0.45, 0.0), ui_px(5.0, 1.0)}
+			b1.style.border_radius = {2.0, 2.0, 2.0, 2.0}
+			b1.style.background_color = pal.text_color
+
+			b2 := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .No_Touchy}, "##acc_fb2_%d", fi)
+			b2.style.size = {ui_pct(0.75, 0.0), ui_px(5.0, 1.0)}
+			b2.style.border_radius = {2.0, 2.0, 2.0, 2.0}
+			b2.style.background_color = pal.surface_color
+			b2.style.border_color = Color{0.5, 0.5, 0.5, 0.40}
+			b2.style.border_width = 0.5
+
+			b3 := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##acc_fb3_%d", fi)
+			b3.style.size = {ui_pct(0.28, 0.0), ui_px(8.0, 1.0)}
+			b3.style.border_radius = {2.0, 2.0, 2.0, 2.0}
+			b3.style.background_color = pal.accent_color
+			ui_pop_parent(&sh.ui) // prev
+
+			// Label + right checkmark when selected (`26dp` high)
+			lrow := ui_make_box_f(&sh.ui, {.No_Touchy}, "##acc_flr_%d", fi)
+			lrow.style.size = {ui_pct(1.0, 0.0), ui_px(26.0, 1.0)}
+			lrow.style.direction = .X
+			lrow.style.align = {.Start, .Center}
+			lrow.style.padding = {3.0, 6.0, 3.0, 1.0}
+			lrow.style.gap = 4.0
+			ui_push_parent(&sh.ui, lrow)
+
 			nm := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##acc_fnm_%d", fi)
-			nm.text = ui_frame_string(&sh.ui, pal.name)
-			nm.style.size = {ui_pct(1.0, 0.0), ui_px(18.0)}
-			nm.style.font = {size_dp = 10.5, weight = on ? 600 : 400}
-			nm.style.text_color = pal.text_color
-			ui_pop_parent(&sh.ui)
+			nm.text = ui_frame_string(&sh.ui, disp_lbl)
+			nm.style.size = {ui_grow(1.0, 0.0), ui_px(18.0)}
+			nm.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
+			nm.style.text_color = sh.theme.text_color
+
+			if on {
+				chk := ui_make_box_f(&sh.ui, {.No_Touchy}, "##acc_fchk_%d", fi)
+				chk.icon = .Check
+				chk.icon_size = 13.0
+				chk.icon_color = sh.theme.text_color
+				chk.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
+			}
+			ui_pop_parent(&sh.ui) // lrow
+			ui_pop_parent(&sh.ui) // card
 		}
 		ui_pop_parent(&sh.ui)
 	}
 
-	// 2. OS Translucent Backdrop Material Selector (platform-filtered: macOS hides Mica, Windows hides Vibrancy)
-	_ = ui_section_heading(&sh.ui, &sh.theme, "##app_bd_h", shell_tr(sh, .Settings_Appearance_Backdrop_Material))
+	// 2. OS Translucent Backdrop Material card (platform-filtered: macOS hides Mica, Windows hides Vibrancy)
+	bd_card := ui_make_box_s(&sh.ui, "##app_bd_card", {.Draw_Border})
+	bd_card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	bd_card.style.min_size = {0, 44.0}
+	bd_card.style.direction = compact_nav ? .Y : .X
+	bd_card.style.align = {.Start, compact_nav ? .Start : .Center}
+	bd_card.style.padding = {12.0, 7.0, 12.0, 7.0}
+	bd_card.style.gap = compact_nav ? 8.0 : 12.0
+	bd_card.style.border_radius = {8.0, 8.0, 8.0, 8.0}
+	bd_card.style.border_color = sh.theme.hairline_color
+	bd_card.style.border_width = 1.0
+	ui_push_parent(&sh.ui, bd_card)
+
+	bd_head := ui_make_box_s(&sh.ui, "##app_bd_head", {.No_Touchy})
+	bd_head.style.size = {compact_nav ? ui_pct(1.0, 0.0) : ui_grow(1.0, 0.0), ui_children_sum(1.0)}
+	bd_head.style.direction = .X
+	bd_head.style.align = {.Start, .Center}
+	bd_head.style.gap = 12.0
+	ui_push_parent(&sh.ui, bd_head)
+
+	bd_ic := ui_make_box_s(&sh.ui, "##app_bd_ic", {.No_Touchy})
+	bd_ic.icon = .Layers
+	bd_ic.icon_size = 16.0
+	bd_ic.icon_color = sh.theme.text_muted_color
+	bd_ic.style.size = {ui_px(16.0, 1.0), ui_px(16.0, 1.0)}
+
+	bd_lbl := ui_make_box_s(&sh.ui, "##app_bd_h", {.Draw_Text, .Text_Truncate, .No_Touchy})
+	bd_lbl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Settings_Appearance_Backdrop_Material))
+	bd_lbl.style.size = {ui_grow(1.0, 0.0), ui_px(18.0)}
+	bd_lbl.style.font = {size_dp = 11.5, weight = 500}
+	bd_lbl.style.text_color = sh.theme.text_color
+	ui_pop_parent(&sh.ui) // bd_head
+
 	bd_row := ui_make_box_s(&sh.ui, "##app_bd_row", {})
-	bd_row.style.size = {ui_pct(1.0, 0.0), ui_px(32.0)}
+	bd_row.style.size = {ui_children_sum(1.0), ui_px(28.0, 1.0)}
 	bd_row.style.direction = .X
-	bd_row.style.align = {.Start, .Center}
-	bd_row.style.gap = sh.win_w < 620.0 ? 6.0 : 8.0
+	bd_row.style.align = {.End, .Center}
+	bd_row.style.gap = 6.0
 	ui_push_parent(&sh.ui, bd_row)
 	bds := [?]struct{ k: proto.Backdrop_Kind, key: I18n_Key }{
 		{.Mica, .Menu_Backdrop_Mica},
@@ -861,7 +970,7 @@ build_account_preferences_form :: proc(sh: ^Shell, store: ^proto.Stream_Store, n
 		if store.host_ctx.platform == .Windows && b.k == .Vibrancy do continue
 		on := sh.backdrop == b.k
 		lbl := shell_tr(sh, b.key)
-		btn_sz := sh.win_w < 620.0 ? Button_Size.Small : Button_Size.Default
+		btn_sz := compact_nav ? Button_Size.Small : Button_Size.Default
 		sig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##app_bd_%d", bi), lbl, on ? .Check : .Layers, on ? .Primary : .Secondary, btn_sz, on)
 		if sig.clicked {
 			sh.backdrop = b.k
@@ -870,11 +979,10 @@ build_account_preferences_form :: proc(sh: ^Shell, store: ^proto.Stream_Store, n
 			sh.effects.dirty = true
 		}
 	}
-	ui_pop_parent(&sh.ui)
+	ui_pop_parent(&sh.ui) // bd_row
+	ui_pop_parent(&sh.ui) // bd_card
 
-	_ = ui_divider(&sh.ui, &sh.theme, "##acc_pref_div", true, true)
-
-	// 2. Language and region (visible immediately above the fold!)
+	// 3. Language and region card (`AccountPreferences.dc.html`: icon + title/hint + `172dp` dropdown)
 	_ = ui_section_heading(&sh.ui, &sh.theme, "##acc_pref_reg_h", shell_tr(sh, .Account_Preferences_Region))
 
 	pref_st := proto.store_topic_status(store, .Preferences)
@@ -899,13 +1007,23 @@ build_account_preferences_form :: proc(sh: ^Shell, store: ^proto.Stream_Store, n
 		lang_label = shell_tr_fmt(sh, .Account_Preferences_Language_Other, {{key = "code", value = store.pref_language}})
 	}
 
-	row := ui_make_box_s(&sh.ui, "##acc_lang_row", {})
+	row := ui_make_box_s(&sh.ui, "##acc_lang_row", {.Draw_Border})
 	row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	row.style.min_size = {0, 44.0}
 	row.style.direction = .X
 	row.style.align = {.Start, .Center}
-	row.style.padding = {0, 6.0, 0, 6.0}
+	row.style.padding = {12.0, 7.0, 12.0, 7.0}
 	row.style.gap = 12.0
+	row.style.border_radius = {8.0, 8.0, 8.0, 8.0}
+	row.style.border_color = sh.theme.hairline_color
+	row.style.border_width = 1.0
 	ui_push_parent(&sh.ui, row)
+
+	lang_ic := ui_make_box_s(&sh.ui, "##acc_lang_ic", {.No_Touchy})
+	lang_ic.icon = .Globe
+	lang_ic.icon_size = 16.0
+	lang_ic.icon_color = sh.theme.text_muted_color
+	lang_ic.style.size = {ui_px(16.0, 1.0), ui_px(16.0, 1.0)}
 
 	lcol := ui_make_box_s(&sh.ui, "##acc_lang_lcol", {.No_Touchy})
 	lcol.style.size = {ui_grow(1.0, 0.0), ui_children_sum(1.0)}
@@ -916,7 +1034,7 @@ build_account_preferences_form :: proc(sh: ^Shell, store: ^proto.Stream_Store, n
 	lt := ui_make_box_s(&sh.ui, "##acc_lang_t", {.Draw_Text, .No_Touchy})
 	lt.text = ui_frame_string(&sh.ui, shell_tr(sh, .Account_Preferences_Language))
 	lt.style.size = {ui_pct(1.0, 0.0), ui_px(18.0)}
-	lt.style.font = {size_dp = 12.0, weight = 600}
+	lt.style.font = {size_dp = 11.5, weight = 500}
 	lt.style.text_color = sh.theme.text_color
 
 	lh := ui_make_box_s(&sh.ui, "##acc_lang_h", {.Draw_Text, .Text_Wrap, .No_Touchy})
@@ -931,10 +1049,11 @@ build_account_preferences_form :: proc(sh: ^Shell, store: ^proto.Stream_Store, n
 		&sh.theme,
 		"##acc_lang_dd",
 		lang_label,
-		.Globe,
+		.None,
 		sh.dropdown.open && sh.dropdown.kind == .Language,
 		bare = false,
 		disabled = lang_disabled,
+		width_dp = compact_nav ? 132.0 : 172.0,
 	)
 	if dd_sig.clicked && !lang_disabled {
 		dropdown_open(&sh.dropdown, .Language, dd_sig.box.rect, sh.win_w, sh.win_h, now_s, store.pref_language, store, &sh.i18n)

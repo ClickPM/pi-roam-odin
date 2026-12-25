@@ -66,7 +66,7 @@ key_code_for :: proc(platform: proto.Platform_Kind, id: Key_Id) -> u32 {
 		.F5           = {0x74, 96},
 	}
 	// Before the host context arrives, the build target says which host is sending.
-	is_mac := platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
+	is_mac := proto.platform_is_macos(platform)
 	return is_mac ? codes[id].mac : codes[id].win
 }
 
@@ -93,6 +93,10 @@ Shortcut_Command :: enum u8 {
 	Inbox_Next,
 	Inbox_Previous,
 
+	Split_Right,
+	Split_Down,
+	Split_Left,
+	Split_Up,
 	Zoom_Pane,
 	Close_Pane,
 	Next_Tab,
@@ -196,7 +200,7 @@ SHORTCUT_TABLE :: [Shortcut_Command]Shortcut_Entry{
 	},
 	.Send_Follow_Up = {
 		cmd               = .Send_Follow_Up,
-		label_key         = .Composer_Mode_Follow_Up,
+		label_key         = .Composer_Send_Follow_Up,
 		group             = .Coding,
 		mac               = {first = {KEY_MOD_ALT, .Enter}},
 		win               = {first = {KEY_MOD_ALT, .Enter}},
@@ -216,6 +220,38 @@ SHORTCUT_TABLE :: [Shortcut_Command]Shortcut_Entry{
 		group             = .Coding,
 		mac               = {first = {KEY_MOD_NONE, .K}},
 		win               = {first = {KEY_MOD_NONE, .K}},
+		show_in_keys_page = true,
+	},
+	.Split_Right = {
+		cmd               = .Split_Right,
+		label_key         = .Menu_Split_Right_Full,
+		group             = .Panes,
+		mac               = {first = {KEY_MOD_META, .Backslash}},
+		win               = {first = {KEY_MOD_CTRL, .Backslash}},
+		show_in_keys_page = true,
+	},
+	.Split_Down = {
+		cmd               = .Split_Down,
+		label_key         = .Menu_Split_Down_Full,
+		group             = .Panes,
+		mac               = {first = {KEY_MOD_SHIFT | KEY_MOD_META, .Backslash}},
+		win               = {first = {KEY_MOD_CTRL | KEY_MOD_SHIFT, .Backslash}},
+		show_in_keys_page = true,
+	},
+	.Split_Left = {
+		cmd               = .Split_Left,
+		label_key         = .Menu_Split_Left_Full,
+		group             = .Panes,
+		mac               = {first = {KEY_MOD_ALT | KEY_MOD_META, .Left}},
+		win               = {first = {KEY_MOD_CTRL | KEY_MOD_ALT, .Left}},
+		show_in_keys_page = true,
+	},
+	.Split_Up = {
+		cmd               = .Split_Up,
+		label_key         = .Menu_Split_Up_Full,
+		group             = .Panes,
+		mac               = {first = {KEY_MOD_ALT | KEY_MOD_META, .Up}},
+		win               = {first = {KEY_MOD_CTRL | KEY_MOD_ALT, .Up}},
 		show_in_keys_page = true,
 	},
 	.Zoom_Pane = {
@@ -303,7 +339,7 @@ SHORTCUT_TABLE :: [Shortcut_Command]Shortcut_Entry{
 }
 
 shortcut_is_macos :: #force_inline proc(platform: proto.Platform_Kind) -> bool {
-	return platform == .MacOS || (platform == .Unknown && ODIN_OS == .Darwin)
+	return proto.platform_is_macos(platform)
 }
 
 shortcut_entry :: #force_inline proc(cmd: Shortcut_Command) -> Shortcut_Entry {

@@ -2,7 +2,8 @@ param(
     [ValidateSet("Debug", "Release")]
     [string]$Configuration = "Release",
     [switch]$Test,
-    [switch]$VisualReview
+    [switch]$VisualReview,
+    [string]$VisualReviewOnly = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,7 +39,11 @@ if ($VisualReview) {
         throw "odin build visual_review failed with exit code $LASTEXITCODE"
     }
     Write-Host "Running GPU visual review harness -> $ReviewOut"
-    & $ToolExe --out $ReviewOut
+    $VrArgs = @("--out", $ReviewOut)
+    if (-not [string]::IsNullOrWhiteSpace($VisualReviewOnly)) {
+        $VrArgs += @("--only", $VisualReviewOnly)
+    }
+    & $ToolExe @VrArgs
     if ($LASTEXITCODE -ne 0) {
         throw "visual_review harness failed with exit code $LASTEXITCODE"
     }

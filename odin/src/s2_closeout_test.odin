@@ -211,8 +211,7 @@ test_n2_overlays_keep_the_page_they_cover :: proc(t: ^testing.T) {
 	defer engine_destroy(eng)
 	v := so_view(eng, "windows", "/at/w/ses_a?app=pi.coding.app")
 	defer view_destroy(v)
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[1].active_tab = .Changes
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 0)
 	sync_subscriptions(v)
 	so_snap(v, .Git_Status, "git.status", `{"session":"ses_a","scope":"uncommitted","machine":"m1","root":"/repo","range":{"from":"HEAD","to":"working"},"branch":"main","changedFiles":[{"path":"kept_row.txt","status":"modified","additions":1,"deletions":0}]}`)
 	so_frame(v, 1.0)
@@ -305,8 +304,7 @@ test_n5_session_info_maps_every_stop_reason :: proc(t: ^testing.T) {
 	defer engine_destroy(eng)
 	v := so_view(eng, "windows", "/at/w/ses_a?app=pi.coding.app")
 	defer view_destroy(v)
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[1].active_tab = .Session_Info
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals, .Session_Info}, .Session_Info, 0.462, 0)
 	v.shell.session_info_tab = .Trace
 	sync_subscriptions(v)
 

@@ -51,6 +51,8 @@ bash scripts/check-zero-fork.sh
 # Odin：先快速检查，再跑全部测试
 odin check odin/src -no-entry-point
 odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1
+odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1 -define:PI_ODIN_DEFAULT_PLATFORM=windows
+bash scripts/check-windows-target.sh
 odin test odin/src -all-packages -define:ODIN_TEST_NAMES=pi_odin.<test_name>   # 单个测试
 
 # 插件：check 需要 Node >= 26.15.1

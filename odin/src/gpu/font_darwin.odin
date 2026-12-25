@@ -58,6 +58,17 @@ font_platform_is_ready :: proc(ps: ^Font_Platform_State) -> bool {
 	return ps.ready && ps.gray_cs != nil
 }
 
+font_platform_handles_all :: proc(ps: ^Font_Platform_State) -> bool {
+	return font_platform_is_ready(ps)
+}
+
+font_platform_handles_rune :: proc(ps: ^Font_Platform_State, codepoint: rune, is_mono, is_bold: bool) -> bool {
+	_ = codepoint
+	_ = is_mono
+	_ = is_bold
+	return font_platform_is_ready(ps)
+}
+
 font_platform_ascent_ratio :: proc(ps: ^Font_Platform_State, size_px: u16, is_mono, is_bold: bool) -> f32 {
 	b := get_or_create_bucket(ps, size_px)
 	f := is_mono ? b.mono : (is_bold ? b.ui_bold : b.ui_reg)
@@ -76,7 +87,7 @@ font_platform_rasterize_glyph :: proc(
 	sub_x: u8,
 	is_mono: bool,
 	is_bold: bool,
-) -> Glyph_Entry {
+) -> (Glyph_Entry, Font_Platform_Result) {
 	b := get_or_create_bucket(&fa.platform, size_px)
 
 	// Encode Unicode codepoint to 1 or 2 UTF-16 code units
@@ -145,7 +156,7 @@ font_platform_rasterize_glyph :: proc(
 
 	if chosen == nil || glyphs[0] == 0 {
 		adv := f32(size_px) * (codepoint >= 0x2E80 ? 1.0 : 0.55)
-		return Glyph_Entry{advance_px = adv, has_bitmap = false}
+		return Glyph_Entry{advance_px = adv, has_bitmap = false}, .Handled
 	}
 
 	glyph := glyphs[0]
@@ -156,7 +167,7 @@ font_platform_rasterize_glyph :: proc(
 	bbox: CG.Rect
 	_ = CT.FontGetBoundingRectsForGlyphs(chosen, .Horizontal, &glyph, &bbox, 1)
 	if bbox.size.width <= 0.001 || bbox.size.height <= 0.001 {
-		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}
+		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}, .Handled
 	}
 
 	shift_x := f64(sub_x & 3) * 0.25
@@ -169,12 +180,12 @@ font_platform_rasterize_glyph :: proc(
 	gw := bx1 - bx0
 	gh := by1 - by0
 	if gw <= 0 || gh <= 0 || gw > 256 || gh > 256 {
-		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}
+		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}, .Handled
 	}
 
 	dst_x, dst_y, alloc_ok := font_atlas_alloc_rect(fa, gw, gh)
 	if !alloc_ok {
-		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}
+		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}, fa.needs_reset ? .Atlas_Full : .Handled
 	}
 
 	needed := gw * gh
@@ -193,7 +204,7 @@ font_platform_rasterize_glyph :: proc(
 		CG.BitmapInfo(CG.ImageAlphaInfo.None),
 	)
 	if cg_ctx == nil {
-		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}
+		return Glyph_Entry{advance_px = adv_px, has_bitmap = false}, .Handled
 	}
 	defer CG.ContextRelease(cg_ctx)
 
@@ -234,7 +245,7 @@ font_platform_rasterize_glyph :: proc(
 		h          = f32(gh),
 		advance_px = adv_px,
 		has_bitmap = true,
-	}
+	}, .Handled
 }
 
 @(private)

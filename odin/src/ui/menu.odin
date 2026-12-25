@@ -23,7 +23,7 @@ MENU_SEARCH_HEIGHT_DP :: f32(28.0)
 MENU_PADDING_DP       :: f32(5.0)
 MENU_CORNER_RAD_DP    :: f32(6.0)
 MENU_ITEM_RAD_DP      :: f32(4.0)
-MENU_MIN_WIDTH_DP      :: f32(216.0)
+MENU_MIN_WIDTH_DP      :: f32(188.0)
 MENU_ADD_VIEW_WIDTH_DP :: f32(200.0)
 MENU_BLUR_SIGMA_DP    :: f32(8.0)
 MENU_GLASS_ALPHA      :: f32(0.60)
@@ -121,7 +121,8 @@ Menu_Action_Kind :: enum u8 {
 	Rename_Session,
 	Open_Rename_Palette,
 	Open_Pane_View,
-	Split_Pane_Right,
+	Split_Pane,
+	Move_Pane,
 	Toggle_Zoom_Pane,
 	Close_Active_Pane,
 	Pin_Session,
@@ -144,6 +145,8 @@ Menu_Action :: struct {
 	arg_str3:         string,
 	arg_bool:         bool,
 	pane:             Pane_Kind,
+	split_edge:       Pane_Edge,
+	move_dir:         Pane_Direction,
 	has_target_group: bool,
 	target_group:     int,
 	backdrop:         proto.Backdrop_Kind,
@@ -353,6 +356,7 @@ Menu_Submenu_Id :: enum u64 {
 	Sub_Backdrop    = 20,
 	Sub_Workspace   = 30,
 	Sub_Split       = 40,
+	Sub_Move        = 45,
 	Sub_Add_View    = 50,
 }
 
@@ -396,6 +400,9 @@ Menu_State :: struct {
 	in_coding:                 bool,
 	can_zoom_pane:             bool,
 	can_close_pane:            bool,
+	can_split_edges:           [Pane_Edge]bool,
+	move_targets:              [Pane_Direction]bool,
+	has_move_targets:          bool,
 	rail_forced_mini:          bool,
 	open_panes:                bit_set[Pane_Kind],
 	add_view_has_target:       bool,
@@ -546,7 +553,7 @@ menu_open_quick :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = sub
-	populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, false, 0, m.has_selection_copy, m.has_selection_quote, m.has_editor_edit, m.editor_has_selection, m.editor_can_edit, m.editor_is_composer, m.editor_answer_req_id)
+	populate_submenu_items(m, lvl, sub, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = with_search)
 }
 
@@ -587,7 +594,7 @@ menu_open_add_view :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = .Root_Add_View
-	populate_submenu_items(lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group)
+	populate_submenu_items(m, lvl, .Root_Add_View, theme_id, backdrop, rail_collapsed, "", false, catalog, i18n)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = false, min_width_dp = MENU_ADD_VIEW_WIDTH_DP)
 }
 
@@ -628,7 +635,7 @@ menu_open_session_context :: proc(
 	lvl.safe_tri = Safe_Triangle_Tracker{active_parent_idx = -1, aim_point = anchor, aim_timestamp_s = now_s}
 
 	m.root_sub_id = .Root_Session
-	populate_submenu_items(lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes)
+	populate_submenu_items(m, lvl, .Root_Session, theme_id, backdrop, rail_collapsed, session_id, is_pinned, catalog, i18n)
 	lvl.rect, lvl.on_left = layout_menu_rect(lvl.items[:], anchor, win_w, win_h, is_submenu = false, parent_rect = {}, has_search = false)
 }
 
@@ -656,7 +663,7 @@ menu_refresh_locale :: proc(
 	for li in 0 ..< MENU_MAX_LEVELS {
 		lvl := &m.levels[li]
 		if !lvl.open || lvl.sub_id == .None do continue
-		populate_submenu_items(lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group, m.has_selection_copy, m.has_selection_quote, m.has_editor_edit, m.editor_has_selection, m.editor_can_edit, m.editor_is_composer, m.editor_answer_req_id)
+		populate_submenu_items(m, lvl, lvl.sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n)
 	}
 }
 
@@ -693,13 +700,13 @@ menu_update_search_query :: proc(
 	if len(q) == 0 {
 		sub := m.root_sub_id != .None ? m.root_sub_id : Menu_Submenu_Id.Root_Board2
 		lvl.sub_id = sub
-		populate_submenu_items(lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group)
+		populate_submenu_items(m, lvl, sub, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n)
 	} else {
 		lq := strings.to_lower(q, context.temp_allocator)
 		clear_menu_level_items(lvl)
 		sub_pool := [?]Menu_Submenu_Id{
 			m.root_sub_id != .None ? m.root_sub_id : Menu_Submenu_Id.Root_Board2,
-			.Sub_Split, .Sub_Add_View, .Sub_Backdrop, .Sub_Workspace, .Sub_Theme_Dark, .Sub_Theme_Light,
+			.Sub_Split, .Sub_Move, .Sub_Add_View, .Sub_Backdrop, .Sub_Workspace, .Sub_Theme_Dark, .Sub_Theme_Light,
 		}
 		tmp: Menu_Level
 		defer {
@@ -708,10 +715,11 @@ menu_update_search_query :: proc(
 		}
 		for sid in sub_pool {
 			if sid == .Sub_Split && !m.in_coding do continue
+			if sid == .Sub_Move && (!m.in_coding || !m.has_move_targets) do continue
 			if sid == .Sub_Add_View && (!m.in_coding || !panes_mask_has_addable_views(m.open_panes)) do continue
-			populate_submenu_items(&tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group)
+			populate_submenu_items(m, &tmp, sid, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n)
 			for it in tmp.items {
-				if it.separator || it.submenu_id != .None do continue
+				if it.separator || it.disabled || it.submenu_id != .None do continue
 				ll := strings.to_lower(it.label, context.temp_allocator)
 				if !strings.contains(ll, lq) do continue
 				dup := false
@@ -1101,7 +1109,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, i18n: ^I1
 			} else if item.icon != .None {
 				slot.icon = item.icon
 				slot.icon_size = 13.0
-				slot.icon_color = item.danger ? theme.status_red : theme.text_muted_color
+				slot.icon_color = item.disabled ? txt_col : (item.danger ? theme.status_red : theme.text_muted_color)
 			}
 
 			// Optional 3-stripe theme palette swatch
@@ -1145,7 +1153,7 @@ menu_build_ui :: proc(m: ^Menu_State, ctx: ^UI_Context, theme: ^Theme, i18n: ^I1
 				sc.text = ui_frame_string(ctx, item.shortcut)
 				sc.style.size = {ui_text_sz(2.0, 1.0), ui_px(MENU_ITEM_HEIGHT_DP, 1.0)}
 				sc.style.font = {size_dp = 9.5}
-				sc.style.text_color = theme.text_muted_color
+				sc.style.text_color = item.disabled ? txt_col : theme.text_muted_color
 				sc.style.text_align = .Center_Right
 			}
 
@@ -1219,7 +1227,7 @@ sync_child_submenu :: proc(
 			clear_menu_level_items(&m.levels[k])
 		}
 		clear_menu_level_items(child)
-		populate_submenu_items(child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n, m.platform, m.in_coding, m.can_zoom_pane, m.can_close_pane, m.rail_forced_mini, m.open_panes, m.add_view_has_target, m.add_view_target_group)
+		populate_submenu_items(m, child, sub_id, theme_id, backdrop, rail_collapsed, m.context_session_id, m.context_is_pinned, catalog, i18n)
 		child.open = true
 		child.items_id = key
 		child.sub_id = sub_id
@@ -1250,6 +1258,7 @@ sync_child_submenu :: proc(
 
 @(private)
 populate_submenu_items :: proc(
+	m: ^Menu_State,
 	lvl: ^Menu_Level,
 	sub_id: Menu_Submenu_Id,
 	theme_id: string,
@@ -1259,22 +1268,26 @@ populate_submenu_items :: proc(
 	is_pinned: bool,
 	catalog: ^Theme_Catalog,
 	i18n: ^I18n_State,
-	platform: proto.Platform_Kind = .Unknown,
-	in_coding: bool = false,
-	can_zoom_pane: bool = false,
-	can_close_pane: bool = false,
-	rail_forced_mini: bool = false,
-	open_panes: bit_set[Pane_Kind] = {},
-	add_view_has_target: bool = false,
-	add_view_target_group: int = 0,
-	has_sel_copy: bool = false,
-	has_sel_quote: bool = false,
-	has_editor_edit: bool = false,
-	editor_has_selection: bool = false,
-	editor_can_edit: bool = true,
-	editor_is_composer: bool = true,
-	editor_answer_req_id: string = "",
 ) {
+	platform := m != nil ? m.platform : proto.Platform_Kind.Unknown
+	in_coding := m != nil ? m.in_coding : false
+	can_zoom_pane := m != nil ? m.can_zoom_pane : false
+	can_close_pane := m != nil ? m.can_close_pane : false
+	can_split_edges := m != nil ? m.can_split_edges : [Pane_Edge]bool{}
+	move_targets := m != nil ? m.move_targets : [Pane_Direction]bool{}
+	has_move_targets := m != nil ? m.has_move_targets : false
+	rail_forced_mini := m != nil ? m.rail_forced_mini : false
+	open_panes := m != nil ? m.open_panes : bit_set[Pane_Kind]{}
+	add_view_has_target := m != nil ? m.add_view_has_target : false
+	add_view_target_group := m != nil ? m.add_view_target_group : 0
+	has_sel_copy := m != nil ? m.has_selection_copy : false
+	has_sel_quote := m != nil ? m.has_selection_quote : false
+	has_editor_edit := m != nil ? m.has_editor_edit : false
+	editor_has_selection := m != nil ? m.editor_has_selection : false
+	editor_can_edit := m != nil ? m.editor_can_edit : true
+	editor_is_composer := m != nil ? m.editor_is_composer : true
+	editor_answer_req_id := m != nil ? m.editor_answer_req_id : ""
+
 	clear_menu_level_items(lvl)
 	tr :: proc(i18n: ^I18n_State, key: I18n_Key) -> string {
 		if i18n == nil do return ""
@@ -1339,13 +1352,17 @@ populate_submenu_items :: proc(
 		push(lvl, Menu_Item{label = tr(i18n, .Rail_New_Session), shortcut = sc(platform, .New_Session), icon = .Plus, action = {kind = .New_Session}})
 		push(lvl, Menu_Item{label = tr(i18n, .Palette_Title), shortcut = sc(platform, .Command_Menu), icon = .Command, action = {kind = .Open_Command_Palette}})
 		push(lvl, Menu_Item{separator = true})
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
+		// C7 middle section order matching ContextMenu.dc.html: Split pane, Switch theme, Move to, System backdrop, Add a view.
 		if in_coding {
 			push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
-			if panes_mask_has_addable_views(open_panes) {
-				push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
-			}
+		}
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
+		if in_coding && has_move_targets {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Move_To), icon = .Layers, submenu_id = .Sub_Move})
+		}
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
+		if in_coding && panes_mask_has_addable_views(open_panes) {
+			push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
 		}
 		push(lvl, Menu_Item{separator = true})
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Workspace_View), icon = .Panel_Left, submenu_id = .Sub_Workspace})
@@ -1356,10 +1373,13 @@ populate_submenu_items :: proc(
 			push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Pane), icon = .Columns_2, submenu_id = .Sub_Split})
 		}
 		push(lvl, Menu_Item{label = tr(i18n, .Menu_Switch_Theme), icon = .Palette, submenu_id = .Sub_Theme})
+		if in_coding && has_move_targets {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Move_To), icon = .Layers, submenu_id = .Sub_Move})
+		}
+		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
 		if in_coding && panes_mask_has_addable_views(open_panes) {
 			push(lvl, Menu_Item{label = tr(i18n, .Tab_Add_View), icon = .Plus, submenu_id = .Sub_Add_View})
 		}
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Backdrop), icon = .Layers, submenu_id = .Sub_Backdrop})
 		push(lvl, Menu_Item{separator = true})
 		push(lvl, Menu_Item{label = tr(i18n, .Classic_Open), shortcut = sc(platform, .Toggle_Engine), icon = .Globe, action = {kind = .Toggle_Classic}})
 
@@ -1380,7 +1400,34 @@ populate_submenu_items :: proc(
 
 	case .Sub_Split:
 		if !in_coding do return
-		push(lvl, Menu_Item{label = tr(i18n, .Menu_Split_Right), icon = .Columns_2, action = {kind = .Split_Pane_Right}})
+		push(lvl, Menu_Item{
+			label    = tr(i18n, .Menu_Split_Right),
+			shortcut = sc(platform, .Split_Right),
+			icon     = .Columns_2,
+			disabled = !can_split_edges[.Right],
+			action   = {kind = .Split_Pane, split_edge = .Right},
+		})
+		push(lvl, Menu_Item{
+			label    = tr(i18n, .Menu_Split_Down),
+			shortcut = sc(platform, .Split_Down),
+			icon     = .Rows_2,
+			disabled = !can_split_edges[.Bottom],
+			action   = {kind = .Split_Pane, split_edge = .Bottom},
+		})
+		push(lvl, Menu_Item{
+			label    = tr(i18n, .Menu_Split_Left),
+			shortcut = sc(platform, .Split_Left),
+			icon     = .Panel_Left,
+			disabled = !can_split_edges[.Left],
+			action   = {kind = .Split_Pane, split_edge = .Left},
+		})
+		push(lvl, Menu_Item{
+			label    = tr(i18n, .Menu_Split_Up),
+			shortcut = sc(platform, .Split_Up),
+			icon     = .Split_Up,
+			disabled = !can_split_edges[.Top],
+			action   = {kind = .Split_Pane, split_edge = .Top},
+		})
 		if can_zoom_pane || can_close_pane {
 			push(lvl, Menu_Item{separator = true})
 		}
@@ -1389,6 +1436,21 @@ populate_submenu_items :: proc(
 		}
 		if can_close_pane {
 			push(lvl, Menu_Item{label = tr(i18n, .Menu_Close_Pane), shortcut = sc(platform, .Close_Pane), icon = .X, action = {kind = .Close_Active_Pane}})
+		}
+
+	case .Sub_Move:
+		if !in_coding || !has_move_targets do return
+		if move_targets[.Left] {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Move_Group_Left), icon = .Panel_Left, action = {kind = .Move_Pane, move_dir = .Left}})
+		}
+		if move_targets[.Right] {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Move_Group_Right), icon = .Columns_2, action = {kind = .Move_Pane, move_dir = .Right}})
+		}
+		if move_targets[.Up] {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Move_Group_Up), icon = .Split_Up, action = {kind = .Move_Pane, move_dir = .Up}})
+		}
+		if move_targets[.Down] {
+			push(lvl, Menu_Item{label = tr(i18n, .Menu_Move_Group_Down), icon = .Rows_2, action = {kind = .Move_Pane, move_dir = .Down}})
 		}
 
 	case .Root_Session:
@@ -2450,6 +2512,8 @@ Command_Palette :: struct {
 	model_switch_pending: bool,
 	rail_collapsed:       bool,
 	rail_forced_mini:     bool,
+	can_split_right:      bool,
+	can_split_down:       bool,
 	saved_theme_id:       string,
 	previewing_theme:   bool,
 	built_locale:       Locale,
@@ -2880,6 +2944,15 @@ palette_rebuild_entries :: proc(p: ^Command_Palette, store: ^proto.Stream_Store,
 			}
 			add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Compact_Context), icon = .Layers, identity_key = "cmd:compact", subpage = .Compact_Context})
 			add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Rename_Session), icon = .Pencil, identity_key = "cmd:rename", subpage = .Rename_Session})
+		}
+
+		if store != nil && store.route_kind == .Coding_Session {
+			if p.can_split_right {
+				add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Menu_Split_Right_Full), shortcut = sc(plat, .Split_Right), icon = .Columns_2, identity_key = "cmd:split_right", action = {kind = .Split_Pane, split_edge = .Right}})
+			}
+			if p.can_split_down {
+				add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Menu_Split_Down_Full), shortcut = sc(plat, .Split_Down), icon = .Rows_2, identity_key = "cmd:split_down", action = {kind = .Split_Pane, split_edge = .Bottom}})
+			}
 		}
 
 		add_entry(p, q, Palette_Entry{group = cmd_grp, title = tr(i18n, .Palette_Cmd_Switch_Theme), icon = .Palette, identity_key = "cmd:switch_theme", subpage = .Switch_Theme})

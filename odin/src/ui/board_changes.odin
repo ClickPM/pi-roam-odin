@@ -748,8 +748,8 @@ changes_handle_scroll_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, key_id
 	if sh == nil || store == nil || store.route_kind != .Coding_Session do return false
 	vp := shell_panes_visible(sh, store)
 	if !(.Changes in vp.mask) do return false
-	active_g := vp.show_two ? clamp(sh.panes.active_group, 0, 1) : vp.primary_group
-	if len(sh.panes.groups[active_g].tabs) == 0 || sh.panes.groups[active_g].active_tab != .Changes {
+	_, active_tab, active_ok := panes_active_group_and_tab(&sh.panes, vp)
+	if !active_ok || active_tab != .Changes {
 		return false
 	}
 	ch := &sh.changes

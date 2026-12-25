@@ -119,7 +119,7 @@ sequenceDiagram
 - **标题栏按钮**：`PiKit` 的 `ChromeTracker` 仅测量内置的 4 个私有标识控件，外部追加的 SwiftUI `.toolbar` 项不会计入网页安全区。因此经典模式下统一通过 `pageHold` + `TitleBarItem` 在网页自身标题栏内渲染切换按钮；重制模式下标题栏右侧仅保留「重制 / 经典」切换控件与账户入口，由 Odin 原生绘制。
 - **快捷键**：
   - 经典模式：通过 `/v1/web` 的 `command(self, ToggleEngine)` 注册默认键位（通用 `F5`，macOS 额外绑定 `⌥⌘G` 以避开系统查找上一个 `⌘⇧G`），自动集成至 `⌘K` 命令面板并阻止浏览器默认 `F5` 刷新。Windows 的 `Ctrl+Alt+G` 由 `web.tsx` 的 `keydown` 监听单独处理（校验 `!getModifierState("AltGraph")` 以避开 `AltGr` 冲突，不写入 `ToggleEngine.keys`）。
-  - 重制模式：所有快捷键的判断与标注统一出自 `odin/src/ui/shortcuts.odin` 单一表并执行精确修饰键匹配。`F5`、macOS `⌥⌘G` 与 Windows `Ctrl+Alt+G`（依赖宿主 `StripAltGrModifiers` 过滤 `AltGr`，不新增 `KeyboardAccelerator`）在任意弹层上均直接触发双引擎切换；macOS 菜单栏 `EngineCommands` 与 Windows 包裹层 `KeyboardAccelerator` / 窗口子类热键（避开上游已占用的热键 ID `1`）作为宿主兜底。对话选区引用回复使用 `⌥⌘Q`（macOS，会话页内无选区时亦拦截以免落到系统「退出并保留窗口」）与 `Ctrl+Alt+Q`（Windows，仅在存在对话选区时拦截，且 `AltGr` 组合键打出可见字符时不触发快捷键）。
+  - 重制模式：所有快捷键的判断与标注统一出自 `odin/src/ui/shortcuts.odin` 单一表并执行精确修饰键匹配。`F5`、macOS `⌥⌘G` 与 Windows `Ctrl+Alt+G`（依赖宿主 `StripAltGrModifiers` 过滤 `AltGr`，不新增 `KeyboardAccelerator`）在任意弹层上均直接触发双引擎切换；macOS 菜单栏 `EngineCommands` 与 Windows 包裹层 `KeyboardAccelerator` / 窗口子类热键（避开上游已占用的热键 ID `1`）作为宿主兜底。对话选区引用回复使用 `⌥⌘Q`（macOS，会话页内无选区时亦拦截以免落到系统「退出并保留窗口」）与 `Ctrl+Alt+Q`（Windows，仅在存在对话选区时拦截，且 `AltGr` 组合键打出可见字符时不触发快捷键）。Coding 工作区支持多叉四向分屏（`⌘\` / `⇧⌘\` / `⌥⌘←` / `⌥⌘↑`，Windows 对应 `Ctrl+\` / `Ctrl+Shift+\` / `Ctrl+Alt+←` / `Ctrl+Alt+↑`），窗格树与上游 `layout/tree.ts` 保持结构一致，由单一布局计算输出各组与分隔条矩形。
 
 ### 4.3 嵌入式 `vendor:wgpu` 渲染避坑规范
 

@@ -34,7 +34,7 @@ titlebar_destroy :: proc(tb: ^Titlebar_State) {
 }
 
 titlebar_is_macos :: proc(host_ctx: proto.Host_Context) -> bool {
-	return host_ctx.platform == .MacOS || (host_ctx.platform == .Unknown && ODIN_OS == .Darwin)
+	return proto.platform_is_macos(host_ctx.platform)
 }
 
 titlebar_compute_height :: proc(host_ctx: proto.Host_Context, areas: proto.Safe_Areas) -> f32 {

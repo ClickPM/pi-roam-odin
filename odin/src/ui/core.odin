@@ -203,6 +203,7 @@ UI_Box_Flag :: enum u32 {
 	Draggable,
 	Scroll_X,
 	Scroll_Y,
+	Wheel_Y_To_X, // Horizontal-only scroll container maps vertical wheel delta to horizontal scroll (e.g. tab strip)
 	Clip,
 	No_Clip,
 	Float_X,
@@ -901,7 +902,11 @@ ui_signal_from_box :: proc(ctx: ^UI_Context, box: ^UI_Box) -> UI_Signal {
 		}
 		if .Scroll_X in box.flags {
 			max_sx := max(0.0, box.view_bounds.x - rect_w(box.rect))
-			box.scroll_target.x = clamp(box.scroll_target.x - ctx.wheel_delta.x * 28.0, 0.0, max_sx)
+			dx := ctx.wheel_delta.x
+			if (.Wheel_Y_To_X in box.flags) && !(.Scroll_Y in box.flags) && abs(dx) <= 0.001 {
+				dx = ctx.wheel_delta.y
+			}
+			box.scroll_target.x = clamp(box.scroll_target.x - dx * 28.0, 0.0, max_sx)
 			if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame {
 				box.scroll.x = box.scroll_target.x
 			}

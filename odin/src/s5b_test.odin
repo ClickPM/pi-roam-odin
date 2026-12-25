@@ -545,9 +545,7 @@ s5b_setup_chat_view :: proc(h: ^S5B_Host_State, w: f32 = 1280, h_dp: f32 = 820, 
 	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"Alpha","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Beta","run":"idle","updatedAt":1766563100000}]}}`, s_sub)
 	view_handle_transport_frame(v, transmute([]u8)sess_snap, true)
 	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`)
-	v.shell.panes.split_count = 1
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.active_group = 0
+	ui.panes_set_single_group(&v.shell.panes, {.Chat}, .Chat)
 	return eng, v
 }
 

@@ -58,14 +58,13 @@ ui_transcript_fade_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw
 
 @(private)
 composer_current_width_dp :: proc(sh: ^Shell, store: ^proto.Stream_Store, wrap: ^UI_Box) -> f32 {
-	// Derive current-frame Composer width directly from pane geometry so breakpoints match on frame 1 and during resize.
-	vp := shell_panes_visible(sh, store)
-	avail := max(0.0, sh.win_w - shell_effective_rail_width(sh, store) - PANE_MARGIN_DP)
-	pane_w := avail
-	if vp.show_two {
-		left_weight, bounds := shell_effective_split_weights(sh, store)
-		chat_in_group_1 := sh.panes.groups[1].active_tab == .Chat && sh.panes.groups[0].active_tab != .Chat
-		pane_w = chat_in_group_1 ? bounds.avail_inner_w * (1.0 - left_weight) : bounds.avail_inner_w * left_weight
+	// Derive current-frame Composer width directly from the single-source pane layout (SD-C C6).
+	layout := shell_pane_layout(sh, store)
+	pane_w := max(f32(0.0), rect_w(layout.area))
+	if chat_slot, _, found := panes_find_pane(&sh.panes, .Chat); found && layout.groups[chat_slot].visible {
+		pane_w = rect_w(layout.groups[chat_slot].pod_rect)
+	} else if layout.order_count > 0 {
+		pane_w = rect_w(layout.groups[layout.order[0]].pod_rect)
 	}
 	est := min(f32(760.0), max(f32(0.0), pane_w - 28.0))
 	if est > 0.0 do return est

@@ -154,18 +154,20 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	ui_push_parent(&sh.ui, split)
 
 	// =========================================================================
-	// Left Pod: Waiting for me / History Tab List
+	// Left Pod: Waiting for me / History Tab List (`Inbox.dc.html`: 452dp at 1440w)
 	// =========================================================================
+	avail_w := max(0.0, sh.win_w - shell_effective_rail_width(sh, store) - PANE_MARGIN_DP)
+	left_w := min(452.0, max(300.0, avail_w * 0.3825))
 	left := ui_make_box_s(&sh.ui, "##inbox_left_pod", {.Clip, .Draw_Background})
-	left.style.size = {ui_px(min(390.0, max(300.0, sh.win_w * 0.28)), 1.0), ui_pct(1.0, 0.0)}
+	left.style.size = {ui_px(left_w, 1.0), ui_pct(1.0, 0.0)}
 	left.style.direction = .Y
 	left.style.background_color = sh.theme.background
 	left.style.border_radius = {PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
 	ui_push_parent(&sh.ui, left)
 
-	// Tabs strip (`38dp`)
+	// Tabs strip (`36dp` per `InboxList.dc.html`)
 	tabs := ui_make_box_s(&sh.ui, "##inbox_utabs", {})
-	tabs.style.size = {ui_pct(1.0, 0.0), ui_px(38.0, 1.0)}
+	tabs.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
 	tabs.style.direction = .X
 	tabs.style.align = {.Start, .Center}
 	tabs.style.padding = {14.0, 0, 14.0, 0}
@@ -178,8 +180,8 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 
 	_ = ui_divider(&sh.ui, &sh.theme, "##inbox_tdiv", true, true)
 
-	// Scrollable Request List
-	_ = ui_scroll_begin(&sh.ui, "##inbox_list_scroll", {8.0, 8.0, 8.0, 8.0}, 4.0)
+	// Scrollable Request List (`padding: 6px`, `gap: 2px` per `InboxList.dc.html`)
+	_ = ui_scroll_begin(&sh.ui, "##inbox_list_scroll", {6.0, 6.0, 6.0, 6.0}, 2.0)
 	if !sh.inbox_history_tab {
 		if len(store.inbox_waiting) == 0 {
 			build_inbox_empty_state(sh, store, is_history = false, now_s = now_s)
@@ -243,18 +245,18 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		selected_anchor = h.anchor
 	}
 
-	// Detail Top Navigation Header (`42dp`): Prev / Next + Counter + Open in session
+	// Detail Top Navigation Header (`44dp` per `Inbox.dc.html`): Prev / Next (`22dp`, `gap: 8dp`) + Counter + Open in session
 	dhdr := ui_make_box_s(&sh.ui, "##inbox_dhdr", {})
-	dhdr.style.size = {ui_pct(1.0, 0.0), ui_px(42.0, 1.0)}
+	dhdr.style.size = {ui_pct(1.0, 0.0), ui_px(44.0, 1.0)}
 	dhdr.style.direction = .X
 	dhdr.style.align = {.Start, .Center}
-	dhdr.style.padding = {12.0, 0, 12.0, 0}
-	dhdr.style.gap = 6.0
+	dhdr.style.padding = {12.0, 0, 8.0, 0}
+	dhdr.style.gap = 8.0
 	ui_push_parent(&sh.ui, dhdr)
 
 	can_prev := total_cnt > 0 && sel_idx > 0
 	can_next := total_cnt > 0 && (sel_idx < 0 || sel_idx + 1 < total_cnt)
-	prev_sig := ui_icon_button(&sh.ui, &sh.theme, "##inb_prev", .Chevron_Up, shell_tr(sh, .Inbox_Previous_Request), 24.0, false, false, can_prev ? {} : {.Disabled})
+	prev_sig := ui_icon_button(&sh.ui, &sh.theme, "##inb_prev", .Chevron_Up, shell_tr(sh, .Inbox_Previous_Request), 22.0, false, false, can_prev ? {} : {.Disabled})
 	if prev_sig.clicked && can_prev {
 		if sh.inbox_history_tab {
 			shell_set_inbox_selected_id(sh, store.inbox_history[sel_idx - 1].id)
@@ -263,7 +265,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		}
 		sh.effects.dirty = true
 	}
-	next_sig := ui_icon_button(&sh.ui, &sh.theme, "##inb_next", .Chevron_Down, shell_tr(sh, .Inbox_Next_Request), 24.0, false, false, can_next ? {} : {.Disabled})
+	next_sig := ui_icon_button(&sh.ui, &sh.theme, "##inb_next", .Chevron_Down, shell_tr(sh, .Inbox_Next_Request), 22.0, false, false, can_next ? {} : {.Disabled})
 	if next_sig.clicked && can_next {
 		if sh.inbox_history_tab && len(store.inbox_history) > 0 {
 			next_i := sel_idx < 0 ? 0 : min(sel_idx + 1, len(store.inbox_history) - 1)
@@ -531,7 +533,7 @@ build_inbox_tab_btn :: proc(sh: ^Shell, id, label: string, count: int, active: b
 	b.role = .Button
 	b.aria.label = ui_frame_string(&sh.ui, label)
 	b.aria.selected = active
-	b.style.size = {ui_children_sum(1.0), ui_px(38.0, 1.0)}
+	b.style.size = {ui_children_sum(1.0), ui_px(36.0, 1.0)}
 	b.style.direction = .Y
 	b.style.align = {.Center, .End}
 	b.style.cursor = .Pointer
@@ -549,7 +551,7 @@ build_inbox_tab_btn :: proc(sh: ^Shell, id, label: string, count: int, active: b
 	ui_push_parent(&sh.ui, b)
 
 	row := ui_make_box_f(&sh.ui, {.No_Touchy}, "%s##r", id)
-	row.style.size = {ui_children_sum(1.0), ui_px(34.0)}
+	row.style.size = {ui_children_sum(1.0), ui_px(32.0)}
 	row.style.direction = .X
 	row.style.align = {.Start, .Center}
 	row.style.gap = 6.0
@@ -587,7 +589,7 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	card := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##inb_wrow_%s_%d", item.id, idx)
 	card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	card.style.direction = .Y
-	card.style.padding = {12.0, 11.0, 12.0, 11.0}
+	card.style.padding = {14.0, 12.0, 14.0, 12.0}
 	card.style.gap = 5.0
 	card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 	card.style.cursor = .Pointer
@@ -711,7 +713,7 @@ build_inbox_history_row :: proc(sh: ^Shell, item: proto.Inbox_History_Item, idx:
 	}
 	card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	card.style.direction = .Y
-	card.style.padding = {12.0, 10.0, 12.0, 10.0}
+	card.style.padding = {14.0, 12.0, 14.0, 12.0}
 	card.style.gap = 5.0
 	card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 	card.style.cursor = .Pointer

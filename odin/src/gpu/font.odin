@@ -8,9 +8,11 @@ import "vendor:wgpu"
 import ui "../ui"
 
 // Cross-platform High-DPI UTF-8 & CJK Font Atlas.
-// - Windows: `vendor:stb/truetype` with CSS em-mapped sizing (`ScaleForMappingEmToPixels`),
-//   even-aligned zero-padded 2x2 oversampling (exact integer `xoff`/`yoff`, zero 1px baseline jitter),
-//   4-phase 1/4-px horizontal subpixel positioning, and pairwise kerning.
+// - Windows (`ODIN_OS == .Windows`): Win32 GDI (`font_windows.odin`) for non-mono UI text
+//   (`Segoe UI Variable Text` Regular/Semibold with 4x horizontal oversampling, 4-phase subpixel
+//   positioning, and unrounded design-unit advances), falling back per-rune to `vendor:stb/truetype`
+//   for CJK (`msyh.ttc`), Mono (`CascadiaMono.ttf`), Symbols (`seguisym.ttf`), missing glyphs, or
+//   systems without `SegUIVar.ttf` (`segoeui.ttf`).
 // - macOS (`ODIN_OS == .Darwin`): native CoreText + CoreGraphics rasterizer (`font_darwin.odin`)
 //   for authentic PingFang SC Regular/Semibold, SF Pro Text Regular/Semibold, SF Mono/Menlo Regular,
 //   and automatic system fallback.
@@ -21,6 +23,12 @@ ATLAS_PAD      :: 2
 OVERSAMPLE_MAX :: u16(40)
 SUBPIXEL_MAX   :: u16(20)
 ITALIC_SHEAR   :: f32(0.2)
+
+Font_Platform_Result :: enum u8 {
+	Fallback_Stb = 0, // Rune not owned by platform path; fall through to stb_truetype
+	Handled,          // Platform path handled it; cache normally
+	Atlas_Full,       // Platform path owns it, but atlas needs reset; do NOT fall back or cache
+}
 
 Font_Face :: struct {
 	loaded:  bool,
@@ -302,31 +310,37 @@ font_atlas_upload_if_dirty :: proc(fa: ^Font_Atlas, queue: wgpu.Queue) {
 
 font_atlas_measure_text :: proc(fa: ^Font_Atlas, text: string, font_size_dp: f32, is_mono: bool, dpi_scale: f32, is_bold: bool = false) -> f32 {
 	if len(text) == 0 do return 0
-	use_platform := font_platform_is_ready(&fa.platform)
-	if !use_platform && !fa.ui_face.loaded && !fa.cjk_face.loaded && !fa.mono_face.loaded {
+	platform_ready := font_platform_is_ready(&fa.platform)
+	if !platform_ready && !fa.ui_face.loaded && !fa.cjk_face.loaded && !fa.mono_face.loaded {
 		return ui.fallback_measure_text(text, font_size_dp, is_mono, is_bold)
 	}
+	use_all_platform := font_platform_handles_all(&fa.platform)
 	s := dpi_scale > 0 ? dpi_scale : 1.0
 	size_px := u16(clamp(int(math.round(font_size_dp * s)), 8, 128))
 	total_px: f32 = 0
 	prev_r: rune = 0
+	prev_platform := false
 	for r in text {
 		if r == '\n' || r == '\r' {
 			prev_r = 0
+			prev_platform = false
 			continue
 		}
 		if r == '\t' {
 			g := font_atlas_get_glyph(fa, ' ', size_px, 0, is_mono, is_bold)
 			total_px += g.advance_px * 4.0
 			prev_r = 0
+			prev_platform = false
 			continue
 		}
-		if prev_r != 0 && !is_mono && !use_platform {
+		cur_platform := use_all_platform || (platform_ready && font_platform_handles_rune(&fa.platform, r, is_mono, is_bold))
+		if prev_r != 0 && !is_mono && !prev_platform && !cur_platform {
 			total_px += stb_kern_advance_px(fa, prev_r, r, size_px, is_mono, is_bold)
 		}
 		g := font_atlas_get_glyph(fa, r, size_px, 0, is_mono, is_bold)
 		total_px += g.advance_px
 		prev_r = r
+		prev_platform = cur_platform
 	}
 	return total_px / s
 }
@@ -347,30 +361,35 @@ font_atlas_emit_text_instances :: proc(
 	if len(text) == 0 do return
 	s := dpi_scale > 0 ? dpi_scale : 1.0
 	size_px := u16(clamp(int(math.round(font_size_dp * s)), 8, 128))
-	use_platform := font_platform_is_ready(&fa.platform)
+	platform_ready := font_platform_is_ready(&fa.platform)
+	use_all_platform := font_platform_handles_all(&fa.platform)
 
 	// Optically balanced CSS em-box baseline (`0.84 * em` centers both Latin caps and CJK ideographs cleanly!)
 	ascent_ratio: f32 = 0.84
-	if use_platform {
+	if platform_ready {
 		ascent_ratio = font_platform_ascent_ratio(&fa.platform, size_px, is_mono, is_bold)
 	}
 
 	pen_x := math.round(x_dp * s)
 	baseline_y := math.round(y_dp * s + f32(size_px) * ascent_ratio)
 	prev_r: rune = 0
+	prev_platform := false
 
 	for r in text {
 		if r == '\n' || r == '\r' {
 			prev_r = 0
+			prev_platform = false
 			continue
 		}
 		if r == '\t' {
 			g := font_atlas_get_glyph(fa, ' ', size_px, 0, is_mono, is_bold)
 			pen_x += g.advance_px * 4.0
 			prev_r = 0
+			prev_platform = false
 			continue
 		}
-		if prev_r != 0 && !is_mono && !use_platform {
+		cur_platform := use_all_platform || (platform_ready && font_platform_handles_rune(&fa.platform, r, is_mono, is_bold))
+		if prev_r != 0 && !is_mono && !prev_platform && !cur_platform {
 			pen_x += stb_kern_advance_px(fa, prev_r, r, size_px, is_mono, is_bold)
 		}
 
@@ -408,6 +427,7 @@ font_atlas_emit_text_instances :: proc(
 		}
 		pen_x += g.advance_px
 		prev_r = r
+		prev_platform = cur_platform
 	}
 }
 
@@ -499,11 +519,19 @@ font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, sub
 	}
 
 	if font_platform_is_ready(&fa.platform) {
-		ent := font_platform_rasterize_glyph(fa, codepoint, size_px, eff_sub, is_mono, is_bold)
-		if !fa.needs_reset {
-			fa.glyphs[key] = ent
+		ent, res := font_platform_rasterize_glyph(fa, codepoint, size_px, eff_sub, is_mono, is_bold)
+		switch res {
+		case .Handled:
+			if !fa.needs_reset {
+				fa.glyphs[key] = ent
+			}
+			return ent
+		case .Atlas_Full:
+			// Atlas is full and awaiting frame-boundary reset: never fall back to stb and never cache.
+			return ent
+		case .Fallback_Stb:
+			// Rune not handled by platform path: continue to stb_truetype below.
 		}
-		return ent
 	}
 
 	face, glyph_idx := pick_face_for_rune(fa, codepoint, is_mono, is_bold)

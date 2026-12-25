@@ -1010,8 +1010,7 @@ test_s5c_c10_tables_layout_limits_hscroll_and_links :: proc(t: ^testing.T) {
 
 	// 3. Wide table in narrow split pane: horizontal scroll, persistence across streaming/resize,
 	//    vertical wheel unaffected, cell culling, offscreen link non-clickable, scrolled-in link clickable!
-	v.shell.panes.split_count = 2
-	v.shell.panes.divider.ratio = 0.42
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.42, 0)
 	wide_md := "| ColZeroWideHeader | ColOneWideHeader | ColTwoWideHeader | ColThreeWideHeader | ColFourWideHeader | FarRightLinkCol |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| [LeftLink](https://example.com/left) | val_one_123456 | val_two_123456 | val_three_1234 | val_four_12345 | [FarLink](https://example.com/far) |\n"
 	s5b_send_transcript_snap(v, strings.concatenate({`{"session":"ses_1","conversation":"c1","run":"busy","entries":[{"id":"t_wide","role":"assistant","text":"`, s5b_json_escape(wide_md), `"}]}`}, context.temp_allocator))
 	_ = view_render_frame(v, 2.0)

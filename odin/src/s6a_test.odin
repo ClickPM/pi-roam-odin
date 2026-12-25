@@ -891,7 +891,8 @@ test_s6a_a6_a7_ime_caret_lines_cancel_callback_and_legacy_host :: proc(t: ^testi
 		pi_odin_view_set_active(lv, true)
 		comp_s := string_to_str("abc")
 		pi_odin_view_ime_compose(lv, comp_s, 3, 0)
-		k_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(.MacOS, .K), modifiers = 8}
+		b_pal := ui.shortcut_binding_for(lv.store.host_ctx.platform, .Command_Menu)
+		k_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(lv.store.host_ctx.platform, b_pal.first.key), modifiers = b_pal.first.mods}
 		_ = pi_odin_view_key(lv, &k_ev)
 	}
 }

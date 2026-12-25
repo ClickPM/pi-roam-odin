@@ -245,8 +245,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
 ### 4.1 跨平台字体栈与 5 级字号阶梯
 
-- **UI 界面字体栈**：macOS `SF Pro Text`, `PingFang SC`；Windows `Segoe UI Variable Text`, `Segoe UI`, `HarmonyOS Sans SC`, `Microsoft YaHei UI`；设计稿原型默认内嵌 `HarmonyOS Sans SC`。
-- **等宽字体栈**：macOS `SF Mono`；Windows `Cascadia Mono`, `Cascadia Code`, `JetBrains Mono`, `Consolas`。
+- **UI 界面字体栈**：macOS 通过 CoreText/CoreGraphics（`font_darwin.odin`）使用 `SF Pro Text`、`PingFang SC`；Windows 通过 Win32 GDI（`font_windows.odin`）为非等宽界面文字按字符加载可变字体命名实例 `Segoe UI Variable Text` 与 `Segoe UI Variable Text Semibold`（`GetTextFaceW` 校验实际选中的字体名，`GetGlyphOutlineW` 4× 横向超采样 + 4 相位 `1/4 px` 亚像素定位 + 设计单位无舍入步进），汉字（`Microsoft YaHei`）、符号（`Segoe UI Symbol`）、等宽字体及缺失字形逐字符回落到 `stb_truetype`；系统缺失 `SegUIVar.ttf`（如 Windows 10）或 GDI 初始化任一步失败时整体退回 `stb_truetype` 的 `Segoe UI`（`segoeui.ttf` / `seguisb.ttf`）。选择 GDI 而非 DirectWrite 是因为 Odin 标准库无现成 DirectWrite COM 绑定，且 GDI 能直接按名称选到可变字体的固定实例。设计稿原型默认内嵌 `HarmonyOS Sans SC`。
+- **等宽字体栈**：macOS `SF Mono` / `Menlo`；Windows `Cascadia Mono`, `Consolas`, `Lucida Console`（经 `stb_truetype`）。
 - **代码与等宽字体栈**：`Cascadia Mono`, `SF Mono`, `JetBrains Mono`, `Symbols Nerd Font` 回退。
 - **字号阶梯**（注意：在中文高密度界面中，原生渲染可将 UI 正文微调 `+1~2 dp` 提升汉字清晰度，代码与终端严格保持 `12 dp`）：
   - `8.5 dp`：标签快捷键角标、迷你徽标
@@ -609,7 +609,7 @@ Merino 两套主题的窗格内次级文字也在原型中略有加强（深色 
 | | macOS | Windows |
 | :--- | :--- | :--- |
 | 修饰键顺序 | `⌃⌥⇧⌘`，直接相连 | `Ctrl`、`Alt`、`Shift`，用 `+` 连接 |
-| 示例 | `⇧⌘M`、`⇧⌘I`、`⌥⌘Q`、`⌥Enter`、`⌃Tab` | `Ctrl+Shift+M`、`Ctrl+Shift+I`、`Ctrl+Alt+Q`、`Alt+Enter`、`Ctrl+Tab` |
+| 示例 | `⇧⌘M`、`⇧⌘I`、`⌥⌘Q`、`⌥Enter`、`⌃Tab`、`⌘\`、`⇧⌘\`、`⌥⌘←`、`⌥⌘↑` | `Ctrl+Shift+M`、`Ctrl+Shift+I`、`Ctrl+Alt+Q`、`Alt+Enter`、`Ctrl+Tab`、`Ctrl+\`、`Ctrl+Shift+\`、`Ctrl+Alt+←`、`Ctrl+Alt+↑` |
 | 按键名 | `Enter`、`Tab`、`Esc`、`⌫` | `Enter`、`Tab`、`Esc`、`Backspace` |
 | 两步键 | `⌘; Z`（Shortcuts 页拆为两枚键帽） | `Ctrl+; Z`（Shortcuts 页拆为两枚键帽） |
 | 切换重制与经典 | `F5`、`⌥⌘G` | `F5`、`Ctrl+Alt+G`（排除 `AltGr`） |

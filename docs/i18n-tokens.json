@@ -785,6 +785,14 @@
       "en": "Split the pane down",
       "zh-Hans": "向下拆分窗格"
     },
+    "menu.split_left_full": {
+      "en": "Split the pane to the left",
+      "zh-Hans": "向左拆分窗格"
+    },
+    "menu.split_up_full": {
+      "en": "Split the pane up",
+      "zh-Hans": "向上拆分窗格"
+    },
     "menu.zoom_pane": {
       "en": "Zoom the pane",
       "zh-Hans": "放大窗格"
@@ -808,6 +816,14 @@
     "menu.move.group_right": {
       "en": "Group on the right",
       "zh-Hans": "右侧窗格组"
+    },
+    "menu.move.group_up": {
+      "en": "Group above",
+      "zh-Hans": "上方窗格组"
+    },
+    "menu.move.group_down": {
+      "en": "Group below",
+      "zh-Hans": "下方窗格组"
     },
     "menu.move.another_session": {
       "en": "Another session",
@@ -1268,6 +1284,10 @@
     "composer.send": {
       "en": "Send",
       "zh-Hans": "发送"
+    },
+    "composer.send_follow_up": {
+      "en": "Send as a follow-up",
+      "zh-Hans": "排队发送"
     },
     "composer.stop": {
       "en": "Stop",

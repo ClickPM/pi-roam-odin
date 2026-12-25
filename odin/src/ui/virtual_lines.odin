@@ -13,11 +13,10 @@ import "core:strings"
 //   measure each distinct rune at most once.
 
 Virtual_Layout_Sig :: struct {
-	win_w:       f32,
-	rail_w:      f32,
-	split_ratio: f32,
-	split_count: int,
-	zoomed:      bool,
+	win_w:  f32,
+	pane_w: f32,
+	pane_h: f32,
+	zoomed: bool,
 }
 
 Virtual_File_Line :: struct {

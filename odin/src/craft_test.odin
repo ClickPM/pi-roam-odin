@@ -382,7 +382,7 @@ test_craft_zero_key_conflicts_across_boards :: proc(t: ^testing.T) {
 	// Multi-pane split with auxiliary boards open on both groups.
 	store.route_kind = .Coding_Session
 	ui.panes_open_tab(&sh.panes, .Files, 0)
-	ui.panes_split_right(&sh.panes, .Markdown)
+	ui.panes_open_tab(&sh.panes, .Markdown, 1)
 	for i in 0 ..< 4 {
 		ui.shell_layout_and_build(&sh, &store, &tree, t_now + f64(i) * (1.0 / 60.0))
 		testing.expect_value(t, sh.ui.key_conflicts_this_frame, u32(0))

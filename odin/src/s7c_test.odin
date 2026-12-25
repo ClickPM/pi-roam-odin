@@ -538,13 +538,7 @@ test_s7c_c8_keyboard_does_not_steal_from_composer_or_chat :: proc(t: ^testing.T)
 		eng, v, hs := s7b_setup_changes_view(plat, .En, 1400, 700)
 		defer s7a_teardown(eng, v, hs)
 
-		v.shell.panes.split_count = 2
-		clear(&v.shell.panes.groups[0].tabs)
-		append(&v.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-		v.shell.panes.groups[0].active_tab = .Chat
-		clear(&v.shell.panes.groups[1].tabs)
-		append(&v.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes)
-		v.shell.panes.groups[1].active_tab = .Changes
+		ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes}, .Changes, 0.462, 0)
 
 		now := 2.0
 		v.dirty = true
@@ -1052,13 +1046,7 @@ test_s7c_c15_narrow_pane_navigator :: proc(t: ^testing.T) {
 		eng, v, hs := s7b_setup_changes_view(plat, .En, 1100, 700)
 		defer s7a_teardown(eng, v, hs)
 
-		v.shell.panes.split_count = 2
-		clear(&v.shell.panes.groups[0].tabs)
-		append(&v.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-		v.shell.panes.groups[0].active_tab = .Chat
-		clear(&v.shell.panes.groups[1].tabs)
-		append(&v.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes)
-		v.shell.panes.groups[1].active_tab = .Changes
+		ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes}, .Changes, 0.462, 0)
 
 		now := 2.0
 		// 1. Uncommitted <= 100 files: NO narrow bar!
@@ -2073,14 +2061,7 @@ test_s7d_d4_clicking_inside_pane_activates_pane_group :: proc(t: ^testing.T) {
 		defer s7a_teardown(eng, v, hs)
 
 		// Configure real 2-pane split: Group 0 = Chat, Group 1 = Changes!
-		v.shell.panes.split_count = 2
-		clear(&v.shell.panes.groups[0].tabs)
-		append(&v.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-		v.shell.panes.groups[0].active_tab = .Chat
-		clear(&v.shell.panes.groups[1].tabs)
-		append(&v.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes, ui.Pane_Kind.Files)
-		v.shell.panes.groups[1].active_tab = .Changes
-		v.shell.panes.active_group = 0
+		ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files}, .Changes, 0.462, 0)
 		v.shell.composer_focused = true
 		sync_subscriptions(v)
 

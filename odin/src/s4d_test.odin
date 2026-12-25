@@ -32,7 +32,7 @@ test_s4d_x1_voluntary_leave_vs_passive_loss_answer_focus :: proc(t: ^testing.T) 
 	_ = view_render_frame(v, 1.0)
 
 	// 1. Voluntary leave via Submit in Chat (Cmd/Ctrl+Enter AND clicking Submit button) -> Composer immediately gets focus
-	submit_mod: u32 = (v.store.host_ctx.platform == .MacOS || (v.store.host_ctx.platform == .Unknown && ODIN_OS == .Darwin)) ? 8 : 2
+	submit_mod: u32 = proto.platform_is_macos(v.store.host_ctx.platform) ? 8 : 2
 	ui.shell_focus_inbox_answer(&v.shell, "req_sub")
 	view_insert_text(v, "my answer")
 	s4a_clear_mock(&mock)

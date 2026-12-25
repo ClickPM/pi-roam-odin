@@ -415,21 +415,24 @@ build_sinfo_prompt_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx:
 	}
 
 	// M6: Render potentially 64 KB system prompt using L1's wrapped-row virtualization cache.
-	slot := pane_idx == 1 ? 1 : 0
+	slot := clamp(pane_idx, 0, PANE_MAX_GROUPS - 1)
 	pcache := &sh.virtual_prompt[slot]
 	prompt_font := UI_Font_Spec{size_dp = 11.0, is_mono = true}
 
 	vlist := ui_make_box_f(&sh.ui, {}, "##si_pr_vlist_%d", pane_idx)
 	vlist.style.direction = .Y
-	avail_w := rect_w(vlist.rect) > 40.0 ? rect_w(vlist.rect) : max(240.0, sh.win_w * 0.42)
+	layout := shell_pane_layout(sh, store)
+	lg := layout.groups[slot]
+	pane_w := lg.visible ? rect_w(lg.pod_rect) : max(240.0, sh.win_w * 0.42)
+	pane_h := lg.visible ? rect_h(lg.pod_rect) : max(200.0, sh.win_h - 100.0)
+	avail_w := rect_w(vlist.rect) > 40.0 ? rect_w(vlist.rect) : max(240.0, pane_w - 40.0)
 	virtual_file_cache_sync(pcache, &sh.ui, store.session_info.prompt, store.session_info.prompt_rev, avail_w, prompt_font)
 
 	cur_lsig := Virtual_Layout_Sig{
-		win_w       = sh.win_w,
-		rail_w      = sh.rail_width,
-		split_ratio = sh.panes.divider.ratio,
-		split_count = sh.panes.split_count,
-		zoomed      = sh.panes.zoomed,
+		win_w  = sh.win_w,
+		pane_w = pane_w,
+		pane_h = pane_h,
+		zoomed = sh.panes.zoomed,
 	}
 	if (rect_is_empty(vlist.rect) || pcache.layout_sig != cur_lsig) && len(pcache.lines) > 0 {
 		pcache.layout_sig = cur_lsig

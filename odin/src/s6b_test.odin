@@ -76,9 +76,7 @@ s6b_setup_view :: proc(hs: ^S6B_Host_State, platform: proto.Platform_Kind, w: f3
 	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[{"id":"p1","name":"Alpha"}],"rows":[{"id":"ses_1","title":"Alpha Session","projectId":"p1","run":"idle","updatedAt":1766563200000,"mainConversation":"1"},{"id":"ses_2","title":"Beta Session","projectId":"p1","run":"idle","updatedAt":1766563100000,"mainConversation":"1"}]}}`, s_sub)
 	view_handle_transport_frame(v, transmute([]u8)sess_snap, true)
 	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`)
-	v.shell.panes.split_count = 1
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.active_group = 0
+	ui.panes_set_single_group(&v.shell.panes, {.Chat}, .Chat)
 	v.shell.composer_focused = true
 	v.dirty = true
 	_ = view_render_frame(v, 1.0)
@@ -248,8 +246,7 @@ test_s6b_b2_double_click_character_hit_and_soft_wrap :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.shell.composer.cursor, 1)
 
 	// 2. Soft-wrapped line: double-clicking right of first wrapped line selects THAT line's last word.
-	v.shell.panes.split_count = 2
-	v.shell.panes.divider.ratio = 0.35
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.35, 0)
 	wrap_txt := "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
 	s6b_set_text(&v.shell.composer, wrap_txt)
 	v.dirty = true
@@ -272,7 +269,7 @@ test_s6b_b2_double_click_character_hit_and_soft_wrap :: proc(t: ^testing.T) {
 	tr_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Transcript_Entries), context.temp_allocator)
 	tr_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"transcript.entries","data":{"session":"ses_1","conversation":"1","run":"idle","entries":[{"id":"m1","role":"assistant","text":"hello world next"}]}}`, tr_sub)
 	view_handle_transport_frame(v, transmute([]u8)tr_snap, true)
-	v.shell.panes.split_count = 1
+	ui.panes_set_single_group(&v.shell.panes, {.Chat}, .Chat)
 	v.dirty = true
 	_ = view_render_frame(v, 2.7)
 	found_tr := false
@@ -299,10 +296,7 @@ test_s6b_b2_double_click_character_hit_and_soft_wrap :: proc(t: ^testing.T) {
 	testing.expect(t, found_tr, "B2: transcript target must be hit-tested")
 
 	// 4. File Viewer double-click on right half of word's last rune selects "token" (not following space).
-	v.shell.panes.split_count = 2
-	v.shell.panes.divider.ratio = 0.50
-	v.shell.panes.groups[1].active_tab = .Files
-	v.shell.panes.active_group = 1
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.50, 1)
 	v.dirty = true
 	_ = view_render_frame(v, 2.75)
 	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
@@ -653,7 +647,7 @@ test_s6b_b7_b8_fixtures_usage_formats_and_breakpoints :: proc(t: ^testing.T) {
 	view_handle_transport_frame(v, transmute([]u8)tr_snap, true)
 
 	// Wide (>560dp): all 3 figures + (sub) visible, accent ring
-	v.shell.panes.split_count = 1
+	ui.panes_set_single_group(&v.shell.panes, {.Chat}, .Chat)
 	v.dirty = true
 	_ = view_render_frame(v, 2.0)
 	testing.expect(t, s6b_find_box(v, "##composer_ctx_btn") != nil)
@@ -664,8 +658,7 @@ test_s6b_b7_b8_fixtures_usage_formats_and_breakpoints :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.shell.composer_ctx_ring_data.arc_col, v.shell.theme.accent_color)
 
 	// Medium (<=560dp and >430dp): cache hidden, context & cost visible
-	v.shell.panes.split_count = 2
-	v.shell.panes.divider.ratio = 0.45
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.45, 0)
 	v.dirty = true
 	_ = view_render_frame(v, 2.1)
 	testing.expect(t, s6b_find_box(v, "##composer_ctx_btn") != nil)
@@ -673,7 +666,7 @@ test_s6b_b7_b8_fixtures_usage_formats_and_breakpoints :: proc(t: ^testing.T) {
 	testing.expect(t, s6b_find_box(v, "##composer_cost_lbl") != nil)
 
 	// Narrow (<=430dp): only context visible
-	v.shell.panes.divider.ratio = 0.35
+	ui.panes_set_root_ratio(&v.shell.panes, 0.35)
 	v.dirty = true
 	_ = view_render_frame(v, 2.2)
 	testing.expect(t, s6b_find_box(v, "##composer_ctx_btn") != nil)
@@ -825,8 +818,7 @@ test_s6b_b9_dock_fade_scroll_links_and_wakeup_animation :: proc(t: ^testing.T) {
 
 	// 4. Pulse animation: stepping 60Hz for 1.0s while running & focused emits <= 8 frames;
 	//    unfocused or running == 0 emits 0 idle frames!
-	v.shell.panes.split_count = 1
-	v.shell.panes.active_group = 0
+	ui.panes_set_single_group(&v.shell.panes, {.Chat}, .Chat)
 	v.shell.window_focused = true
 	v.dirty = true
 	_ = view_render_frame(v, 10.0)

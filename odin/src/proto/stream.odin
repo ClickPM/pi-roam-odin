@@ -11,10 +11,32 @@ PROTOCOL_VERSION   :: 1
 REQUIRED_P4_PREFIX :: "1.11."
 COMPAT_P4_PREFIX   :: "1.10."
 
+PI_ODIN_DEFAULT_PLATFORM :: #config(PI_ODIN_DEFAULT_PLATFORM, "")
+
 Platform_Kind :: enum {
 	Unknown,
 	Windows,
 	MacOS,
+}
+
+// Compile-time default platform used before a host sends its `host` context message.
+// Override with `-define:PI_ODIN_DEFAULT_PLATFORM=windows` or `macos` to test cross-platform behavior locally.
+default_platform :: proc() -> Platform_Kind {
+	when PI_ODIN_DEFAULT_PLATFORM == "windows" {
+		return .Windows
+	} else when PI_ODIN_DEFAULT_PLATFORM == "macos" {
+		return .MacOS
+	} else when ODIN_OS == .Darwin {
+		return .MacOS
+	} else when ODIN_OS == .Windows {
+		return .Windows
+	} else {
+		return .Unknown
+	}
+}
+
+platform_is_macos :: #force_inline proc(platform: Platform_Kind) -> bool {
+	return platform == .MacOS || (platform == .Unknown && default_platform() == .MacOS)
 }
 
 Backdrop_Kind :: enum {
@@ -791,14 +813,8 @@ Stream_Store :: struct {
 }
 
 store_init :: proc(s: ^Stream_Store) {
-	s.host_ctx.backdrop = .Mica
-	when ODIN_OS == .Darwin {
-		s.host_ctx.platform = .MacOS
-		s.host_ctx.backdrop = .Vibrancy
-	} else when ODIN_OS == .Windows {
-		s.host_ctx.platform = .Windows
-		s.host_ctx.backdrop = .Mica
-	}
+	s.host_ctx.platform = default_platform()
+	s.host_ctx.backdrop = s.host_ctx.platform == .MacOS ? .Vibrancy : .Mica
 	s.host_ctx.dark = true
 	s.areas.titlebar_h = 38.0
 	s.areas.dpr = 1.0

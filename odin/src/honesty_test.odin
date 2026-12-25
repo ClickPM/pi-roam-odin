@@ -556,12 +556,8 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 
 	// 2. Coding_Session: every Pane_Kind isolated in a single pane
 	store.route_kind = .Coding_Session
-	sh.panes.split_count = 1
-	sh.panes.active_group = 0
 	for pk in ui.Pane_Kind {
-		clear(&sh.panes.groups[0].tabs)
-		append(&sh.panes.groups[0].tabs, pk)
-		sh.panes.groups[0].active_tab = pk
+		ui.panes_set_single_group(&sh.panes, {pk}, pk)
 
 		owner := "board_coding"
 		#partial switch pk {
@@ -586,9 +582,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 
 	// Reset background coding pane to clean `.Session_Settings` so Settings/Account overlays
 	// only attribute their own board's fake data (not an unrelated background pane).
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Session_Settings)
-	sh.panes.groups[0].active_tab = .Session_Settings
+	ui.panes_set_single_group(&sh.panes, {.Session_Settings}, .Session_Settings)
 
 	// 5. Settings_Center: every Settings_Section
 	store.route_kind = .Settings_Center
@@ -640,9 +634,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	tr_snap := `{"kind":"snap","subId":"s3","topic":"transcript.entries","data":{"session":"__test_sid_q__","conversation":"__test_c__","run":"idle","entries":[{"id":"__test_e__","role":"assistant","text":"__test_msg__"}]}}`
 	_ = proto.parse_stream_frame(&store, transmute([]u8)tr_snap, true)
 	collect_store_backend_texts(&store, &backend_texts)
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-	sh.panes.groups[0].active_tab = .Chat
+	ui.panes_set_single_group(&sh.panes, {.Chat}, .Chat)
 	run_screen(t, &sh, &store, &tree, "Coding/ChatInlineRequests", "board_coding", &t_now, &texts, &backend_texts, fake_hits, untr_hits)
 	store.route_kind = .Inbox
 
@@ -764,9 +756,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 
 	// Populated Coding/Chat with real user + assistant(thinking) + tool entries
 	pop_store.route_kind = .Coding_Session
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-	sh.panes.groups[0].active_tab = .Chat
+	ui.panes_set_single_group(&sh.panes, {.Chat}, .Chat)
 	ui.shell_set_thinking_expanded(&sh, "2", true)
 	ui.shell_set_tool_expanded(&sh, "3", true)
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Chat_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
@@ -787,9 +777,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_FILES_READ, true)
 	collect_store_backend_texts(&pop_store, &pop_backend)
 
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Changes)
-	sh.panes.groups[0].active_tab = .Changes
+	ui.panes_set_single_group(&sh.panes, {.Changes}, .Changes)
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Changes_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 
 	// Changes: noRepository, unavailable, empty, loading, failed
@@ -807,9 +795,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	pop_store.topics[.Git_Status].status = .Ready
 
 	// Files: populated, binary, truncated, failed read, unavailable folder, empty folder, loading
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Files)
-	sh.panes.groups[0].active_tab = .Files
+	ui.panes_set_single_group(&sh.panes, {.Files}, .Files)
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 	pop_store.open_file_truncated = true
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Truncated", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
@@ -831,9 +817,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Files_Failed", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 
 	// Terminals: populated, empty, unavailable, loading, failed
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Terminals)
-	sh.panes.groups[0].active_tab = .Terminals
+	ui.panes_set_single_group(&sh.panes, {.Terminals}, .Terminals)
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Terminals_Fixture", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 	pop_store.terminals_state = .Unavailable
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Terminals_Unavailable", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
@@ -845,9 +829,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	pop_store.topics[.Terminals_List].status = .Failed
 	run_screen(t, &sh, &pop_store, &tree, "Coding/Terminals_Failed", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-	sh.panes.groups[0].active_tab = .Chat
+	ui.panes_set_single_group(&sh.panes, {.Chat}, .Chat)
 
 	// Populated Inbox Waiting & History from fixture
 	pop_store.route_kind = .Inbox
@@ -934,9 +916,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 
 	// Session Info (all 4 tabs + unavailable + loading + failed)
 	pop_store.route_kind = .Coding_Session
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Session_Info)
-	sh.panes.groups[0].active_tab = .Session_Info
+	ui.panes_set_single_group(&sh.panes, {.Session_Info}, .Session_Info)
 	for tab in ui.Session_Info_Tab {
 		sh.session_info_tab = tab
 		run_screen(t, &sh, &pop_store, &tree, fmt.tprintf("Coding/SessionInfo_%v", tab), "board_collab", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
@@ -948,9 +928,7 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	// S4-A: Honesty & pseudo-locale audit for Composer model/thinking bar, Model/Thinking dropdowns,
 	// 4 new Palette subpages, Compacting bar, and Run Error card.
 	pop_store.route_kind = .Coding_Session
-	clear(&sh.panes.groups[0].tabs)
-	append(&sh.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-	sh.panes.groups[0].active_tab = .Chat
+	ui.panes_set_single_group(&sh.panes, {.Chat}, .Chat)
 	proto.store_set_active_session(&pop_store, "ses_live")
 	proto.store_begin_topic_sub(&pop_store, .Models_List, "s1")
 	_ = proto.parse_stream_frame(&pop_store, SHARED_FIXTURE_MODELS_LIST, true)

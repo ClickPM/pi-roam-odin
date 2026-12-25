@@ -217,6 +217,40 @@ query_a11y_metrics :: proc(v: ^pi.View) -> (node_count: int, total_bytes: int, v
 	return 0, int(written), false
 }
 
+g_only_filters: [dynamic]string
+
+vr_matches_only :: proc(name: string) -> bool {
+	if len(g_only_filters) == 0 do return true
+	for f in g_only_filters {
+		if len(f) > 0 && strings.contains(name, f) do return true
+	}
+	return false
+}
+
+vr_set_single_chat :: proc(pt: ^ui.Pane_Tree) {
+	ui.panes_set_single_group(pt, {.Chat}, .Chat)
+}
+
+vr_set_two_cols :: proc(pt: ^ui.Pane_Tree, ratio: f64 = 0.462) {
+	right_tabs := ui.pane_group_tabs(&pt.groups[1])
+	if len(right_tabs) == 0 {
+		ui.panes_set_two_columns(pt, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, ratio, pt.active_group == 1 ? 1 : 0)
+		return
+	}
+	l_buf: [ui.PANE_MAX_TABS]ui.Pane_Kind
+	l_n := 0
+	for t in ui.pane_group_tabs(&pt.groups[0]) {
+		if l_n < ui.PANE_MAX_TABS { l_buf[l_n] = t; l_n += 1 }
+	}
+	if l_n == 0 { l_buf[0] = .Chat; l_n = 1 }
+	r_buf: [ui.PANE_MAX_TABS]ui.Pane_Kind
+	r_n := 0
+	for t in right_tabs {
+		if r_n < ui.PANE_MAX_TABS { r_buf[r_n] = t; r_n += 1 }
+	}
+	ui.panes_set_two_columns(pt, l_buf[:l_n], pt.groups[0].active_tab, r_buf[:r_n], pt.groups[1].active_tab, ratio, pt.active_group == 1 ? 1 : 0)
+}
+
 capture_and_save_png :: proc(
 	v: ^pi.View,
 	out_dir: string,
@@ -224,6 +258,9 @@ capture_and_save_png :: proc(
 	backdrop_rgba: [4]f32,
 	rgba_scratch: ^[dynamic]u8,
 ) -> (abs_path: string, w_px: u32, h_px: u32, render_ms: f64, ok: bool) {
+	if !vr_matches_only(filename) {
+		return "", 0, 0, 0, true
+	}
 	scale := v.surface.scale > 0 ? v.surface.scale : 1.0
 	w := u32(v.surface.width * scale + 0.5)
 	h := u32(v.surface.height * scale + 0.5)
@@ -519,6 +556,13 @@ run_locale_suite :: proc(
 
 	record_common :: proc(sr: ^Scenario_Report, view: ^pi.View, hc: ^Host_Capture, now_s: f64) {
 		sr.active_dirty_frame_returned = pi.pi_odin_view_frame(view, now_s)
+		if !vr_matches_only(sr.name) {
+			sr.idle_frame_returned = false
+			sr.hit_drag_ok = true
+			sr.hit_control_ok = true
+			sr.hit_text_ok = true
+			return
+		}
 		settle_now := now_s
 		settle_ret := true
 		for _ in 0 ..< 8 {
@@ -553,8 +597,7 @@ run_locale_suite :: proc(
 	// 1. 01-board1-coding-multipane-dark
 	// =========================================================================
 	{
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.462
+		vr_set_two_cols(&view.shell.panes, 0.462)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
@@ -802,8 +845,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.50
+		vr_set_two_cols(&view.shell.panes, 0.50)
 		view.shell.panes.zoomed = false
 		ui.panes_open_tab(&view.shell.panes, .Markdown, 0)
 		ui.panes_open_tab(&view.shell.panes, .Session_Info, 1)
@@ -870,15 +912,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":329,"y":0,"w":1111,"h":52},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":2.0}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
 		_ = ui.shell_set_theme_by_id(&view.shell, "merino_dark")
-		clear(&view.shell.panes.groups[0].tabs)
-		append(&view.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-		clear(&view.shell.panes.groups[1].tabs)
-		append(&view.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes, ui.Pane_Kind.Files, ui.Pane_Kind.Terminals)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.462
-		view.shell.panes.groups[0].active_tab = .Chat
-		view.shell.panes.groups[1].active_tab = .Terminals
-		view.shell.panes.active_group = 0
+		ui.panes_set_two_columns(&view.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Terminals, 0.462, 0)
 		view.dirty = true
 		_ = pi.pi_odin_view_frame(view, 12.02)
 		feed_deploy_transcript(view)
@@ -1027,7 +1061,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		view.shell.inbox_history_tab = false
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		// Switch to a session whose transcript snapshot has NOT arrived yet -> Loading state (D1)
@@ -1077,7 +1111,9 @@ run_locale_suite :: proc(
 		send_stream_frame(view, inb_err)
 		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
 		view.shell.inbox_history_tab = false
-		ui.shell_set_inbox_selected_id(&view.shell, "inb_1")
+		if len(view.store.inbox_waiting) > 0 {
+			ui.shell_set_inbox_selected_id(&view.shell, view.store.inbox_waiting[0].id)
+		}
 		view.dirty = true
 
 		base := "21-board4-inbox-failed-retry-dark"
@@ -1100,7 +1136,7 @@ run_locale_suite :: proc(
 		pi.pi_odin_view_resize(view, 800, 700, 1.0)
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":654,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 2
+		vr_set_two_cols(&view.shell.panes)
 		view.shell.panes.zoomed = false
 		ui.panes_open_tab(&view.shell.panes, .Changes, 1)
 		view.dirty = true
@@ -1126,8 +1162,7 @@ run_locale_suite :: proc(
 		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.462
+		vr_set_two_cols(&view.shell.panes, 0.462)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
@@ -1168,8 +1203,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.462
+		vr_set_two_cols(&view.shell.panes, 0.462)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -1429,7 +1463,7 @@ run_locale_suite :: proc(
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 2
+		vr_set_two_cols(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		ui.panes_open_tab(&view.shell.panes, .Session_Info, 1)
 		view.shell.panes.active_group = 1
@@ -1568,7 +1602,7 @@ run_locale_suite :: proc(
 		view.shell.inbox_history_tab = false
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		view.dirty = true
@@ -1985,7 +2019,7 @@ run_locale_suite :: proc(
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		view.dirty = true
@@ -2032,7 +2066,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1440,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		ime.text_buffer_clear(&view.shell.composer)
@@ -2168,7 +2202,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1440,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		ime.text_buffer_clear(&view.shell.composer)
@@ -2192,8 +2226,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.50
+		vr_set_two_cols(&view.shell.panes, 0.50)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Files
 		view.shell.panes.active_group = 0
@@ -2205,7 +2238,7 @@ run_locale_suite :: proc(
 		record_common(&sr, view, hc, 67.20)
 		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
-		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.panes.split_count == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && ui.panes_group_count(&view.shell.panes) == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		fmt.printf("[%s 67/68] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
@@ -2216,7 +2249,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"md68_u","role":"user","text":"写一个带缓存检查的流式解析示例。","createdAt":1766536400000},{"id":"md68_a","role":"assistant","text":"正在生成流式修复示例，**前面的段落已经稳定**：\n\n- 没闭合的围栏持续按代码块显示\n- 正在输入的结束围栏先隐藏，避免闪烁\n\n` + "```odin\\nstream_update :: proc(cache: ^Md_Entry_Cache, delta: string) {\\n\\trepaired := md_repair_open_end(delta)\\n\\t// 仍在输出下一行…\\n``" + `","createdAt":1766536460000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"md68_u","role":"user","text":"Write a streaming repair example with cache verification.","createdAt":1766536400000},{"id":"md68_a","role":"assistant","text":"Generating the streaming repair example; **earlier blocks are already settled**:\n\n- Unclosed fenced code renders continuously as a code block\n- A half-typed closing fence is held back so raw backticks never flash\n\n` + "```odin\\nstream_update :: proc(cache: ^Md_Entry_Cache, delta: string) {\\n\\trepaired := md_repair_open_end(delta)\\n\\t// still streaming next line…\\n``" + `","createdAt":1766536460000}],"queue":[]}}`)
@@ -2239,7 +2272,7 @@ run_locale_suite :: proc(
 	{
 		ui.shell_reset_transcript_scroll(&view.shell)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md69_u1","role":"user","text":"给出列表嵌套代码块的分步迁移指南，并说明贴底滚动的锚点规则。","createdAt":1766536500000},{"id":"md69_a1","role":"assistant","text":"## 分步迁移指南\n\n1. **准备增量缓存前缀**\n\n   列表与引用在后面又出现两个顶层块前不提前定稿，避免把缩进代码块拆成独立顶层块：\n\n   ` + "```odin\\n   md_entry_cache_sync :: proc(ec: ^Md_Entry_Cache, src: string) {\\n       // Keep open containers unsettled until two blocks follow\\n       ensure_prefix_equivalence(ec, src)\\n   }\\n   ```" + `\n\n2. **检查嵌套子项与缩进代码**\n   - 有序列表项里的围栏代码块对齐正文左缘。\n   - 列表结束后回归正常段距：\n\n     ` + "```sh\\n     odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1\\n     ```" + `\n\n3. **验证贴底与锚点**\n   - 读者向上滚轮或拖动滚动条 1 px 即离开底部，并固定第一条可见消息。\n   - 滚回距底部 4 dp 内自动恢复跟随。","createdAt":1766536560000},{"id":"md69_u2","role":"user","text":"那如果上方有工具输出或思考过程突然收起，视口里的消息会缺内容吗？","createdAt":1766536600000},{"id":"md69_a2","role":"assistant","text":"不会。布局阶段完成后，如果视口中存在尚未展开的占位条目，会在**同一帧**补齐真实控件与排版内容，不会画出一帧空白占位。\n\n### 验证清单\n\n1. 收起上方的长工具输出。\n2. 停留在读者锚点时，第一条可见消息保持在同一屏幕纵坐标。\n3. 点击底部的向下箭头按钮，300 ms 内减速滑到底部；静止后不再请求帧。","createdAt":1766536660000},{"id":"md69_u3","role":"user","text":"好的，我们把这条最新回复推到最底部来测试向上滚动后的按钮位置。","createdAt":1766536700000},{"id":"md69_a3","role":"assistant","text":"最新一条回复已追加在对话底部。\n\n> 当用户向上滚动离开底部后，消息区底部居中会出现 28 dp 圆形「滚动到底部」按钮，距消息区底部 8 dp，不遮挡输入框和排队消息按钮，点击时也不会误触底下的链接。\n\n如果此时还有新内容持续追加，按钮会一直保留，点击后按 300 ms 减速追到新的底部；超过一屏时会先跳到距底部一屏处再平滑滑入。","createdAt":1766536760000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md69_u1","role":"user","text":"Walk through the list-with-nested-code migration steps and the follow-bottom anchor rules.","createdAt":1766536500000},{"id":"md69_a1","role":"assistant","text":"## Step-by-Step Guide\n\n1. **Preserve incremental prefix equivalence**\n\n   Lists and block quotes remain unsettled until two subsequent top-level blocks confirm they are closed, so indented code blocks stay attached:\n\n   ` + "```odin\\n   md_entry_cache_sync :: proc(ec: ^Md_Entry_Cache, src: string) {\\n       // Keep open containers unsettled until two blocks follow\\n       ensure_prefix_equivalence(ec, src)\\n   }\\n   ```" + `\n\n2. **Verify nested items and code blocks**\n   - Fenced code inside a list item aligns cleanly under the item body.\n   - Run the full suite after updating the parser:\n\n     ` + "```sh\\n     odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1\\n     ```" + `\n\n3. **Check follow-bottom and reader anchors**\n   - Scrolling up by even 1 px detaches from the bottom and pins the first visible row.\n   - Returning within 4 dp of the end resumes follow-bottom automatically.","createdAt":1766536560000},{"id":"md69_u2","role":"user","text":"What if a tall tool output or thinking block collapses above the viewport?","createdAt":1766536600000},{"id":"md69_a2","role":"assistant","text":"Any virtualized placeholder that enters the viewport after layout or scroll sync is materialized in the **same frame**, so no blank frame is ever drawn.\n\n### Checks\n\n1. Collapse a tall tool output above the current reader anchor.\n2. Verify the first visible row stays fixed at its screen Y position.\n3. Click the circular down-arrow button to glide back to the bottom in 300 ms.","createdAt":1766536660000},{"id":"md69_u3","role":"user","text":"Great—append one more turn at the end so we can scroll up and inspect the floating button.","createdAt":1766536700000},{"id":"md69_a3","role":"assistant","text":"Latest reply appended at the bottom of the transcript.\n\n> Whenever the reader scrolls away from the bottom, a 28 dp circular Scroll-to-Bottom button fades in centered 8 dp above the bottom edge of the transcript pane without covering the composer or triggering links underneath.\n\nIf new content streams in during the glide, the animation chases the moving bottom smoothly and stops immediately if the reader wheels or presses inside the transcript.","createdAt":1766536760000}],"queue":[]}}`)
@@ -2284,7 +2317,7 @@ run_locale_suite :: proc(
 	{
 		ui.shell_reset_transcript_scroll(&view.shell)
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md70_u","role":"user","text":"列出 S5-C 渲染参数表，包含对齐方式、行内代码、链接和较长的折行说明。","createdAt":1766536800000},{"id":"md70_a","role":"assistant","text":"## 渲染参数对照\n\n下表在正文宽度内自适应铺满，演示左对齐、居中对齐与右对齐，以及行内代码、链接与单元格自动折行：\n\n| 组件 | 对齐 | 默认值 | 说明与规范链接 |\n| :--- | :---: | ---: | :--- |\n| 表格正文 | 左 | ` + "`11 dp`" + ` | 行高 ` + "`18 dp`" + `，单元格内边距上下 5、右 8、左 0；首列最多 24 字符、其余列最多 16 字符不折行，更宽列按剩余宽度自动折行，详见 [排版规范文档](https://example.com/docs/markdown#table) |\n| 回到底部 | 中 | ` + "`28 dp`" + ` | 距消息区底部 ` + "`8 dp`" + ` 居中悬浮，点击后按 300 ms 减速滑入底部，距离超过一屏时先跳到距底部一屏处，且按下时不误触下方链接 |\n| 贴底阈值 | 右 | ` + "`4 dp`" + ` | 读者滚回距底部 4 dp 内自动恢复跟随，鼠标按着滚动条时不改写滚动位置；参考 [上游列表实现](https://example.com/docs/transcript/plain-list) |\n| 单元格上限 | 中 | ` + "`20,000`" + ` | 最多支持 64 列与 20,000 个单元格，超出上限的部分安全退回纯文本展示，不丢字也不引起卡顿 |","createdAt":1766536860000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md70_u","role":"user","text":"Summarize the S5-C rendering parameters in a table with alignment, inline code, links, and wrapped descriptions.","createdAt":1766536800000},{"id":"md70_a","role":"assistant","text":"## Rendering Parameter Summary\n\nThis table fits within the transcript body width and demonstrates left, center, and right alignment alongside inline code, links, and wrapped cell copy:\n\n| Component | Align | Default | Notes & Reference |\n| :--- | :---: | ---: | :--- |\n| Table cell | Left | ` + "`11 dp`" + ` | Line height ` + "`18 dp`" + `, padding 5 / 8 / 5 / 0; columns past 24 / 16 chars share remaining width and wrap cleanly—see the [Markdown layout specification](https://example.com/docs/markdown#table) |\n| Scroll button | Center | ` + "`28 dp`" + ` | Centered ` + "`8 dp`" + ` above the transcript bottom; glides smoothly over 300 ms (jumping to one viewport away first when farther) without triggering links underneath |\n| Bottom snap | Right | ` + "`4 dp`" + ` | Resumes follow-bottom within 4 dp of the end while never overwriting scroll position while dragging the thumb; matches [upstream plain-list](https://example.com/docs/transcript/plain-list) |\n| Table limits | Center | ` + "`20,000`" + ` | Caps at 64 columns and 20,000 cells; any excess columns or trailing rows degrade safely to plain text without dropping characters |","createdAt":1766536860000}],"queue":[]}}`)
@@ -2306,8 +2339,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.42
+		vr_set_two_cols(&view.shell.panes, 0.42)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Files
 		view.shell.panes.active_group = 0
@@ -2326,7 +2358,7 @@ run_locale_suite :: proc(
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		ec71 := view.shell.md_caches["md71_a"]
 		has_hscroll_71 := ec71 != nil && len(ec71.blocks) >= 3 && len(ec71.blocks[2].tables) == 1 && ec71.blocks[2].tables[0].has_hscroll
-		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.panes.split_count == 2 && has_hscroll_71 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		sr.assertions_passed = ok && view.shell.theme.is_dark && ui.panes_group_count(&view.shell.panes) == 2 && has_hscroll_71 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		fmt.printf("[%s 71/73] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
@@ -2340,7 +2372,7 @@ run_locale_suite :: proc(
 		_ = ui.menu_close(&view.shell.menu)
 		ui.shell_reset_transcript_scroll(&view.shell)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md72_u","role":"user","text":"检查跨段落、列表和代码块的选区绘制与右键菜单项。","createdAt":1766537000000},{"id":"md72_a","role":"assistant","text":"选区只记录与排版宽度无关的内容坐标，缩放或重排后仍指向同一段文字：\n\n- 跨自动折行复制时保持空格，不插入多余换行。\n- 从头选中的列表项自动保留前缀标记。\n- 代码块按原文复制，制表符不被改写成空格。\n\n` + "```odin\\nselect_range :: proc(buf: string, lo, hi: int) -> string {\\n\\tif lo >= hi do return \\\"\\\"\\n\\treturn buf[lo:hi]\\n}\\n```" + `\n\n按下右键会保留当前选区，并在菜单顶部显示复制与引用回复。","createdAt":1766537060000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md72_u","role":"user","text":"Verify text selection across a paragraph, list, and code block with the selection context menu open.","createdAt":1766537000000},{"id":"md72_a","role":"assistant","text":"Selection endpoints store width-independent content coordinates so resizing never drifts the highlighted text:\n\n- Soft-wrapped paragraphs preserve spaces without inserting hard breaks.\n- List items selected from the start keep their bullet or number prefix.\n- Code blocks copy verbatim source text with tabs preserved intact.\n\n` + "```odin\\nselect_range :: proc(buf: string, lo, hi: int) -> string {\\n\\tif lo >= hi do return \\\"\\\"\\n\\treturn buf[lo:hi]\\n}\\n```" + `\n\nRight-clicking inside the transcript keeps the selection active and prepends Copy and Quote in reply.","createdAt":1766537060000}],"queue":[]}}`)
@@ -2402,8 +2434,7 @@ run_locale_suite :: proc(
 		_ = ui.menu_close(&view.shell.menu)
 		ui.shell_clear_selection(&view.shell)
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.46
+		vr_set_two_cols(&view.shell.panes, 0.46)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -2451,7 +2482,7 @@ run_locale_suite :: proc(
 		record_common(&sr, view, hc, 74.40)
 		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
-		sr.assertions_passed = ok && diff_drag_ok && !view.shell.theme.is_dark && view.shell.panes.split_count == 2 && view.shell.selection.active && view.shell.selection.region == .Diff && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		sr.assertions_passed = ok && diff_drag_ok && !view.shell.theme.is_dark && ui.panes_group_count(&view.shell.panes) == 2 && view.shell.selection.active && view.shell.selection.region == .Diff && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		fmt.printf("[%s 73/73] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
@@ -2466,7 +2497,7 @@ run_locale_suite :: proc(
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		ui.shell_blur_inbox_answer(&view.shell)
@@ -2503,8 +2534,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.50
+		vr_set_two_cols(&view.shell.panes, 0.50)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
@@ -2539,7 +2569,7 @@ run_locale_suite :: proc(
 		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
 		ed_h := ui.rect_h(view.shell.composer_text_rect)
-		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.panes.split_count == 2 && abs(ed_h - 180.0) <= 1.0 && view.shell.composer_editor.scroll_y > 40.0 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && ui.panes_group_count(&view.shell.panes) == 2 && abs(ed_h - 180.0) <= 1.0 && view.shell.composer_editor.scroll_y > 40.0 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		fmt.printf("[%s 75/77] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
@@ -2550,7 +2580,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.active_group = 0
 		ime.text_buffer_clear(&view.shell.composer)
 		send_sub_snap(view, .Inbox_List, `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"req_s6a_ml","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.question","title":"Provide release checklist notes","question":"List the manual checks to run before tagging v1.11.0.","why":"Release pipeline waits for sign-off notes.","asker":"Release Bot","canAnswer":true,"createdAt":1766563600000}],"history":[]}}`)
@@ -2586,8 +2616,7 @@ run_locale_suite :: proc(
 	{
 		ui.shell_blur_inbox_answer(&view.shell)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.42
+		vr_set_two_cols(&view.shell.panes, 0.42)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
@@ -2633,7 +2662,7 @@ run_locale_suite :: proc(
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		view.shell.window_focused = true
@@ -2667,8 +2696,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.45
+		vr_set_two_cols(&view.shell.panes, 0.45)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
@@ -2686,7 +2714,7 @@ run_locale_suite :: proc(
 		record_common(&sr, view, hc, 80.20)
 		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
-		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.panes.split_count == 2 && !view.shell.dock_pulse_active && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && ui.panes_group_count(&view.shell.panes) == 2 && !view.shell.dock_pulse_active && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		fmt.printf("[%s 79/82] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
@@ -2697,8 +2725,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.35
+		vr_set_two_cols(&view.shell.panes, 0.35)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 0
@@ -2716,7 +2743,7 @@ run_locale_suite :: proc(
 		record_common(&sr, view, hc, 81.20)
 		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
 		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
-		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.panes.split_count == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		sr.assertions_passed = ok && view.shell.theme.is_dark && ui.panes_group_count(&view.shell.panes) == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		fmt.printf("[%s 80/82] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
@@ -2727,7 +2754,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		view.shell.composer_focused = true
@@ -2759,7 +2786,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		view.shell.composer_focused = true
@@ -2803,7 +2830,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		view.shell.composer_focused = true
@@ -2847,7 +2874,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
 		pi.view_resize(view, 560.0, 620.0, 1.0)
 		view.shell.rail_collapsed = true
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		view.shell.composer_focused = true
@@ -2886,7 +2913,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 1
+		vr_set_single_chat(&view.shell.panes)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.active_group = 0
 		send_sub_snap(view, .Transcript_Entries, `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"m1","role":"user","text":"Review @docs/spec.md and @src/missing.odin before releasing.","unreadMentions":["docs/spec.md","src/missing.odin"],"createdAt":1766536320000},{"id":"m2","role":"assistant","text":"I could not access those two files. Please check their paths and try again.","createdAt":1766536380000}],"usage":{"contextTokens":12400,"cacheHitRate":0.91,"costUsd":0.04}}}`)
@@ -2959,8 +2986,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		ui.dropdown_close(&view.shell.dropdown)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.36
+		vr_set_two_cols(&view.shell.panes, 0.36)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Files
 		view.shell.panes.active_group = 1
@@ -3195,8 +3221,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		ui.dropdown_close(&view.shell.dropdown)
 		ui.shell_clear_selection(&view.shell)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.42
+		vr_set_two_cols(&view.shell.panes, 0.42)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -3233,8 +3258,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.34
+		vr_set_two_cols(&view.shell.panes, 0.34)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -3281,8 +3305,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.40
+		vr_set_two_cols(&view.shell.panes, 0.40)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -3359,8 +3382,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":false}`)
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.36
+		vr_set_two_cols(&view.shell.panes, 0.36)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -3412,8 +3434,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.34
+		vr_set_two_cols(&view.shell.panes, 0.34)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -3462,8 +3483,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1362,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.28
+		vr_set_two_cols(&view.shell.panes, 0.28)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -3504,8 +3524,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
 		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.28
+		vr_set_two_cols(&view.shell.panes, 0.28)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -3551,8 +3570,7 @@ run_locale_suite :: proc(
 		send_page_msg(view, `{"type":"areas","titlebar":{"x":78,"y":0,"w":1122,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		pi.pi_odin_view_resize(view, 1200, 820, 1.0)
-		view.shell.panes.split_count = 2
-		view.shell.panes.divider.ratio = 0.54 // Changes pane ~420dp (< 560dp)
+		vr_set_two_cols(&view.shell.panes, 0.54) // Changes pane ~420dp (< 560dp)
 		view.shell.panes.groups[0].active_tab = .Chat
 		view.shell.panes.groups[1].active_tab = .Changes
 		view.shell.panes.active_group = 1
@@ -3749,16 +3767,7 @@ run_locale_suite :: proc(
 		_ = send_pointer(v, 0, 0, 720, 450, 99.0)
 		v.shell.rail_collapsed = collapsed
 		v.shell.rail_width = ui.RAIL_DEFAULT_W_DP
-		v.shell.panes.split_count = 2
-		v.shell.panes.zoomed = false
-		v.shell.panes.divider.ratio = 0.462 // Main.dc.html: flex 0.86 / (0.86 + 1.0) = 0.46236
-		clear(&v.shell.panes.groups[0].tabs)
-		append(&v.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-		v.shell.panes.groups[0].active_tab = .Chat
-		clear(&v.shell.panes.groups[1].tabs)
-		append(&v.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes, ui.Pane_Kind.Files, ui.Pane_Kind.Terminals)
-		v.shell.panes.groups[1].active_tab = right_tab
-		v.shell.panes.active_group = 0
+		ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, right_tab, 0.462, 0) // Main.dc.html: flex 0.86 / (0.86 + 1.0) = 0.46236
 		ui.shell_set_changes_layout(&v.shell, .Unified)
 		ui.shell_set_git_scope(&v.shell, &v.store, .Uncommitted)
 		send_page_msg(v, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
@@ -3902,7 +3911,9 @@ run_locale_suite :: proc(
 		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
 		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
 		view.shell.inbox_history_tab = false
-		ui.shell_set_inbox_selected_id(&view.shell, "inb_1")
+		if len(view.store.inbox_waiting) > 0 {
+			ui.shell_set_inbox_selected_id(&view.shell, view.store.inbox_waiting[0].id)
+		}
 		view.dirty = true
 
 		base := "103-sda-inbox-macos"
@@ -4376,7 +4387,286 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && s_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 119/119] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 119/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// SD-C Visual Review Scenarios (120–129): 4-way split, menus, modals, Inbox
+	// =========================================================================
+
+	// 120. 120-sdc-3panes-macos (C6: 3 groups — Chat left, Changes top-right, Files bottom-right, macOS 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Files, collapsed = false)
+		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 121.00)
+		feed_changes_uncommitted(view)
+		feed_files_root_and_text(view)
+		m := ui.shell_pane_layout_metrics(&view.shell, &view.store)
+		split_ok := ui.panes_split_active(&view.shell.panes, .Bottom, m)
+		view.dirty = true
+
+		base := "120-sdc-3panes-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 121.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && split_ok && ui.panes_group_count(&view.shell.panes) == 3 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 120/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 121. 121-sdc-3panes-windows (C6: 3 groups — Chat left, Changes top-right, Files bottom-right, Windows 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Files, collapsed = false)
+		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 122.00)
+		feed_changes_uncommitted(view)
+		feed_files_root_and_text(view)
+		m := ui.shell_pane_layout_metrics(&view.shell, &view.store)
+		split_ok := ui.panes_split_active(&view.shell.panes, .Bottom, m)
+		view.dirty = true
+
+		base := "121-sdc-3panes-windows"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 122.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && split_ok && ui.panes_group_count(&view.shell.panes) == 3 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 121/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 122. 122-sdc-4panes-macos (C6: 4 groups — 2x2 grid: Chat/Terminals left, Changes/Files right, macOS 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Files, collapsed = false)
+		ui.panes_set_two_columns(&view.shell.panes, {.Chat, .Terminals}, .Terminals, {.Changes, .Files}, .Files, 0.48, 0)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 123.00)
+		m := ui.shell_pane_layout_metrics(&view.shell, &view.store)
+		s1 := ui.panes_split_active(&view.shell.panes, .Bottom, m)
+		view.shell.panes.active_group = 1
+		s2 := ui.panes_split_active(&view.shell.panes, .Bottom, m)
+		view.dirty = true
+
+		base := "122-sdc-4panes-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 123.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && s1 && s2 && ui.panes_group_count(&view.shell.panes) == 4 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 122/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 123. 123-sdc-chat-vertical-split (C6: Chat top, Changes bottom — vertical root split, macOS 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		ui.panes_set_single_group(&view.shell.panes, {.Chat, .Changes}, .Changes)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 124.00)
+		m := ui.shell_pane_layout_metrics(&view.shell, &view.store)
+		split_ok := ui.panes_split_active(&view.shell.panes, .Bottom, m)
+		view.dirty = true
+
+		base := "123-sdc-chat-vertical-split"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 124.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && split_ok && ui.panes_group_count(&view.shell.panes) == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 123/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 124. 124-sdc-split-menu-enabled (C7: Context menu -> Split pane submenu enabled on multi-tab group)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 125.00)
+		pod1 := vr_find_box(view, "##pane_pod_1")
+		rx := pod1 != nil ? (pod1.rect.x0 + 120.0) : 920.0
+		_ = send_pointer(view, 1, 2, rx, 260, 125.02)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, 125.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		view.dirty = true
+
+		base := "124-sdc-split-menu-enabled"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 125.25)
+		en_ok := view.shell.menu.open && view.shell.menu.levels[1].open && len(view.shell.menu.levels[1].items) >= 4 && !view.shell.menu.levels[1].items[0].disabled
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && en_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 124/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		_ = ui.menu_close(&view.shell.menu)
+	}
+
+	// 125. 125-sdc-split-menu-disabled (C7: Context menu -> Split pane submenu dimmed/disabled on 1-tab Chat group)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 126.00)
+		pod0 := vr_find_box(view, "##pane_pod_0")
+		rx := pod0 != nil ? (pod0.rect.x0 + 160.0) : 420.0
+		_ = send_pointer(view, 1, 2, rx, 260, 126.02)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, 126.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		view.dirty = true
+
+		base := "125-sdc-split-menu-disabled"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 126.25)
+		dis_ok := view.shell.menu.open && view.shell.menu.levels[1].open && len(view.shell.menu.levels[1].items) >= 4 && view.shell.menu.levels[1].items[0].disabled
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && dis_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 125/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		_ = ui.menu_close(&view.shell.menu)
+	}
+
+	// 126. 126-sdc-move-menu (C7: Context menu -> Move to submenu on bottom-right pane showing Left & Up neighbours)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Files, collapsed = false)
+		view.shell.panes.active_group = 1
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 127.00)
+		m := ui.shell_pane_layout_metrics(&view.shell, &view.store)
+		_ = ui.panes_split_active(&view.shell.panes, .Bottom, m)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 127.02)
+		ag := view.shell.panes.active_group
+		poda := vr_find_box(view, fmt.tprintf("##pane_pod_%d", ag))
+		rx := poda != nil ? (poda.rect.x0 + 120.0) : 920.0
+		ry := poda != nil ? (poda.rect.y0 + 80.0) : 560.0
+		_ = send_pointer(view, 1, 2, rx, ry, 127.04)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Move, 1440, 900, 127.06, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		view.dirty = true
+
+		base := "126-sdc-move-menu"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 127.25)
+		mv_ok := view.shell.menu.open && view.shell.menu.levels[1].open && len(view.shell.menu.levels[1].items) == 2
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && mv_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 126/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		_ = ui.menu_close(&view.shell.menu)
+	}
+
+	// 127. 127-sdc-account-shortcuts (C8: Account 1000x676 modal, 212 nav, 32dp avatar, 40dp shortcut rows)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app&~account=1"}`)
+		view.shell.account_section = .Shortcuts
+		view.shell.modal_open_time_s = 128.0
+		view.dirty = true
+
+		base := "127-sdc-account-shortcuts"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 128.25)
+		dlg := vr_find_box(view, "###UI__AccountModal")
+		nav := vr_find_box(view, "##acc_nav")
+		c8_ok := dlg != nil && nav != nil && abs(ui.rect_w(dlg.rect) - 1000.0) <= 1.0 && abs(ui.rect_h(dlg.rect) - 676.0) <= 1.0 && abs(ui.rect_w(nav.rect) - 212.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && c8_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 127/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 128. 128-sdc-account-preferences (C8: Account 1000x676 modal -> Preferences 64dp theme cards, Backdrop & Language cards)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.account_section = .Preferences
+		view.shell.modal_open_time_s = 129.0
+		view.dirty = true
+
+		base := "128-sdc-account-preferences"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 129.25)
+		prev0 := vr_find_box(view, "##acc_fprev_0")
+		ldd := vr_find_box(view, "##acc_lang_dd")
+		p_ok := prev0 != nil && ldd != nil && abs(ui.rect_h(prev0.rect) - 64.0) <= 1.0 && abs(ui.rect_w(ldd.rect) - 172.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && p_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 128/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 129. 129-sdc-inbox-452 (C9: Inbox 1440x900 with 452dp left column, 36dp tabs, 44dp detail header)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = false
+		if len(view.store.inbox_waiting) > 0 {
+			ui.shell_set_inbox_selected_id(&view.shell, view.store.inbox_waiting[0].id)
+		}
+		view.dirty = true
+
+		base := "129-sdc-inbox-452"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 130.20)
+		inb_l := vr_find_box(view, "##inbox_left_pod")
+		inb_ok := inb_l != nil && abs(ui.rect_w(inb_l.rect) - 452.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && inb_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 129/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed
@@ -4385,9 +4675,18 @@ run_locale_suite :: proc(
 main :: proc() {
 	out_dir := ".artifacts/visual-review"
 	args := os.args
+	defer delete(g_only_filters)
 	for i := 1; i < len(args); i += 1 {
 		if args[i] == "--out" && i + 1 < len(args) {
 			out_dir = args[i + 1]
+			i += 1
+		} else if args[i] == "--only" && i + 1 < len(args) {
+			for part in strings.split(args[i + 1], ",", context.temp_allocator) {
+				trimmed := strings.trim_space(part)
+				if len(trimmed) > 0 {
+					append(&g_only_filters, trimmed)
+				}
+			}
 			i += 1
 		}
 	}
@@ -4426,14 +4725,35 @@ main :: proc() {
 	zh_ok := run_locale_suite(eng, &hc, out_dir, "zh-Hans", .Zh_Hans, &reports, &rgba_scratch)
 	all_passed := en_ok && zh_ok
 
+	// When `--only` is specified, keep only matched (captured) scenarios in `report.json` and exit status.
+	filtered_reports := make([dynamic]Scenario_Report)
+	defer delete(filtered_reports)
+	if len(g_only_filters) > 0 {
+		all_passed = true
+		for sr in reports {
+			if len(sr.file) > 0 {
+				append(&filtered_reports, sr)
+				if !sr.assertions_passed do all_passed = false
+			}
+		}
+		if len(filtered_reports) == 0 {
+			fmt.eprintln("error: --only filter matched 0 scenarios")
+			all_passed = false
+		}
+	} else {
+		for sr in reports {
+			append(&filtered_reports, sr)
+		}
+	}
+
 	total_ms := time.duration_milliseconds(time.tick_since(suite_start))
 	report_path, _ := filepath.join({out_dir, "report.json"}, context.temp_allocator)
-	if !write_json_report(report_path, reports[:], total_ms, all_passed) {
+	if !write_json_report(report_path, filtered_reports[:], total_ms, all_passed) {
 		fmt.eprintf("error: failed to write report '%s'\n", report_path)
 		os.exit(1)
 	}
 
-	fmt.printf("\nVisual review complete: %d frames in %.1f ms -> %s (allPassed=%v)\n", len(reports), total_ms, out_dir, all_passed)
+	fmt.printf("\nVisual review complete: %d frames in %.1f ms -> %s (allPassed=%v)\n", len(filtered_reports), total_ms, out_dir, all_passed)
 	if !all_passed {
 		os.exit(2)
 	}

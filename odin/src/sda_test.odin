@@ -335,7 +335,7 @@ test_sda_a4_add_view_menu_unopened_target_group_and_hide :: proc(t: ^testing.T) 
 		_ = pi_odin_view_frame(v, 1.25)
 	}
 	found_in_left := false
-	for tk in v.shell.panes.groups[0].tabs {
+	for tk in ui.pane_group_tabs(&v.shell.panes.groups[0]) {
 		if tk == .Session_Settings do found_in_left = true
 	}
 	testing.expect(t, found_in_left && v.shell.panes.groups[0].active_tab == .Session_Settings, "A4: clicking left pane + must open chosen view in left pane")

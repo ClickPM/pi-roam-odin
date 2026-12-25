@@ -310,10 +310,7 @@ test_s5e_e3_selection_visibility_and_overlay_preservation :: proc(t: ^testing.T)
 
 	// 4. Split pane: select in right Files pane, then close right pane -> File selection MUST clear!
 	proto.store_set_route(&v.store, "/at/w/ses_1?app=pi.coding.app")
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
-	v.shell.panes.active_group = 1
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 1)
 	v.dirty = true
 	_ = view_render_frame(v, 2.0) // triggers files.tree sub
 	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
@@ -336,8 +333,7 @@ test_s5e_e3_selection_visibility_and_overlay_preservation :: proc(t: ^testing.T)
 	testing.expect(t, v.shell.selection.active && v.shell.selection.region == .File)
 
 	// Closing right pane hides Files -> File selection clears!
-	v.shell.panes.split_count = 1
-	v.shell.panes.active_group = 0
+	ui.panes_set_single_group(&v.shell.panes, {.Chat}, .Chat)
 	v.dirty = true
 	_ = view_render_frame(v, 2.2)
 	testing.expect(t, !v.shell.selection.active, "E3: closing pane containing File selection must clear it")

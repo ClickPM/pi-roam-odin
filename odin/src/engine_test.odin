@@ -471,18 +471,21 @@ test_safe_triangle_and_wakeup :: proc(t: ^testing.T) {
 	testing.expect(t, pi_odin_view_pointer(view, &rclick), "right-click must open frosted glass menu")
 	testing.expect(t, view.shell.menu.open, "menu should be open")
 
-	// Hover item 3 ("Theme" submenu) -> opens level-1 submenu to the right
+	// Hover "Switch theme" submenu -> opens level-1 submenu to the right.
+	// C7 middle-section order on split Coding page: Split pane, Switch theme, Move to, System backdrop, Add a view.
 	theme_idx := ui.menu_find_submenu_idx(&view.shell.menu, 0, .Sub_Theme)
 	testing.expect(t, theme_idx >= 0, "Root_Quick must contain Sub_Theme")
+	move_idx := ui.menu_find_submenu_idx(&view.shell.menu, 0, .Sub_Move)
+	testing.expect(t, move_idx == theme_idx + 1, "Sub_Move must follow Sub_Theme when a neighbour group exists")
 	backdrop_idx := ui.menu_find_submenu_idx(&view.shell.menu, 0, .Sub_Backdrop)
-	testing.expect(t, backdrop_idx == theme_idx + 1, "Sub_Backdrop must follow Sub_Theme")
+	testing.expect(t, backdrop_idx == move_idx + 1, "Sub_Backdrop must follow Sub_Move")
 
 	mv_theme := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 240, y = ui.menu_item_center_y(&view.shell.menu, 0, theme_idx), timestamp_sec = 1.15}
 	_ = pi_odin_view_pointer(view, &mv_theme)
 	testing.expect(t, view.shell.menu.levels[1].open, "hovering Theme item must open level-1 submenu")
 
 	// Move diagonally inside 8dp safe triangle -> locks parent `theme_idx` and emits `{"type":"wakeup","delayMs":...}`!
-	mv_diag := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 320, y = ui.menu_item_center_y(&view.shell.menu, 0, backdrop_idx), timestamp_sec = 1.18}
+	mv_diag := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 0, x = 320, y = ui.menu_item_center_y(&view.shell.menu, 0, move_idx), timestamp_sec = 1.18}
 	_ = pi_odin_view_pointer(view, &mv_diag)
 	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, theme_idx)
 
@@ -492,9 +495,9 @@ test_safe_triangle_and_wakeup :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_wakeup, "moving inside safe triangle must emit wakeup message via host.page_send")
 
-	// After 200ms hardware wakeup fires at 1.40s, `pi_odin_view_frame` auto-switches to sibling item `backdrop_idx`!
+	// After 200ms hardware wakeup fires at 1.40s, `pi_odin_view_frame` auto-switches to sibling item `move_idx`!
 	_ = pi_odin_view_frame(view, 1.40)
-	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, backdrop_idx)
+	testing.expect_value(t, view.shell.menu.levels[0].hovered_idx, move_idx)
 }
 
 // ============================================================================
@@ -790,8 +793,8 @@ test_phase3_protocol_and_7board_interactions :: proc(t: ^testing.T) {
 
 	// Board 7: Multi-pane split + tab switching + zoom toggle
 	ui.panes_open_tab(&sh.panes, .Markdown, 0)
-	ui.panes_split_right(&sh.panes, .Session_Info)
-	testing.expect_value(t, sh.panes.split_count, 2)
+	ui.panes_open_tab(&sh.panes, .Session_Info, 1)
+	testing.expect_value(t, ui.panes_group_count(&sh.panes), 2)
 	testing.expect_value(t, sh.panes.groups[0].active_tab, ui.Pane_Kind.Markdown)
 	testing.expect_value(t, sh.panes.groups[1].active_tab, ui.Pane_Kind.Session_Info)
 	ui.panes_toggle_zoom(&sh.panes)
@@ -934,7 +937,7 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	sh.win_w = 1440
 	sh.win_h = 900
 	sh.rail_collapsed = false
-	sh.panes.divider.ratio = 0.50
+	ui.panes_set_root_ratio(&sh.panes, 0.50)
 	store.host_ctx = proto.Host_Context{platform = .Windows, dark = true, backdrop = .Mica, received = true}
 	store.areas = proto.Safe_Areas{titlebar_x = 0, titlebar_y = 0, titlebar_w = 1294, titlebar_h = 48, inset_right = 146, dpr = 1, received = true}
 	ui.panes_open_tab(&sh.panes, .Session_Info, 1)
@@ -3388,13 +3391,9 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 		{.Summary, "/at/w/ses_alpha_1?app=pi.coding.app"},
 	}
 
-	view.shell.panes.split_count = 1
-	view.shell.panes.active_group = 0
 	for pc in pane_cases {
 		pi_odin_view_page_message(view, string_to_str(sess_route))
-		clear(&view.shell.panes.groups[0].tabs)
-		append(&view.shell.panes.groups[0].tabs, pc.kind)
-		view.shell.panes.groups[0].active_tab = pc.kind
+		ui.panes_set_single_group(&view.shell.panes, {pc.kind}, pc.kind)
 		sync_subscriptions(view)
 		view_mark_dirty(view)
 		_ = pi_odin_view_frame(view, t_now); t_now += 0.1
@@ -3438,9 +3437,7 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 
 	// 4. Chat Copy writes clipboard, Quote inserts into Composer, Share opens session in Classic.
 	pi_odin_view_page_message(view, string_to_str(sess_route))
-	clear(&view.shell.panes.groups[0].tabs)
-	append(&view.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-	view.shell.panes.groups[0].active_tab = .Chat
+	ui.panes_set_single_group(&view.shell.panes, {.Chat}, .Chat)
 	view_mark_dirty(view)
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.1
 
@@ -3467,12 +3464,8 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 	}
 
 	// 5. Split menu `Close pane` closes the active tab (B7); when right group has a single tab it collapses the split, and static view settles to zero idle frames.
-	ui.panes_split_right(&view.shell.panes, .Files)
-	clear(&view.shell.panes.groups[1].tabs)
-	append(&view.shell.panes.groups[1].tabs, ui.Pane_Kind.Files)
-	view.shell.panes.groups[1].active_tab = .Files
-	view.shell.panes.active_group = 1
-	testing.expect_value(t, view.shell.panes.split_count, 2)
+	ui.panes_set_two_columns(&view.shell.panes, {.Chat}, .Chat, {.Files}, .Files, 0.462, 1)
+	testing.expect_value(t, ui.panes_group_count(&view.shell.panes), 2)
 	view.shell.menu.in_coding = true
 	view.shell.menu.can_zoom_pane = true
 	view.shell.menu.can_close_pane = true
@@ -3490,7 +3483,7 @@ test_c2_c3_c4_classic_fallback_cards_and_honest_actions :: proc(t: ^testing.T) {
 		lvl1 := view.shell.menu.levels[1].rect
 		cy := ui.menu_item_center_y(&view.shell.menu, 1, close_idx)
 		click_at(view, (lvl1.x0 + lvl1.x1) * 0.5, cy, t_now); t_now += 0.2
-		testing.expect_value(t, view.shell.panes.split_count, 1)
+		testing.expect_value(t, ui.panes_group_count(&view.shell.panes), 1)
 	}
 
 	// Settle all toasts / animations and confirm zero idle frames.
@@ -4060,7 +4053,8 @@ test_d5_global_and_session_settings_targets :: proc(t: ^testing.T) {
 	// 1. Global settings via Cmd+, while in ses_a must open /at/w/ws_root/settings (NOT ses_a).
 	for s in mock.page_sends do delete(s)
 	clear(&mock.page_sends)
-	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Comma), modifiers = 8}
+	b_settings := ui.shortcut_binding_for(view.store.host_ctx.platform, .Open_Settings)
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, b_settings.first.key), modifiers = b_settings.first.mods}
 	_ = pi_odin_view_key(view, &cmd_comma)
 	testing.expect_value(t, view.store.route, "/at/w/ws_root/settings")
 
@@ -4187,10 +4181,9 @@ test_d6_pane_menu_visibility_and_close_right_pane :: proc(t: ^testing.T) {
 	//    Close the pane closes ONLY the active tab (B7); closing the last tab in group 1 collapses the split.
 	coding_route := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
 	pi_odin_view_page_message(view, string_to_str(coding_route))
-	view.shell.panes.split_count = 2
-	view.shell.panes.active_group = 1
+	ui.panes_set_two_columns(&view.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 1)
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
-	tabs_before := len(view.shell.panes.groups[1].tabs)
+	tabs_before := view.shell.panes.groups[1].tab_count
 	testing.expect(t, tabs_before >= 2, "precondition: right pane has multiple tabs")
 
 	rclick_right := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 1000, y = 400, timestamp_sec = t_now}
@@ -4204,26 +4197,26 @@ test_d6_pane_menu_visibility_and_close_right_pane :: proc(t: ^testing.T) {
 		lvl1 := view.shell.menu.levels[1].rect
 		cy := ui.menu_item_center_y(&view.shell.menu, 1, close_idx)
 		click_at(view, (lvl1.x0 + lvl1.x1) * 0.5, cy, t_now); t_now += 0.05
-		testing.expect_value(t, view.shell.panes.split_count, 2)
-		testing.expect_value(t, len(view.shell.panes.groups[1].tabs), tabs_before - 1)
+		testing.expect_value(t, ui.panes_group_count(&view.shell.panes), 2)
+		testing.expect_value(t, view.shell.panes.groups[1].tab_count, tabs_before - 1)
 	}
 
 	// Close remaining tabs in group 1 until it collapses to single pane.
-	for view.shell.panes.split_count == 2 {
+	for ui.panes_group_count(&view.shell.panes) == 2 {
 		_ = ui.panes_close_active_tab(&view.shell.panes, ui.shell_panes_visible(&view.shell, &view.store))
 	}
-	testing.expect_value(t, view.shell.panes.split_count, 1)
+	testing.expect_value(t, ui.panes_group_count(&view.shell.panes), 1)
 	testing.expect_value(t, view.shell.panes.active_group, 0)
 
-	// 3. Coding route, Chat only (split_count == 1): Close pane must NOT appear (Chat cannot be closed).
+	// 3. Coding route, Chat only (single group): Close pane must NOT appear (Chat cannot be closed).
 	rclick_chat_single := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 500, y = 400, timestamp_sec = t_now}
 	_ = pi_odin_view_pointer(view, &rclick_chat_single)
-	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split still allows Split Right when single pane")
+	testing.expect(t, ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Split, 1440, 900, t_now, view.shell.theme.id, view.shell.backdrop, false, &view.shell.catalog, &view.shell.i18n), "Sub_Split must expand when single pane")
 	testing.expect(t, has_action_in_lvl1(&view.shell.menu, .Close_Active_Pane) < 0, "Close pane must NOT appear when active tab is Chat")
 	_ = ui.menu_close(&view.shell.menu)
 
 	// 4. Coding route, split again and focused on Chat (active_group == 0): Chat is unclosable so Close pane must NOT appear (B7)!
-	ui.panes_split_right(&view.shell.panes, .Files)
+	ui.panes_open_tab(&view.shell.panes, .Files)
 	view.shell.panes.active_group = 0
 	_ = pi_odin_view_frame(view, t_now); t_now += 0.05
 	rclick_chat_split := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 1, button = 2, x = 420, y = 400, timestamp_sec = t_now}
@@ -4355,7 +4348,8 @@ test_d8_d9_d10_labels_inbox_states_and_pre_hello_shortcuts :: proc(t: ^testing.T
 	t_now: f64 = 1.0
 
 	// --- D10: Before hello, Cmd+N and Cmd+, must surface "Not connected" toast ---
-	cmd_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .N), modifiers = 8}
+	b_new := ui.shortcut_binding_for(view.store.host_ctx.platform, .New_Session)
+	cmd_n := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, b_new.first.key), modifiers = b_new.first.mods}
 	_ = pi_odin_view_key(view, &cmd_n)
 	testing.expect_value(t, view.shell.toast_msg, "Not connected")
 
@@ -4364,7 +4358,8 @@ test_d8_d9_d10_labels_inbox_states_and_pre_hello_shortcuts :: proc(t: ^testing.T
 		delete(view.shell.toast_msg)
 		view.shell.toast_msg = ""
 	}
-	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Comma), modifiers = 8}
+	b_settings := ui.shortcut_binding_for(view.store.host_ctx.platform, .Open_Settings)
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, b_settings.first.key), modifiers = b_settings.first.mods}
 	_ = pi_odin_view_key(view, &cmd_comma)
 	testing.expect_value(t, view.shell.toast_msg, "Not connected")
 
@@ -4771,7 +4766,8 @@ test_e2_user_input_never_disappears :: proc(t: ^testing.T) {
 		testing.expect_value(t, view.shell.composer.cursor, 6)
 
 		// Open Settings modal (Cmd+,) -> underlying composer keeps text and cursor!
-		cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, .Comma), modifiers = 8}
+		b_settings := ui.shortcut_binding_for(view.store.host_ctx.platform, .Open_Settings)
+		cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(view.store.host_ctx.platform, b_settings.first.key), modifiers = b_settings.first.mods}
 		_ = pi_odin_view_key(view, &cmd_comma)
 		_ = pi_odin_view_frame(view, 1.1)
 		testing.expect_value(t, view.store.route_kind, proto.Route_Kind.Settings_Center)
@@ -5145,8 +5141,7 @@ test_e6_single_pane_shows_active_and_switches_back :: proc(t: ^testing.T) {
 		view_set_language_pref(view, .En)
 		pi_odin_view_set_active(view, true)
 
-		view.shell.panes.split_count = 2
-		view.shell.panes.active_group = 0
+		ui.panes_set_two_columns(&view.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 0)
 		view.shell.panes.zoomed = true
 		view_mark_dirty(view)
 		_ = pi_odin_view_frame(view, 1.0)
@@ -5183,9 +5178,7 @@ test_e6_single_pane_shows_active_and_switches_back :: proc(t: ^testing.T) {
 		view_set_language_pref(view, .En)
 		pi_odin_view_set_active(view, true)
 
-		view.shell.panes.split_count = 2
-		view.shell.panes.active_group = 1
-		view.shell.panes.groups[1].active_tab = .Changes
+		ui.panes_set_two_columns(&view.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 1)
 		view.shell.panes.zoomed = true
 		view_mark_dirty(view)
 		_ = pi_odin_view_frame(view, 1.0)
@@ -5222,9 +5215,7 @@ test_e6_single_pane_shows_active_and_switches_back :: proc(t: ^testing.T) {
 		view_set_language_pref(view, .En)
 		pi_odin_view_set_active(view, true)
 
-		view.shell.panes.split_count = 2
-		view.shell.panes.active_group = 0
-		view.shell.panes.zoomed = false
+		ui.panes_set_two_columns(&view.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 0)
 		view_mark_dirty(view)
 		_ = pi_odin_view_frame(view, 1.0)
 		testing.expect(t, has_composer_box(view), "800dp narrow window starts on Chat")
@@ -5754,9 +5745,10 @@ test_h3_hidden_chat_blocks_input_and_narrow_create_shows_chat :: proc(t: ^testin
 			pi_odin_view_focus(v, true)
 			testing.expect(t, !v.shell.composer_focused, "focus event while Chat hidden must not focus composer")
 
-			// Typing, paste (Ctrl+V), IME compose, IME commit, and Enter must all be ignored!
+			// Typing, paste (Cmd/Ctrl+V), IME compose, IME commit, and Enter must all be ignored!
 			view_insert_text(v, "ghost")
-			paste_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .V), modifiers = 2}
+			b_paste := ui.shortcut_binding_for(v.store.host_ctx.platform, .Edit_Paste)
+			paste_ev := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, b_paste.first.key), modifiers = b_paste.first.mods}
 			_ = pi_odin_view_key(v, &paste_ev)
 			view_set_ime_composition(v, "ni", 2, 0)
 			view_commit_ime_text(v, "你好")
@@ -6396,7 +6388,8 @@ test_j3_window_refocus_while_composer_hidden_restores_focus :: proc(t: ^testing.
 	pi_odin_view_transport_recv(v, raw_data(snap_sessions), c.size_t(len(snap_sessions)), true)
 
 	// 1. Open Command Palette (hides Composer), blur window, refocus window, close palette with Esc.
-	cmd_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .K), modifiers = 8}
+	b_pal := ui.shortcut_binding_for(v.store.host_ctx.platform, .Command_Menu)
+	cmd_k := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, b_pal.first.key), modifiers = b_pal.first.mods}
 	_ = pi_odin_view_key(v, &cmd_k)
 	testing.expect(t, v.shell.palette.open, "Cmd+K must open palette")
 
@@ -6429,7 +6422,8 @@ test_j3_window_refocus_while_composer_hidden_restores_focus :: proc(t: ^testing.
 	testing.expect(t, v.shell.composer_focused, "Composer focus must restore when returning from Files pane after app switch")
 
 	// 3. Settings page (Composer hidden), blur + refocus, close Settings with Esc.
-	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, .Comma), modifiers = 8}
+	b_settings := ui.shortcut_binding_for(v.store.host_ctx.platform, .Open_Settings)
+	cmd_comma := Key_Event{struct_size = size_of(Key_Event), phase = 1, key_code = ui.key_code_for(v.store.host_ctx.platform, b_settings.first.key), modifiers = b_settings.first.mods}
 	_ = pi_odin_view_key(v, &cmd_comma)
 	testing.expect_value(t, v.store.route_kind, proto.Route_Kind.Settings_Center)
 	view_set_focus(v, false)
@@ -6613,8 +6607,7 @@ test_k2_coding_pane_five_states_and_unavailable :: proc(t: ^testing.T) {
 		clear(&m.transport_sends)
 	}
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 0)
 	t_now: f64 = 1.0
 
 	// 1. Disconnected state for all three panes
@@ -6872,9 +6865,7 @@ test_k2_coding_pane_subscription_lifecycle_and_stale_subid :: proc(t: ^testing.T
 	three_sess := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"One","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Two","run":"idle","updatedAt":1766563100000},{"id":"ses_3","title":"Three","run":"idle","updatedAt":1766563000000}]}}`, s_sub)
 	pi_odin_view_transport_recv(v, raw_data(three_sess), c.size_t(len(three_sess)), true)
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Changes
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 0)
 
 	// Open ses_1 with Changes visible -> sessions.list + inbox.list + preferences + transcript + models.list + session.dock + git.status = 7 (S7-B removed git.diff)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`))
@@ -6906,16 +6897,14 @@ test_k2_coding_pane_subscription_lifecycle_and_stale_subid :: proc(t: ^testing.T
 	testing.expect_value(t, count_topic(&server_subs, "terminals.list"), 1)
 
 	// Collapse to single pane (Chat only) -> terminals.list unsub (total = 6)
-	v.shell.panes.split_count = 1
-	v.shell.panes.active_group = 0
+	ui.panes_set_single_group(&v.shell.panes, {.Chat}, .Chat)
 	sync_subscriptions(v)
 	apply_server_frames(&mock, &processed, &server_subs)
 	testing.expect_value(t, len(server_subs), 6)
 	testing.expect_value(t, count_topic(&server_subs, "terminals.list"), 0)
 
 	// Restore split with Changes and switch across 3 sessions: ses_1 -> ses_2 -> ses_3
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[1].active_tab = .Changes
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 0)
 	sync_subscriptions(v)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`))
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_3?app=pi.coding.app"}`))
@@ -6980,9 +6969,7 @@ test_k3_changes_scope_persistence_hunks_statuses_and_edge_cases :: proc(t: ^test
 	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_a","title":"A","run":"idle","updatedAt":1766563200000},{"id":"ses_b","title":"B","run":"idle","updatedAt":1766563100000}]}}`, s_sub)
 	pi_odin_view_transport_recv(v, raw_data(sess_snap), c.size_t(len(sess_snap)), true)
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Changes
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 0)
 	t_now: f64 = 1.0
 
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_a?app=pi.coding.app"}`))
@@ -7138,9 +7125,7 @@ test_k4_files_navigation_bounds_and_read_states :: proc(t: ^testing.T) {
 	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"One","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Two","run":"idle","updatedAt":1766563100000}]}}`, s_sub)
 	pi_odin_view_transport_recv(v, raw_data(sess_snap), c.size_t(len(sess_snap)), true)
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 0)
 	t_now: f64 = 1.0
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`))
 
@@ -7444,9 +7429,7 @@ test_k7_virtualized_10000_lines_file_and_diff :: proc(t: ^testing.T) {
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
 
 	// ---- Part A: 10,000-line File with long pre-wrap lines ----
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 0)
 	sync_subscriptions(v)
 
 	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
@@ -7874,9 +7857,7 @@ test_l1_virtualized_512kb_single_line_and_11k_tabs :: proc(t: ^testing.T) {
 	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 0)
 	sync_subscriptions(v)
 
 	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
@@ -8003,6 +7984,7 @@ test_l1_virtualized_512kb_single_line_and_11k_tabs :: proc(t: ^testing.T) {
 
 	// ---- Part C: 11,000-line file with tabs changing width & DPI ----
 	v.shell.panes.groups[1].active_tab = .Files
+	v.shell.panes.active_group = 1
 	sync_subscriptions(v)
 
 	tb: strings.Builder
@@ -8020,18 +8002,19 @@ test_l1_virtualized_512kb_single_line_and_11k_tabs :: proc(t: ^testing.T) {
 	viewer_box, _ = find_largest_scroll_box(v)
 	h_1440 := viewer_box.view_bounds.y
 
-	// Resize narrower: cache rebuilds using shared rune width cache (only ~60 distinct ASCII bytes!)
+	// Resize narrower: cache rebuilds using shared rune width cache (only ~60 distinct ASCII bytes!).
+	// Use 720dp (single-pane Files width ~456dp < 1440dp split-pane ~629dp on both macOS and Windows).
 	stats = {}
-	pi_odin_view_resize(v, 880, 900, 1.0)
+	pi_odin_view_resize(v, 720, 900, 1.0)
 	settle_frames(v, &t_now)
 	viewer_box, _ = find_largest_scroll_box(v)
-	h_880 := viewer_box.view_bounds.y
+	h_720 := viewer_box.view_bounds.y
 
-	testing.expectf(t, h_880 > h_1440, "11,000 tabbed lines narrower width must wrap taller (1440=%.1f, 880=%.1f)", h_1440, h_880)
+	testing.expectf(t, h_720 > h_1440, "11,000 tabbed lines narrower width must wrap taller (1440=%.1f, 720=%.1f)", h_1440, h_720)
 	testing.expectf(t, stats.calls < 5000, "Resizing 11,000 tabbed lines must not measure every line individually, got %d calls", stats.calls)
 
 	// DPI change must invalidate cache cleanly
-	pi_odin_view_resize(v, 880, 900, 2.0)
+	pi_odin_view_resize(v, 720, 900, 2.0)
 	settle_frames(v, &t_now)
 	testing.expectf(t, abs(v.shell.virtual_file[1].dpi_scale - 2.0) < 0.01, "Virtual_File_Cache must track DPI scale")
 }
@@ -8069,9 +8052,7 @@ test_l4_files_unavailable_and_failed_keep_up_button :: proc(t: ^testing.T) {
 	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 0)
 	sync_subscriptions(v)
 
 	// Root directory snapshot establishes working folder `/repo`
@@ -8130,9 +8111,7 @@ test_l5_files_root_preserved_across_project_roundtrip_and_reconnect :: proc(t: ^
 	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 0)
 	sync_subscriptions(v)
 
 	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
@@ -8201,8 +8180,7 @@ test_l6_panes_without_session_do_not_say_not_connected :: proc(t: ^testing.T) {
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/proj_alpha?app=pi.coding.app"}`))
 	testing.expect_value(t, v.store.active_session_id, "")
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 0)
 	tabs := [?]ui.Pane_Kind{.Changes, .Files, .Terminals}
 	for tab, idx in tabs {
 		v.shell.panes.groups[1].active_tab = tab
@@ -8242,9 +8220,7 @@ test_l2_and_l7_too_large_file_and_changes_error_reasons :: proc(t: ^testing.T) {
 	pi_odin_view_transport_recv(v, raw_data(SHARED_FIXTURE_SESSIONS_LIST), c.size_t(len(SHARED_FIXTURE_SESSIONS_LIST)), true)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_alpha_1?app=pi.coding.app"}`))
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 0)
 	sync_subscriptions(v)
 
 	ft_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Files_Tree), context.temp_allocator)
@@ -8857,9 +8833,7 @@ test_m6_session_info_tabs_and_64kb_prompt_virtualization :: proc(t: ^testing.T) 
 	}
 
 	t_now := 1.0
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Session_Info
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals, .Session_Info}, .Session_Info, 0.462, 0)
 
 	// 1. Disconnected
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.1

@@ -1161,12 +1161,15 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int, 
 			}
 
 			// K7: Virtualized File Code Viewer — uniform foreground color (no keyword guessing before S5)
-			slot := clamp(pane_idx, 0, 1)
+			slot := clamp(pane_idx, 0, PANE_MAX_GROUPS - 1)
 			fcache := &sh.virtual_file[slot]
 			vlist := ui_make_box_f(&sh.ui, {}, "##files_vlist_%d", pane_idx)
 			vlist.style.direction = .Y
 			code_font := UI_Font_Spec{size_dp = 11.5, is_mono = true}
-			row_w := !rect_is_empty(vlist.rect) ? rect_w(vlist.rect) : max(sh.win_w * 0.5 - 220.0, 220.0)
+			layout := shell_pane_layout(sh, store)
+			lg := layout.groups[slot]
+			est_pane_w := lg.visible ? rect_w(lg.pod_rect) : max(sh.win_w * 0.5, 280.0)
+			row_w := !rect_is_empty(vlist.rect) ? rect_w(vlist.rect) : max(est_pane_w - 220.0, 220.0)
 			code_avail_w := max(48.0, row_w - 38.0 - 12.0)
 
 			// S7-B B5 + D3: Reset scroll when switching to a different file; restore saved scroll on the
@@ -1189,11 +1192,10 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int, 
 			sh.files_tree.viewer_scroll_box = viewer
 			virtual_file_cache_sync(fcache, &sh.ui, store.open_file_content, store.open_file_rev, code_avail_w, code_font)
 			cur_lsig := Virtual_Layout_Sig{
-				win_w       = sh.win_w,
-				rail_w      = sh.rail_width,
-				split_ratio = sh.panes.divider.ratio,
-				split_count = sh.panes.split_count,
-				zoomed      = sh.panes.zoomed,
+				win_w  = sh.win_w,
+				pane_w = est_pane_w,
+				pane_h = pane_h,
+				zoomed = sh.panes.zoomed,
 			}
 			if (rect_is_empty(vlist.rect) || fcache.layout_sig != cur_lsig) && len(fcache.lines) > 0 {
 				fcache.layout_sig = cur_lsig

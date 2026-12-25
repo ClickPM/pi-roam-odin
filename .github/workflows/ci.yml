@@ -163,3 +163,16 @@ jobs:
         env:
           PI_ODIN_DLL_DIR: ${{ github.workspace }}\odin\build
         run: dotnet run --project hosts\windows\PiRemastered.Tests\PiRemastered.Tests.csproj -p:Platform=x64
+      - name: Render Windows visual review samples (GDI font inspection)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          .\odin\build.ps1 -VisualReview -VisualReviewOnly "100-sda-win-main-en,100-sda-win-main-zh-Hans,102-sda-win-coding-compact-en,104-sda-win-inbox-en,106-sda-win-menus-en,107-sda-win-light-en,111-sdb-win-1000x800-split-en,115-sdb-account-keys-windows-en,118-sdb-context-menu-windows-en,121-sdc-3panes-windows-en,121-sdc-3panes-windows-zh-Hans"
+      - name: Upload Windows visual review screenshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-visual-review
+          path: .artifacts/visual-review
+          if-no-files-found: ignore

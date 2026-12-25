@@ -122,9 +122,7 @@ test_s6c_c1_c2_fade_left_border_and_usage_a11y :: proc(t: ^testing.T) {
 
 	// C1: Split pane light — both left-pane Chat and right-pane Chat leave 1dp on left.
 	view_handle_page_message(v, `{"type":"theme","resolved":"light"}`)
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 0)
 	v.dirty = true
 	_ = view_render_frame(v, 1.2)
 	sb = v.shell.transcript_scroll_box
@@ -145,9 +143,7 @@ test_s6c_c1_c2_fade_left_border_and_usage_a11y :: proc(t: ^testing.T) {
 	}
 
 	// C2: Exported A11y tree includes both Cache hit rate and Cost as `.Static` nodes.
-	v.shell.panes.split_count = 1
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.active_group = 0
+	ui.panes_set_single_group(&v.shell.panes, {.Chat}, .Chat)
 	v.dirty = true
 	_ = view_render_frame(v, 1.4)
 

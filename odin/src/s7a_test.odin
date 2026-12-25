@@ -56,10 +56,7 @@ s7a_setup_files_view :: proc(
 	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"One","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Two","run":"idle","updatedAt":1766563100000}]}}`, sess_sub)
 	view_handle_transport_frame(v, transmute([]u8)sess_snap, true)
 
-	v.shell.panes.split_count = 2
-	v.shell.panes.groups[0].active_tab = .Chat
-	v.shell.panes.groups[1].active_tab = .Files
-	v.shell.panes.active_group = 1
+	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Files, 0.462, 1)
 	v.dirty = true
 	_ = view_render_frame(v, 1.0)
 	return eng, v, hs
@@ -557,11 +554,8 @@ test_s7a_a6_breadcrumbs_and_path_menu_both_platforms :: proc(t: ^testing.T) {
 		testing.expect(t, !v.shell.dropdown.open, "hiding Files pane must close PathMenu")
 
 		// 2. Narrow pane left-side `…` ellipsis: deep path drops left crumbs first while keeping last crumb visible
-		v.shell.panes.groups[1].active_tab = .Files
+		ui.panes_set_single_group(&v.shell.panes, {.Files}, .Files)
 		view_resize(v, 520.0, 600.0, 1.0)
-		v.shell.panes.split_count = 1
-		v.shell.panes.groups[0].active_tab = .Files
-		v.shell.panes.active_group = 0
 		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"/Users/dev/very-long-workspace-folder/alpha-subsystem/beta-module/gamma-components/final-target-dir","entries":[]}}`)
 		s7a_send_sub_snap(v, .Files_Tree, `{"kind":"ops","subId":"$SUB","ops":[{"op":"replace_tree","path":"/Users/dev/very-long-workspace-folder/alpha-subsystem/beta-module/gamma-components/final-target-dir","home":"/Users/dev","access":"use","entries":[]}]}`)
 		_ = view_render_frame(v, t_now); t_now += 0.1

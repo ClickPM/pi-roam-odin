@@ -802,7 +802,7 @@ test_s4b_b4_answer_focus_ime_jk_esc_and_composer_isolation :: proc(t: ^testing.T
 	testing.expect_value(t, ime.text_buffer_string(&draft1.text), "line1\nline2\n")
 
 	// IME composition active -> Cmd/Ctrl+Enter must NOT submit
-	submit_mod: u32 = (v.store.host_ctx.platform == .MacOS || (v.store.host_ctx.platform == .Unknown && ODIN_OS == .Darwin)) ? 8 : 2
+	submit_mod: u32 = proto.platform_is_macos(v.store.host_ctx.platform) ? 8 : 2
 	view_set_ime_composition(v, "zhong", 0, 5)
 	s4a_clear_mock(&mock)
 	_ = s4a_send_key(v, .Enter, submit_mod)

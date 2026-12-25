@@ -323,17 +323,12 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			})
 		}
 
-		sh.panes.split_count = tc.split_count
-		sh.panes.active_group = tc.active_group
-		sh.panes.zoomed = tc.zoomed
-		clear(&sh.panes.groups[0].tabs)
-		append(&sh.panes.groups[0].tabs, tc.left_tab)
-		sh.panes.groups[0].active_tab = tc.left_tab
-		clear(&sh.panes.groups[1].tabs)
 		if tc.split_count > 1 {
-			append(&sh.panes.groups[1].tabs, tc.right_tab)
-			sh.panes.groups[1].active_tab = tc.right_tab
+			ui.panes_set_two_columns(&sh.panes, {tc.left_tab}, tc.left_tab, {tc.right_tab}, tc.right_tab, 0.462, tc.active_group)
+		} else {
+			ui.panes_set_single_group(&sh.panes, {tc.left_tab}, tc.left_tab)
 		}
+		sh.panes.zoomed = tc.zoomed
 		if len(tc.files_path) > 0 do sh.files_browse_path = strings.clone(tc.files_path)
 		if len(tc.diff_commit) > 0 do sh.git_commit = strings.clone(tc.diff_commit)
 

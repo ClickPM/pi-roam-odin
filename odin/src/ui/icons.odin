@@ -49,6 +49,8 @@ Icon_Kind :: enum u8 {
 	File_Code,
 	File_Text,
 	Columns_2,
+	Rows_2,
+	Split_Up,
 	Palette,
 	Cpu,
 	Brain,
@@ -415,6 +417,21 @@ draw_vector_icon :: proc(
 		box_r := Rect{center.x - 8.5 * s, center.y - 8.5 * s, center.x + 8.5 * s, center.y + 8.5 * s}
 		dl_push_border_radii(dl, box_r, color, {2.5 * s, 2.5 * s, 2.5 * s, 2.5 * s}, sw, true, clip)
 		line(dl, 12.0, 4.0, 12.0, 20.0, center, s, rotation_rad, sw, color, clip)
+
+	case .Rows_2:
+		box_r := Rect{center.x - 8.5 * s, center.y - 8.5 * s, center.x + 8.5 * s, center.y + 8.5 * s}
+		dl_push_border_radii(dl, box_r, color, {2.5 * s, 2.5 * s, 2.5 * s, 2.5 * s}, sw, true, clip)
+		line(dl, 4.0, 12.0, 20.0, 12.0, center, s, rotation_rad, sw, color, clip)
+
+	case .Split_Up:
+		// ContextMenu.dc.html Up icon: top bracket, bottom bracket, center divider line
+		line(dl, 5.0, 8.0, 5.0, 4.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 5.0, 4.5, 19.0, 4.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 19.0, 4.5, 19.0, 8.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 4.0, 12.0, 20.0, 12.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 5.0, 16.0, 5.0, 19.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 5.0, 19.5, 19.0, 19.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 19.0, 19.5, 19.0, 16.0, center, s, rotation_rad, sw, color, clip)
 
 	case .Palette:
 		dl_push_circle_stroke(dl, center, 8.5 * s, sw, color, clip)

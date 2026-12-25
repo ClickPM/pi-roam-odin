@@ -257,20 +257,11 @@ test_sdb_b2_narrow_tabs_matrix_and_split_bounds :: proc(t: ^testing.T) {
 
 	setup_tabs :: proc(v: ^View, all_five: bool) {
 		context = v.ctx
-		clear(&v.shell.panes.groups[0].tabs)
-		clear(&v.shell.panes.groups[1].tabs)
-		v.shell.panes.split_count = 2
-		v.shell.panes.zoomed = false
-		append(&v.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
-		v.shell.panes.groups[0].active_tab = .Chat
 		if all_five {
-			append(&v.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes, ui.Pane_Kind.Files, ui.Pane_Kind.Terminals, ui.Pane_Kind.Session_Settings, ui.Pane_Kind.Session_Info)
-			v.shell.panes.groups[1].active_tab = .Session_Settings
+			ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals, .Session_Settings, .Session_Info}, .Session_Settings, 0.462, 1)
 		} else {
-			append(&v.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes, ui.Pane_Kind.Files, ui.Pane_Kind.Terminals)
-			v.shell.panes.groups[1].active_tab = .Changes
+			ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes, .Files, .Terminals}, .Changes, 0.462, 1)
 		}
-		v.shell.panes.active_group = 1
 	}
 
 	Config :: struct {
@@ -321,14 +312,14 @@ test_sdb_b2_narrow_tabs_matrix_and_split_bounds :: proc(t: ^testing.T) {
 		}
 	}
 
-	// Verify saved divider.ratio is NOT mutated when constrained by lower bounds, and restores when widened!
+	// Verify saved split ratio is NOT mutated when constrained by lower bounds, and restores when widened!
 	pi_odin_view_page_message(v, string_to_str(configs[0].host_json))
 	pi_odin_view_page_message(v, string_to_str(`{"type":"areas","titlebar":{"x":0,"y":0,"w":854,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`))
 	v.shell.rail_collapsed = false
-	v.shell.panes.divider.ratio = 0.68
+	ui.panes_set_root_ratio(&v.shell.panes, 0.68)
 	pi_odin_view_resize(v, 1000.0, 800.0, 1.0)
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.05
-	testing.expect_value(t, v.shell.panes.divider.ratio, f32(0.68))
+	testing.expect_value(t, ui.panes_root_ratio(&v.shell.panes), f64(0.68))
 
 	// At Windows 880dp with expanded rail, two panes cannot fit -> both rendering AND subscriptions agree on single pane!
 	pi_odin_view_page_message(v, string_to_str(`{"type":"areas","titlebar":{"x":0,"y":0,"w":734,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`))
@@ -339,7 +330,7 @@ test_sdb_b2_narrow_tabs_matrix_and_split_bounds :: proc(t: ^testing.T) {
 	testing.expect(t, !vp_880.show_two, "Windows 880dp with expanded rail must collapse to single pane")
 	des_880 := derive_desired_subscriptions(&v.store, &v.shell)
 	testing.expect(t, !des_880[.Git_Status].wanted, "subscriptions must match shell_panes_visible (no Git_Status when Changes hidden)")
-	testing.expect_value(t, v.shell.panes.divider.ratio, f32(0.68))
+	testing.expect_value(t, ui.panes_root_ratio(&v.shell.panes), f64(0.68))
 
 	// Widen back to 1440 -> split restores with original saved ratio 0.68!
 	pi_odin_view_page_message(v, string_to_str(`{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`))
@@ -347,7 +338,7 @@ test_sdb_b2_narrow_tabs_matrix_and_split_bounds :: proc(t: ^testing.T) {
 	_ = pi_odin_view_frame(v, t_now)
 	vp_1440 := ui.shell_panes_visible(&v.shell, &v.store)
 	testing.expect(t, vp_1440.show_two, "widening back to 1440 must restore two-pane split")
-	testing.expect_value(t, v.shell.panes.divider.ratio, f32(0.68))
+	testing.expect_value(t, ui.panes_root_ratio(&v.shell.panes), f64(0.68))
 }
 
 // ----------------------------------------------------------------------------
@@ -704,21 +695,21 @@ test_sdb_b7_new_shortcut_actions_ime_guard_and_zero_idle :: proc(t: ^testing.T) 
 		cw := ui.shortcut_binding_for(plat, .Close_Pane).first
 		v.shell.panes.active_group = 0
 		testing.expect(t, !sdb_send_step(v, cw), "Close_Pane on Chat must return false and not close Chat")
-		testing.expect_value(t, v.shell.panes.split_count, 2)
+		testing.expect_value(t, ui.panes_group_count(&v.shell.panes), 2)
 
 		v.shell.panes.active_group = 1
 		v.shell.panes.groups[1].active_tab = .Files
 		testing.expect(t, sdb_send_step(v, cw), "Close_Pane on Files must close only Files")
-		testing.expect_value(t, len(v.shell.panes.groups[1].tabs), 2)
+		testing.expect_value(t, v.shell.panes.groups[1].tab_count, 2)
 		testing.expect(t, sdb_send_step(v, cw))
-		testing.expect_value(t, len(v.shell.panes.groups[1].tabs), 1)
+		testing.expect_value(t, v.shell.panes.groups[1].tab_count, 1)
 		testing.expect(t, sdb_send_step(v, cw))
-		testing.expect_value(t, v.shell.panes.split_count, 1)
+		testing.expect_value(t, ui.panes_group_count(&v.shell.panes), 1)
 
 		// 7. IME composition blocks B7 shortcuts so composing never misfires them
 		{
 			context = v.ctx
-			ui.panes_split_right(&v.shell.panes, .Files)
+			ui.panes_open_tab(&v.shell.panes, .Files)
 		}
 		v.shell.panes.active_group = 0
 		_ = pi_odin_view_frame(v, 3.2)

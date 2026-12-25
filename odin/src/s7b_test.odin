@@ -458,11 +458,7 @@ s7b_setup_changes_view :: proc(platform: proto.Platform_Kind, lang: ui.Language_
 	sess_snap := tjson_id(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"Session 1","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Session 2","run":"idle","updatedAt":1766563100000}]}}`, s_sub)
 	view_handle_transport_frame(v, transmute([]u8)sess_snap, true)
 
-	v.shell.panes.split_count = 1
-	v.shell.panes.active_group = 0
-	clear(&v.shell.panes.groups[0].tabs)
-	append(&v.shell.panes.groups[0].tabs, ui.Pane_Kind.Changes)
-	v.shell.panes.groups[0].active_tab = .Changes
+	ui.panes_set_single_group(&v.shell.panes, {.Changes}, .Changes)
 
 	view_handle_page_message(v, `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`)
 	_ = view_render_frame(v, 1.0)

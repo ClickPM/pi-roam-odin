@@ -311,6 +311,7 @@ ui_dropdown_trigger :: proc(
 	expanded: bool = false,
 	bare: bool = false,
 	disabled: bool = false,
+	width_dp: f32 = 0.0,
 ) -> UI_Signal {
 	h: f32 = bare ? 24.0 : 28.0
 	rad: f32 = bare ? 4.0 : 6.0
@@ -322,7 +323,7 @@ ui_dropdown_trigger :: proc(
 	box.aria.label = ui_frame_string(ctx, label)
 	box.aria.expanded = expanded && !disabled
 	box.aria.disabled = disabled
-	box.style.size = {ui_children_sum(1.0), ui_px(h, 1.0)}
+	box.style.size = {width_dp > 0.0 ? ui_px(width_dp, 1.0) : ui_children_sum(1.0), ui_px(h, 1.0)}
 	box.style.direction = .X
 	box.style.align = {.Start, .Center}
 	box.style.padding = {bare ? 6.0 : 10.0, 0, bare ? 6.0 : 8.0, 0}
@@ -356,9 +357,10 @@ ui_dropdown_trigger :: proc(
 		ic.icon_color = fg
 		ic.style.size = {ui_px(14.0), ui_px(14.0)}
 	}
-	lbl := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "%s##lbl", id)
+	lbl_flags := width_dp > 0.0 ? UI_Box_Flags{.Draw_Text, .Text_Truncate, .No_Touchy} : UI_Box_Flags{.Draw_Text, .No_Touchy}
+	lbl := ui_make_box_f(ctx, lbl_flags, "%s##lbl", id)
 	lbl.text = ui_frame_string(ctx, label)
-	lbl.style.size = {ui_text_sz(0, 1.0), ui_px(h, 1.0)}
+	lbl.style.size = {width_dp > 0.0 ? ui_grow(1.0, 0.0) : ui_text_sz(0, 1.0), ui_px(h, 1.0)}
 	lbl.style.font = {size_dp = bare ? 10.5 : 11.0}
 	lbl.style.text_color = fg
 	lbl.style.text_align = .Center_Left
@@ -459,8 +461,9 @@ kbd_chip_depth_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 ui_kbd_chip :: proc(ctx: ^UI_Context, theme: ^Theme, id, keys: string) -> ^UI_Box {
 	box := ui_make_box_s(ctx, id, {.Draw_Background, .Draw_Border, .Draw_Text, .No_Touchy})
 	box.text = ui_frame_string(ctx, keys)
-	box.style.size = {ui_text_sz(0, 1.0), ui_px(19.0, 1.0)}
-	box.style.padding = {6.0, 0, 6.0, 0}
+	box.style.size = {ui_text_sz(0, 1.0), ui_px(20.0, 1.0)}
+	box.style.min_size = {20.0, 20.0}
+	box.style.padding = {5.0, 0, 5.0, 0}
 	box.style.border_radius = {4.0, 4.0, 4.0, 4.0}
 	box.style.background_color = color_with_alpha(theme.overlay_tint_color, 0.06)
 	box.style.border_color = color_with_alpha(theme.divider_color, theme.divider_color.a * 0.9)
