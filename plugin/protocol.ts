@@ -1,7 +1,7 @@
 // Wire protocol types, validators, and incremental diff builders for the Odin Data Plane v1
-// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.4.
+// (`/x/clickpm.odin/stream`), matching `docs/protocol.md` §2.1–§2.5.
 
-import { isChordError } from "@earendil-works/pi-roam/v1";
+import { isChordError, NAME_MAX } from "@earendil-works/pi-roam/v1";
 
 export const PROTOCOL_VERSION = 1;
 export const P4_TARGET_RANGE = "1.11.x";
@@ -41,14 +41,41 @@ export type TranscriptEntry = {
 	readonly thinking?: string;
 	readonly toolName?: string;
 	readonly toolStatus?: string;
+	/** Who said a `user` entry, as upstream names them. */
+	readonly author?: string;
 	readonly createdAt: number;
+};
+
+/** An input still waiting for the agent: no transcript entry yet, and gone from here once delivered or withdrawn. */
+export type QueuedInput = {
+	readonly item: number;
+	readonly mode: "steer" | "follow-up";
+	readonly text: string;
+	readonly author?: string;
+	/** Sent by the caller: only these can be withdrawn. */
+	readonly mine: boolean;
+};
+
+/** Why the newest run failed, upstream's words untouched. */
+export type RunError = {
+	readonly reason: string;
+	readonly detail?: string;
 };
 
 export type TranscriptEntriesSnap = {
 	readonly session: string;
 	readonly conversation: string;
 	readonly run: RunKind;
+	readonly runError?: RunError;
 	readonly entries: readonly TranscriptEntry[];
+	readonly queue?: readonly QueuedInput[];
+};
+
+/** Where a request was raised; `entryId` is a `transcript.entries` id. */
+export type InboxAnchor = {
+	readonly session: string;
+	readonly conversation: string;
+	readonly entryId?: string;
 };
 
 export type InboxItem = {
@@ -58,8 +85,19 @@ export type InboxItem = {
 	readonly kind: string;
 	readonly title: string;
 	readonly summary?: string;
+	readonly why?: string;
+	readonly asker?: string;
+	/** `question` and `choices` are sent for `pi.things.question` only; without choices the answer is free text. */
+	readonly question?: string;
+	readonly choices?: readonly string[];
+	readonly expiresAt?: number;
+	readonly canAnswer?: boolean;
+	readonly anchor?: InboxAnchor;
 	readonly createdAt: number;
 };
+
+export type InboxOutcome = "resolved" | "declined" | "expired" | "closed";
+export type InboxClosedWhy = "withdrawn" | "asker-gone" | "place-gone";
 
 export type InboxHistoryItem = {
 	readonly id: string;
@@ -67,7 +105,10 @@ export type InboxHistoryItem = {
 	readonly sessionTitle: string;
 	readonly kind: string;
 	readonly title: string;
-	readonly decision: "approved" | "rejected";
+	/** Nobody decided an expired or closed request: those carry `outcome` alone. */
+	readonly decision?: "approved" | "rejected";
+	readonly outcome?: InboxOutcome;
+	readonly closedWhy?: InboxClosedWhy;
 	readonly resolvedAt: number;
 };
 
@@ -158,11 +199,16 @@ export type GitDiffSnap = {
 	readonly truncated?: boolean;
 };
 
+export type BillingKind = "subscription" | "api-key";
+
 export type SessionInfoOverview = {
 	readonly model?: string;
 	readonly thinking?: string;
 	readonly tokensUsed?: number;
 	readonly tokensLimit?: number;
+	/** The main conversation's context size, estimated as the Classic page does; omitted when it can't be known. */
+	readonly contextTokens?: number;
+	readonly billing?: BillingKind;
 	readonly costUsd?: number;
 	readonly workingDir?: string;
 	readonly branch?: string;
@@ -281,6 +327,41 @@ export type PreferencesSnap = {
 	readonly language: string | null;
 };
 
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+/** `provider` is the model provider thing's id, not its vendor. */
+export type SelectedModel = {
+	readonly provider: string;
+	readonly model: string;
+	readonly thinking: string;
+};
+
+export type ModelRow = {
+	readonly model: string;
+	readonly name: string;
+	readonly reasoning: boolean;
+	readonly contextWindow: number;
+};
+
+export type ModelProviderRow = {
+	readonly provider: string;
+	readonly name: string;
+	readonly providerName: string;
+	readonly models: readonly ModelRow[];
+};
+
+export type ModelsListSnap = {
+	readonly session: string;
+	readonly state?: "unavailable";
+	readonly error?: string;
+	/** Upstream hasn't read every provider yet: an empty or short list is not the whole one. */
+	readonly partial?: true;
+	readonly current: SelectedModel | null;
+	readonly canSet: boolean;
+	readonly providers: readonly ModelProviderRow[];
+};
+
 export type SupportedLanguageChoice = "zh-Hans" | "en" | null;
 
 export type TopicSnapMap = {
@@ -295,6 +376,7 @@ export type TopicSnapMap = {
 	readonly "terminals.list": TerminalsListSnap;
 	readonly "settings.overview": SettingsOverviewSnap;
 	readonly preferences: PreferencesSnap;
+	readonly "models.list": ModelsListSnap;
 };
 
 export type TopicName = keyof TopicSnapMap;
@@ -315,6 +397,7 @@ export type HomeOverviewParams = Record<string, never>;
 export type TerminalsListParams = { readonly session: string };
 export type SettingsOverviewParams = Record<string, never>;
 export type PreferencesParams = Record<string, never>;
+export type ModelsListParams = { readonly session: string };
 
 export type TopicParamsMap = {
 	readonly "sessions.list": SessionsListParams;
@@ -328,6 +411,7 @@ export type TopicParamsMap = {
 	readonly "terminals.list": TerminalsListParams;
 	readonly "settings.overview": SettingsOverviewParams;
 	readonly preferences: PreferencesParams;
+	readonly "models.list": ModelsListParams;
 };
 
 export type SessionsOp =
@@ -340,7 +424,8 @@ export type TranscriptOp =
 	| { readonly op: "append_text"; readonly entryId: string; readonly delta: string }
 	| { readonly op: "append_thinking"; readonly entryId: string; readonly delta: string }
 	| { readonly op: "upsert_entry"; readonly entry: TranscriptEntry }
-	| { readonly op: "set_run"; readonly run: RunKind };
+	| { readonly op: "set_run"; readonly run: RunKind; readonly runError?: RunError }
+	| { readonly op: "set_queue"; readonly queue: readonly QueuedInput[] };
 
 export type InboxOp =
 	| { readonly op: "upsert_inbox"; readonly item: InboxItem; readonly unreadCount: number }
@@ -421,6 +506,16 @@ export type PreferencesOp = {
 	readonly language: string | null;
 };
 
+export type ModelsListOp = {
+	readonly op: "replace_models";
+	readonly state?: "unavailable";
+	readonly error?: string;
+	readonly partial?: true;
+	readonly current: SelectedModel | null;
+	readonly canSet: boolean;
+	readonly providers: readonly ModelProviderRow[];
+};
+
 export type StreamOp =
 	| SessionsOp
 	| TranscriptOp
@@ -432,7 +527,8 @@ export type StreamOp =
 	| HomeOverviewOp
 	| TerminalsOp
 	| SettingsOverviewOp
-	| PreferencesOp;
+	| PreferencesOp
+	| ModelsListOp;
 
 export type TranscriptSendMode = "steer" | "follow-up" | "chat";
 
@@ -486,6 +582,24 @@ export type CallParamsMap = {
 	readonly "preferences.set_language": {
 		readonly language: SupportedLanguageChoice;
 	};
+	readonly "transcript.withdraw": {
+		readonly session: string;
+		readonly item: number;
+	};
+	readonly "session.set_model": {
+		readonly session: string;
+		readonly provider: string;
+		readonly model: string;
+		readonly thinking: ThinkingLevel;
+	};
+	readonly "session.compact": {
+		readonly session: string;
+		readonly instructions?: string;
+	};
+	readonly "sessions.rename": {
+		readonly session: string;
+		readonly title: string;
+	};
 };
 
 export type CallResultMap = {
@@ -510,6 +624,10 @@ export type CallResultMap = {
 	readonly "settings.toggle_plugin": { readonly ok: true; readonly pendingApply?: number };
 	readonly "settings.apply_plugins": { readonly ok: true; readonly restartNeeded?: true };
 	readonly "preferences.set_language": { readonly ok: true };
+	readonly "transcript.withdraw": { readonly result: "withdrawn" | "gone"; readonly text?: string };
+	readonly "session.set_model": { readonly ok: true };
+	readonly "session.compact": { readonly ok: true };
+	readonly "sessions.rename": { readonly ok: true };
 };
 
 export type CallMethod = keyof CallParamsMap;
@@ -520,6 +638,7 @@ export type HelloFrame = {
 	readonly p4: typeof P4_TARGET_RANGE;
 	readonly piName: string;
 	readonly rootWorkspace: string;
+	readonly userName?: string;
 };
 
 export type SnapFrame<T extends TopicName = TopicName> = {
@@ -588,6 +707,7 @@ const TOPICS: ReadonlySet<string> = new Set<TopicName>([
 	"terminals.list",
 	"settings.overview",
 	"preferences",
+	"models.list",
 ]);
 
 const METHODS: ReadonlySet<string> = new Set<CallMethod>([
@@ -604,6 +724,10 @@ const METHODS: ReadonlySet<string> = new Set<CallMethod>([
 	"settings.toggle_plugin",
 	"settings.apply_plugins",
 	"preferences.set_language",
+	"transcript.withdraw",
+	"session.set_model",
+	"session.compact",
+	"sessions.rename",
 ]);
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -805,7 +929,8 @@ function validateTopicParams(
 			};
 		}
 		case "session.info":
-		case "terminals.list": {
+		case "terminals.list":
+		case "models.list": {
 			const session = nonEmptyString(params.session, 200);
 			if (session === undefined) return bad(`${topic}: session is required.`);
 			return { ok: true, params: { session } };
@@ -934,6 +1059,48 @@ function validateCallParams(
 			}
 			return { ok: true, params: { language: lang } };
 		}
+		case "transcript.withdraw": {
+			const session = nonEmptyString(params.session, 200);
+			const item = params.item;
+			if (session === undefined || typeof item !== "number" || !Number.isSafeInteger(item) || item < 0) {
+				return bad("transcript.withdraw: session (string) and item (non-negative integer) are required.");
+			}
+			return { ok: true, params: { session, item } };
+		}
+		case "session.set_model": {
+			const session = nonEmptyString(params.session, 200);
+			const provider = nonEmptyString(params.provider, 200);
+			const model = nonEmptyString(params.model, 400);
+			const thinking = THINKING_LEVELS.find((level) => level === params.thinking);
+			if (session === undefined || provider === undefined || model === undefined || thinking === undefined) {
+				return bad(
+					`session.set_model: session, provider and model (strings) and thinking (${THINKING_LEVELS.join(" | ")}) are required.`,
+				);
+			}
+			return { ok: true, params: { session, provider, model, thinking } };
+		}
+		case "session.compact": {
+			const session = nonEmptyString(params.session, 200);
+			const instructions = optionalString(params.instructions, 1_000_000);
+			if (session === undefined || !instructions.valid) {
+				return bad("session.compact: session is required and instructions must be a string when provided.");
+			}
+			return {
+				ok: true,
+				params:
+					instructions.value !== undefined && instructions.value.trim() !== ""
+						? { session, instructions: instructions.value }
+						: { session },
+			};
+		}
+		case "sessions.rename": {
+			const session = nonEmptyString(params.session, 200);
+			const title = typeof params.title === "string" ? nonEmptyString(params.title.trim(), NAME_MAX) : undefined;
+			if (session === undefined || title === undefined) {
+				return bad(`sessions.rename: session and a title of 1 to ${NAME_MAX} characters are required.`);
+			}
+			return { ok: true, params: { session, title } };
+		}
 	}
 }
 
@@ -995,18 +1162,43 @@ function sameTranscriptEntry(a: TranscriptEntry, b: TranscriptEntry): boolean {
 		a.thinking === b.thinking &&
 		a.toolName === b.toolName &&
 		a.toolStatus === b.toolStatus &&
+		a.author === b.author &&
 		a.createdAt === b.createdAt
 	);
 }
 
+function sameQueue(a: readonly QueuedInput[], b: readonly QueuedInput[]): boolean {
+	return (
+		a.length === b.length &&
+		a.every((queued, i) => {
+			const other = b[i]!;
+			return (
+				queued.item === other.item &&
+				queued.mode === other.mode &&
+				queued.text === other.text &&
+				queued.author === other.author &&
+				queued.mine === other.mine
+			);
+		})
+	);
+}
+
 /**
- * Computes incremental `transcript.entries` ops (`set_run`, `append_thinking`, `append_text`, `upsert_entry`),
+ * Computes incremental `transcript.entries` ops (`set_run`, `set_queue`, `append_thinking`, `append_text`, `upsert_entry`),
  * turning prefix-only growth of streaming assistant/tool text and thinking into compact delta ops.
  */
 export function diffTranscriptSnapshot(prev: TranscriptEntriesSnap, next: TranscriptEntriesSnap): TranscriptOp[] {
 	const ops: TranscriptOp[] = [];
-	if (prev.run !== next.run) {
-		ops.push({ op: "set_run", run: next.run });
+	if (
+		prev.run !== next.run ||
+		prev.runError?.reason !== next.runError?.reason ||
+		prev.runError?.detail !== next.runError?.detail
+	) {
+		ops.push({
+			op: "set_run",
+			run: next.run,
+			...(next.runError !== undefined ? { runError: next.runError } : {}),
+		});
 	}
 	const prevById = new Map(prev.entries.map((entry) => [entry.id, entry]));
 	for (const entry of next.entries) {
@@ -1023,6 +1215,7 @@ export function diffTranscriptSnapshot(prev: TranscriptEntriesSnap, next: Transc
 			old.role === entry.role &&
 			old.toolName === entry.toolName &&
 			old.toolStatus === entry.toolStatus &&
+			old.author === entry.author &&
 			old.createdAt === entry.createdAt;
 		const textAppended = entry.text.startsWith(old.text);
 		const thinkingAppended =
@@ -1044,7 +1237,16 @@ export function diffTranscriptSnapshot(prev: TranscriptEntriesSnap, next: Transc
 			ops.push({ op: "upsert_entry", entry });
 		}
 	}
+	// After the entries: a delivered input leaves the queue in the same frame its entry arrives in.
+	if (!sameQueue(prev.queue ?? [], next.queue ?? [])) {
+		ops.push({ op: "set_queue", queue: next.queue ?? [] });
+	}
 	return ops;
+}
+
+function sameStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	return a.length === b.length && a.every((text, i) => text === b[i]);
 }
 
 function sameInboxItem(a: InboxItem, b: InboxItem): boolean {
@@ -1055,6 +1257,15 @@ function sameInboxItem(a: InboxItem, b: InboxItem): boolean {
 		a.kind === b.kind &&
 		a.title === b.title &&
 		a.summary === b.summary &&
+		a.why === b.why &&
+		a.asker === b.asker &&
+		a.question === b.question &&
+		sameStrings(a.choices, b.choices) &&
+		a.expiresAt === b.expiresAt &&
+		a.canAnswer === b.canAnswer &&
+		a.anchor?.session === b.anchor?.session &&
+		a.anchor?.conversation === b.anchor?.conversation &&
+		a.anchor?.entryId === b.anchor?.entryId &&
 		a.createdAt === b.createdAt
 	);
 }
@@ -1067,6 +1278,8 @@ function sameInboxHistoryItem(a: InboxHistoryItem, b: InboxHistoryItem): boolean
 		a.kind === b.kind &&
 		a.title === b.title &&
 		a.decision === b.decision &&
+		a.outcome === b.outcome &&
+		a.closedWhy === b.closedWhy &&
 		a.resolvedAt === b.resolvedAt
 	);
 }

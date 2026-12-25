@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）与 S2 收尾（N1–N8）的代码已完成。S1 与 S2 仅差真机与真实服务端验收。S3 进行中。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）与 S2 收尾（N1–N8）的代码已完成。S1 与 S2 仅差真机与真实服务端验收。S3-2（插件）已完成，S3-3 进行中。
 > **基线**：代码基于 `5525dc0`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -638,25 +638,52 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 用真实 Pi 扫一遍现有主题与方法，发现两处 mock 测不出的错误，都会影响用户：
 
-- [ ] **O1 从 Odin 新建的会话可能没有模型，首条消息直接失败**（复现）— `plugin/stream.ts`
+- [x] **O1 从 Odin 新建的会话可能没有模型，首条消息直接失败**（复现）— `plugin/stream.ts`
   - 现状：新建会话时取第一个可用模型，但没有等上游读完模型列表（`SessionModels.complete`）。没有别的页面持有该列表时拿到的是空列表，会话不带模型，运行以 `no_model` 失败。
   - 改为等 `complete` 之后再取，最多 5 秒。`session.info` 的上下文窗口与 Provider 的模型数用同一个读取函数。
-- [ ] **O2 Providers 画板在真实 Pi 上永远显示"不可用"**（复现）— `plugin/stream.ts`
+- [x] **O2 Providers 画板在真实 Pi 上永远显示"不可用"**（复现）— `plugin/stream.ts`
   - 现状：用空 id 代表根工作区。上游只有 `Workspace`、`SelectionList`、`ThingsList` 接受这种写法，`ManagedThingsList` 与 `SessionModels` 返回 `forbidden`，于是 `providers` 被省略，`things` 为空，所有者也一样。
   - 先取得根工作区的真实 id 再使用。
-- [ ] **O3 真实 Pi 测试** — `plugin/test/live-pi.ts`、`plugin/test/live.test.ts`
+- [x] **O3 真实 Pi 测试** — `plugin/test/live-pi.ts`、`plugin/test/live.test.ts`
   - 每个主题收到一次正确的首个 `snap`，每个方法至少成功调用一次；`inbox.undo` 只核对固定错误。
   - O1、O2 与 S3 的全部新增字段都在这里核对，权限不足用只读用户验证。
-- [ ] **P1 协议类型与校验** — `plugin/protocol.ts`：§2.5 的类型、参数校验、`set_queue` 与 `runError` 的差量。
-- [ ] **P2 主题** — `plugin/stream.ts`：`models.list`，以及 `transcript.entries`、`inbox.list`、`session.info`、`hello` 的新字段。
-- [ ] **P3 方法** — `plugin/stream.ts`：`transcript.withdraw`、`session.set_model`、`session.compact`、`sessions.rename`。
+- [x] **P1 协议类型与校验** — `plugin/protocol.ts`：§2.5 的类型、参数校验、`set_queue` 与 `runError` 的差量。
+- [x] **P2 主题** — `plugin/stream.ts`：`models.list`，以及 `transcript.entries`、`inbox.list`、`session.info`、`hello` 的新字段。
+- [x] **P3 方法** — `plugin/stream.ts`：`transcript.withdraw`、`session.set_model`、`session.compact`、`sessions.rename`。
 
-### S3-3 Odin 解析与请求构造
+**结果（2026-12-24）**：插件测试 42 / 42，其中 8 项对着真实 Pi 运行（`test/live.test.ts`，约 8 秒）；同一套测试在 1.10.0 的包上也是 42 / 42。新增 4 份 fixture，由真实 Pi 生成：`models.list.json`、`transcript.entries.queue.json`、`transcript.entries.failed.json`、`inbox.list.closed.json`。
 
-- [ ] **Q1 解析与存储** — `proto/stream.odin`：§2.5 的全部字段与两个新 op。未知的 `thinking`、`outcome` 原样保留，不归到默认值。
-- [ ] **Q2 请求构造** — `proto/stream.odin`：四个新方法与 `models.list` 的订阅帧；登记 pending，失败时 S4 能拿到原因。
-- [ ] **Q3 订阅推导** — `subscriptions.odin`：`models.list` 在打开会话时需要，推导与测试先写好，但不放进 `ENABLED_TOPICS`，等 S4-A 的菜单接上再开。
-- [ ] **Q4 历史里的过期与关闭** — `board_inbox.odin`：显示"已过期""已关闭"与关闭原因，不当成拒绝。
+### S3-3 Odin 解析与 S3-2 修复
+
+审查 S3-2 时发现 R1–R3，与 Q1–Q4 一起做。先做 R1、R2，再做 Q1 → Q4。
+
+- [ ] **R1 旧的读取结果会覆盖新的**（读代码发现）— `plugin/stream.ts`
+  - 现状：读模型列表最多等 5 秒（`readOfferedModels`）。`session.info` 的 `refreshModelFacts`、`models.list` 的 `refreshRows`、`settings.overview` 的 `refreshProviderModelCounts` 都可能同时跑两次，先发出的后返回时，会用旧模型的上下文窗口、计费方式或列表盖掉新的。
+  - 每处只采用最后一次发起的读取。切换模型后，新值读到之前省略 `tokensLimit` 与 `billing`，不能把上一个模型的数字配给新模型。
+- [ ] **R2 Session Info 首屏最多晚 5 秒**（读代码发现，S3-2 引入）— `plugin/stream.ts`
+  - 现状：首个 `snap` 等 `refreshModelFacts` 完成才发。Provider 读得慢时整个面板一直是"加载中"。
+  - 首个 `snap` 不等模型信息，读到后用 `replace_session_info` 补上。`models.list` 保持 `protocol.md` 写的"最多等 5 秒"。
+- [ ] **R3 插件侧补测试** — `plugin/test/`
+  - 四个新方法的参数校验，边界值包括 `item: 0`、负数、小数，`title` 200 与 201 个字符，空白 `instructions`，不认识的 `thinking`。
+  - `set_queue` 与 `runError` 的差量：增加、删除、内容不变时不发；送达时先 `upsert_entry`，后 `set_queue`；运行恢复后的 `set_run` 不带 `runError`。
+  - `models.list` 与四个新方法的引用释放：成功、被拒绝、订阅中途取消、`complete` 一直为 `false`。
+  - R1、R2 各一个能在修复前失败的测试。
+- [ ] **Q1 解析与存储** — `proto/stream.odin`
+  - `protocol.md` §2.5 的全部字段与两个新 op：`models.list` 的 `snap` 与 `replace_models`、`transcript.entries` 的 `queue` / `set_queue` / `runError` / `author`、`inbox.list` 与 `session.info` 的新字段、`hello` 的 `userName`。
+  - 缺省就是"没有"：`snap` 不带 `queue` 等于空列表，`set_run` 不带 `runError` 等于清除，`replace_models` 不带 `state`、`partial` 等于清除。`contextTokens` 省略与 `0` 要能区分，`current: null` 与读不到要能区分，`canAnswer` 省略与 `false` 要能区分。
+  - 不认识的 `thinking`、`outcome`、`closedWhy`、`reason`、`billing` 原样保留，不归到默认值。
+  - 换会话时清空排队消息、失败原因与模型列表；断线与同参数重订时保留（沿用 N3 的规则）。
+- [ ] **Q2 请求构造** — `proto/stream.odin`
+  - `transcript.withdraw`、`session.set_model`、`session.compact`、`sessions.rename` 与 `models.list` 的订阅帧。文字按 JSON 转义，`instructions` 为空时不发该字段。
+  - 四个方法各有自己的 `Pending_Call_Kind`，记下目标会话；`transcript.withdraw` 还要记下 `item`。成功与失败的事件都带上类型、会话与原因；撤回成功时带回 `result` 与 `text`。
+  - 结果只表示服务端已接受，不直接改 store：队列、模型与标题都等对应 topic 的推送。
+  - 本轮不加按钮、菜单或快捷键。
+- [ ] **Q3 订阅推导** — `subscriptions.odin`
+  - `models.list` 在 Coding 画面有当前会话时需要，参数是会话；加入 `ALL_TOPICS`，**不加入** `ENABLED_TOPICS`，等 S4-A 的菜单接上再开。测试覆盖：默认不发送、打开后换会话重订、离开后退订。
+- [ ] **Q4 历史里的过期与关闭** — `board_inbox.odin`、`i18n-tokens.json`
+  - 有 `outcome` 时以它为准：`expired` 显示"已过期"，`closed` 显示"已关闭"，都用中性颜色，不出现"已批准""已答复"或"已拒绝"。详情里写明关闭原因（`withdrawn`、`asker-gone`、`place-gone`），不认识的原因不显示。
+  - 没有 `outcome`（旧插件）时沿用 `decision`。两者都没有或 `outcome` 不认识时只显示中性的原值，不猜结果。
+  - 列表行与详情共用一个判断过程，无障碍标签同步。截图增加过期与关闭两种状态，中英文各一套。
 
 ### 说明
 

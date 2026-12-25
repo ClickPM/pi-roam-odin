@@ -474,7 +474,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 
 		const abort = new AbortController();
 		const hello = await backend.hello(abort.signal);
-		assert.deepEqual(hello, { piName: "Click Pi", rootWorkspace: "ws_root" });
+		assert.deepEqual(hello, { piName: "Click Pi", rootWorkspace: "ws_root", userName: "Alice" });
 		assert.equal(openRefs, 0, "hello must release its temporary Workspace ref");
 
 		// Subscribe all 7 topics and verify their initial snapshots, then dispose and verify openRefs === 0!
@@ -709,6 +709,14 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 							model: "claude-opus-4-6",
 							durationMs: 310,
 							stopReason: "stop",
+							usage: {
+								input: 1000,
+								output: 250,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 1250,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
 							content: [{ type: "text", text: "Ready." }],
 							timestamp: 200,
 						},
@@ -909,6 +917,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 					case SessionModels.name:
 						return trackRef(
 							{
+								complete: makeWatchable(true),
 								listed: makeWatchable({ rows: [{ provider: "prov_anthropic", name: "Anthropic", at: 0 }] }),
 								list: async () => [
 									{

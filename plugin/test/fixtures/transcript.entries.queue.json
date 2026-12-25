@@ -1,0 +1,56 @@
+{
+	"kind": "snap",
+	"subId": "s2",
+	"topic": "transcript.entries",
+	"data": {
+		"session": "ses_live",
+		"conversation": "1",
+		"run": "busy",
+		"entries": [
+			{
+				"id": "entry_live_1",
+				"role": "user",
+				"text": "Hi",
+				"author": "Ann",
+				"createdAt": 1766563100000
+			},
+			{
+				"id": "entry_live_2",
+				"role": "assistant",
+				"text": "Hello.",
+				"createdAt": 1766563100000
+			},
+			{
+				"id": "entry_live_3",
+				"role": "user",
+				"text": "Wait",
+				"author": "Ann",
+				"createdAt": 1766563100000
+			},
+			{
+				"id": "entry_live_4",
+				"role": "tool",
+				"text": "{\"command\":\"while [ ! -e go ]; do sleep 0.05; done\"}",
+				"toolName": "bash",
+				"toolStatus": "running",
+				"createdAt": 1766563100000
+			}
+		],
+		"queue": [
+			{
+				"item": 1,
+				"mode": "follow-up",
+				"text": "Then this",
+				"author": "Ann",
+				"mine": true
+			},
+			{
+				"item": 2,
+				"mode": "steer",
+				"text": "No, that",
+				"author": "Pat",
+				"mine": false
+			}
+		]
+	}
+}

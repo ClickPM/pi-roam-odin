@@ -38,6 +38,7 @@ import {
 	type ThingOrWorkspaceId,
 	ThingsList,
 	type TypedPath,
+	until,
 	uuidv7,
 	Workspace,
 	type WorkspaceId,
@@ -64,7 +65,13 @@ import {
 } from "@earendil-works/pi-roam/v1/harness";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { InstructionsKind } from "@earendil-works/pi-roam/v1/prompt";
-import { ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import {
+	type ModelId,
+	ModelProvider,
+	type ProviderId,
+	type ProviderRows,
+	SessionModels,
+} from "@earendil-works/pi-roam/v1/providers";
 import {
 	type AssistantMessage,
 	callerOfPrincipal,
@@ -86,6 +93,7 @@ import {
 	AgentKind,
 	type ChatData,
 	ChatEntry,
+	ConversationChoice,
 	type ConversationInfo,
 	ReadAt,
 	ROOT_MAIN,
@@ -98,7 +106,9 @@ import {
 import { TerminalId } from "@earendil-works/pi-roam/v1/terminals";
 import { type Revision, Vcs, type VcsRange } from "@earendil-works/pi-roam/v1/vcs";
 import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
+import { contextTokensOf } from "./context-tokens.ts";
 import {
+	type BillingKind,
 	type CallMethod,
 	type CallParamsMap,
 	type CallResultMap,
@@ -118,9 +128,11 @@ import {
 	type HomeAppEntry,
 	type HomeGlobalThing,
 	type HomeOverviewSnap,
+	type InboxAnchor,
 	type InboxHistoryItem,
 	type InboxItem,
 	type InboxListSnap,
+	type ModelsListSnap,
 	makeErrorFrame,
 	P4_TARGET_RANGE,
 	PROTOCOL_VERSION,
@@ -128,6 +140,8 @@ import {
 	type ProviderSignInStatus,
 	parseClientFrame,
 	parseUnifiedDiffHunksWithStatus,
+	type QueuedInput,
+	type RunError,
 	type RunKind,
 	type ServerFrame,
 	type SessionInfoOverview,
@@ -168,7 +182,9 @@ export type SubscriptionEmitter<T extends TopicName> = {
 };
 
 export interface StreamBackend {
-	hello(signal: AbortSignal): Promise<{ readonly piName: string; readonly rootWorkspace: string }>;
+	hello(
+		signal: AbortSignal,
+	): Promise<{ readonly piName: string; readonly rootWorkspace: string; readonly userName?: string }>;
 	subscribe<T extends TopicName>(
 		subId: string,
 		topic: T,
@@ -323,7 +339,7 @@ export async function handleOdinStream(
 	});
 
 	try {
-		const { piName, rootWorkspace } = await backend.hello(connAbort.signal);
+		const { piName, rootWorkspace, userName } = await backend.hello(connAbort.signal);
 		if (closed || socket.readyState !== socket.OPEN) return;
 		sendFrame({
 			kind: "hello",
@@ -331,6 +347,7 @@ export async function handleOdinStream(
 			p4: P4_TARGET_RANGE,
 			piName,
 			rootWorkspace,
+			...(userName !== undefined && userName !== "" ? { userName } : {}),
 		});
 		helloSent = true;
 		const queued = pendingRaw.splice(0, pendingRaw.length);
@@ -399,7 +416,8 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 		hello: async (signal) => {
 			const subCtx = withAbortSignal(signal, ctx);
 			const { piName, rootWorkspace } = await resolveRoot(subCtx);
-			return { piName, rootWorkspace };
+			const userName = ctx.principal?.kind === "person" ? ctx.principal.name : undefined;
+			return { piName, rootWorkspace, ...(userName !== undefined ? { userName } : {}) };
 		},
 
 		subscribe: async (subId, topic, params, emitter, signal) => {
@@ -472,9 +490,23 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 						emitter as SubscriptionEmitter<"terminals.list">,
 					);
 				case "settings.overview":
-					return subscribeSettingsOverview(ctx, subCtx, deps, emitter as SubscriptionEmitter<"settings.overview">);
+					return subscribeSettingsOverview(
+						ctx,
+						subCtx,
+						deps,
+						resolveRoot,
+						emitter as SubscriptionEmitter<"settings.overview">,
+					);
 				case "preferences":
 					return subscribePreferences(ctx, subCtx, emitter as SubscriptionEmitter<"preferences">);
+				case "models.list":
+					return subscribeModelsList(
+						ctx,
+						subCtx,
+						params as TopicParamsMap["models.list"],
+						deps,
+						emitter as SubscriptionEmitter<"models.list">,
+					);
 			}
 		},
 
@@ -562,6 +594,30 @@ export function createChordStreamBackend(ctx: Ctx<PiRoamPrincipal>, deps: ChordS
 						ctx,
 						callCtx,
 						params as CallParamsMap["preferences.set_language"],
+					)) as CallResultMap[M];
+				case "transcript.withdraw":
+					return (await callTranscriptWithdraw(
+						ctx,
+						callCtx,
+						params as CallParamsMap["transcript.withdraw"],
+					)) as CallResultMap[M];
+				case "session.set_model":
+					return (await callSessionSetModel(
+						ctx,
+						callCtx,
+						params as CallParamsMap["session.set_model"],
+					)) as CallResultMap[M];
+				case "session.compact":
+					return (await callSessionCompact(
+						ctx,
+						callCtx,
+						params as CallParamsMap["session.compact"],
+					)) as CallResultMap[M];
+				case "sessions.rename":
+					return (await callSessionsRename(
+						ctx,
+						callCtx,
+						params as CallParamsMap["sessions.rename"],
 					)) as CallResultMap[M];
 			}
 		},
@@ -896,12 +952,13 @@ async function subscribeTranscriptEntries(
 		const viewWatch = await readable.view.watch(subCtx);
 		bag.addWatch(viewWatch);
 
-		let currentSnap = buildTranscriptSnapshot(session, conversation, viewWatch.value as ConversationView | null);
+		const me = ctx.principal?.kind === "person" ? ctx.principal.person : undefined;
+		let currentSnap = buildTranscriptSnapshot(session, conversation, viewWatch.value as ConversationView | null, me);
 		emitter.emitSnap(currentSnap);
 
 		viewWatch.start(async (call) => {
 			if (bag.closed || call.kind !== "value") return;
-			const nextSnap = buildTranscriptSnapshot(session, conversation, call.value as ConversationView | null);
+			const nextSnap = buildTranscriptSnapshot(session, conversation, call.value as ConversationView | null, me);
 			const ops = diffTranscriptSnapshot(currentSnap, nextSnap);
 			currentSnap = nextSnap;
 			if (ops.length > 0) emitter.emitOps(ops);
@@ -925,6 +982,7 @@ export function buildTranscriptSnapshot(
 	session: string,
 	conversation: string,
 	view: ConversationView | null | undefined,
+	me?: string,
 ): TranscriptEntriesSnap {
 	if (!view) {
 		return { session, conversation, run: "idle", entries: [] };
@@ -944,10 +1002,12 @@ export function buildTranscriptSnapshot(
 			case "pi.user":
 			case ChatEntry.kind: {
 				const parsed = extractUserTextAndTime(record);
+				const author = authorNameOf(record);
 				entries.push({
 					id: `entry_${record.id}`,
 					role: "user",
 					text: parsed.text,
+					...(author !== undefined ? { author } : {}),
 					createdAt: parsed.createdAt,
 				});
 				break;
@@ -1078,7 +1138,77 @@ export function buildTranscriptSnapshot(
 		}
 	}
 
-	return { session, conversation, run, entries };
+	const runError = run === "failed" ? runErrorOf(live) : undefined;
+	const queue = readQueue(view, me);
+	return {
+		session,
+		conversation,
+		run,
+		...(runError !== undefined ? { runError } : {}),
+		entries,
+		...(queue.length > 0 ? { queue } : {}),
+	};
+}
+
+/** Durable's inbox item (`docs["pi.inbox"].items`): an input placed there and not delivered yet. */
+type PlacedInput = {
+	readonly id: number;
+	readonly mode: "steer" | "followUp" | "write";
+	readonly content?: unknown;
+	readonly entry?: { readonly kind: string; readonly data?: unknown };
+};
+
+/** Upstream's own deliveries to the agent: nobody typed them, so they are no queued message. */
+const DELIVERY_ENTRIES: ReadonlySet<string> = new Set([
+	"pi.things.reply",
+	"pi.things.request-status",
+	"pi.things.elevation-ended",
+]);
+
+function placedInputs(view: ConversationView | null | undefined): readonly PlacedInput[] {
+	const items = (view?.docs?.["pi.inbox"] as { readonly items?: readonly PlacedInput[] } | undefined)?.items;
+	return Array.isArray(items) ? items : [];
+}
+
+function readQueue(view: ConversationView, me: string | undefined): QueuedInput[] {
+	const queue: QueuedInput[] = [];
+	for (const placed of placedInputs(view)) {
+		if (placed.mode === "write") continue;
+		if (placed.entry !== undefined && DELIVERY_ENTRIES.has(placed.entry.kind)) continue;
+		const sender = inputAuthor(placed.entry);
+		queue.push({
+			item: placed.id,
+			mode: placed.mode === "steer" ? "steer" : "follow-up",
+			text: placedText(placed),
+			...(sender !== undefined && sender.name !== "" ? { author: sender.name } : {}),
+			mine: me !== undefined && sender?.kind === "person" && sender.person === me,
+		});
+	}
+	return queue;
+}
+
+/** What the sender of a queued input typed, without the blocks upstream adds around it for the model. */
+function placedText(placed: PlacedInput): string {
+	if (!Array.isArray(placed.content) || inputAuthor(placed.entry) === undefined)
+		return extractContentText(placed.content);
+	return extractContentText(saidParts(placed.content as readonly unknown[], placed.entry));
+}
+
+function runErrorOf(live: LiveState | undefined): RunError | undefined {
+	const failure = live?.runFailure as { readonly reason?: unknown; readonly detail?: unknown } | undefined;
+	if (failure === undefined || typeof failure.reason !== "string") return undefined;
+	return {
+		reason: failure.reason,
+		...(typeof failure.detail === "string" && failure.detail !== "" ? { detail: failure.detail } : {}),
+	};
+}
+
+function authorNameOf(record: EntryRecord): string | undefined {
+	const name =
+		record.kind === ChatEntry.kind
+			? (record.data as unknown as Partial<ChatData> | undefined)?.author?.name
+			: inputAuthor(record)?.name;
+	return typeof name === "string" && name !== "" ? name : undefined;
 }
 
 function mapLiveRunState(live: LiveState | undefined): RunKind {
@@ -1217,6 +1347,221 @@ async function resolveMainConversation(
 	}
 }
 
+/** The session's agent thing as the caller may hold it; `undefined` when there is none to see. The caller releases it. */
+async function openAgent(
+	ctx: Ctx<PiRoamPrincipal>,
+	subCtx: Context,
+	session: SessionId,
+): Promise<Reference<typeof AgentKind.contract> | undefined> {
+	const listRef = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "here" });
+	try {
+		const listWatch = await listRef.list.watch(subCtx);
+		const row = listWatch.value.rows[0];
+		void listWatch.stop();
+		const thing = row === undefined ? undefined : idOf(AgentKind, row);
+		return thing === undefined ? undefined : await ctx.get(AgentKind.contract, { workspace: session, thing });
+	} finally {
+		listRef.release();
+	}
+}
+
+/** How long a reader waits for upstream to finish reading every provider before it takes what is there. */
+const MODELS_COMPLETE_WAIT_MS = 5_000;
+
+type OfferedModels = { readonly rows: readonly ProviderRows[]; readonly complete: boolean };
+
+/**
+ * The models offered to some agents. The rows are the server's to read (`worker`), so callers that answer a person
+ * hold `SessionModels` as that person first. A fresh object lists nothing until `complete`: reading earlier would say
+ * a Pi with providers has none. `undefined` when they can't be read.
+ */
+async function readOfferedModels(
+	params: { readonly workspace: WorkspaceId; readonly agents: "own" | "new" },
+	callCtx: Context,
+	deps: ChordServerDeps,
+): Promise<OfferedModels | undefined> {
+	const serverCtx = deps.serverCtx();
+	if (serverCtx === undefined) return undefined;
+	let modelsRef: Reference<typeof SessionModels> | undefined;
+	try {
+		modelsRef = await serverCtx.get(SessionModels, params);
+		const worker = withTicks(modelsRef, "worker");
+		if (worker === undefined) return undefined;
+		const complete = await modelsComplete(modelsRef, callCtx);
+		return { rows: await worker.list({}, callCtx), complete };
+	} catch {
+		return undefined;
+	} finally {
+		modelsRef?.release();
+	}
+}
+
+async function modelsComplete(modelsRef: Reference<typeof SessionModels>, callCtx: Context): Promise<boolean> {
+	const timeout = AbortSignal.timeout(MODELS_COMPLETE_WAIT_MS);
+	try {
+		return await until(modelsRef.complete, (complete) => complete, withAbortSignal(timeout, callCtx));
+	} catch (error) {
+		if (timeout.aborted) return false;
+		throw error;
+	}
+}
+
+async function readContextWindow(
+	choice: ModelChoice,
+	session: SessionId,
+	subCtx: Context,
+	deps: ChordServerDeps,
+): Promise<number | undefined> {
+	const read = await readOfferedModels({ workspace: session, agents: "own" }, subCtx, deps);
+	const provider = read?.rows.find((row) => row.provider === choice.provider);
+	const contextWindow = provider?.models.find((info) => info.model === choice.model)?.contextWindow;
+	return contextWindow !== undefined && contextWindow > 0 ? contextWindow : undefined;
+}
+
+/** How the login behind `choice` is paid for; `undefined` when the caller may not read it. */
+async function readBilling(
+	choice: ModelChoice,
+	session: SessionId,
+	ctx: Ctx<PiRoamPrincipal>,
+	subCtx: Context,
+	deps: ChordServerDeps,
+): Promise<BillingKind | undefined> {
+	if (deps.asModelProvider === undefined) return undefined;
+	let providerRef: Awaited<ReturnType<InterfaceHolder<typeof ModelProvider>>> | undefined;
+	try {
+		providerRef = await deps.asModelProvider({ workspace: session, thing: choice.provider }, ctx);
+		const infoWatch = await providerRef.info.watch(subCtx);
+		const { method } = infoWatch.value;
+		void infoWatch.stop();
+		return method === "oauth" ? "subscription" : method === "api_key" ? "api-key" : undefined;
+	} catch {
+		return undefined;
+	} finally {
+		providerRef?.release();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 2b. `models.list`
+// ---------------------------------------------------------------------------
+
+async function subscribeModelsList(
+	ctx: Ctx<PiRoamPrincipal>,
+	subCtx: Context,
+	params: TopicParamsMap["models.list"],
+	deps: ChordServerDeps,
+	emitter: SubscriptionEmitter<"models.list">,
+): Promise<() => void> {
+	const bag = new DisposerBag();
+	try {
+		const session = asSessionId(params.session);
+		let offered: OfferedModels = { rows: [], complete: false };
+		let unavailable: string | undefined;
+		let current: ModelChoice | null = null;
+		let agentRef: Reference<typeof AgentKind.contract> | undefined;
+		let emitted: ModelsListSnap | undefined;
+
+		const build = (): ModelsListSnap => ({
+			session,
+			...(unavailable !== undefined
+				? { state: "unavailable" as const, ...(unavailable !== "" ? { error: unavailable } : {}) }
+				: offered.complete
+					? {}
+					: { partial: true as const }),
+			current:
+				current === null ? null : { provider: current.provider, model: current.model, thinking: current.thinking },
+			canSet: withTicks(agentRef, "configure") !== undefined,
+			providers: offered.rows.map(({ provider, name, providerName, models }) => ({
+				provider,
+				name,
+				providerName,
+				models: models.map((info) => ({
+					model: info.model,
+					name: info.name,
+					reasoning: info.reasoning,
+					contextWindow: info.contextWindow,
+				})),
+			})),
+		});
+
+		const publish = (): void => {
+			if (emitted === undefined || bag.closed) return;
+			const next = build();
+			if (JSON.stringify(next) === JSON.stringify(emitted)) return;
+			emitted = next;
+			const { session: _session, ...rest } = next;
+			emitter.emitOps([{ op: "replace_models", ...rest }]);
+		};
+
+		const refreshRows = async (): Promise<void> => {
+			const read = await readOfferedModels({ workspace: session, agents: "own" }, subCtx, deps);
+			if (bag.closed) return;
+			if (read === undefined) {
+				unavailable = "";
+				offered = { rows: [], complete: false };
+			} else {
+				unavailable = undefined;
+				offered = read;
+			}
+		};
+
+		// Held as the caller: whoever may not see the session's models gets none of the rows read as the server below.
+		try {
+			const modelsRef = await ctx.get(SessionModels, { workspace: session, agents: "own" });
+			bag.addRef(modelsRef);
+			const [completeWatch, listedWatch] = await Promise.all([
+				modelsRef.complete.watch(subCtx),
+				modelsRef.listed.watch(subCtx),
+			]);
+			bag.addWatch(completeWatch);
+			bag.addWatch(listedWatch);
+			const reread = async (call: { readonly kind: string }): Promise<void> => {
+				if (bag.closed || call.kind !== "value") return;
+				await refreshRows();
+				publish();
+			};
+			completeWatch.start(reread);
+			listedWatch.start(reread);
+			await refreshRows();
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+			unavailable = error instanceof Error ? error.message : "";
+		}
+
+		try {
+			const conversation = await resolveMainConversation(ctx, subCtx, session);
+			const choiceRef = await ctx.get(ConversationChoice, { session, conversation });
+			bag.addRef(choiceRef);
+			const choiceWatch = await choiceRef.model.watch(subCtx);
+			bag.addWatch(choiceWatch);
+			current = choiceWatch.value;
+			choiceWatch.start(async (call) => {
+				if (bag.closed || call.kind !== "value") return;
+				current = call.value;
+				publish();
+			});
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		try {
+			agentRef = await openAgent(ctx, subCtx, session);
+			if (agentRef !== undefined) bag.addRef(agentRef);
+		} catch (error) {
+			if (!isExpectedUnavailable(error)) throw error;
+		}
+
+		if (!bag.closed) {
+			emitted = build();
+			emitter.emitSnap(emitted);
+		}
+		return bag.dispose;
+	} catch (error) {
+		bag.dispose();
+		throw error;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 3. `inbox.list` (extended with `history` and `upsert_history` ops)
 // ---------------------------------------------------------------------------
@@ -1315,6 +1660,7 @@ async function readClosedInboxPage(
 function mapRequestViewToInboxItem(row: RequestView): InboxItem {
 	const title = typeof row.title === "string" && row.title !== "" ? row.title : row.description || row.type;
 	const summaryCandidate = row.why !== "" && row.why !== title ? row.why : row.description;
+	const anchor = requestAnchor(row);
 	return {
 		id: row.request,
 		sessionId: row.conversation?.session ?? row.workspace,
@@ -1322,13 +1668,45 @@ function mapRequestViewToInboxItem(row: RequestView): InboxItem {
 		kind: row.type,
 		title,
 		...(summaryCandidate !== "" && summaryCandidate !== title ? { summary: summaryCandidate } : {}),
+		...(row.why !== "" ? { why: row.why } : {}),
+		...(row.asker !== "" ? { asker: row.asker } : {}),
+		...questionOf(row),
+		expiresAt: row.expiresAt,
+		canAnswer: row.canAnswer,
+		...(anchor !== undefined ? { anchor } : {}),
 		createdAt: row.raisedAt,
 	};
 }
 
+/** A question's text and choices; nothing for any other request type, whose input is its own. */
+function questionOf(row: RequestView): Pick<InboxItem, "question" | "choices"> {
+	if (row.type !== Question.name) return {};
+	const input = row.input as { readonly question?: unknown; readonly choices?: unknown } | null;
+	if (typeof input !== "object" || input === null || typeof input.question !== "string") return {};
+	const choices = Array.isArray(input.choices)
+		? input.choices.filter((choice): choice is string => typeof choice === "string")
+		: [];
+	return { question: input.question, ...(choices.length > 0 ? { choices } : {}) };
+}
+
+/** A call a code mode script makes is named `<outer call>/c<n>`; the transcript has the outer call's entry only. */
+const NESTED_CALL_RE = /(?:\/c\d+)+$/;
+
+function requestAnchor(row: RequestView): InboxAnchor | undefined {
+	const at = row.conversation;
+	if (at === undefined) return undefined;
+	const entryId =
+		at.toolCall !== undefined
+			? `tool_${at.toolCall.replace(NESTED_CALL_RE, "")}`
+			: at.entry !== undefined
+				? `entry_${at.entry}`
+				: undefined;
+	return { session: at.session, conversation: at.key, ...(entryId !== undefined ? { entryId } : {}) };
+}
+
 function mapRequestViewToInboxHistoryItem(row: RequestView): InboxHistoryItem | undefined {
 	if (row.outcome === null || row.outcome === undefined) return undefined;
-	if (row.outcome.kind !== "resolved" && row.outcome.kind !== "declined") return undefined;
+	const outcome = row.outcome;
 	const title = typeof row.title === "string" && row.title !== "" ? row.title : row.description || row.type;
 	return {
 		id: row.request,
@@ -1336,8 +1714,14 @@ function mapRequestViewToInboxHistoryItem(row: RequestView): InboxHistoryItem | 
 		sessionTitle: row.place,
 		kind: row.type,
 		title,
-		decision: row.outcome.kind === "resolved" ? "approved" : "rejected",
-		resolvedAt: row.outcome.at,
+		...(outcome.kind === "resolved"
+			? { decision: "approved" as const }
+			: outcome.kind === "declined"
+				? { decision: "rejected" as const }
+				: {}),
+		outcome: outcome.kind,
+		...(outcome.kind === "closed" ? { closedWhy: outcome.why } : {}),
+		resolvedAt: outcome.at,
 	};
 }
 
@@ -2068,6 +2452,7 @@ export type SessionInfoInputs = {
 	readonly location?: Location | null;
 	readonly branch?: string;
 	readonly tokensLimit?: number;
+	readonly billing?: BillingKind;
 	readonly conversations?: readonly ConversationInfo[];
 	readonly subagents?: readonly SubagentRow[];
 	readonly mainConversation?: string;
@@ -2118,12 +2503,15 @@ export function buildSessionInfoSnapshot(inputs: SessionInfoInputs): SessionInfo
 				: undefined;
 
 	const { tokensUsed, costUsd } = summarizeUsage(usageDoc, view);
+	const contextTokens = view !== undefined ? contextTokensOf(view) : undefined;
 
 	const overview: SessionInfoOverview = {
 		...(modelStr !== undefined ? { model: modelStr } : {}),
 		...(thinkingStr !== undefined ? { thinking: thinkingStr } : {}),
 		...(tokensUsed !== undefined ? { tokensUsed } : {}),
 		...(inputs.tokensLimit !== undefined ? { tokensLimit: inputs.tokensLimit } : {}),
+		...(contextTokens !== undefined ? { contextTokens } : {}),
+		...(inputs.billing !== undefined ? { billing: inputs.billing } : {}),
 		...(costUsd !== undefined ? { costUsd } : {}),
 		...(workingDir !== undefined ? { workingDir } : {}),
 		...(inputs.branch !== undefined && inputs.branch !== "" ? { branch: inputs.branch } : {}),
@@ -2380,6 +2768,7 @@ async function subscribeSessionInfo(
 		let view: ConversationView | null | undefined;
 		let branch: string | undefined;
 		let tokensLimit: number | undefined;
+		let billing: BillingKind | undefined;
 		let fallbackPrompt: string | undefined;
 		let readableSources = 0;
 		let initialEmitted = false;
@@ -2400,29 +2789,19 @@ async function subscribeSessionInfo(
 			}
 		};
 
-		const refreshTokensLimit = async (choice: ModelChoice | null | undefined): Promise<void> => {
-			if (choice === null || choice === undefined || bag.closed) return;
-			const sCtx = deps.serverCtx();
-			if (sCtx === undefined) return;
-			let modelsRef: Reference<typeof SessionModels> | undefined;
-			try {
-				modelsRef = await sCtx.get(SessionModels, { workspace: session, agents: "own" });
-				const worker = withTicks(modelsRef, "worker");
-				if (worker === undefined) return;
-				const rows = await worker.list({}, subCtx);
-				for (const providerRow of rows) {
-					if (providerRow.provider !== choice.provider) continue;
-					const matched = providerRow.models.find((m) => m.model === choice.model);
-					if (matched !== undefined && matched.contextWindow > 0) {
-						tokensLimit = matched.contextWindow;
-						return;
-					}
-				}
-			} catch {
-				// Optional context window lookup.
-			} finally {
-				modelsRef?.release();
+		const refreshModelFacts = async (choice: ModelChoice | null | undefined): Promise<void> => {
+			if (bag.closed) return;
+			if (choice === null || choice === undefined) {
+				tokensLimit = undefined;
+				billing = undefined;
+				return;
 			}
+			const [limit, method] = await Promise.all([
+				readContextWindow(choice, session, subCtx, deps),
+				readBilling(choice, session, ctx, subCtx, deps),
+			]);
+			tokensLimit = limit;
+			billing = method;
 		};
 
 		const buildCurrent = (): SessionInfoSnap => {
@@ -2432,6 +2811,7 @@ async function subscribeSessionInfo(
 				location,
 				branch,
 				tokensLimit,
+				billing,
 				conversations,
 				subagents,
 				mainConversation,
@@ -2479,7 +2859,7 @@ async function subscribeSessionInfo(
 						modelWatch.start(async (call) => {
 							if (bag.closed || call.kind !== "value") return;
 							model = call.value;
-							await refreshTokensLimit(model);
+							await refreshModelFacts(model);
 							publishIfChanged();
 						});
 					}
@@ -2583,7 +2963,7 @@ async function subscribeSessionInfo(
 
 		await Promise.all([
 			refreshBranch(location ?? conversations?.find((c) => c.location !== null)?.location),
-			refreshTokensLimit(model ?? conversations?.find((c) => c.model !== null)?.model),
+			refreshModelFacts(model ?? conversations?.find((c) => c.model !== null)?.model),
 		]);
 
 		if (!bag.closed) {
@@ -2746,7 +3126,7 @@ async function subscribeHomeOverview(
 		if (!loadedGlobalThings) {
 			try {
 				const managedRef = await ctx.get(ManagedThingsList, {
-					workspace: PI_WORKSPACE,
+					workspace: resolvedRoot.rootWorkspace,
 					kind: "" as KindName,
 					from: "",
 				});
@@ -2978,10 +3358,13 @@ async function subscribeSettingsOverview(
 	ctx: Ctx<PiRoamPrincipal>,
 	subCtx: Context,
 	deps: ChordServerDeps,
+	resolveRoot: (subCtx: Context) => Promise<{ readonly rootWorkspace: WorkspaceId }>,
 	emitter: SubscriptionEmitter<"settings.overview">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
 	try {
+		// `ManagedThingsList` and `SessionModels` refuse `PI_WORKSPACE`: they read the workspace as an id.
+		const { rootWorkspace } = await resolveRoot(subCtx);
 		let things: readonly SettingsThing[] = [];
 		let managedLoaded = false;
 		let managedProviders: readonly ManagedProviderRow[] = [];
@@ -3142,29 +3525,14 @@ async function subscribeSettingsOverview(
 		};
 
 		const refreshProviderModelCounts = async (): Promise<void> => {
-			const sCtx = deps.serverCtx();
-			if (sCtx === undefined || bag.closed) return;
-			let modelsRef: Reference<typeof SessionModels> | undefined;
-			try {
-				modelsRef = await sCtx.get(SessionModels, { workspace: PI_WORKSPACE, agents: "new" });
-				const worker = withTicks(modelsRef, "worker");
-				if (worker === undefined) return;
-				const rows = await worker.list({}, subCtx);
-				const nextCounts = new Map<string, number>();
-				for (const row of rows) {
-					nextCounts.set(row.provider, row.models.length);
-				}
-				modelCountsByProvider = nextCounts;
-			} catch {
-				// Optional enrichment when SessionModels worker access is unavailable.
-			} finally {
-				modelsRef?.release();
-			}
+			if (bag.closed) return;
+			const read = await readOfferedModels({ workspace: rootWorkspace, agents: "new" }, subCtx, deps);
+			if (read !== undefined) modelCountsByProvider = new Map(read.rows.map((r) => [r.provider, r.models.length]));
 		};
 
 		try {
 			const managedRef = await ctx.get(ManagedThingsList, {
-				workspace: PI_WORKSPACE,
+				workspace: rootWorkspace,
 				kind: "" as KindName,
 				from: "",
 			});
@@ -3184,7 +3552,7 @@ async function subscribeSettingsOverview(
 						mappedProviders.push({
 							id: row.thing,
 							name: title,
-							workspace: row.from ?? PI_WORKSPACE,
+							workspace: row.from ?? rootWorkspace,
 							readable: row.available !== false && row.letIn !== false,
 						});
 					}
@@ -3209,49 +3577,26 @@ async function subscribeSettingsOverview(
 				things = mapped.things;
 				managedProviders = mapped.providers;
 				syncHeldProviders(managedProviders);
-				await refreshProviderModelCounts();
 				publish();
+				void refreshProviderModelCounts().then(publish);
 			});
 		} catch (error) {
 			if (!isExpectedUnavailable(error)) throw error;
 		}
 
-		// Watch `SessionModels` (if accessible) so provider model counts stay live.
+		// Follow which providers are listed so model counts stay live; the rows themselves are the server's to read.
 		try {
-			const modelsRef = await ctx.get(SessionModels, { workspace: PI_WORKSPACE, agents: "new" });
+			const modelsRef = await ctx.get(SessionModels, { workspace: rootWorkspace, agents: "new" });
 			bag.addRef(modelsRef);
-			if (modelsRef.listed !== undefined && typeof modelsRef.listed.watch === "function") {
-				const listedWatch = await modelsRef.listed.watch(subCtx);
-				bag.addWatch(listedWatch);
-				const worker = withTicks(modelsRef, "worker");
-				if (worker !== undefined) {
-					try {
-						const rows = await worker.list({}, subCtx);
-						modelCountsByProvider = new Map(rows.map((r) => [r.provider, r.models.length]));
-					} catch {
-						// Ignore if worker list isn't granted to caller directly.
-					}
-				} else {
-					await refreshProviderModelCounts();
-				}
-				listedWatch.start(async (call) => {
-					if (bag.closed || call.kind !== "value") return;
-					if (worker !== undefined) {
-						try {
-							const rows = await worker.list({}, subCtx);
-							modelCountsByProvider = new Map(rows.map((r) => [r.provider, r.models.length]));
-						} catch {
-							// Keep last counts.
-						}
-					} else {
-						await refreshProviderModelCounts();
-					}
-					publish();
-				});
-			}
+			const listedWatch = await modelsRef.listed.watch(subCtx);
+			bag.addWatch(listedWatch);
+			listedWatch.start(async (call) => {
+				if (bag.closed || call.kind !== "value") return;
+				await refreshProviderModelCounts();
+				publish();
+			});
 		} catch (error) {
 			if (!isExpectedUnavailable(error)) throw error;
-			await refreshProviderModelCounts();
 		}
 
 		// Owner-only plugin overview (`ControlPlugins` denies non-owners via `admitOwner`).
@@ -3301,6 +3646,8 @@ async function subscribeSettingsOverview(
 		initialEmitted = true;
 		emitter.emitSnap(currentOverview());
 		syncHeldProviders(managedProviders);
+		// Counts arrive on their own: a provider slow to list its models must not hold back the whole overview.
+		void refreshProviderModelCounts().then(publish);
 		return bag.dispose;
 	} catch (error) {
 		bag.dispose();
@@ -3489,6 +3836,101 @@ async function callTranscriptStop(
 	}
 }
 
+async function callTranscriptWithdraw(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["transcript.withdraw"],
+): Promise<CallResultMap["transcript.withdraw"]> {
+	const session = asSessionId(params.session);
+	const conversation = await resolveMainConversation(ctx, callCtx, session);
+	const convRef = await ctx.get(AgentConversation, { session, conversation });
+	try {
+		const sender = withTicks(convRef, "send");
+		if (sender === undefined) {
+			throw forbidden("You do not have permission to withdraw messages in this session.");
+		}
+		// Read before the withdrawal takes the item away, so the text can go back into the composer.
+		let placed: PlacedInput | undefined;
+		const reader = withTicks(convRef, "read");
+		if (reader !== undefined) {
+			const viewWatch = await reader.view.watch(callCtx);
+			placed = placedInputs(viewWatch.value as ConversationView | null).find((item) => item.id === params.item);
+			void viewWatch.stop();
+		}
+		const result = await sender.withdraw({ item: params.item }, callCtx);
+		const text = result === "withdrawn" && placed !== undefined ? placedText(placed) : "";
+		return { result, ...(text !== "" ? { text } : {}) };
+	} finally {
+		convRef.release();
+	}
+}
+
+async function callSessionSetModel(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["session.set_model"],
+): Promise<CallResultMap["session.set_model"]> {
+	const session = asSessionId(params.session);
+	const conversation = await resolveMainConversation(ctx, callCtx, session);
+	const agentRef = await openAgent(ctx, callCtx, session);
+	try {
+		const agent = withTicks(agentRef, "configure");
+		if (agent === undefined) {
+			throw forbidden("You do not have permission to change the model in this session.");
+		}
+		const model: ModelChoice = {
+			provider: params.provider as ProviderId,
+			model: params.model as ModelId,
+			thinking: params.thinking,
+		};
+		await agent.setModel({ conversation, model }, callCtx);
+		return { ok: true };
+	} finally {
+		agentRef?.release();
+	}
+}
+
+async function callSessionCompact(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["session.compact"],
+): Promise<CallResultMap["session.compact"]> {
+	const session = asSessionId(params.session);
+	const conversation = await resolveMainConversation(ctx, callCtx, session);
+	const convRef = await ctx.get(AgentConversation, { session, conversation });
+	try {
+		const configurable = withTicks(convRef, "configure");
+		if (configurable === undefined) {
+			throw forbidden("You do not have permission to compact this session.");
+		}
+		await configurable.compact(
+			params.instructions !== undefined ? { instructions: params.instructions } : {},
+			callCtx,
+		);
+		return { ok: true };
+	} finally {
+		convRef.release();
+	}
+}
+
+async function callSessionsRename(
+	ctx: Ctx<PiRoamPrincipal>,
+	callCtx: Context,
+	params: CallParamsMap["sessions.rename"],
+): Promise<CallResultMap["sessions.rename"]> {
+	const workspaceRef = await ctx.get(Workspace, { workspace: asSessionId(params.session) });
+	try {
+		const renamable = withTicks(workspaceRef, "rename");
+		if (renamable === undefined) {
+			throw forbidden("You do not have permission to rename this session.");
+		}
+		await renamable.setName({ name: params.title }, callCtx);
+		return { ok: true };
+	} finally {
+		workspaceRef.release();
+	}
+}
+
 async function callSessionsCreate(
 	ctx: Ctx<PiRoamPrincipal>,
 	callCtx: Context,
@@ -3597,19 +4039,12 @@ async function pickDefaultOrFirstOfferedModel(
 		if (sCtx === undefined) return undefined;
 		const defaults = await nearestDefaults(parentId, sCtx);
 		if (defaults.model !== null) return undefined; // Let `SessionWorkspace` `making` use `defaults.model`.
-		const modelsRef = await sCtx.get(SessionModels, { workspace: parentId, agents: "new" });
-		try {
-			const workerModels = withTicks(modelsRef, "worker");
-			if (workerModels === undefined) return undefined;
-			const rows = await workerModels.list({}, callCtx);
-			for (const providerRow of rows) {
-				const first = providerRow.models[0];
-				if (first !== undefined) {
-					return { provider: providerRow.provider, model: first.model, thinking: "medium" };
-				}
+		const read = await readOfferedModels({ workspace: parentId, agents: "new" }, callCtx, deps);
+		for (const providerRow of read?.rows ?? []) {
+			const first = providerRow.models[0];
+			if (first !== undefined) {
+				return { provider: providerRow.provider, model: first.model, thinking: "medium" };
 			}
-		} finally {
-			modelsRef.release();
 		}
 	} catch {
 		// If no model provider is configured yet, let `SessionWorkspace` proceed with `model: null`.

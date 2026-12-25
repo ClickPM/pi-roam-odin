@@ -1,0 +1,326 @@
+// The data plane against a real Pi (`live-pi.ts`): every topic answers, every method works once, and each refusal is
+// upstream's. The S3 frames here are the shared fixtures the Odin parser is tested on.
+
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
+import type { TranscriptEntry } from "../protocol.ts";
+import { type LiveClient, type LivePi, livePi, matchesFixture } from "./live-pi.ts";
+
+const ask = (input: object): string =>
+	callAnswer("codemode", {
+		code: `return await tools.pi__things__workspace__ask(${JSON.stringify(input)});`,
+	});
+
+/** A run that goes on until the test writes `go` in the session's folder. */
+const HOLD = callAnswer("bash", { command: "while [ ! -e go ]; do sleep 0.05; done" });
+
+async function withPi(script: Parameters<typeof livePi>[0], run: (pi: LivePi) => Promise<void>): Promise<void> {
+	const pi = await livePi(script);
+	try {
+		await run(pi);
+		assert.deepEqual(pi.server.errors, []);
+	} finally {
+		await pi.close();
+	}
+}
+
+/** A session whose first message `text` was answered and whose run ended. */
+async function answered(client: LiveClient, text: string): Promise<string> {
+	const { id } = await client.call("sessions.create", { text });
+	const transcript = await client.sub("transcript.entries", { session: id });
+	if (transcript.snap.run === "busy") await transcript.op("set_run", ({ run }) => run !== "busy");
+	transcript.close();
+	return id;
+}
+
+async function folderOf(client: LiveClient, session: string): Promise<string> {
+	const info = await client.sub("session.info", { session });
+	info.close();
+	assert.ok(info.snap.overview.workingDir);
+	return info.snap.overview.workingDir;
+}
+
+describe("the data plane on a real Pi", () => {
+	it("answers every topic to the owner, and names who is signed in", async () => {
+		await withPi(["Hello."], async ({ ann, pi, provider }) => {
+			const hello = await ann.hello();
+			assert.deepEqual([hello.rootWorkspace, hello.userName], [pi, "Ann"]);
+
+			// O1: nobody held the model list before this session was made.
+			const session = await answered(ann, "Hi");
+			const transcript = await ann.sub("transcript.entries", { session });
+			assert.equal(transcript.snap.run, "idle");
+			assert.equal(transcript.snap.runError, undefined);
+			assert.deepEqual(
+				transcript.snap.entries.map(({ role, text, author }) => [role, text, author]),
+				[
+					["user", "Hi", "Ann"],
+					["assistant", "Hello.", undefined],
+				],
+			);
+
+			// O2: the root's providers and things, which upstream gives by its real id only.
+			const settings = await ann.sub("settings.overview");
+			assert.ok(settings.snap.things.length > 0);
+			assert.ok((settings.snap.plugins ?? []).some(({ id, state }) => id === "clickpm.odin" && state === "loaded"));
+			assert.deepEqual(
+				settings.snap.providers?.map(({ id, name }) => [id, name]),
+				[[provider, "Faux"]],
+			);
+			const read = await settings.op(
+				"replace_settings",
+				({ providers }) => providers?.[0]?.status !== undefined && providers[0].modelsCount !== undefined,
+			);
+			assert.deepEqual(read.providers, [
+				{ id: provider, name: "Faux", connected: true, status: "signedIn", modelsCount: 2 },
+			]);
+
+			const info = await ann.sub("session.info", { session });
+			const { overview } = info.snap;
+			assert.deepEqual([overview.model, overview.thinking, overview.tokensLimit], ["faux-1", "medium", 128_000]);
+			assert.equal(overview.billing, "api-key");
+			assert.ok(overview.contextTokens !== undefined && overview.contextTokens > 0);
+			// One request so far, so what it used is what the context holds.
+			assert.equal(overview.contextTokens, overview.tokensUsed);
+
+			const sessions = await ann.sub("sessions.list");
+			assert.deepEqual(
+				sessions.snap.rows.map(({ id, run }) => [id, run]),
+				[[session, "idle"]],
+			);
+			const home = await ann.sub("home.overview");
+			assert.equal(home.snap.globalThingsState, undefined);
+			assert.ok(home.snap.globalThings.length > 0);
+			assert.deepEqual((await ann.sub("inbox.list")).snap, { waiting: [], unreadCount: 0, history: [] });
+			assert.deepEqual((await ann.sub("preferences")).snap, { language: null });
+			assert.equal((await ann.sub("git.status", { session })).snap.state, "noRepository");
+			assert.equal((await ann.sub("git.diff", { session })).snap.state, "noRepository");
+			assert.deepEqual((await ann.sub("terminals.list", { session })).snap, { session, rows: [] });
+			const files = await ann.sub("files.tree", { session });
+			assert.deepEqual([files.snap.state, files.snap.entries], [undefined, []]);
+		});
+	});
+
+	it("runs the methods S1 and S2 shipped", async () => {
+		await withPi(["Hello.", HOLD, "Done."], async ({ ann }) => {
+			const session = await answered(ann, "Hi");
+			const folder = await folderOf(ann, session);
+			await writeFile(join(folder, "note.txt"), "kept\n");
+			assert.equal((await ann.call("files.read", { session, path: "note.txt" })).content, "kept\n");
+
+			const transcript = await ann.sub("transcript.entries", { session });
+			assert.deepEqual(await ann.call("transcript.send", { session, text: "Wait" }), { ok: true });
+			await transcript.op("upsert_entry", ({ entry }) => entry.toolName === "bash");
+			assert.deepEqual(await ann.call("transcript.stop", { session }), { ok: true });
+			assert.equal((await transcript.op("set_run", ({ run }) => run !== "busy")).run, "stopped");
+
+			const terminals = await ann.sub("terminals.list", { session });
+			const terminal = await ann.call("terminals.create", { session, title: "Build" });
+			await terminals.op("upsert_terminal", ({ row }) => row.id === terminal.id);
+			assert.deepEqual(await ann.call("terminals.close", { session, terminal: terminal.id }), { ok: true });
+
+			const sessions = await ann.sub("sessions.list");
+			await ann.call("sessions.pin", { session, pinned: true });
+			await sessions.op("upsert_session", ({ row }) => row.pinned === true);
+			await ann.call("sessions.archive", { session, archived: true });
+			await sessions.op("upsert_session", ({ row }) => row.archived === true);
+			await ann.call("sessions.archive", { session, archived: false });
+			await sessions.op("upsert_session", ({ row }) => row.pinned === true && row.archived !== true);
+
+			const preferences = await ann.sub("preferences");
+			await ann.call("preferences.set_language", { language: "zh-Hans" });
+			await preferences.op("replace_preferences", ({ language }) => language === "zh-Hans");
+
+			const settings = await ann.sub("settings.overview");
+			assert.equal((await ann.call("settings.toggle_plugin", { id: "pi.git", enabled: false })).ok, true);
+			assert.equal((await ann.call("settings.apply_plugins", {})).ok, true);
+			await settings.op(
+				"replace_settings",
+				({ plugins }) => plugins?.some(({ id, state }) => id === "pi.git" && state === "off") === true,
+			);
+			await ann.refused("unavailable", "inbox.undo", { id: "any" });
+		});
+	});
+
+	it("lists models, switches to one, and runs with it", async () => {
+		await withPi(["Hello."], async ({ ann, provider, join }) => {
+			const session = await answered(ann, "Hi");
+			const models = await ann.sub("models.list", { session });
+			await matchesFixture(
+				"models.list.json",
+				models.frame,
+				{ [session]: "ses_live", [provider]: "prov_faux" },
+				{ subId: "s1" },
+			);
+
+			const chosen = { provider, model: "faux-thinking", thinking: "high" } as const;
+			assert.deepEqual(await ann.call("session.set_model", { session, ...chosen }), { ok: true });
+			await models.op("replace_models", ({ current }) => current?.model === "faux-thinking");
+			const info = await ann.sub("session.info", { session });
+			assert.deepEqual([info.snap.overview.model, info.snap.overview.thinking], ["faux-thinking", "high"]);
+			await ann.call("transcript.send", { session, text: "Again" });
+			await info.op("replace_session_info", ({ trace }) =>
+				trace.some(({ step }) => step === "assistant:faux-thinking"),
+			);
+
+			assert.match(
+				await ann.refused("forbidden", "session.set_model", { session, ...chosen, model: "none" }),
+				/not offered/,
+			);
+			await ann.refused("invalid_params", "session.set_model", { session, ...chosen, thinking: "huge" });
+
+			const vic = await join("Vic", "viewer");
+			const seen = await vic.sub("models.list", { session });
+			assert.deepEqual([seen.snap.canSet, seen.snap.providers.length], [false, 1]);
+			await vic.refused("forbidden", "session.set_model", { session, ...chosen });
+		});
+	});
+
+	it("shows queued messages apart from the transcript, and withdraws one", async () => {
+		await withPi(["Hello.", HOLD, "Done."], async ({ ann, join: joinPi }) => {
+			const session = await answered(ann, "Hi");
+			const folder = await folderOf(ann, session);
+			const transcript = await ann.sub("transcript.entries", { session });
+			await ann.call("transcript.send", { session, text: "Wait" });
+			await transcript.op("upsert_entry", ({ entry }) => entry.toolName === "bash");
+			await ann.call("transcript.send", { session, text: "Then this", mode: "follow-up" });
+			const pat = await joinPi("Pat", "participant");
+			await pat.call("transcript.send", { session, text: "No, that", mode: "steer" });
+			const { queue } = await transcript.op("set_queue", (op) => op.queue.length === 2);
+			assert.deepEqual(
+				queue.map(({ item: _item, ...rest }) => rest),
+				[
+					{ mode: "follow-up", text: "Then this", author: "Ann", mine: true },
+					{ mode: "steer", text: "No, that", author: "Pat", mine: false },
+				],
+			);
+
+			const busy = await ann.sub("transcript.entries", { session });
+			const numbered = busy.snap.queue?.map((queued, i) => ({ ...queued, item: i + 1 }));
+			await matchesFixture(
+				"transcript.entries.queue.json",
+				{ ...busy.frame, data: { ...busy.snap, queue: numbered } },
+				Object.fromEntries([
+					[session, "ses_live"],
+					...busy.snap.entries.map(({ id }, i): [string, string] => [id, `entry_live_${i + 1}`]),
+				]),
+				{ subId: "s2", createdAt: 1_766_563_100_000 },
+			);
+
+			const [mine, theirs] = queue;
+			await ann.refused("forbidden", "transcript.withdraw", { session, item: theirs!.item });
+			assert.deepEqual(await ann.call("transcript.withdraw", { session, item: mine!.item }), {
+				result: "withdrawn",
+				text: "Then this",
+			});
+			assert.deepEqual(await ann.call("transcript.withdraw", { session, item: mine!.item }), { result: "gone" });
+			await transcript.op("set_queue", (op) => op.queue.length === 1 && op.queue[0]!.item === theirs!.item);
+			await ann.refused("invalid_params", "transcript.withdraw", { session, item: "1" });
+			const vic = await joinPi("Vic", "viewer");
+			await vic.refused("forbidden", "transcript.withdraw", { session, item: theirs!.item });
+
+			// Delivered: the queue empties and the message is an entry, with nothing of the withdrawn one.
+			await writeFile(join(folder, "go"), "");
+			await transcript.op("set_queue", (op) => op.queue.length === 0);
+			await transcript.op("upsert_entry", ({ entry }) => entry.role === "user" && entry.text === "No, that");
+			const after = await ann.sub("transcript.entries", { session });
+			assert.ok(!after.snap.entries.some(({ text }) => text === "Then this"));
+		});
+	});
+
+	it("carries a question whole, answers it, and tells how requests ended", async () => {
+		const script = [
+			ask({ question: "Which colour?", choices: ["red", "blue"], why: "I need a colour." }),
+			ask({ question: "Which name?" }),
+			"Asked.",
+		];
+		await withPi(script, async ({ ann, join }) => {
+			const inbox = await ann.sub("inbox.list");
+			const { id: session } = await ann.call("sessions.create", { text: "Ask me", title: "Paint" });
+			const colour = await inbox.op("upsert_inbox", ({ item }) => item.question === "Which colour?");
+			const name = await inbox.op("upsert_inbox", ({ item }) => item.question === "Which name?");
+			const transcript = await ann.sub("transcript.entries", { session });
+			const entry = (id: string | undefined): TranscriptEntry | undefined =>
+				transcript.snap.entries.find((each) => each.id === id);
+			assert.equal(entry(colour.item.anchor?.entryId)?.toolName, "codemode");
+			assert.notEqual(colour.item.anchor?.entryId, name.item.anchor?.entryId);
+
+			await ann.refused("invalid", "inbox.respond", { id: colour.item.id, decision: "approve", note: "green" });
+			const vic = await join("Vic", "viewer");
+			await vic.refused("forbidden", "inbox.respond", { id: colour.item.id, decision: "approve", note: "red" });
+			await ann.call("inbox.respond", { id: colour.item.id, decision: "approve", note: "red" });
+			await inbox.op("upsert_history", ({ item }) => item.id === colour.item.id && item.outcome === "resolved");
+			// The session goes away with its open question: nobody decided it.
+			await ann.call("sessions.archive", { session, archived: true });
+			await inbox.op("upsert_history", ({ item }) => item.id === name.item.id && item.outcome === "closed");
+
+			const settled = await ann.sub("inbox.list");
+			await matchesFixture(
+				"inbox.list.closed.json",
+				settled.frame,
+				{ [session]: "ses_live", [colour.item.id]: "req_colour", [name.item.id]: "req_name" },
+				{ subId: "s3", resolvedAt: 1_766_559_000_000 },
+			);
+		});
+	});
+
+	it("compacts a session once there is something to compact, and measures its context as it goes", async () => {
+		await withPi(["Read.", "Read too.", "Both were long."], async ({ ann, join }) => {
+			const session = await answered(ann, "Hi");
+			assert.match(await ann.refused("invalid", "session.compact", { session }), /nothing to compact/);
+			const transcript = await ann.sub("transcript.entries", { session });
+			const info = await ann.sub("session.info", { session });
+			for (const page of ["first", "second"]) {
+				await ann.call("transcript.send", { session, text: `${page} ${"page ".repeat(20_000)}` });
+				await transcript.op("upsert_entry", ({ entry }) => entry.role === "user" && entry.text.startsWith(page));
+			}
+			await transcript.op("upsert_entry", ({ entry }) => entry.text === "Both were long.");
+			const full = await info.op("replace_session_info", ({ overview }) => (overview.contextTokens ?? 0) > 55_000);
+
+			const vic = await join("Vic", "viewer");
+			await vic.refused("forbidden", "session.compact", { session });
+			await ann.refused("invalid_params", "session.compact", { session, instructions: 1 });
+			assert.deepEqual(await ann.call("session.compact", { session, instructions: "Keep the names." }), {
+				ok: true,
+			});
+			await transcript.op(
+				"upsert_entry",
+				({ entry }) => entry.role === "system" && entry.text !== "" && entry.text !== "Context compacted",
+			);
+			const compacted = (await ann.sub("session.info", { session })).snap.overview;
+			assert.ok(compacted.contextTokens !== undefined);
+			assert.ok(compacted.contextTokens < full.overview.contextTokens!);
+			assert.ok(compacted.tokensUsed! > compacted.contextTokens, "what was used stays used");
+		});
+	});
+
+	it("renames a session", async () => {
+		await withPi(["Hello."], async ({ ann, join }) => {
+			const { id: session } = await ann.call("sessions.create", { title: "Draft" });
+			const sessions = await ann.sub("sessions.list");
+			assert.deepEqual(await ann.call("sessions.rename", { session, title: "  Release notes " }), { ok: true });
+			await sessions.op("upsert_session", ({ row }) => row.title === "Release notes");
+			await ann.refused("invalid_params", "sessions.rename", { session, title: "  " });
+			await ann.refused("invalid_params", "sessions.rename", { session, title: "x".repeat(201) });
+			const vic = await join("Vic", "viewer");
+			await vic.refused("forbidden", "sessions.rename", { session, title: "Mine" });
+		});
+	});
+
+	it("says why a run failed", async () => {
+		await withPi("no provider", async ({ ann }) => {
+			const session = await answered(ann, "Hi");
+			const failed = await ann.sub("transcript.entries", { session });
+			const names = { [session]: "ses_live", [failed.snap.entries[0]!.id]: "entry_live_1" };
+			await matchesFixture("transcript.entries.failed.json", failed.frame, names, {
+				subId: "s2",
+				createdAt: 1_766_563_100_000,
+			});
+			const models = await ann.sub("models.list", { session });
+			assert.deepEqual(models.snap, { session, current: null, canSet: true, providers: [] });
+		});
+	});
+});

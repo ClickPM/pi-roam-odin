@@ -1,0 +1,31 @@
+{
+	"kind": "snap",
+	"subId": "s3",
+	"topic": "inbox.list",
+	"data": {
+		"waiting": [],
+		"unreadCount": 0,
+		"history": [
+			{
+				"id": "req_name",
+				"sessionId": "ses_live",
+				"sessionTitle": "Workspace",
+				"kind": "pi.things.question",
+				"title": "Which name?",
+				"outcome": "closed",
+				"closedWhy": "asker-gone",
+				"resolvedAt": 1766559000000
+			},
+			{
+				"id": "req_colour",
+				"sessionId": "ses_live",
+				"sessionTitle": "Workspace",
+				"kind": "pi.things.question",
+				"title": "Which colour?",
+				"decision": "approved",
+				"outcome": "resolved",
+				"resolvedAt": 1766559000000
+			}
+		]
+	}
+}

@@ -651,6 +651,14 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 							model: "claude-sonnet-4-6",
 							durationMs: 420.4,
 							stopReason: "stop",
+							usage: {
+								input: 1700,
+								output: 300,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 2000,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
 							content: [{ type: "text", text: "Done." }],
 							timestamp: 300,
 						},
@@ -699,6 +707,7 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 			location: { machine: "mach_1" as never, folder: "/repo" as never },
 			branch: "feat/p3-plugin-full",
 			tokensLimit: 200_000,
+			billing: "subscription",
 			view,
 		});
 
@@ -707,6 +716,9 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 			thinking: "high",
 			tokensUsed: 2000,
 			tokensLimit: 200_000,
+			// The measured answer (2000) and the tool result after it ("ok": 1).
+			contextTokens: 2001,
+			billing: "subscription",
 			costUsd: 0.0075,
 			workingDir: "/repo",
 			branch: "feat/p3-plugin-full",

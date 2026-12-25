@@ -11,6 +11,17 @@
 				"kind": "pi.things.question",
 				"title": "Select target environment",
 				"summary": "Choose a deployment target before running verification.",
+				"why": "Choose a deployment target before running verification.",
+				"asker": "Refactor build pipeline's agent",
+				"question": "Select target environment",
+				"choices": ["Staging", "Production"],
+				"expiresAt": 1767168300000,
+				"canAnswer": true,
+				"anchor": {
+					"session": "ses_alpha_1",
+					"conversation": "1",
+					"entryId": "tool_tc_ask"
+				},
 				"createdAt": 1766563500000
 			},
 			{
@@ -20,6 +31,10 @@
 				"kind": "pi.things.elevation",
 				"title": "Grant Admin access to Alpha Service",
 				"summary": "Needs temporary workspace admin access to update runner settings.",
+				"why": "Needs temporary workspace admin access to update runner settings.",
+				"asker": "Refactor build pipeline's agent",
+				"expiresAt": 1767168400000,
+				"canAnswer": false,
 				"createdAt": 1766563600000
 			}
 		],
@@ -32,6 +47,7 @@
 				"kind": "pi.things.question",
 				"title": "Run integration tests?",
 				"decision": "approved",
+				"outcome": "resolved",
 				"resolvedAt": 1766559000000
 			},
 			{
@@ -41,7 +57,27 @@
 				"kind": "pi.things.elevation",
 				"title": "Grant Admin access to workspace",
 				"decision": "rejected",
+				"outcome": "declined",
 				"resolvedAt": 1766558000000
+			},
+			{
+				"id": "req_hist_expired",
+				"sessionId": "ses_ungrouped",
+				"sessionTitle": "Release notes check",
+				"kind": "pi.things.question",
+				"title": "Which release branch?",
+				"outcome": "expired",
+				"resolvedAt": 1766557000000
+			},
+			{
+				"id": "req_hist_closed",
+				"sessionId": "ses_ungrouped",
+				"sessionTitle": "Release notes check",
+				"kind": "pi.things.question",
+				"title": "Skip the changelog?",
+				"outcome": "closed",
+				"closedWhy": "withdrawn",
+				"resolvedAt": 1766556000000
 			}
 		]
 	}

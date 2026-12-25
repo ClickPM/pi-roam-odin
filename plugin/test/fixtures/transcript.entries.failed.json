@@ -1,0 +1,23 @@
+{
+	"kind": "snap",
+	"subId": "s2",
+	"topic": "transcript.entries",
+	"data": {
+		"session": "ses_live",
+		"conversation": "1",
+		"run": "failed",
+		"runError": {
+			"reason": "no_model",
+			"detail": "No model is configured"
+		},
+		"entries": [
+			{
+				"id": "entry_live_1",
+				"role": "user",
+				"text": "Hi",
+				"author": "Ann",
+				"createdAt": 1766563100000
+			}
+		]
+	}
+}

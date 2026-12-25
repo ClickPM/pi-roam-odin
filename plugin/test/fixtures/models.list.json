@@ -1,0 +1,35 @@
+{
+	"kind": "snap",
+	"subId": "s1",
+	"topic": "models.list",
+	"data": {
+		"session": "ses_live",
+		"current": {
+			"provider": "prov_faux",
+			"model": "faux-1",
+			"thinking": "medium"
+		},
+		"canSet": true,
+		"providers": [
+			{
+				"provider": "prov_faux",
+				"name": "Faux",
+				"providerName": "Faux",
+				"models": [
+					{
+						"model": "faux-1",
+						"name": "faux-1",
+						"reasoning": false,
+						"contextWindow": 128000
+					},
+					{
+						"model": "faux-thinking",
+						"name": "faux-thinking",
+						"reasoning": true,
+						"contextWindow": 128000
+					}
+				]
+			}
+		]
+	}
+}

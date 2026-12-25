@@ -1787,7 +1787,7 @@ test_shared_plugin_fixtures :: proc(t: ^testing.T) {
 	testing.expect_value(t, store.inbox_waiting[1].kind, "pi.things.elevation")
 	testing.expect_value(t, store.inbox_waiting[1].created_at_ms, i64(1766563600000))
 
-	testing.expect_value(t, len(store.inbox_history), 2)
+	testing.expect_value(t, len(store.inbox_history), 4)
 	testing.expect_value(t, store.inbox_history[0].id, "req_hist_approved")
 	testing.expect_value(t, store.inbox_history[0].decision, "approved")
 	testing.expect_value(t, store.inbox_history[0].resolved_at_ms, i64(1766559000000))

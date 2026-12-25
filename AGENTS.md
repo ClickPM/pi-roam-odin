@@ -68,6 +68,7 @@ Windows 用 `.\scripts\check-zero-fork.ps1` 与 `.\odin\build.ps1 -Test`，宿�
 
 - **`swift test` 全绿不代表测到了当前的 Odin 代码。** 没有 `odin/build/libpi_odin.a` 时会改用 C shim，有旧库时会链接旧库，SwiftPM 还会缓存这个判断。
 - **`odin check -vet` 目前过不了。** `ui`、`proto` 等包有历史遗留的未使用导入与变量遮蔽。不要新增，也不要顺手大范围清理。
+- **mock 测不出上游的拒绝与"还没读完"。** 新增或修改主题、方法时，在 `plugin/test/live.test.ts` 里对真实 Pi 跑一遍（`npm test` 已包含）。由真实 Pi 生成的 fixture 用 `UPDATE_FIXTURES=1` 更新，不手改。
 - **插件发送的时间是毫秒整数。** fixture 必须用真实类型，用 `"2m ago"` 这类字符串会掩盖解析错误。
 - **经典模式的地址有固定语法。** `-` 之后才是应用自己的路径，例如 `/-/~inbox?app=pi.coding.app`；`/~inbox` 是无效地址。完整清单见 `docs/iterations.md` 附录 B。
 - **上游请求作答后不能撤回。** "5 秒撤销"只能用延迟发送实现。

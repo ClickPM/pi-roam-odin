@@ -9,6 +9,8 @@
 			"thinking": "high",
 			"tokensUsed": 24800,
 			"tokensLimit": 1000000,
+			"contextTokens": 24800,
+			"billing": "api-key",
 			"costUsd": 0.37,
 			"workingDir": "/repo",
 			"branch": "feat/s2d"
@@ -24,7 +26,7 @@
 				"id": "entry_2",
 				"step": "assistant:claude-opus-5-6",
 				"ms": 1450,
-				"status": "end_turn"
+				"status": "toolUse"
 			},
 			{
 				"id": "entry_3",

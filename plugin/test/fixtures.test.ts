@@ -172,6 +172,7 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 				type: Question.name,
 				workspace: "ses_alpha_1",
 				place: "Refactor build pipeline",
+				asker: "Refactor build pipeline's agent",
 				why: "Choose a deployment target before running verification.",
 				description: "Select target environment",
 				input: {
@@ -179,17 +180,23 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 					choices: ["Staging", "Production"],
 				},
 				raisedAt: 1766563500000,
+				expiresAt: 1767168300000,
+				canAnswer: true,
 				outcome: null,
+				conversation: { session: "ses_alpha_1", key: "1", toolCall: "tc_ask/c1", entry: "12" },
 			},
 			{
 				request: "req_elevation_1",
 				type: "pi.things.elevation",
 				workspace: "ses_alpha_1",
 				place: "Refactor build pipeline",
+				asker: "Refactor build pipeline's agent",
 				why: "Needs temporary workspace admin access to update runner settings.",
 				description: "Grant Admin access to Alpha Service",
 				input: { workspace: "proj_alpha" },
 				raisedAt: 1766563600000,
+				expiresAt: 1767168400000,
+				canAnswer: false,
 				outcome: null,
 			},
 		];
@@ -214,6 +221,26 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 				description: "Grant Admin access to workspace",
 				raisedAt: 1766557500000,
 				outcome: { request: "req_hist_rejected", kind: "declined", at: 1766558000000 },
+			},
+			{
+				request: "req_hist_expired",
+				type: Question.name,
+				workspace: "ses_ungrouped",
+				place: "Release notes check",
+				why: "",
+				description: "Which release branch?",
+				raisedAt: 1766556500000,
+				outcome: { request: "req_hist_expired", kind: "expired", at: 1766557000000 },
+			},
+			{
+				request: "req_hist_closed",
+				type: Question.name,
+				workspace: "ses_ungrouped",
+				place: "Release notes check",
+				why: "",
+				description: "Skip the changelog?",
+				raisedAt: 1766555500000,
+				outcome: { request: "req_hist_closed", kind: "closed", why: "withdrawn", at: 1766556000000 },
 			},
 		];
 
@@ -938,7 +965,11 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 					case SessionModels.name:
 						return trackRef(
 							{
-								listed: makeStaticWatchable(1),
+								complete: makeStaticWatchable(true),
+								listed: makeStaticWatchable({
+									rows: [{ provider: "prov_anthropic", name: "Anthropic", at: 0 }],
+									moreAfter: false,
+								}),
 								list: async () => [
 									{
 										provider: "prov_anthropic",
@@ -1044,12 +1075,36 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 										{
 											id: 2,
 											kind: "pi.assistant",
-											model: [{ model: "claude-opus-5-6", durationMs: 1450, stopReason: "end_turn" }],
+											model: [
+												{
+													role: "assistant",
+													model: "claude-opus-5-6",
+													content: [{ type: "text", text: "Reading the file." }],
+													durationMs: 1450,
+													stopReason: "toolUse",
+													usage: {
+														input: 20000,
+														output: 4800,
+														cacheRead: 0,
+														cacheWrite: 0,
+														totalTokens: 24800,
+														cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+													},
+												},
+											],
 										},
 										{
 											id: 3,
 											kind: "pi.tool-result",
-											model: [{ toolName: "read", durationMs: 120, isError: false }],
+											model: [
+												{
+													role: "toolResult",
+													toolName: "read",
+													content: [],
+													durationMs: 120,
+													isError: false,
+												},
+											],
 										},
 									],
 									docs: {
