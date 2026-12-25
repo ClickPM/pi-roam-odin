@@ -35,6 +35,7 @@ ALL_TOPICS :: proto.Topic_Set{
 	.Home_Overview,
 	.Settings_Overview,
 	.Preferences,
+	.Models_List,
 }
 
 Topic_Params :: struct {
@@ -221,6 +222,14 @@ derive_desired_subscriptions :: proc(
 				},
 			}
 		}
+		if .Models_List in enabled {
+			desired[.Models_List] = Desired_Topic{
+				wanted = true,
+				params = Topic_Params{
+					session = active_session,
+				},
+			}
+		}
 	}
 
 	if base_kind == .Home_Launcher && (.Home_Overview in enabled) {
@@ -255,7 +264,7 @@ topic_params_changed :: proc(tk: proto.Topic_Kind, prev, next: Topic_Params) -> 
 		return prev.session != next.session || prev.path != next.path
 	case .Git_Status:
 		return prev.session != next.session || prev.scope != next.scope
-	case .Terminals_List, .Session_Info:
+	case .Terminals_List, .Session_Info, .Models_List:
 		return prev.session != next.session
 	case .Git_Diff:
 		return prev.session != next.session || prev.path != next.path || prev.commit != next.commit || prev.scope != next.scope
@@ -368,6 +377,8 @@ build_sub_for_topic :: proc(store: ^proto.Stream_Store, tk: proto.Topic_Kind, p:
 		return proto.build_sub_settings_overview(store)
 	case .Preferences:
 		return proto.build_sub_preferences(store)
+	case .Models_List:
+		return proto.build_sub_models_list(store, p.session)
 	}
 	return ""
 }

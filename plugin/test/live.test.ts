@@ -80,11 +80,17 @@ describe("the data plane on a real Pi", () => {
 
 			const info = await ann.sub("session.info", { session });
 			const { overview } = info.snap;
-			assert.deepEqual([overview.model, overview.thinking, overview.tokensLimit], ["faux-1", "medium", 128_000]);
-			assert.equal(overview.billing, "api-key");
+			assert.deepEqual([overview.model, overview.thinking], ["faux-1", "medium"]);
 			assert.ok(overview.contextTokens !== undefined && overview.contextTokens > 0);
 			// One request so far, so what it used is what the context holds.
 			assert.equal(overview.contextTokens, overview.tokensUsed);
+			// R2: tokensLimit and billing arrive asynchronously via replace_session_info without delaying initial snap.
+			const infoWithFacts = await info.op(
+				"replace_session_info",
+				({ overview: next }) => next.tokensLimit !== undefined && next.billing !== undefined,
+			);
+			assert.equal(infoWithFacts.overview.tokensLimit, 128_000);
+			assert.equal(infoWithFacts.overview.billing, "api-key");
 
 			const sessions = await ann.sub("sessions.list");
 			assert.deepEqual(

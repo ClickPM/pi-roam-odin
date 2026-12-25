@@ -1397,12 +1397,15 @@ async function readOfferedModels(
 }
 
 async function modelsComplete(modelsRef: Reference<typeof SessionModels>, callCtx: Context): Promise<boolean> {
-	const timeout = AbortSignal.timeout(MODELS_COMPLETE_WAIT_MS);
+	const timeout = new AbortController();
+	const timer = setTimeout(() => timeout.abort(), MODELS_COMPLETE_WAIT_MS);
 	try {
-		return await until(modelsRef.complete, (complete) => complete, withAbortSignal(timeout, callCtx));
+		return await until(modelsRef.complete, (complete) => complete, withAbortSignal(timeout.signal, callCtx));
 	} catch (error) {
-		if (timeout.aborted) return false;
+		if (timeout.signal.aborted) return false;
 		throw error;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -1453,6 +1456,9 @@ async function subscribeModelsList(
 	emitter: SubscriptionEmitter<"models.list">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
+	const bagAbort = new AbortController();
+	bag.add(() => bagAbort.abort());
+	const liveCtx = withAbortSignal(bagAbort.signal, subCtx);
 	try {
 		const session = asSessionId(params.session);
 		let offered: OfferedModels = { rows: [], complete: false };
@@ -1460,6 +1466,7 @@ async function subscribeModelsList(
 		let current: ModelChoice | null = null;
 		let agentRef: Reference<typeof AgentKind.contract> | undefined;
 		let emitted: ModelsListSnap | undefined;
+		let rowsSeq = 0;
 
 		const build = (): ModelsListSnap => ({
 			session,
@@ -1494,8 +1501,9 @@ async function subscribeModelsList(
 		};
 
 		const refreshRows = async (): Promise<void> => {
-			const read = await readOfferedModels({ workspace: session, agents: "own" }, subCtx, deps);
-			if (bag.closed) return;
+			const seq = ++rowsSeq;
+			const read = await readOfferedModels({ workspace: session, agents: "own" }, liveCtx, deps);
+			if (bag.closed || seq !== rowsSeq) return;
 			if (read === undefined) {
 				unavailable = "";
 				offered = { rows: [], complete: false };
@@ -2757,6 +2765,9 @@ async function subscribeSessionInfo(
 	emitter: SubscriptionEmitter<"session.info">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
+	const bagAbort = new AbortController();
+	bag.add(() => bagAbort.abort());
+	const liveCtx = withAbortSignal(bagAbort.signal, subCtx);
 	try {
 		const session = asSessionId(params.session);
 		const mainConversation = await resolveMainConversation(ctx, subCtx, session);
@@ -2769,6 +2780,7 @@ async function subscribeSessionInfo(
 		let branch: string | undefined;
 		let tokensLimit: number | undefined;
 		let billing: BillingKind | undefined;
+		let modelFactsSeq = 0;
 		let fallbackPrompt: string | undefined;
 		let readableSources = 0;
 		let initialEmitted = false;
@@ -2790,16 +2802,18 @@ async function subscribeSessionInfo(
 		};
 
 		const refreshModelFacts = async (choice: ModelChoice | null | undefined): Promise<void> => {
-			if (bag.closed) return;
-			if (choice === null || choice === undefined) {
-				tokensLimit = undefined;
-				billing = undefined;
+			const seq = ++modelFactsSeq;
+			// R1: Omit stale model facts immediately when switching models so old numbers are never paired with the new model.
+			tokensLimit = undefined;
+			billing = undefined;
+			if (bag.closed || choice === null || choice === undefined) {
 				return;
 			}
 			const [limit, method] = await Promise.all([
-				readContextWindow(choice, session, subCtx, deps),
-				readBilling(choice, session, ctx, subCtx, deps),
+				readContextWindow(choice, session, liveCtx, deps),
+				readBilling(choice, session, ctx, liveCtx, deps),
 			]);
+			if (bag.closed || seq !== modelFactsSeq) return;
 			tokensLimit = limit;
 			billing = method;
 		};
@@ -2859,7 +2873,9 @@ async function subscribeSessionInfo(
 						modelWatch.start(async (call) => {
 							if (bag.closed || call.kind !== "value") return;
 							model = call.value;
-							await refreshModelFacts(model);
+							const pending = refreshModelFacts(model ?? conversations?.find((c) => c.model !== null)?.model);
+							publishIfChanged();
+							await pending;
 							publishIfChanged();
 						});
 					}
@@ -2961,15 +2977,14 @@ async function subscribeSessionInfo(
 			instrListRef?.release();
 		}
 
-		await Promise.all([
-			refreshBranch(location ?? conversations?.find((c) => c.location !== null)?.location),
-			refreshModelFacts(model ?? conversations?.find((c) => c.model !== null)?.model),
-		]);
+		await refreshBranch(location ?? conversations?.find((c) => c.location !== null)?.location);
 
 		if (!bag.closed) {
 			currentSnap = buildCurrent();
 			initialEmitted = true;
 			emitter.emitSnap(currentSnap);
+			// R2: Initial snap does not wait on slow model facts; push them via replace_session_info once ready.
+			void refreshModelFacts(model ?? conversations?.find((c) => c.model !== null)?.model).then(publishIfChanged);
 		}
 		return bag.dispose;
 	} catch (error) {
@@ -3362,6 +3377,9 @@ async function subscribeSettingsOverview(
 	emitter: SubscriptionEmitter<"settings.overview">,
 ): Promise<() => void> {
 	const bag = new DisposerBag();
+	const bagAbort = new AbortController();
+	bag.add(() => bagAbort.abort());
+	const liveCtx = withAbortSignal(bagAbort.signal, subCtx);
 	try {
 		// `ManagedThingsList` and `SessionModels` refuse `PI_WORKSPACE`: they read the workspace as an id.
 		const { rootWorkspace } = await resolveRoot(subCtx);
@@ -3371,6 +3389,7 @@ async function subscribeSettingsOverview(
 		const heldProviders = new Map<string, HeldProviderStatus>();
 		const pendingProviders = new Set<string>();
 		let modelCountsByProvider = new Map<string, number>();
+		let modelCountsSeq = 0;
 		let pluginsCount: number | undefined;
 		let pendingApply: number | undefined;
 		let pluginEntries: readonly PluginEntry[] | undefined;
@@ -3526,7 +3545,9 @@ async function subscribeSettingsOverview(
 
 		const refreshProviderModelCounts = async (): Promise<void> => {
 			if (bag.closed) return;
-			const read = await readOfferedModels({ workspace: rootWorkspace, agents: "new" }, subCtx, deps);
+			const seq = ++modelCountsSeq;
+			const read = await readOfferedModels({ workspace: rootWorkspace, agents: "new" }, liveCtx, deps);
+			if (bag.closed || seq !== modelCountsSeq) return;
 			if (read !== undefined) modelCountsByProvider = new Map(read.rows.map((r) => [r.provider, r.models.length]));
 		};
 

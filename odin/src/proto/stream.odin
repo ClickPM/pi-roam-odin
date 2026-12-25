@@ -69,6 +69,7 @@ Topic_Kind :: enum u8 {
 	Home_Overview,
 	Settings_Overview,
 	Preferences,
+	Models_List,
 }
 
 Topic_Set :: bit_set[Topic_Kind]
@@ -101,6 +102,7 @@ topic_name :: proc(tk: Topic_Kind) -> string {
 	case .Home_Overview:      return "home.overview"
 	case .Settings_Overview:  return "settings.overview"
 	case .Preferences:        return "preferences"
+	case .Models_List:        return "models.list"
 	}
 	return ""
 }
@@ -118,6 +120,7 @@ topic_kind_from_name :: proc(name: string) -> (tk: Topic_Kind, ok: bool) {
 	case "home.overview":      return .Home_Overview, true
 	case "settings.overview":  return .Settings_Overview, true
 	case "preferences":        return .Preferences, true
+	case "models.list":        return .Models_List, true
 	}
 	return .Sessions_List, false
 }
@@ -168,17 +171,48 @@ Transcript_Entry :: struct {
 	thinking:      string,
 	tool_name:     string,
 	tool_status:   string,
+	author:        string,
 	created_at_ms: i64,
 }
 
+Queued_Input :: struct {
+	item:   i64,
+	mode:   string, // "steer" | "follow-up"
+	text:   string,
+	author: string,
+	mine:   bool,
+}
+
+Run_Error :: struct {
+	reason: string,
+	detail: string,
+}
+
+Inbox_Anchor :: struct {
+	session:      string,
+	conversation: string,
+	entry_id:     string,
+}
+
 Inbox_Item :: struct {
-	id:            string,
-	session_id:    string,
-	session_title: string,
-	kind:          string,
-	title:         string,
-	summary:       string,
-	created_at_ms: i64,
+	id:             string,
+	session_id:     string,
+	session_title:  string,
+	kind:           string,
+	title:          string,
+	summary:        string,
+	why:            string,
+	asker:          string,
+	question:       string,
+	has_choices:    bool,
+	choices:        [dynamic]string,
+	has_expires_at: bool,
+	expires_at_ms:  i64,
+	has_can_answer: bool,
+	can_answer:     bool,
+	has_anchor:     bool,
+	anchor:         Inbox_Anchor,
+	created_at_ms:  i64,
 }
 
 Inbox_History_Item :: struct {
@@ -187,7 +221,9 @@ Inbox_History_Item :: struct {
 	session_title:  string,
 	kind:           string,
 	title:          string,
-	decision:       string, // "approved" | "rejected"
+	decision:       string, // "approved" | "rejected" | "" (omitted for expired/closed)
+	outcome:        string, // "resolved" | "declined" | "expired" | "closed" (preserved verbatim)
+	closed_why:     string, // "withdrawn" | "asker-gone" | "place-gone" (preserved verbatim)
 	resolved_at_ms: i64,
 }
 
@@ -315,13 +351,46 @@ Terminal_Row :: struct {
 }
 
 Session_Info_Overview :: struct {
-	model:        string,
-	thinking:     string,
-	tokens_used:  int,
-	tokens_limit: int,
-	cost_usd:     f64,
-	working_dir:  string,
-	branch:       string,
+	model:              string,
+	thinking:           string,
+	tokens_used:        int,
+	tokens_limit:       int,
+	has_context_tokens: bool,
+	context_tokens:     int,
+	billing:            string, // "subscription" | "api-key" (preserved verbatim)
+	cost_usd:           f64,
+	working_dir:        string,
+	branch:             string,
+}
+
+Models_Read_State :: enum u8 {
+	Normal = 0,
+	Unavailable,
+}
+
+parse_models_read_state :: proc(s: string) -> Models_Read_State {
+	if s == "unavailable" do return .Unavailable
+	return .Normal
+}
+
+Selected_Model :: struct {
+	provider: string,
+	model:    string,
+	thinking: string, // preserved verbatim even if unknown
+}
+
+Model_Row :: struct {
+	model:          string,
+	name:           string,
+	reasoning:      bool,
+	context_window: int,
+}
+
+Model_Provider_Row :: struct {
+	provider:      string,
+	name:          string,
+	provider_name: string,
+	models:        [dynamic]Model_Row,
 }
 
 Session_Trace_Step :: struct {
@@ -415,6 +484,10 @@ Pending_Call_Kind :: enum {
 	Settings_Toggle_Plugin,
 	Settings_Apply_Plugins,
 	Preferences_Set_Language,
+	Transcript_Withdraw,
+	Session_Set_Model,
+	Session_Compact,
+	Sessions_Rename,
 }
 
 Pending_Call :: struct {
@@ -426,6 +499,7 @@ Pending_Call :: struct {
 	target_is_new: bool,   // true when targeting ~new/<workspace>; false for Coding session
 	target_id:     string, // session_id or project_id ("" = root workspace for ~new)
 	send_seq:      u64,    // per-target monotonic send counter for ordered put-back (D2)
+	item_id:       i64,    // queued item id for .Transcript_Withdraw
 }
 
 Hello_Frame :: struct {
@@ -434,6 +508,7 @@ Hello_Frame :: struct {
 	p4:             string,
 	pi_name:        string,
 	root_workspace: string,
+	user_name:      string,
 }
 
 Page_Event_Kind :: enum {
@@ -467,6 +542,7 @@ Stream_Event_Kind :: enum {
 	Home_Updated,
 	Settings_Updated,
 	Preferences_Updated,
+	Models_Updated,
 	Call_Result,
 	Call_Error,
 	Sub_Error,
@@ -474,24 +550,26 @@ Stream_Event_Kind :: enum {
 }
 
 Stream_Event :: struct {
-	kind:                Stream_Event_Kind,
-	is_snapshot:         bool,
-	topic:               Topic_Kind,
-	reason:              string,
-	sub_id:              string,
-	call_id:             string,
-	call_kind:           Pending_Call_Kind,
-	call_decision:       string,
-	call_text:           string,
-	call_file_path:      string,
-	call_target_is_new:  bool,
-	call_target_id:      string,
-	call_send_seq:       u64,
-	call_restart_needed: bool,
-	created_id:          string,
-	created_route:       string,
-	error_code:          string,
-	error_message:       string,
+	kind:                 Stream_Event_Kind,
+	is_snapshot:          bool,
+	topic:                Topic_Kind,
+	reason:               string,
+	sub_id:               string,
+	call_id:              string,
+	call_kind:            Pending_Call_Kind,
+	call_decision:        string,
+	call_text:            string,
+	call_file_path:       string,
+	call_target_is_new:   bool,
+	call_target_id:       string,
+	call_send_seq:        u64,
+	call_item:            i64,
+	call_withdraw_result: string, // "withdrawn" | "gone" for .Transcript_Withdraw result
+	call_restart_needed:  bool,
+	created_id:           string,
+	created_route:        string,
+	error_code:           string,
+	error_message:        string,
 }
 
 Stream_Store :: struct {
@@ -514,6 +592,7 @@ Stream_Store :: struct {
 	p4_version:      string,
 	pi_name:         string,
 	root_workspace:  string,
+	user_name:       string,
 	fallback_reason: string,
 	last_error:      string,
 
@@ -528,10 +607,13 @@ Stream_Store :: struct {
 	// Phase 1-2 live data plane collections
 	projects:             [dynamic]Project_Info,
 	sessions:             [dynamic]Session_Row,
-	transcript_session:   string,
-	transcript_conv:      string,
-	transcript_run:       Run_State,
-	transcript_entries:   [dynamic]Transcript_Entry,
+	transcript_session:       string,
+	transcript_conv:          string,
+	transcript_run:           Run_State,
+	transcript_has_run_error: bool,
+	transcript_run_error:     Run_Error,
+	transcript_entries:       [dynamic]Transcript_Entry,
+	transcript_queue:         [dynamic]Queued_Input,
 	inbox_waiting:        [dynamic]Inbox_Item,
 	inbox_history:        [dynamic]Inbox_History_Item,
 	inbox_unread_count:   int,
@@ -600,6 +682,17 @@ Stream_Store :: struct {
 
 	pref_language_known:    bool,
 	pref_language:          string, // "" == null (system language)
+
+	// S3 §2.5 models.list state
+	models_session:       string,
+	models_state:         Models_Read_State,
+	models_error:         string,
+	models_partial:       bool,
+	models_current_known: bool, // true when `current` field was present (null or model object)
+	models_has_current:   bool, // true when `current` is a selected model object
+	models_current:       Selected_Model,
+	models_can_set:       bool,
+	models_providers:     [dynamic]Model_Provider_Row,
 }
 
 store_init :: proc(s: ^Stream_Store) {
@@ -625,6 +718,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.p4_version)
 	free_str(&s.pi_name)
 	free_str(&s.root_workspace)
+	free_str(&s.user_name)
 	free_str(&s.fallback_reason)
 	free_str(&s.last_error)
 	for tk in Topic_Kind {
@@ -658,6 +752,7 @@ store_destroy :: proc(s: ^Stream_Store) {
 	free_str(&s.terminals_session)
 	free_str(&s.home_pi_name)
 	free_str(&s.pref_language)
+	free_str(&s.models_session)
 
 	clear_projects(s)
 	delete(s.projects)
@@ -665,6 +760,9 @@ store_destroy :: proc(s: ^Stream_Store) {
 	delete(s.sessions)
 	clear_transcript(s)
 	delete(s.transcript_entries)
+	clear_transcript_queue(s)
+	delete(s.transcript_queue)
+	clear_transcript_run_error(s)
 	clear_inbox(s)
 	delete(s.inbox_waiting)
 	clear_inbox_history(s)
@@ -689,6 +787,8 @@ store_destroy :: proc(s: ^Stream_Store) {
 	delete(s.settings_things)
 	delete(s.settings_plugins)
 	delete(s.settings_providers)
+	clear_models_data(s)
+	delete(s.models_providers)
 
 	clear_pending_calls(s)
 	delete(s.pending_calls)
@@ -759,6 +859,8 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 		s.inbox_unread_count = 0
 	case .Transcript_Entries:
 		clear_transcript(s)
+		clear_transcript_queue(s)
+		clear_transcript_run_error(s)
 		s.transcript_run = .Idle
 		free_str(&s.transcript_session)
 		free_str(&s.transcript_conv)
@@ -810,6 +912,9 @@ store_clear_topic_data :: proc(s: ^Stream_Store, tk: Topic_Kind) {
 	case .Preferences:
 		s.pref_language_known = false
 		free_str(&s.pref_language)
+	case .Models_List:
+		clear_models_data(s)
+		free_str(&s.models_session)
 	}
 }
 
@@ -819,6 +924,15 @@ store_clear_transcript_state :: proc(s: ^Stream_Store) {
 	free_str(&s.topics[.Transcript_Entries].error_message)
 	if s.topics[.Transcript_Entries].status == .Failed || s.topics[.Transcript_Entries].status == .Ready {
 		s.topics[.Transcript_Entries].status = s.connected && s.hello_valid ? .Loading : .Disconnected
+	}
+}
+
+store_clear_models_state :: proc(s: ^Stream_Store) {
+	store_clear_topic_data(s, .Models_List)
+	free_str(&s.topics[.Models_List].error_code)
+	free_str(&s.topics[.Models_List].error_message)
+	if s.topics[.Models_List].status == .Failed || s.topics[.Models_List].status == .Ready {
+		s.topics[.Models_List].status = s.connected && s.hello_valid ? .Loading : .Disconnected
 	}
 }
 
@@ -840,8 +954,13 @@ store_clear_open_file :: proc(s: ^Stream_Store) {
 
 store_set_active_session :: proc(s: ^Stream_Store, session_id: string) {
 	if s.active_session_id == session_id do return
-	if len(s.active_session_id) > 0 || len(s.transcript_session) > 0 || len(s.transcript_entries) > 0 {
+	if len(s.active_session_id) > 0 || len(s.transcript_session) > 0 || len(s.transcript_entries) > 0 ||
+	   len(s.transcript_queue) > 0 || s.transcript_has_run_error {
 		store_clear_transcript_state(s)
+	}
+	if len(s.active_session_id) > 0 || len(s.models_session) > 0 || len(s.models_providers) > 0 ||
+	   s.models_current_known || s.models_state != .Normal {
+		store_clear_models_state(s)
 	}
 	store_clear_open_file(s)
 	// L5: Keep `files_root_path` intact when temporarily visiting a project/non-session route
@@ -908,6 +1027,7 @@ next_call_id :: proc(
 	target_id: string = "",
 	send_seq: u64 = 0,
 	file_path: string = "",
+	item_id: i64 = 0,
 ) -> string {
 	id := fmt.aprintf("c%d", s.next_call_num)
 	s.next_call_num += 1
@@ -920,6 +1040,7 @@ next_call_id :: proc(
 		target_is_new = target_is_new,
 		target_id     = len(target_id) > 0 ? strings.clone(target_id) : "",
 		send_seq      = send_seq,
+		item_id       = item_id,
 	})
 	return id
 }
@@ -1664,6 +1785,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		replace_str(&s.p4_version, get_str(obj, "p4"))
 		replace_str(&s.pi_name, get_str(obj, "piName"))
 		replace_str(&s.root_workspace, get_str(obj, "rootWorkspace"))
+		replace_str(&s.user_name, get_str(obj, "userName"))
 
 		if is_compatible_hello(s.protocol_v, s.p4_version) {
 			s.hello_valid = true
@@ -1732,6 +1854,9 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		case .Preferences:
 			apply_preferences_snap(s, data_obj)
 			ev.kind = .Preferences_Updated
+		case .Models_List:
+			apply_models_snap(s, data_obj)
+			ev.kind = .Models_Updated
 		}
 		s.topics[tk].status = .Ready
 		s.topics[tk].has_snap = true
@@ -1758,7 +1883,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	case "result":
 		call_id := get_str(obj, "callId")
-		call_kind, call_decision, _, call_is_new, call_target_id, call_send_seq, call_file_path := pop_pending_call(s, call_id)
+		call_kind, call_decision, _, call_is_new, call_target_id, call_send_seq, call_file_path, call_item := pop_pending_call(s, call_id)
 		ev.kind = .Call_Result
 		ev.call_id = strings.clone(call_id, context.temp_allocator)
 		ev.call_kind = call_kind
@@ -1767,6 +1892,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		ev.call_target_is_new = call_is_new
 		ev.call_target_id = call_target_id
 		ev.call_send_seq = call_send_seq
+		ev.call_item = call_item
 		if data_v, has_data := obj["data"]; has_data {
 			if data_obj, is_obj := data_v.(json.Object); is_obj {
 				#partial switch call_kind {
@@ -1804,6 +1930,15 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 					ev.call_restart_needed = get_bool(data_obj, "restartNeeded")
 					s.settings_pending_apply = 0
 					for &p in s.settings_plugins do p.pending = false
+				case .Transcript_Withdraw:
+					if wr := get_str(data_obj, "result"); len(wr) > 0 {
+						ev.call_withdraw_result = strings.clone(wr, context.temp_allocator)
+					}
+					if wt := get_str(data_obj, "text"); len(wt) > 0 {
+						ev.call_text = strings.clone(wt, context.temp_allocator)
+					}
+				case .Session_Set_Model, .Session_Compact, .Sessions_Rename:
+					// Q2: Result only confirms server acceptance; store updates wait for topic pushes.
 				}
 			}
 		}
@@ -1833,7 +1968,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 			ev.error_message = strings.clone(message, context.temp_allocator)
 			return ev
 		}
-		call_kind, call_decision, call_text, call_is_new, call_target_id, call_send_seq, call_file_path := pop_pending_call(s, call_id)
+		call_kind, call_decision, call_text, call_is_new, call_target_id, call_send_seq, call_file_path, call_item := pop_pending_call(s, call_id)
 		if call_kind == .Files_Read {
 			if len(call_target_id) > 0 && len(call_file_path) > 0 &&
 			   (call_target_id != s.open_file_req_session || call_file_path != s.open_file_req_path) {
@@ -1855,6 +1990,7 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 		ev.call_target_is_new = call_is_new
 		ev.call_target_id = call_target_id
 		ev.call_send_seq = call_send_seq
+		ev.call_item = call_item
 		ev.error_code = strings.clone(code, context.temp_allocator)
 		ev.error_message = strings.clone(message, context.temp_allocator)
 	}
@@ -1895,15 +2031,27 @@ apply_sessions_snap :: proc(s: ^Stream_Store, data: json.Object) {
 @(private)
 apply_transcript_snap :: proc(s: ^Stream_Store, data: json.Object) {
 	clear_transcript(s)
+	clear_transcript_queue(s)
+	clear_transcript_run_error(s)
 	replace_str(&s.transcript_session, get_str(data, "session"))
 	replace_str(&s.transcript_conv, get_str(data, "conversation"))
 	s.transcript_run = parse_run_state(get_str(data, "run"))
+	apply_run_error_field(s, data)
 
 	if ev, has_e := data["entries"]; has_e {
 		if arr, is_arr := ev.(json.Array); is_arr {
 			for item in arr {
 				if eo, is_o := item.(json.Object); is_o {
 					append(&s.transcript_entries, parse_entry_obj(eo))
+				}
+			}
+		}
+	}
+	if qv, has_q := data["queue"]; has_q {
+		if arr, is_arr := qv.(json.Array); is_arr {
+			for item in arr {
+				if qo, is_o := item.(json.Object); is_o {
+					append(&s.transcript_queue, parse_queued_input_obj(qo))
 				}
 			}
 		}
@@ -2110,6 +2258,17 @@ apply_session_info_snap :: proc(s: ^Stream_Store, data: json.Object) {
 			replace_str(&s.session_info.overview.thinking, get_str(oo, "thinking"))
 			s.session_info.overview.tokens_used = get_int(oo, "tokensUsed")
 			s.session_info.overview.tokens_limit = get_int(oo, "tokensLimit")
+			if ctv, has_ct := oo["contextTokens"]; has_ct {
+				#partial switch n in ctv {
+				case json.Integer:
+					s.session_info.overview.has_context_tokens = true
+					s.session_info.overview.context_tokens = int(n)
+				case json.Float:
+					s.session_info.overview.has_context_tokens = true
+					s.session_info.overview.context_tokens = int(n)
+				}
+			}
+			replace_str(&s.session_info.overview.billing, get_str(oo, "billing"))
 			s.session_info.overview.cost_usd = get_f64(oo, "costUsd")
 			replace_str(&s.session_info.overview.working_dir, get_str(oo, "workingDir"))
 			replace_str(&s.session_info.overview.branch, get_str(oo, "branch"))
@@ -2273,6 +2432,63 @@ apply_preferences_snap :: proc(s: ^Stream_Store, data: json.Object) {
 }
 
 @(private)
+apply_models_snap :: proc(s: ^Stream_Store, data: json.Object) {
+	clear_models_data(s)
+	if sess := get_str(data, "session"); len(sess) > 0 {
+		replace_str(&s.models_session, sess)
+	}
+	s.models_state = parse_models_read_state(get_str(data, "state"))
+	replace_str(&s.models_error, get_str(data, "error"))
+	s.models_partial = get_bool(data, "partial")
+	s.models_can_set = get_bool(data, "canSet")
+
+	if cv, has_c := data["current"]; has_c {
+		#partial switch v in cv {
+		case json.Null:
+			s.models_current_known = true
+			s.models_has_current = false
+		case json.Object:
+			s.models_current_known = true
+			s.models_has_current = true
+			s.models_current = Selected_Model{
+				provider = strings.clone(get_str(v, "provider")),
+				model    = strings.clone(get_str(v, "model")),
+				thinking = strings.clone(get_str(v, "thinking")),
+			}
+		}
+	}
+
+	if pv, has_p := data["providers"]; has_p {
+		if arr, is_arr := pv.(json.Array); is_arr {
+			for item in arr {
+				po, is_o := item.(json.Object)
+				if !is_o do continue
+				prow := Model_Provider_Row{
+					provider      = strings.clone(get_str(po, "provider")),
+					name          = strings.clone(get_str(po, "name")),
+					provider_name = strings.clone(get_str(po, "providerName")),
+				}
+				if mv, has_m := po["models"]; has_m {
+					if marr, is_marr := mv.(json.Array); is_marr {
+						for mitem in marr {
+							mo, is_mo := mitem.(json.Object)
+							if !is_mo do continue
+							append(&prow.models, Model_Row{
+								model          = strings.clone(get_str(mo, "model")),
+								name           = strings.clone(get_str(mo, "name")),
+								reasoning      = get_bool(mo, "reasoning"),
+								context_window = get_int(mo, "contextWindow"),
+							})
+						}
+					}
+				}
+				append(&s.models_providers, prow)
+			}
+		}
+	}
+}
+
+@(private)
 apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stream_Event_Kind {
 	result := Stream_Event_Kind.None
 	for item in ops_arr {
@@ -2348,11 +2564,26 @@ apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stre
 			run_str := get_str(op_obj, "run")
 			rs := parse_run_state(run_str)
 			s.transcript_run = rs
+			apply_run_error_field(s, op_obj)
 			sess_id := get_str(op_obj, "session")
 			if len(sess_id) == 0 do sess_id = s.transcript_session
 			for &row in s.sessions {
 				if row.id == sess_id {
 					row.run = rs
+				}
+			}
+			result = .Transcript_Updated
+
+		case "set_queue":
+			if tk != .Transcript_Entries do continue
+			clear_transcript_queue(s)
+			if qv, has_q := op_obj["queue"]; has_q {
+				if arr, is_arr := qv.(json.Array); is_arr {
+					for qitem in arr {
+						if qo, is_qo := qitem.(json.Object); is_qo {
+							append(&s.transcript_queue, parse_queued_input_obj(qo))
+						}
+					}
 				}
 			}
 			result = .Transcript_Updated
@@ -2445,6 +2676,11 @@ apply_ops :: proc(s: ^Stream_Store, tk: Topic_Kind, ops_arr: json.Array) -> Stre
 			if tk != .Preferences do continue
 			apply_preferences_snap(s, unwrap_data_obj(op_obj))
 			result = .Preferences_Updated
+
+		case "replace_models":
+			if tk != .Models_List do continue
+			apply_models_snap(s, unwrap_data_obj(op_obj))
+			result = .Models_Updated
 		}
 	}
 	return result
@@ -2634,6 +2870,21 @@ build_sub_preferences :: proc(s: ^Stream_Store, allocator := context.allocator) 
 	strings.write_string(&b, `{"kind":"sub","subId":`)
 	write_json_string(&b, sub_id)
 	strings.write_string(&b, `,"topic":"preferences","params":{}}`)
+	return strings.to_string(b)
+}
+
+build_sub_models_list :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
+	sub_id := next_sub_id(s, context.temp_allocator)
+	store_begin_topic_sub(s, .Models_List, sub_id)
+	replace_str(&s.models_session, session_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"sub","subId":`)
+	write_json_string(&b, sub_id)
+	strings.write_string(&b, `,"topic":"models.list","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `}}`)
 	return strings.to_string(b)
 }
 
@@ -2864,6 +3115,76 @@ build_call_preferences_set_language :: proc(s: ^Stream_Store, language: string, 
 	return strings.to_string(b)
 }
 
+build_call_transcript_withdraw :: proc(s: ^Stream_Store, session_id: string, item: i64, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Transcript_Withdraw, target_id = session_id, item_id = item)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"transcript.withdraw","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"item":`)
+	fmt.sbprintf(&b, "%d", item)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_session_set_model :: proc(s: ^Stream_Store, session_id, provider, model, thinking: string, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Session_Set_Model, target_id = session_id)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"session.set_model","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"provider":`)
+	write_json_string(&b, provider)
+	strings.write_string(&b, `,"model":`)
+	write_json_string(&b, model)
+	strings.write_string(&b, `,"thinking":`)
+	write_json_string(&b, thinking)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_session_compact :: proc(s: ^Stream_Store, session_id: string, instructions: string = "", allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Session_Compact, target_id = session_id)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"session.compact","params":{"session":`)
+	write_json_string(&b, session_id)
+	if len(strings.trim_space(instructions)) > 0 {
+		strings.write_string(&b, `,"instructions":`)
+		write_json_string(&b, instructions)
+	}
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
+build_call_sessions_rename :: proc(s: ^Stream_Store, session_id, title: string, allocator := context.allocator) -> string {
+	call_id := next_call_id(s, .Sessions_Rename, target_id = session_id)
+	defer delete(call_id)
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	strings.write_string(&b, `{"kind":"call","callId":`)
+	write_json_string(&b, call_id)
+	strings.write_string(&b, `,"method":"sessions.rename","params":{"session":`)
+	write_json_string(&b, session_id)
+	strings.write_string(&b, `,"title":`)
+	write_json_string(&b, title)
+	strings.write_string(&b, `}}`)
+	return strings.to_string(b)
+}
+
 build_page_navigate :: proc(entry: string, replace: bool = false, allocator := context.allocator) -> string {
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
@@ -3017,20 +3338,103 @@ parse_entry_obj :: proc(o: json.Object) -> Transcript_Entry {
 		thinking      = strings.clone(get_str(o, "thinking")),
 		tool_name     = strings.clone(get_str(o, "toolName")),
 		tool_status   = strings.clone(get_str(o, "toolStatus")),
+		author        = strings.clone(get_str(o, "author")),
 		created_at_ms = get_i64(o, "createdAt"),
 	}
 }
 
 @(private)
+parse_queued_input_obj :: proc(o: json.Object) -> Queued_Input {
+	return Queued_Input{
+		item   = get_i64(o, "item"),
+		mode   = strings.clone(get_str(o, "mode")),
+		text   = strings.clone(get_str(o, "text")),
+		author = strings.clone(get_str(o, "author")),
+		mine   = get_bool(o, "mine"),
+	}
+}
+
+@(private)
+apply_run_error_field :: proc(s: ^Stream_Store, o: json.Object) {
+	clear_transcript_run_error(s)
+	if rev, has_re := o["runError"]; has_re {
+		if reo, is_o := rev.(json.Object); is_o {
+			s.transcript_has_run_error = true
+			replace_str(&s.transcript_run_error.reason, get_str(reo, "reason"))
+			replace_str(&s.transcript_run_error.detail, get_str(reo, "detail"))
+		}
+	}
+}
+
+@(private)
 parse_inbox_obj :: proc(o: json.Object) -> Inbox_Item {
+	has_choices := false
+	choices: [dynamic]string
+	if chv, has_ch := o["choices"]; has_ch {
+		if arr, is_arr := chv.(json.Array); is_arr {
+			has_choices = true
+			for item in arr {
+				if sv, is_s := item.(json.String); is_s {
+					append(&choices, strings.clone(string(sv)))
+				}
+			}
+		}
+	}
+
+	has_expires_at := false
+	expires_at_ms: i64 = 0
+	if ev, has_e := o["expiresAt"]; has_e {
+		#partial switch n in ev {
+		case json.Integer:
+			has_expires_at = true
+			expires_at_ms = i64(n)
+		case json.Float:
+			has_expires_at = true
+			expires_at_ms = i64(n)
+		}
+	}
+
+	has_can_answer := false
+	can_answer := false
+	if cv, has_c := o["canAnswer"]; has_c {
+		if cb, is_b := cv.(json.Boolean); is_b {
+			has_can_answer = true
+			can_answer = bool(cb)
+		}
+	}
+
+	has_anchor := false
+	anchor: Inbox_Anchor
+	if av, has_a := o["anchor"]; has_a {
+		if ao, is_ao := av.(json.Object); is_ao {
+			has_anchor = true
+			anchor = Inbox_Anchor{
+				session      = strings.clone(get_str(ao, "session")),
+				conversation = strings.clone(get_str(ao, "conversation")),
+				entry_id     = strings.clone(get_str(ao, "entryId")),
+			}
+		}
+	}
+
 	return Inbox_Item{
-		id            = strings.clone(get_str(o, "id")),
-		session_id    = strings.clone(get_str(o, "sessionId")),
-		session_title = strings.clone(get_str(o, "sessionTitle")),
-		kind          = strings.clone(get_str(o, "kind")),
-		title         = strings.clone(get_str(o, "title")),
-		summary       = strings.clone(get_str(o, "summary")),
-		created_at_ms = get_i64(o, "createdAt"),
+		id             = strings.clone(get_str(o, "id")),
+		session_id     = strings.clone(get_str(o, "sessionId")),
+		session_title  = strings.clone(get_str(o, "sessionTitle")),
+		kind           = strings.clone(get_str(o, "kind")),
+		title          = strings.clone(get_str(o, "title")),
+		summary        = strings.clone(get_str(o, "summary")),
+		why            = strings.clone(get_str(o, "why")),
+		asker          = strings.clone(get_str(o, "asker")),
+		question       = strings.clone(get_str(o, "question")),
+		has_choices    = has_choices,
+		choices        = choices,
+		has_expires_at = has_expires_at,
+		expires_at_ms  = expires_at_ms,
+		has_can_answer = has_can_answer,
+		can_answer     = can_answer,
+		has_anchor     = has_anchor,
+		anchor         = anchor,
+		created_at_ms  = get_i64(o, "createdAt"),
 	}
 }
 
@@ -3043,6 +3447,8 @@ parse_inbox_history_obj :: proc(o: json.Object) -> Inbox_History_Item {
 		kind           = strings.clone(get_str(o, "kind")),
 		title          = strings.clone(get_str(o, "title")),
 		decision       = strings.clone(get_str(o, "decision")),
+		outcome        = strings.clone(get_str(o, "outcome")),
+		closed_why     = strings.clone(get_str(o, "closedWhy")),
 		resolved_at_ms = get_i64(o, "resolvedAt"),
 	}
 }
@@ -3217,12 +3623,14 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 	target_id: string,
 	send_seq: u64,
 	file_path: string,
+	item_id: i64,
 ) {
 	for i := 0; i < len(s.pending_calls); i += 1 {
 		if s.pending_calls[i].call_id == call_id {
 			kind = s.pending_calls[i].kind
 			target_is_new = s.pending_calls[i].target_is_new
 			send_seq = s.pending_calls[i].send_seq
+			item_id = s.pending_calls[i].item_id
 			if len(s.pending_calls[i].decision) > 0 {
 				decision = strings.clone(s.pending_calls[i].decision, context.temp_allocator)
 			}
@@ -3241,10 +3649,10 @@ pop_pending_call :: proc(s: ^Stream_Store, call_id: string) -> (
 			free_str(&s.pending_calls[i].file_path)
 			free_str(&s.pending_calls[i].target_id)
 			ordered_remove(&s.pending_calls, i)
-			return kind, decision, text, target_is_new, target_id, send_seq, file_path
+			return kind, decision, text, target_is_new, target_id, send_seq, file_path, item_id
 		}
 	}
-	return .Generic, "", "", false, "", 0, ""
+	return .Generic, "", "", false, "", 0, "", 0
 }
 
 @(private)
@@ -3263,6 +3671,47 @@ clear_sessions :: proc(s: ^Stream_Store) {
 clear_transcript :: proc(s: ^Stream_Store) {
 	for &e in s.transcript_entries do free_transcript_entry(&e)
 	clear(&s.transcript_entries)
+}
+
+@(private)
+clear_transcript_queue :: proc(s: ^Stream_Store) {
+	for &q in s.transcript_queue {
+		free_str(&q.mode)
+		free_str(&q.text)
+		free_str(&q.author)
+	}
+	clear(&s.transcript_queue)
+}
+
+@(private)
+clear_transcript_run_error :: proc(s: ^Stream_Store) {
+	s.transcript_has_run_error = false
+	free_str(&s.transcript_run_error.reason)
+	free_str(&s.transcript_run_error.detail)
+}
+
+@(private)
+clear_models_data :: proc(s: ^Stream_Store) {
+	s.models_state = .Normal
+	free_str(&s.models_error)
+	s.models_partial = false
+	s.models_current_known = false
+	s.models_has_current = false
+	free_str(&s.models_current.provider)
+	free_str(&s.models_current.model)
+	free_str(&s.models_current.thinking)
+	s.models_can_set = false
+	for &pr in s.models_providers {
+		free_str(&pr.provider)
+		free_str(&pr.name)
+		free_str(&pr.provider_name)
+		for &m in pr.models {
+			free_str(&m.model)
+			free_str(&m.name)
+		}
+		delete(pr.models)
+	}
+	clear(&s.models_providers)
 }
 
 @(private)
@@ -3337,10 +3786,13 @@ clear_session_info :: proc(s: ^Stream_Store) {
 	s.session_info.prompt_rev += 1
 	free_str(&s.session_info.overview.model)
 	free_str(&s.session_info.overview.thinking)
+	free_str(&s.session_info.overview.billing)
 	free_str(&s.session_info.overview.working_dir)
 	free_str(&s.session_info.overview.branch)
 	s.session_info.overview.tokens_used = 0
 	s.session_info.overview.tokens_limit = 0
+	s.session_info.overview.has_context_tokens = false
+	s.session_info.overview.context_tokens = 0
 	s.session_info.overview.cost_usd = 0
 	for &st in s.session_info.trace {
 		free_str(&st.id)
@@ -3420,6 +3872,7 @@ free_transcript_entry :: proc(e: ^Transcript_Entry) {
 	free_str(&e.thinking)
 	free_str(&e.tool_name)
 	free_str(&e.tool_status)
+	free_str(&e.author)
 }
 
 @(private)
@@ -3430,6 +3883,14 @@ free_inbox_item :: proc(it: ^Inbox_Item) {
 	free_str(&it.kind)
 	free_str(&it.title)
 	free_str(&it.summary)
+	free_str(&it.why)
+	free_str(&it.asker)
+	free_str(&it.question)
+	for &ch in it.choices do free_str(&ch)
+	delete(it.choices)
+	free_str(&it.anchor.session)
+	free_str(&it.anchor.conversation)
+	free_str(&it.anchor.entry_id)
 }
 
 @(private)
@@ -3440,6 +3901,8 @@ free_inbox_history_item :: proc(it: ^Inbox_History_Item) {
 	free_str(&it.kind)
 	free_str(&it.title)
 	free_str(&it.decision)
+	free_str(&it.outcome)
+	free_str(&it.closed_why)
 }
 
 @(private)

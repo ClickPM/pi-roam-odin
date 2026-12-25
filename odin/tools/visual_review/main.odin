@@ -301,8 +301,8 @@ feed_realistic_pi_data :: proc(v: ^pi.View, lang_pref: ui.Language_Pref) {
 	// 2. Sessions list with Chinese & English projects and rows (Pinned + Project folders + Archive)
 	send_stream_frame(v, `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"p_glass","name":"pi-roam-odin"},{"id":"p_render","name":"glass-renderer"}],"rows":[{"id":"ses_deploy","title":"Deploy fix & multi-pane audit","projectId":"p_glass","pinned":true,"run":"busy","updatedAt":1766563200000,"mainConversation":"conv_deploy"},{"id":"ses_blur","title":"WebGPU 毛玻璃双通道模糊调优","projectId":"p_render","pinned":true,"run":"idle","unread":true,"updatedAt":1766563080000,"mainConversation":"conv_blur"},{"id":"ses_cjk","title":"中英文混排字形图集与 IME 对齐","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":1766562360000,"mainConversation":"conv_cjk"},{"id":"ses_winui","title":"WinUI 3 SwapChainPanel Mica 透传","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":1766559600000,"mainConversation":"conv_winui"},{"id":"ses_macos","title":"AppKit CAMetalLayer 实时缩放同步","projectId":"p_render","pinned":false,"run":"idle","updatedAt":1766552400000,"mainConversation":"conv_macos"},{"id":"ses_old","title":"Legacy WebView2 bridge cleanup","projectId":"p_glass","archived":true,"run":"idle","updatedAt":1766390400000,"mainConversation":"conv_old"}]}}`)
 
-	// 3. Inbox waiting requests & history (§2.4, using real upstream kinds & millisecond timestamps)
-	send_stream_frame(v, `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":3,"waiting":[{"id":"inb_1","sessionId":"ses_blur","sessionTitle":"WebGPU 毛玻璃双通道模糊调优","kind":"pi.things.question","title":"是否在集显设备上启用全分辨率 2-Pass Separable Gaussian Blur？","summary":"4K 分辨率下 scissor 裁剪后实测仅增加 0.14 ms 帧耗，建议默认开启以保持 L3 浅色主题通透感。","createdAt":1766563200000},{"id":"inb_2","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.elevation","title":"Run production schema migration & drop legacy index shim?","summary":"Deploy pipeline is paused at step 3/5 waiting for approval before executing db_migrate --apply.","createdAt":1766563020000},{"id":"inb_3","sessionId":"ses_cjk","sessionTitle":"中英文混排字形图集与 IME 对齐","kind":"pi.things.elevation","title":"Enable 2x2 oversampled glyph rasterization for CJK <= 14dp?","summary":"Improves 9dp-12dp small label sharpness by ~40% with +1.8MB R8 atlas memory budget.","createdAt":1766562540000}],"history":[{"id":"inb_h1","sessionId":"ses_blur","sessionTitle":"WebGPU 毛玻璃双通道模糊调优","kind":"pi.things.elevation","title":"Lock Light backdrop_lift = 0.40 in design-tokens.json","decision":"approved","resolvedAt":1766559600000},{"id":"inb_h2","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.question","title":"Use 8dp / 200ms safe triangle grace window","decision":"rejected","resolvedAt":1766552400000}]}}`)
+	// 3. Inbox waiting requests & history (§2.4–§2.5, using real upstream kinds, outcomes & millisecond timestamps)
+	send_stream_frame(v, `{"kind":"snap","subId":"s2","topic":"inbox.list","data":{"unreadCount":3,"waiting":[{"id":"inb_1","sessionId":"ses_blur","sessionTitle":"WebGPU 毛玻璃双通道模糊调优","kind":"pi.things.question","title":"是否在集显设备上启用全分辨率 2-Pass Separable Gaussian Blur？","summary":"4K 分辨率下 scissor 裁剪后实测仅增加 0.14 ms 帧耗，建议默认开启以保持 L3 浅色主题通透感。","createdAt":1766563200000},{"id":"inb_2","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.elevation","title":"Run production schema migration & drop legacy index shim?","summary":"Deploy pipeline is paused at step 3/5 waiting for approval before executing db_migrate --apply.","createdAt":1766563020000},{"id":"inb_3","sessionId":"ses_cjk","sessionTitle":"中英文混排字形图集与 IME 对齐","kind":"pi.things.elevation","title":"Enable 2x2 oversampled glyph rasterization for CJK <= 14dp?","summary":"Improves 9dp-12dp small label sharpness by ~40% with +1.8MB R8 atlas memory budget.","createdAt":1766562540000}],"history":[{"id":"inb_h1","sessionId":"ses_blur","sessionTitle":"WebGPU 毛玻璃双通道模糊调优","kind":"pi.things.elevation","title":"Lock Light backdrop_lift = 0.40 in design-tokens.json","decision":"approved","outcome":"resolved","resolvedAt":1766559600000},{"id":"inb_h2","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.question","title":"Use 8dp / 200ms safe triangle grace window","decision":"rejected","outcome":"declined","resolvedAt":1766552400000},{"id":"inb_h3","sessionId":"ses_cjk","sessionTitle":"中英文混排字形图集与 IME 对齐","kind":"pi.things.question","title":"Which release branch should receive the font atlas patch?","outcome":"expired","resolvedAt":1766548800000},{"id":"inb_h4","sessionId":"ses_winui","sessionTitle":"WinUI 3 SwapChainPanel Mica 透传","kind":"pi.things.question","title":"Keep legacy acrylic fallback for Windows 10 builds?","outcome":"closed","closedWhy":"asker-gone","resolvedAt":1766545200000}]}}`)
 
 	// 4. Transcript snapshot + streaming ops
 	tr_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Transcript_Entries))
@@ -1440,7 +1440,52 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && len(view.store.session_info.tasks) == 2 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 37/37] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 37/39] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 38. 38-s3-inbox-history-expired-dark (S3-3 Q4: Inbox History Expired state, Dark)
+	// =========================================================================
+	{
+		// Clear the synthetic Inbox_List error left by Scene 21 so Scenes 38-39 show clean Ready history.
+		view.store.topics[.Inbox_List].status = .Ready
+		view.store.topics[.Inbox_List].has_snap = true
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = true
+		ui.shell_set_inbox_selected_id(&view.shell, "inb_h3")
+		view.dirty = true
+
+		base := "38-s3-inbox-history-expired-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 38.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.store.route_kind == .Inbox && view.shell.inbox_history_tab && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 38/39] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 39. 39-s3-inbox-history-closed-light (S3-3 Q4: Inbox History Closed + closedWhy, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = true
+		ui.shell_set_inbox_selected_id(&view.shell, "inb_h4")
+		view.dirty = true
+
+		base := "39-s3-inbox-history-closed-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 39.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.route_kind == .Inbox && view.shell.inbox_history_tab && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 39/39] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

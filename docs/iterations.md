@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）与 S2 收尾（N1–N8）的代码已完成。S1 与 S2 仅差真机与真实服务端验收。S3-2（插件）已完成，S3-3 进行中。
-> **基线**：代码基于 `5525dc0`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）与 S3-3（R1–R3、Q1–Q4）的代码已完成。S1 与 S2 仅差真机验收；S3 仅差 Windows 构建、真机与 1.10.0 包回归验收。
+> **基线**：代码基于 `df6c1e5`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -97,15 +97,15 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-24，S2 收尾） |
+| 检查 | 结果（2026-12-25，S3-3） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
-| Odin 单测 | 96 / 96（S2 收尾新增 5 项：两个平台的真实键码、停用确认框、设置与 Account 弹窗下面的页面、刷新与重连保留内容、Session Info 全部状态），`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过，同一份测试程序连跑 12 次无偶发失败 |
-| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 34 / 34（23 项服务端/适配器/fixture + 11 项页面，覆盖 19 份跨端共享 fixture，含 L2/L3/L7/M1 协议扩展、Apply 结果未知及引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
+| Odin 单测 | 100 / 100（S3-3 新增 4 项：Q1 S3 共享 fixture 与缺省/零值语义、Q2 四个新方法请求构造与事件、Q3 `models.list` 订阅推导与生命周期、Q4 Inbox 历史过期/关闭/关闭原因与无障碍），`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
+| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 47 / 47（36 项服务端/适配器/fixture/真实 Pi + 11 项页面，覆盖 23 份跨端共享 fixture，含 8 项真实 Pi 测试与 R1/R2/R3 并发时序、参数边界、队列/失败差量及引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（13 suites，链接当日重编的静态库） |
-| `visual-review` | 74 / 74 帧通过（en / zh-Hans 各 37 帧，新增 18 帧覆盖 Home 实况、Settings Providers、Plugins 所有者/非所有者、Account Preferences、Session Info 四个标签，深浅色与中英文均已逐张核验） |
-| CI（`.github/workflows/ci.yml`） | `a0c239e`（S2 收尾）：Windows（Odin 96 / 96，宿主 `PiRemastered.Tests` 9 / 9）、插件、零分叉通过。macOS 没有分到 runner，任务被取消，所以整次运行显示失败；改在 Devin Cloud 上验证同一提交，6 步全部通过（Odin 96 / 96、`swift test` 63 / 63、`visual-review` 74 / 74，无跳过） |
-| 真机界面操作与真实服务端 | 未验证（Windows 与 macOS 的真机交互、真实 Pi 服务端联调） |
+| `visual-review` | 78 / 78 帧通过（en / zh-Hans 各 39 帧，新增 4 帧覆盖 Inbox 历史已过期深色与已关闭+关闭原因浅色，深浅色与中英文均已逐张核验） |
+| CI（`.github/workflows/ci.yml`） | `df6c1e5`（S3-2）：Windows、插件（含真实 Pi 测试）、零分叉通过；macOS 在排队。S3-3 的 Windows 构建与测试等本次提交的 CI |
+| 真机界面操作、Windows 与 1.10.0 包回归 | 未验证（Windows 构建与宿主测试、Windows/macOS 真机交互、S3-3 改动在 1.10.0 包上的回归） |
 
 **macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通全部步骤。每次会话要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，用 `DEVELOPER_DIR` 指向 `/Applications` 里的 Xcode 27。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
 
@@ -657,30 +657,30 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 审查 S3-2 时发现 R1–R3，与 Q1–Q4 一起做。先做 R1、R2，再做 Q1 → Q4。
 
-- [ ] **R1 旧的读取结果会覆盖新的**（读代码发现）— `plugin/stream.ts`
+- [x] **R1 旧的读取结果会覆盖新的**（读代码发现）— `plugin/stream.ts`
   - 现状：读模型列表最多等 5 秒（`readOfferedModels`）。`session.info` 的 `refreshModelFacts`、`models.list` 的 `refreshRows`、`settings.overview` 的 `refreshProviderModelCounts` 都可能同时跑两次，先发出的后返回时，会用旧模型的上下文窗口、计费方式或列表盖掉新的。
   - 每处只采用最后一次发起的读取。切换模型后，新值读到之前省略 `tokensLimit` 与 `billing`，不能把上一个模型的数字配给新模型。
-- [ ] **R2 Session Info 首屏最多晚 5 秒**（读代码发现，S3-2 引入）— `plugin/stream.ts`
+- [x] **R2 Session Info 首屏最多晚 5 秒**（读代码发现，S3-2 引入）— `plugin/stream.ts`
   - 现状：首个 `snap` 等 `refreshModelFacts` 完成才发。Provider 读得慢时整个面板一直是"加载中"。
   - 首个 `snap` 不等模型信息，读到后用 `replace_session_info` 补上。`models.list` 保持 `protocol.md` 写的"最多等 5 秒"。
-- [ ] **R3 插件侧补测试** — `plugin/test/`
+- [x] **R3 插件侧补测试** — `plugin/test/`
   - 四个新方法的参数校验，边界值包括 `item: 0`、负数、小数，`title` 200 与 201 个字符，空白 `instructions`，不认识的 `thinking`。
   - `set_queue` 与 `runError` 的差量：增加、删除、内容不变时不发；送达时先 `upsert_entry`，后 `set_queue`；运行恢复后的 `set_run` 不带 `runError`。
   - `models.list` 与四个新方法的引用释放：成功、被拒绝、订阅中途取消、`complete` 一直为 `false`。
   - R1、R2 各一个能在修复前失败的测试。
-- [ ] **Q1 解析与存储** — `proto/stream.odin`
+- [x] **Q1 解析与存储** — `proto/stream.odin`
   - `protocol.md` §2.5 的全部字段与两个新 op：`models.list` 的 `snap` 与 `replace_models`、`transcript.entries` 的 `queue` / `set_queue` / `runError` / `author`、`inbox.list` 与 `session.info` 的新字段、`hello` 的 `userName`。
   - 缺省就是"没有"：`snap` 不带 `queue` 等于空列表，`set_run` 不带 `runError` 等于清除，`replace_models` 不带 `state`、`partial` 等于清除。`contextTokens` 省略与 `0` 要能区分，`current: null` 与读不到要能区分，`canAnswer` 省略与 `false` 要能区分。
   - 不认识的 `thinking`、`outcome`、`closedWhy`、`reason`、`billing` 原样保留，不归到默认值。
   - 换会话时清空排队消息、失败原因与模型列表；断线与同参数重订时保留（沿用 N3 的规则）。
-- [ ] **Q2 请求构造** — `proto/stream.odin`
+- [x] **Q2 请求构造** — `proto/stream.odin`
   - `transcript.withdraw`、`session.set_model`、`session.compact`、`sessions.rename` 与 `models.list` 的订阅帧。文字按 JSON 转义，`instructions` 为空时不发该字段。
   - 四个方法各有自己的 `Pending_Call_Kind`，记下目标会话；`transcript.withdraw` 还要记下 `item`。成功与失败的事件都带上类型、会话与原因；撤回成功时带回 `result` 与 `text`。
   - 结果只表示服务端已接受，不直接改 store：队列、模型与标题都等对应 topic 的推送。
   - 本轮不加按钮、菜单或快捷键。
-- [ ] **Q3 订阅推导** — `subscriptions.odin`
+- [x] **Q3 订阅推导** — `subscriptions.odin`
   - `models.list` 在 Coding 画面有当前会话时需要，参数是会话；加入 `ALL_TOPICS`，**不加入** `ENABLED_TOPICS`，等 S4-A 的菜单接上再开。测试覆盖：默认不发送、打开后换会话重订、离开后退订。
-- [ ] **Q4 历史里的过期与关闭** — `board_inbox.odin`、`i18n-tokens.json`
+- [x] **Q4 历史里的过期与关闭** — `board_inbox.odin`、`i18n-tokens.json`
   - 有 `outcome` 时以它为准：`expired` 显示"已过期"，`closed` 显示"已关闭"，都用中性颜色，不出现"已批准""已答复"或"已拒绝"。详情里写明关闭原因（`withdrawn`、`asker-gone`、`place-gone`），不认识的原因不显示。
   - 没有 `outcome`（旧插件）时沿用 `decision`。两者都没有或 `outcome` 不认识时只显示中性的原值，不猜结果。
   - 列表行与详情共用一个判断过程，无障碍标签同步。截图增加过期与关闭两种状态，中英文各一套。

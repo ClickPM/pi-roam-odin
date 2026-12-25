@@ -462,10 +462,48 @@ build_inbox_waiting_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 }
 
 @(private)
+inbox_history_status_info :: proc(sh: ^Shell, item: proto.Inbox_History_Item, is_question: bool) -> (label: string, tone: Pill_Tone) {
+	if len(item.outcome) > 0 {
+		switch item.outcome {
+		case "resolved":
+			return is_question ? shell_tr(sh, .Inbox_Status_Answered) : shell_tr(sh, .Inbox_Status_Approved), .Green
+		case "declined":
+			return shell_tr(sh, .Inbox_Declined), .Neutral
+		case "expired":
+			return shell_tr(sh, .Inbox_Status_Expired), .Neutral
+		case "closed":
+			return shell_tr(sh, .Inbox_Status_Closed), .Neutral
+		case:
+			// Unknown outcome: keep raw value in neutral tone without guessing.
+			return item.outcome, .Neutral
+		}
+	}
+	// Legacy plugin without `outcome`: fall back to `decision`.
+	switch item.decision {
+	case "approved":
+		return is_question ? shell_tr(sh, .Inbox_Status_Answered) : shell_tr(sh, .Inbox_Status_Approved), .Green
+	case "rejected":
+		return shell_tr(sh, .Inbox_Declined), .Neutral
+	case:
+		// Neither outcome nor known decision: keep raw value (or empty) in neutral tone without guessing.
+		return item.decision, .Neutral
+	}
+}
+
+@(private)
+inbox_closed_why_label :: proc(sh: ^Shell, closed_why: string) -> string {
+	switch closed_why {
+	case "withdrawn":  return shell_tr(sh, .Inbox_Status_Withdrawn)
+	case "asker-gone": return shell_tr(sh, .Inbox_Closed_Why_Asker_Gone)
+	case "place-gone": return shell_tr(sh, .Inbox_Closed_Why_Place_Gone)
+	}
+	return ""
+}
+
+@(private)
 build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_History_Item) {
 	kind_lbl, _, is_question := inbox_kind_info(sh, item.kind)
-	is_approved := item.decision == "approved"
-	dec_lbl := is_approved ? (is_question ? shell_tr(sh, .Inbox_Status_Answered) : shell_tr(sh, .Inbox_Status_Approved)) : shell_tr(sh, .Inbox_Declined)
+	status_lbl, status_tone := inbox_history_status_info(sh, item, is_question)
 
 	// Pill Status Row
 	prow := ui_make_box_s(&sh.ui, "##inb_hpills", {})
@@ -475,7 +513,11 @@ build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 	prow.style.gap = 8.0
 	ui_push_parent(&sh.ui, prow)
 	_ = ui_pill_badge(&sh.ui, &sh.theme, "##inb_hpkind", kind_lbl, .Neutral)
-	_ = ui_pill_badge(&sh.ui, &sh.theme, "##inb_hpstat", dec_lbl, is_approved ? .Green : .Neutral)
+	if len(status_lbl) > 0 {
+		stat_pill := ui_pill_badge(&sh.ui, &sh.theme, "##inb_hpstat", status_lbl, status_tone)
+		stat_pill.role = .Status
+		stat_pill.aria.label = ui_frame_string(&sh.ui, status_lbl)
+	}
 	ui_pop_parent(&sh.ui)
 
 	if len(item.title) > 0 {
@@ -503,12 +545,25 @@ build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 		}
 		if len(det_ts) > 0 {
 			tm := ui_make_box_s(&sh.ui, "##inb_hdet_ts", {.Draw_Text, .No_Touchy})
-			tm.text = ui_frame_string(&sh.ui, det_ts)
+			ts_lbl := shell_tr_fmt(sh, .Inbox_Closed_At, {{key = "time", value = det_ts}})
+			tm.text = ui_frame_string(&sh.ui, ts_lbl)
 			tm.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
 			tm.style.font = {size_dp = 10.5}
 			tm.style.text_color = sh.theme.text_muted_color
 		}
 		ui_pop_parent(&sh.ui)
+	}
+
+	if item.outcome == "closed" {
+		if why_lbl := inbox_closed_why_label(sh, item.closed_why); len(why_lbl) > 0 {
+			wl := ui_make_box_s(&sh.ui, "##inb_hdet_why", {.Draw_Text, .Text_Wrap, .No_Touchy})
+			wl.role = .Status
+			wl.text = ui_frame_string(&sh.ui, why_lbl)
+			wl.aria.label = ui_frame_string(&sh.ui, why_lbl)
+			wl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+			wl.style.font = {size_dp = 12.0}
+			wl.style.text_color = sh.theme.text_muted_color
+		}
 	}
 
 	if len(item.session_id) > 0 && len(item.session_title) > 0 {
@@ -700,7 +755,23 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 
 @(private)
 build_inbox_history_row :: proc(sh: ^Shell, item: proto.Inbox_History_Item, idx: int, selected: bool) {
+	kind_lbl, kind_ic, is_question := inbox_kind_info(sh, item.kind)
+	status_lbl, status_tone := inbox_history_status_info(sh, item, is_question)
+	row_ts := shell_format_time(sh, item.resolved_at_ms)
+
 	card := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##inb_hrow_%s_%d", item.id, idx)
+	card.role = .Option
+	card.aria.selected = selected
+	if len(item.title) > 0 && len(status_lbl) > 0 {
+		card.aria.label = ui_frame_string(&sh.ui, shell_tr_fmt(sh, .Inbox_History_Row_A11y, {
+			{key = "title", value = item.title},
+			{key = "status", value = status_lbl},
+		}))
+	} else if len(item.title) > 0 {
+		card.aria.label = ui_frame_string(&sh.ui, item.title)
+	} else if len(status_lbl) > 0 {
+		card.aria.label = ui_frame_string(&sh.ui, status_lbl)
+	}
 	card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	card.style.direction = .Y
 	card.style.padding = {12.0, 10.0, 12.0, 10.0}
@@ -714,9 +785,6 @@ build_inbox_history_row :: proc(sh: ^Shell, item: proto.Inbox_History_Item, idx:
 		sh.effects.dirty = true
 	}
 	ui_push_parent(&sh.ui, card)
-
-	kind_lbl, kind_ic, is_question := inbox_kind_info(sh, item.kind)
-	row_ts := shell_format_time(sh, item.resolved_at_ms)
 
 	m := ui_make_box_f(&sh.ui, {}, "##inb_hm_%d", idx)
 	m.style.size = {ui_pct(1.0, 0.0), ui_px(18.0)}
@@ -760,8 +828,8 @@ build_inbox_history_row :: proc(sh: ^Shell, item: proto.Inbox_History_Item, idx:
 		t.style.text_color = sh.theme.text_color
 	}
 
-	is_approved := item.decision == "approved"
-	dec_lbl := is_approved ? (is_question ? shell_tr(sh, .Inbox_Status_Answered) : shell_tr(sh, .Inbox_Status_Approved)) : shell_tr(sh, .Inbox_Declined)
-	_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_hp_%d", idx), dec_lbl, is_approved ? .Green : .Neutral)
+	if len(status_lbl) > 0 {
+		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_hp_%d", idx), status_lbl, status_tone)
+	}
 	ui_pop_parent(&sh.ui)
 }

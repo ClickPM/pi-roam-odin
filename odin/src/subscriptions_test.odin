@@ -92,7 +92,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			diff_path       = "src/main.odin",
 			diff_commit     = "abc123",
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 			expected_conv   = "conv_1",
 		},
@@ -111,7 +111,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			right_tab       = .Files,
 			files_path      = "odin/src",
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 		// Row 4: Coding + Terminals visible -> terminals.list
@@ -128,7 +128,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 		// Row 5: Coding + Session_Info visible -> session.info
@@ -145,7 +145,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Session_Info,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Session_Info, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Session_Info, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 		// Row 6: Zoomed left (Chat) hides right Changes pane -> NO git.status / git.diff!
@@ -163,7 +163,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 		// Row 7: Zoomed right (Files) shows Files -> files.tree wanted!
@@ -181,7 +181,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Files,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Files_Tree, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 		// Row 8: Narrow 800dp window focused on left Chat -> right Terminals hidden!
@@ -198,7 +198,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 		// Row 9: Narrow 800dp window focused on right Terminals -> terminals.list wanted!
@@ -215,7 +215,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Terminals,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Terminals_List, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 		// Row 10: Home route -> home.overview + settings.overview (and transcript still kept when active_session set)
@@ -247,7 +247,7 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			left_tab        = .Chat,
 			right_tab       = .Changes,
 			enabled         = ALL_TOPICS,
-			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Settings_Overview, .Preferences},
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Git_Status, .Git_Diff, .Settings_Overview, .Preferences, .Models_List},
 			expected_ws     = "ws_root",
 		},
 		// Row 12: Plugins_Page -> settings.overview
@@ -280,6 +280,22 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 			right_tab       = .Session_Info,
 			enabled         = ENABLED_TOPICS,
 			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Home_Overview, .Settings_Overview, .Preferences},
+			expected_ws     = "ws_root",
+		},
+		// Row 14: Q3 ENABLED_TOPICS keeps models.list disabled by default on Coding_Session
+		{
+			name            = "q3_enabled_default_omits_models_list",
+			connected       = true,
+			hello_valid     = true,
+			root_workspace  = "ws_root",
+			route_kind      = .Coding_Session,
+			active_session  = "ses_1",
+			split_count     = 1,
+			win_w           = 1440,
+			left_tab        = .Chat,
+			right_tab       = .Changes,
+			enabled         = ENABLED_TOPICS,
+			expected_topics = {.Sessions_List, .Inbox_List, .Transcript_Entries, .Preferences},
 			expected_ws     = "ws_root",
 		},
 	}
@@ -345,6 +361,9 @@ test_e7_derive_desired_subscriptions_table :: proc(t: ^testing.T) {
 		}
 		if .Git_Diff in tc.expected_topics {
 			testing.expectf(t, got[.Git_Diff].params.session == tc.active_session && got[.Git_Diff].params.path == tc.diff_path && got[.Git_Diff].params.commit == tc.diff_commit && got[.Git_Diff].params.scope == .Uncommitted, "case %s: git.diff params mismatch", tc.name)
+		}
+		if .Models_List in tc.expected_topics {
+			testing.expectf(t, got[.Models_List].params.session == tc.active_session, "case %s: models.list session mismatch", tc.name)
 		}
 	}
 
@@ -966,4 +985,117 @@ test_m2_s2d_subscriptions_and_account_modal_stability :: proc(t: ^testing.T) {
 	testing.expect(t, !view.subs.active[.Session_Info].subscribed, "hiding Session_Info pane must unsub session.info")
 	testing.expect(t, view.subs.active[.Files_Tree].subscribed, "showing Files pane must subscribe files.tree")
 	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell), "coding_files")
+}
+
+@(test)
+test_q3_models_list_subscription_lifecycle :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1440, height = 900, scale = 1.0}
+	view := view_create(eng, desc)
+	defer view_destroy(view)
+
+	srv: Sim_Server
+	defer sim_server_destroy(&srv)
+
+	drain :: proc(t: ^testing.T, mock: ^Mock_Host_State, srv: ^Sim_Server) -> int {
+		n := len(mock.transport_sends)
+		sim_server_apply_frames(t, srv, mock.transport_sends[:], true)
+		for f in mock.transport_sends {
+			delete(f)
+		}
+		clear(&mock.transport_sends)
+		return n
+	}
+
+	pi_odin_view_transport_open(view)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.x","rootWorkspace":"ws_root","userName":"Ann"}`
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	_ = drain(t, &mock, &srv)
+
+	sess_sub := proto.store_topic_sub_id(&view.store, .Sessions_List)
+	snap_s := strings.concatenate({
+		`{"kind":"snap","subId":"`, sess_sub, `","topic":"sessions.list","data":{"projects":[],"rows":[`,
+		`{"id":"ses_1","title":"S1","run":"idle","updatedAt":1766563300000,"mainConversation":"1"},`,
+		`{"id":"ses_2","title":"S2","run":"idle","updatedAt":1766563400000,"mainConversation":"1"}`,
+		`]}}`,
+	})
+	defer delete(snap_s)
+	pi_odin_view_transport_recv(view, raw_data(snap_s), c.size_t(len(snap_s)), true)
+	_ = drain(t, &mock, &srv)
+
+	// 1. Default ENABLED_TOPICS must NOT subscribe models.list even on an active Coding session!
+	r_s1 := `{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(r_s1))
+	_ = drain(t, &mock, &srv)
+	testing.expect(t, !(.Models_List in ENABLED_TOPICS), "models.list must remain disabled in ENABLED_TOPICS")
+	testing.expect(t, .Models_List in ALL_TOPICS, "models.list must be included in ALL_TOPICS")
+	testing.expect(t, !view.subs.active[.Models_List].subscribed, "default config must not send models.list sub")
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, view.subs.enabled), "default_disabled")
+
+	// 2. Enable models.list -> subscribes for ses_1.
+	view.subs.enabled += {.Models_List}
+	sync_subscriptions(view)
+	_ = drain(t, &mock, &srv)
+	testing.expect(t, view.subs.active[.Models_List].subscribed, "enabled models.list must subscribe on active Coding session")
+	testing.expect_value(t, view.subs.active[.Models_List].params.session, "ses_1")
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, view.subs.enabled), "enabled_ses_1")
+
+	sub1 := strings.clone(proto.store_topic_sub_id(&view.store, .Models_List))
+	defer delete(sub1)
+	m_snap1 := strings.concatenate({
+		`{"kind":"snap","subId":"`, sub1, `","topic":"models.list","data":{"session":"ses_1","current":{"provider":"p1","model":"m1","thinking":"high"},"canSet":true,"providers":[{"provider":"p1","name":"P1","providerName":"P1","models":[{"model":"m1","name":"M1","reasoning":true,"contextWindow":128000}]}]}}`,
+	})
+	defer delete(m_snap1)
+	pi_odin_view_transport_recv(view, raw_data(m_snap1), c.size_t(len(m_snap1)), true)
+	testing.expect_value(t, len(view.store.models_providers), 1)
+	testing.expect_value(t, view.store.models_current.model, "m1")
+
+	// 3. Switch to ses_2 -> unsubs ses_1 models.list, clears old models data, and subscribes for ses_2.
+	r_s2 := `{"type":"route","entry":"/at/w/ses_2?app=pi.coding.app"}`
+	pi_odin_view_page_message(view, string_to_str(r_s2))
+	_ = drain(t, &mock, &srv)
+	testing.expect(t, view.subs.active[.Models_List].subscribed, "models.list must resubscribe on ses_2")
+	testing.expect_value(t, view.subs.active[.Models_List].params.session, "ses_2")
+	testing.expect_value(t, len(view.store.models_providers), 0)
+	testing.expect(t, !view.store.models_current_known, "switching sessions must clear prior models_current")
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, view.subs.enabled), "switched_ses_2")
+
+	// Stale snap on old sub1 must be ignored.
+	pi_odin_view_transport_recv(view, raw_data(m_snap1), c.size_t(len(m_snap1)), true)
+	testing.expect_value(t, len(view.store.models_providers), 0)
+
+	// 4. Populate ses_2 models, then disconnect & reconnect -> preserved across disconnect & same-param resub.
+	sub2 := strings.clone(proto.store_topic_sub_id(&view.store, .Models_List))
+	defer delete(sub2)
+	m_snap2 := strings.concatenate({
+		`{"kind":"snap","subId":"`, sub2, `","topic":"models.list","data":{"session":"ses_2","current":{"provider":"p2","model":"m2","thinking":"low"},"canSet":false,"providers":[{"provider":"p2","name":"P2","providerName":"P2","models":[{"model":"m2","name":"M2","reasoning":false,"contextWindow":64000}]}]}}`,
+	})
+	defer delete(m_snap2)
+	pi_odin_view_transport_recv(view, raw_data(m_snap2), c.size_t(len(m_snap2)), true)
+	testing.expect_value(t, view.store.models_current.model, "m2")
+
+	pi_odin_view_transport_closed(view, 1006)
+	sim_server_destroy(&srv)
+	srv = {}
+	testing.expect_value(t, len(view.store.models_providers), 1)
+	testing.expect_value(t, view.store.models_current.model, "m2")
+	pi_odin_view_transport_open(view)
+	pi_odin_view_transport_recv(view, raw_data(hello), c.size_t(len(hello)), true)
+	_ = drain(t, &mock, &srv)
+	testing.expect_value(t, len(view.store.models_providers), 1)
+	testing.expect_value(t, view.store.models_current.model, "m2")
+	testing.expect(t, view.subs.active[.Models_List].subscribed, "reconnect must resubscribe models.list")
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, view.subs.enabled), "reconnected_ses_2")
+
+	// 5. Leave Coding (navigate to Home) -> unsubs models.list.
+	r_home := `{"type":"route","entry":"/?app=pi.home.app"}`
+	pi_odin_view_page_message(view, string_to_str(r_home))
+	_ = drain(t, &mock, &srv)
+	testing.expect(t, !view.subs.active[.Models_List].subscribed, "leaving Coding must unsub models.list")
+	sim_server_expect_matches_desired(t, &srv, derive_desired_subscriptions(&view.store, &view.shell, view.subs.enabled), "left_coding")
 }

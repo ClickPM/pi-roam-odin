@@ -1220,7 +1220,7 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 		assert.deepEqual(setSnap, readFixtureFrame<"settings.overview">("settings.overview.plugins.json").data);
 		void setOps;
 
-		// 3. session.info normal
+		// 3. session.info normal (R2: initial snap does not wait on model facts; tokensLimit/billing arrive via replace_session_info)
 		let sinfoSnap: SessionInfoSnap | undefined;
 		const unsubSinfo = await backend.subscribe(
 			"s10",
@@ -1230,11 +1230,25 @@ describe("Cross-end shared stream fixtures (S1-B5)", () => {
 				emitSnap: (d) => {
 					sinfoSnap = d;
 				},
-				emitOps: () => {},
+				emitOps: (ops) => {
+					for (const op of ops) {
+						if (op.op === "replace_session_info") {
+							sinfoSnap = {
+								session: "ses_alpha_1",
+								...(op.state !== undefined ? { state: op.state } : {}),
+								overview: op.overview,
+								trace: op.trace,
+								...(op.prompt !== undefined ? { prompt: op.prompt } : {}),
+								tasks: op.tasks,
+							};
+						}
+					}
+				},
 				emitError: () => {},
 			},
 			abort.signal,
 		);
+		await new Promise((r) => setTimeout(r, 15));
 		unsubSinfo();
 		assert.deepEqual(sinfoSnap, readFixtureFrame<"session.info">("session.info.json").data);
 

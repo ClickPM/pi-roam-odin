@@ -240,6 +240,137 @@ describe("parseClientFrame", () => {
 			assert.equal(badMethod.error.callId, "c_bad");
 		}
 	});
+
+	it("R3: validates models.list and the four S3 call methods with boundary values", () => {
+		assert.equal(
+			parseClientFrame(
+				JSON.stringify({ kind: "sub", subId: "sm1", topic: "models.list", params: { session: "s1" } }),
+			).ok,
+			true,
+		);
+		const badModelsSub = parseClientFrame(
+			JSON.stringify({ kind: "sub", subId: "sm_bad", topic: "models.list", params: {} }),
+		);
+		assert.equal(badModelsSub.ok, false);
+		if (!badModelsSub.ok) {
+			assert.equal(badModelsSub.error.code, "invalid_params");
+			assert.equal(badModelsSub.error.subId, "sm_bad");
+		}
+
+		// transcript.withdraw: item=0 is accepted as non-negative integer; negative, fractional, and non-number are rejected.
+		const withdrawZero = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "cw0",
+				method: "transcript.withdraw",
+				params: { session: "s1", item: 0 },
+			}),
+		);
+		assert.equal(withdrawZero.ok, true);
+		if (withdrawZero.ok && withdrawZero.frame.kind === "call") {
+			assert.deepEqual(withdrawZero.frame.params, { session: "s1", item: 0 });
+		}
+		for (const badItem of [-1, 1.5, Number.NaN, "1", null]) {
+			const res = parseClientFrame(
+				JSON.stringify({
+					kind: "call",
+					callId: "cw_bad",
+					method: "transcript.withdraw",
+					params: { session: "s1", item: badItem },
+				}),
+			);
+			assert.equal(res.ok, false, `Expected invalid_params for withdraw item=${String(badItem)}`);
+			if (!res.ok) assert.equal(res.error.code, "invalid_params");
+		}
+
+		// session.set_model: accepts all 7 thinking levels, rejects unknown thinking or missing fields.
+		for (const thinking of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+			const ok = parseClientFrame(
+				JSON.stringify({
+					kind: "call",
+					callId: `cm_${thinking}`,
+					method: "session.set_model",
+					params: { session: "s1", provider: "prov_1", model: "m1", thinking },
+				}),
+			);
+			assert.equal(ok.ok, true, `Expected valid thinking=${thinking}`);
+		}
+		for (const badParams of [
+			{ session: "s1", provider: "prov_1", model: "m1", thinking: "ultra" },
+			{ session: "s1", provider: "prov_1", model: "m1", thinking: "" },
+			{ session: "s1", provider: "", model: "m1", thinking: "low" },
+			{ session: "s1", provider: "prov_1", model: "", thinking: "low" },
+			{ provider: "prov_1", model: "m1", thinking: "low" },
+		]) {
+			const res = parseClientFrame(
+				JSON.stringify({ kind: "call", callId: "cm_bad", method: "session.set_model", params: badParams }),
+			);
+			assert.equal(res.ok, false);
+			if (!res.ok) assert.equal(res.error.code, "invalid_params");
+		}
+
+		// session.compact: whitespace-only instructions normalize to omitted; non-string fails.
+		const compactBlank = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "cc_blank",
+				method: "session.compact",
+				params: { session: "s1", instructions: "   \t\n  " },
+			}),
+		);
+		assert.equal(compactBlank.ok, true);
+		if (compactBlank.ok && compactBlank.frame.kind === "call") {
+			assert.deepEqual(compactBlank.frame.params, { session: "s1" });
+			assert.equal("instructions" in compactBlank.frame.params, false);
+		}
+		const compactText = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "cc_ok",
+				method: "session.compact",
+				params: { session: "s1", instructions: "Keep decisions" },
+			}),
+		);
+		assert.equal(compactText.ok, true);
+		if (compactText.ok && compactText.frame.kind === "call") {
+			assert.deepEqual(compactText.frame.params, { session: "s1", instructions: "Keep decisions" });
+		}
+		const compactBad = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "cc_bad",
+				method: "session.compact",
+				params: { session: "s1", instructions: 42 },
+			}),
+		);
+		assert.equal(compactBad.ok, false);
+
+		// sessions.rename: 200-char title passes (and trims whitespace), 201-char and blank fail.
+		const rename200 = parseClientFrame(
+			JSON.stringify({
+				kind: "call",
+				callId: "cr_200",
+				method: "sessions.rename",
+				params: { session: "s1", title: `  ${"a".repeat(200)}  ` },
+			}),
+		);
+		assert.equal(rename200.ok, true);
+		if (rename200.ok && rename200.frame.kind === "call") {
+			assert.deepEqual(rename200.frame.params, { session: "s1", title: "a".repeat(200) });
+		}
+		for (const badTitle of ["a".repeat(201), "   ", "", 123]) {
+			const res = parseClientFrame(
+				JSON.stringify({
+					kind: "call",
+					callId: "cr_bad",
+					method: "sessions.rename",
+					params: { session: "s1", title: badTitle },
+				}),
+			);
+			assert.equal(res.ok, false, `Expected invalid_params for rename title length=${String(badTitle).length}`);
+			if (!res.ok) assert.equal(res.error.code, "invalid_params");
+		}
+	});
 });
 
 describe("handleOdinStream", () => {
@@ -517,6 +648,64 @@ describe("Incremental snapshot & transcript streaming diffs", () => {
 			{ op: "set_run", run: "idle" },
 			{ op: "append_text", entryId: "msg_2000", delta: ", Odin!" },
 		]);
+	});
+
+	it("R3: diffs set_queue additions/removals/no-op/delivery order and runError set/clear transitions", () => {
+		const base = {
+			session: "ses_1",
+			conversation: "1",
+			run: "busy" as const,
+			entries: [{ id: "e1", role: "user" as const, text: "Start", author: "Ann", createdAt: 1000 }],
+		};
+
+		// 1. Add queued item -> emits set_queue.
+		const withOne = {
+			...base,
+			queue: [{ item: 1, mode: "follow-up" as const, text: "Next", author: "Ann", mine: true }],
+		};
+		assert.deepEqual(diffTranscriptSnapshot(base, withOne), [
+			{ op: "set_queue", queue: [{ item: 1, mode: "follow-up", text: "Next", author: "Ann", mine: true }] },
+		]);
+
+		// 2. Identical queue -> emits nothing.
+		assert.deepEqual(diffTranscriptSnapshot(withOne, { ...withOne, queue: [{ ...withOne.queue[0]! }] }), []);
+
+		// 3. Remove queued item -> emits empty set_queue.
+		assert.deepEqual(diffTranscriptSnapshot(withOne, base), [{ op: "set_queue", queue: [] }]);
+
+		// 4. Delivered in same frame -> upsert_entry strictly BEFORE set_queue.
+		const delivered = {
+			...base,
+			entries: [...base.entries, { id: "e2", role: "user" as const, text: "Next", author: "Ann", createdAt: 2000 }],
+			queue: [],
+		};
+		const deliveredOps = diffTranscriptSnapshot(withOne, delivered);
+		assert.deepEqual(
+			deliveredOps.map((op) => op.op),
+			["upsert_entry", "set_queue"],
+		);
+
+		// 5. Run fails with runError -> set_run carries runError; unchanged emits nothing; recovery omits runError.
+		const failed = {
+			...base,
+			run: "failed" as const,
+			runError: { reason: "no_model", detail: "No model is configured" },
+		};
+		assert.deepEqual(diffTranscriptSnapshot(base, failed), [
+			{ op: "set_run", run: "failed", runError: { reason: "no_model", detail: "No model is configured" } },
+		]);
+		assert.deepEqual(
+			diffTranscriptSnapshot(failed, {
+				...failed,
+				runError: { reason: "no_model", detail: "No model is configured" },
+			}),
+			[],
+		);
+
+		const recovered = { ...base, run: "busy" as const };
+		const recoveryOps = diffTranscriptSnapshot(failed, recovered);
+		assert.deepEqual(recoveryOps, [{ op: "set_run", run: "busy" }]);
+		assert.equal("runError" in recoveryOps[0]!, false);
 	});
 
 	it("computes incremental diffs for sessions.list, inbox.list, and terminals.list", () => {

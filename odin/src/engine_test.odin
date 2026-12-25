@@ -1775,25 +1775,56 @@ test_shared_plugin_fixtures :: proc(t: ^testing.T) {
 	testing.expect_value(t, store.sessions[2].archived, true)
 	testing.expect_value(t, store.sessions[2].updated_at_ms, i64(1766470000000))
 
-	// 2. inbox.list: waiting question + elevation, history approved + rejected
+	// 2. inbox.list: waiting question + elevation (with S3 fields), history approved + rejected + expired + closed
 	ev_i := proto.parse_stream_frame(&store, SHARED_FIXTURE_INBOX_LIST, true)
 	testing.expect_value(t, ev_i.kind, proto.Stream_Event_Kind.Inbox_Updated)
 	testing.expect_value(t, store.inbox_unread_count, 2)
 	testing.expect_value(t, len(store.inbox_waiting), 2)
 	testing.expect_value(t, store.inbox_waiting[0].id, "req_question_1")
 	testing.expect_value(t, store.inbox_waiting[0].kind, "pi.things.question")
+	testing.expect_value(t, store.inbox_waiting[0].why, "Choose a deployment target before running verification.")
+	testing.expect_value(t, store.inbox_waiting[0].asker, "Refactor build pipeline's agent")
+	testing.expect_value(t, store.inbox_waiting[0].question, "Select target environment")
+	testing.expect(t, store.inbox_waiting[0].has_choices, "question waiting item must parse choices")
+	testing.expect_value(t, len(store.inbox_waiting[0].choices), 2)
+	testing.expect_value(t, store.inbox_waiting[0].choices[0], "Staging")
+	testing.expect_value(t, store.inbox_waiting[0].choices[1], "Production")
+	testing.expect(t, store.inbox_waiting[0].has_expires_at, "waiting item must parse expiresAt")
+	testing.expect_value(t, store.inbox_waiting[0].expires_at_ms, i64(1767168300000))
+	testing.expect(t, store.inbox_waiting[0].has_can_answer, "waiting item must parse canAnswer")
+	testing.expect_value(t, store.inbox_waiting[0].can_answer, true)
+	testing.expect(t, store.inbox_waiting[0].has_anchor, "waiting item must parse anchor")
+	testing.expect_value(t, store.inbox_waiting[0].anchor.session, "ses_alpha_1")
+	testing.expect_value(t, store.inbox_waiting[0].anchor.conversation, "1")
+	testing.expect_value(t, store.inbox_waiting[0].anchor.entry_id, "tool_tc_ask")
 	testing.expect_value(t, store.inbox_waiting[0].created_at_ms, i64(1766563500000))
+
 	testing.expect_value(t, store.inbox_waiting[1].id, "req_elevation_1")
 	testing.expect_value(t, store.inbox_waiting[1].kind, "pi.things.elevation")
+	testing.expect(t, !store.inbox_waiting[1].has_choices, "elevation waiting item omits choices")
+	testing.expect(t, store.inbox_waiting[1].has_can_answer, "elevation item has explicit canAnswer=false")
+	testing.expect_value(t, store.inbox_waiting[1].can_answer, false)
+	testing.expect(t, !store.inbox_waiting[1].has_anchor, "elevation item omits anchor")
 	testing.expect_value(t, store.inbox_waiting[1].created_at_ms, i64(1766563600000))
 
 	testing.expect_value(t, len(store.inbox_history), 4)
 	testing.expect_value(t, store.inbox_history[0].id, "req_hist_approved")
 	testing.expect_value(t, store.inbox_history[0].decision, "approved")
+	testing.expect_value(t, store.inbox_history[0].outcome, "resolved")
 	testing.expect_value(t, store.inbox_history[0].resolved_at_ms, i64(1766559000000))
 	testing.expect_value(t, store.inbox_history[1].id, "req_hist_rejected")
 	testing.expect_value(t, store.inbox_history[1].decision, "rejected")
+	testing.expect_value(t, store.inbox_history[1].outcome, "declined")
 	testing.expect_value(t, store.inbox_history[1].resolved_at_ms, i64(1766558000000))
+	testing.expect_value(t, store.inbox_history[2].id, "req_hist_expired")
+	testing.expect_value(t, store.inbox_history[2].decision, "")
+	testing.expect_value(t, store.inbox_history[2].outcome, "expired")
+	testing.expect_value(t, store.inbox_history[2].resolved_at_ms, i64(1766557000000))
+	testing.expect_value(t, store.inbox_history[3].id, "req_hist_closed")
+	testing.expect_value(t, store.inbox_history[3].decision, "")
+	testing.expect_value(t, store.inbox_history[3].outcome, "closed")
+	testing.expect_value(t, store.inbox_history[3].closed_why, "withdrawn")
+	testing.expect_value(t, store.inbox_history[3].resolved_at_ms, i64(1766556000000))
 
 	// 3. transcript.entries: user + assistant (with thinking) + tool
 	ev_t := proto.parse_stream_frame(&store, SHARED_FIXTURE_TRANSCRIPT_ENTRIES, true)
@@ -8197,6 +8228,9 @@ test_m1_shared_s2d_fixtures_parsing :: proc(t: ^testing.T) {
 	testing.expect_value(t, store.session_info.overview.model, "claude-opus-5-6")
 	testing.expect_value(t, store.session_info.overview.tokens_used, 24800)
 	testing.expect_value(t, store.session_info.overview.tokens_limit, 1000000)
+	testing.expect(t, store.session_info.overview.has_context_tokens, "session.info fixture must set has_context_tokens")
+	testing.expect_value(t, store.session_info.overview.context_tokens, 24800)
+	testing.expect_value(t, store.session_info.overview.billing, "api-key")
 	testing.expect_value(t, len(store.session_info.trace), 3)
 	testing.expect_value(t, store.session_info.trace[0].ms, 0)
 	testing.expect_value(t, store.session_info.trace[1].ms, 1450)
@@ -8835,4 +8869,475 @@ test_m6_session_info_tabs_and_64kb_prompt_virtualization :: proc(t: ^testing.T) 
 	req_before := mock.request_frame_count
 	testing.expect(t, !pi_odin_view_frame(v, t_now + 1.0), "64KB prompt at rest must return false (zero idle frames)")
 	testing.expect_value(t, mock.request_frame_count, req_before)
+}
+
+// ============================================================================
+// S3-3 Q1 / Q2: S3 Shared Fixtures, Optional vs Zero Fields, Ops & Call Builders
+// ============================================================================
+
+SHARED_FIXTURE_MODELS_LIST       :: #load("../../plugin/test/fixtures/models.list.json")
+SHARED_FIXTURE_TRANSCRIPT_QUEUE  :: #load("../../plugin/test/fixtures/transcript.entries.queue.json")
+SHARED_FIXTURE_TRANSCRIPT_FAILED :: #load("../../plugin/test/fixtures/transcript.entries.failed.json")
+SHARED_FIXTURE_INBOX_CLOSED      :: #load("../../plugin/test/fixtures/inbox.list.closed.json")
+
+@(test)
+test_q1_s3_shared_fixtures_and_semantics :: proc(t: ^testing.T) {
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	// 1. hello userName (present vs omitted)
+	h_with := `{"kind":"hello","v":1,"p4":"1.11.x","piName":"My Pi","rootWorkspace":"ws_root","userName":"Ann"}`
+	ev_hw := proto.parse_stream_frame(&store, transmute([]u8)h_with, true)
+	testing.expect_value(t, ev_hw.kind, proto.Stream_Event_Kind.Hello_OK)
+	testing.expect_value(t, store.user_name, "Ann")
+
+	h_old := `{"kind":"hello","v":1,"p4":"1.11.x","piName":"My Pi","rootWorkspace":"ws_root"}`
+	ev_ho := proto.parse_stream_frame(&store, transmute([]u8)h_old, true)
+	testing.expect_value(t, ev_ho.kind, proto.Stream_Event_Kind.Hello_OK)
+	testing.expect_value(t, store.user_name, "")
+
+	// 2. Shared models.list fixture + replace_models transitions + current null vs omitted + unknown thinking
+	proto.store_begin_topic_sub(&store, .Models_List, "s1")
+	ev_m := proto.parse_stream_frame(&store, SHARED_FIXTURE_MODELS_LIST, true)
+	testing.expect_value(t, ev_m.kind, proto.Stream_Event_Kind.Models_Updated)
+	testing.expect_value(t, store.models_session, "ses_live")
+	testing.expect_value(t, store.models_state, proto.Models_Read_State.Normal)
+	testing.expect(t, !store.models_partial, "complete models.list must have partial=false")
+	testing.expect(t, store.models_current_known, "models.list current must be known")
+	testing.expect(t, store.models_has_current, "models.list current object must set has_current")
+	testing.expect_value(t, store.models_current.provider, "prov_faux")
+	testing.expect_value(t, store.models_current.model, "faux-1")
+	testing.expect_value(t, store.models_current.thinking, "medium")
+	testing.expect(t, store.models_can_set, "canSet must be true")
+	testing.expect_value(t, len(store.models_providers), 1)
+	testing.expect_value(t, store.models_providers[0].provider, "prov_faux")
+	testing.expect_value(t, store.models_providers[0].provider_name, "Faux")
+	testing.expect_value(t, len(store.models_providers[0].models), 2)
+	testing.expect_value(t, store.models_providers[0].models[0].model, "faux-1")
+	testing.expect_value(t, store.models_providers[0].models[0].reasoning, false)
+	testing.expect_value(t, store.models_providers[0].models[0].context_window, 128000)
+	testing.expect_value(t, store.models_providers[0].models[1].model, "faux-thinking")
+	testing.expect_value(t, store.models_providers[0].models[1].reasoning, true)
+
+	// Stale subId replace_models must be ignored
+	stale_m := `{"kind":"ops","subId":"s_stale","ops":[{"op":"replace_models","state":"unavailable","error":"denied","current":null,"canSet":false,"providers":[]}]}`
+	ev_stale_m := proto.parse_stream_frame(&store, transmute([]u8)stale_m, true)
+	testing.expect_value(t, ev_stale_m.kind, proto.Stream_Event_Kind.None)
+	testing.expect_value(t, len(store.models_providers), 1)
+
+	// replace_models with unavailable + partial + current: null
+	op_m1 := `{"kind":"ops","subId":"s1","ops":[{"op":"replace_models","state":"unavailable","error":"No model access","partial":true,"current":null,"canSet":false,"providers":[]}]}`
+	ev_m1 := proto.parse_stream_frame(&store, transmute([]u8)op_m1, true)
+	testing.expect_value(t, ev_m1.kind, proto.Stream_Event_Kind.Models_Updated)
+	testing.expect_value(t, store.models_session, "ses_live")
+	testing.expect_value(t, store.models_state, proto.Models_Read_State.Unavailable)
+	testing.expect_value(t, store.models_error, "No model access")
+	testing.expect(t, store.models_partial, "partial:true must be stored")
+	testing.expect(t, store.models_current_known, "current:null must set models_current_known=true")
+	testing.expect(t, !store.models_has_current, "current:null must set models_has_current=false")
+	testing.expect(t, !store.models_can_set, "canSet:false must be stored")
+	testing.expect_value(t, len(store.models_providers), 0)
+
+	// replace_models omitting state/error/partial/current clears them and distinguishes omitted current from null
+	op_m2 := `{"kind":"ops","subId":"s1","ops":[{"op":"replace_models","canSet":true,"providers":[]}]}`
+	ev_m2 := proto.parse_stream_frame(&store, transmute([]u8)op_m2, true)
+	testing.expect_value(t, ev_m2.kind, proto.Stream_Event_Kind.Models_Updated)
+	testing.expect_value(t, store.models_state, proto.Models_Read_State.Normal)
+	testing.expect_value(t, store.models_error, "")
+	testing.expect(t, !store.models_partial, "omitted partial must clear models_partial")
+	testing.expect(t, !store.models_current_known, "omitted current must set models_current_known=false")
+	testing.expect(t, !store.models_has_current, "omitted current must set models_has_current=false")
+
+	// Unknown thinking level preserved verbatim
+	op_m3 := `{"kind":"ops","subId":"s1","ops":[{"op":"replace_models","current":{"provider":"p1","model":"m1","thinking":"ultra_future"},"canSet":true,"providers":[]}]}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)op_m3, true)
+	testing.expect(t, store.models_current_known && store.models_has_current, "current object must be known")
+	testing.expect_value(t, store.models_current.thinking, "ultra_future")
+
+	// 3. Shared transcript.entries.queue fixture + set_queue / set_run isolation
+	proto.store_begin_topic_sub(&store, .Transcript_Entries, "s2")
+	ev_tq := proto.parse_stream_frame(&store, SHARED_FIXTURE_TRANSCRIPT_QUEUE, true)
+	testing.expect_value(t, ev_tq.kind, proto.Stream_Event_Kind.Transcript_Updated)
+	testing.expect_value(t, store.transcript_run, proto.Run_State.Busy)
+	testing.expect_value(t, len(store.transcript_entries), 4)
+	testing.expect_value(t, store.transcript_entries[0].author, "Ann")
+	testing.expect_value(t, store.transcript_entries[1].author, "")
+	testing.expect_value(t, len(store.transcript_queue), 2)
+	testing.expect_value(t, store.transcript_queue[0].item, i64(1))
+	testing.expect_value(t, store.transcript_queue[0].mode, "follow-up")
+	testing.expect_value(t, store.transcript_queue[0].text, "Then this")
+	testing.expect_value(t, store.transcript_queue[0].author, "Ann")
+	testing.expect_value(t, store.transcript_queue[0].mine, true)
+	testing.expect_value(t, store.transcript_queue[1].item, i64(2))
+	testing.expect_value(t, store.transcript_queue[1].mode, "steer")
+	testing.expect_value(t, store.transcript_queue[1].author, "Pat")
+	testing.expect_value(t, store.transcript_queue[1].mine, false)
+
+	// set_queue must NOT touch entries or run/runError; supports 64-bit item ids
+	op_sq := `{"kind":"ops","subId":"s2","ops":[{"op":"set_queue","queue":[{"item":5000000007,"mode":"steer","text":"Updated","mine":true}]}]}`
+	ev_sq := proto.parse_stream_frame(&store, transmute([]u8)op_sq, true)
+	testing.expect_value(t, ev_sq.kind, proto.Stream_Event_Kind.Transcript_Updated)
+	testing.expect_value(t, len(store.transcript_entries), 4)
+	testing.expect_value(t, store.transcript_entries[0].text, "Hi")
+	testing.expect_value(t, len(store.transcript_queue), 1)
+	testing.expect_value(t, store.transcript_queue[0].item, i64(5000000007))
+	testing.expect_value(t, store.transcript_queue[0].author, "")
+
+	// set_run with unknown runError reason must preserve verbatim and NOT touch entries or queue
+	op_sr_err := `{"kind":"ops","subId":"s2","ops":[{"op":"set_run","run":"failed","runError":{"reason":"custom_quota_code","detail":"Rate limited"}}]}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)op_sr_err, true)
+	testing.expect_value(t, store.transcript_run, proto.Run_State.Failed)
+	testing.expect(t, store.transcript_has_run_error, "set_run with runError must set transcript_has_run_error")
+	testing.expect_value(t, store.transcript_run_error.reason, "custom_quota_code")
+	testing.expect_value(t, store.transcript_run_error.detail, "Rate limited")
+	testing.expect_value(t, len(store.transcript_entries), 4)
+	testing.expect_value(t, len(store.transcript_queue), 1)
+
+	// set_run without runError clears runError and leaves entries & queue intact
+	op_sr_clr := `{"kind":"ops","subId":"s2","ops":[{"op":"set_run","run":"idle"}]}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)op_sr_clr, true)
+	testing.expect_value(t, store.transcript_run, proto.Run_State.Idle)
+	testing.expect(t, !store.transcript_has_run_error, "set_run omitting runError must clear it")
+	testing.expect_value(t, store.transcript_run_error.reason, "")
+	testing.expect_value(t, len(store.transcript_entries), 4)
+	testing.expect_value(t, len(store.transcript_queue), 1)
+
+	// Shared transcript.entries.failed fixture: omits queue (so queue clears to 0) and sets runError
+	ev_tf := proto.parse_stream_frame(&store, SHARED_FIXTURE_TRANSCRIPT_FAILED, true)
+	testing.expect_value(t, ev_tf.kind, proto.Stream_Event_Kind.Transcript_Updated)
+	testing.expect_value(t, store.transcript_run, proto.Run_State.Failed)
+	testing.expect(t, store.transcript_has_run_error, "failed fixture must set transcript_has_run_error")
+	testing.expect_value(t, store.transcript_run_error.reason, "no_model")
+	testing.expect_value(t, store.transcript_run_error.detail, "No model is configured")
+	testing.expect_value(t, len(store.transcript_queue), 0)
+
+	// 4. Shared inbox.list.closed fixture + omitted vs zero-value expiresAt/canAnswer + unknown outcome/closedWhy
+	proto.store_begin_topic_sub(&store, .Inbox_List, "s3")
+	ev_ic := proto.parse_stream_frame(&store, SHARED_FIXTURE_INBOX_CLOSED, true)
+	testing.expect_value(t, ev_ic.kind, proto.Stream_Event_Kind.Inbox_Updated)
+	testing.expect_value(t, len(store.inbox_history), 2)
+	testing.expect_value(t, store.inbox_history[0].id, "req_name")
+	testing.expect_value(t, store.inbox_history[0].decision, "")
+	testing.expect_value(t, store.inbox_history[0].outcome, "closed")
+	testing.expect_value(t, store.inbox_history[0].closed_why, "asker-gone")
+	testing.expect_value(t, store.inbox_history[1].id, "req_colour")
+	testing.expect_value(t, store.inbox_history[1].decision, "approved")
+	testing.expect_value(t, store.inbox_history[1].outcome, "resolved")
+
+	inb_edge := `{"kind":"snap","subId":"s3","topic":"inbox.list","data":{"waiting":[{"id":"r_zero","sessionId":"s1","sessionTitle":"S","kind":"pi.things.question","title":"Q1","expiresAt":0,"canAnswer":false,"createdAt":100},{"id":"r_omit","sessionId":"s1","sessionTitle":"S","kind":"pi.things.question","title":"Q2","createdAt":200}],"unreadCount":2,"history":[{"id":"h_unk","sessionId":"s1","sessionTitle":"S","kind":"pi.things.question","title":"Q3","outcome":"future_outcome","closedWhy":"future_why","resolvedAt":300}]}}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)inb_edge, true)
+	testing.expect(t, store.inbox_waiting[0].has_expires_at, "expiresAt:0 must set has_expires_at=true")
+	testing.expect_value(t, store.inbox_waiting[0].expires_at_ms, i64(0))
+	testing.expect(t, store.inbox_waiting[0].has_can_answer, "canAnswer:false must set has_can_answer=true")
+	testing.expect_value(t, store.inbox_waiting[0].can_answer, false)
+	testing.expect(t, !store.inbox_waiting[1].has_expires_at, "omitted expiresAt must set has_expires_at=false")
+	testing.expect(t, !store.inbox_waiting[1].has_can_answer, "omitted canAnswer must set has_can_answer=false")
+	testing.expect_value(t, store.inbox_history[0].outcome, "future_outcome")
+	testing.expect_value(t, store.inbox_history[0].closed_why, "future_why")
+
+	// 5. session.info contextTokens 0 vs omitted, and unknown billing preserved verbatim
+	proto.store_begin_topic_sub(&store, .Session_Info, "s4")
+	si_zero := `{"kind":"snap","subId":"s4","topic":"session.info","data":{"session":"ses_1","overview":{"contextTokens":0,"billing":"custom-plan"},"trace":[],"tasks":[]}}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)si_zero, true)
+	testing.expect(t, store.session_info.overview.has_context_tokens, "contextTokens:0 must set has_context_tokens=true")
+	testing.expect_value(t, store.session_info.overview.context_tokens, 0)
+	testing.expect_value(t, store.session_info.overview.billing, "custom-plan")
+
+	si_omit := `{"kind":"snap","subId":"s4","topic":"session.info","data":{"session":"ses_1","overview":{},"trace":[],"tasks":[]}}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)si_omit, true)
+	testing.expect(t, !store.session_info.overview.has_context_tokens, "omitted contextTokens must set has_context_tokens=false")
+	testing.expect_value(t, store.session_info.overview.context_tokens, 0)
+	testing.expect_value(t, store.session_info.overview.billing, "")
+
+	// 6. Disconnect preserves queue, runError, and models; session switch clears all three!
+	proto.store_set_active_session(&store, "ses_live")
+	proto.store_begin_topic_sub(&store, .Transcript_Entries, "s2")
+	_ = proto.parse_stream_frame(&store, SHARED_FIXTURE_TRANSCRIPT_QUEUE, true)
+	_ = proto.parse_stream_frame(&store, transmute([]u8)op_sr_err, true)
+	proto.store_begin_topic_sub(&store, .Models_List, "s1")
+	_ = proto.parse_stream_frame(&store, SHARED_FIXTURE_MODELS_LIST, true)
+
+	proto.store_reset_transport(&store, false)
+	testing.expect_value(t, len(store.transcript_queue), 2)
+	testing.expect(t, store.transcript_has_run_error, "disconnect must preserve runError")
+	testing.expect_value(t, len(store.models_providers), 1)
+	testing.expect(t, store.models_has_current, "disconnect must preserve models_current")
+
+	proto.store_set_active_session(&store, "ses_next")
+	testing.expect_value(t, len(store.transcript_queue), 0)
+	testing.expect(t, !store.transcript_has_run_error, "session switch must clear runError")
+	testing.expect_value(t, store.transcript_run_error.reason, "")
+	testing.expect_value(t, len(store.models_providers), 0)
+	testing.expect(t, !store.models_current_known, "session switch must clear models_current_known")
+	testing.expect(t, !store.models_has_current, "session switch must clear models_has_current")
+}
+
+@(test)
+test_q2_s3_request_builders_and_events :: proc(t: ^testing.T) {
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+
+	// Populate store so we can verify call results do NOT mutate store directly.
+	proto.store_begin_topic_sub(&store, .Sessions_List, "s_init_s")
+	sess_snap := `{"kind":"snap","subId":"s_init_s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"Original","run":"idle","updatedAt":1000}]}}`
+	_ = proto.parse_stream_frame(&store, transmute([]u8)sess_snap, true)
+
+	proto.store_begin_topic_sub(&store, .Transcript_Entries, "s2")
+	_ = proto.parse_stream_frame(&store, SHARED_FIXTURE_TRANSCRIPT_QUEUE, true)
+
+	// 1. build_sub_models_list (with escaping)
+	sub_m := proto.build_sub_models_list(&store, `ses_"1"`)
+	defer delete(sub_m)
+	testing.expect(t, strings.contains(sub_m, `"topic":"models.list"`), "build_sub_models_list must set topic")
+	testing.expect(t, strings.contains(sub_m, `"session":"ses_\"1\""`), "build_sub_models_list must JSON-escape session")
+
+	// 2. build_call_transcript_withdraw: withdrawn with text + gone without text + error; never mutates queue!
+	w_req1 := proto.build_call_transcript_withdraw(&store, "ses_1", 5000000001)
+	defer delete(w_req1)
+	w_cid1 := strings.clone(proto.last_pending_call_id(&store))
+	defer delete(w_cid1)
+	testing.expect(t, strings.contains(w_req1, `"method":"transcript.withdraw"`), "withdraw method")
+	testing.expect(t, strings.contains(w_req1, `"session":"ses_1"`), "withdraw session")
+	testing.expect(t, strings.contains(w_req1, `"item":5000000001`), "withdraw 64-bit item")
+
+	w_res1 := strings.concatenate({`{"kind":"result","callId":"`, w_cid1, `","data":{"result":"withdrawn","text":"Then this"}}`})
+	defer delete(w_res1)
+	ev_w1 := proto.parse_stream_frame(&store, transmute([]u8)w_res1, true)
+	testing.expect_value(t, ev_w1.kind, proto.Stream_Event_Kind.Call_Result)
+	testing.expect_value(t, ev_w1.call_kind, proto.Pending_Call_Kind.Transcript_Withdraw)
+	testing.expect_value(t, ev_w1.call_target_id, "ses_1")
+	testing.expect_value(t, ev_w1.call_item, i64(5000000001))
+	testing.expect_value(t, ev_w1.call_withdraw_result, "withdrawn")
+	testing.expect_value(t, ev_w1.call_text, "Then this")
+	testing.expect_value(t, len(store.transcript_queue), 2)
+
+	w_req2 := proto.build_call_transcript_withdraw(&store, "ses_1", 2)
+	defer delete(w_req2)
+	w_cid2 := strings.clone(proto.last_pending_call_id(&store))
+	defer delete(w_cid2)
+	w_res2 := strings.concatenate({`{"kind":"result","callId":"`, w_cid2, `","data":{"result":"gone"}}`})
+	defer delete(w_res2)
+	ev_w2 := proto.parse_stream_frame(&store, transmute([]u8)w_res2, true)
+	testing.expect_value(t, ev_w2.call_kind, proto.Pending_Call_Kind.Transcript_Withdraw)
+	testing.expect_value(t, ev_w2.call_item, i64(2))
+	testing.expect_value(t, ev_w2.call_withdraw_result, "gone")
+	testing.expect_value(t, ev_w2.call_text, "")
+
+	w_req3 := proto.build_call_transcript_withdraw(&store, "ses_1", 9)
+	defer delete(w_req3)
+	w_cid3 := strings.clone(proto.last_pending_call_id(&store))
+	defer delete(w_cid3)
+	w_err := strings.concatenate({`{"kind":"error","callId":"`, w_cid3, `","code":"forbidden","message":"Not your message"}`})
+	defer delete(w_err)
+	ev_we := proto.parse_stream_frame(&store, transmute([]u8)w_err, true)
+	testing.expect_value(t, ev_we.kind, proto.Stream_Event_Kind.Call_Error)
+	testing.expect_value(t, ev_we.call_kind, proto.Pending_Call_Kind.Transcript_Withdraw)
+	testing.expect_value(t, ev_we.call_target_id, "ses_1")
+	testing.expect_value(t, ev_we.call_item, i64(9))
+	testing.expect_value(t, ev_we.error_code, "forbidden")
+	testing.expect_value(t, ev_we.error_message, "Not your message")
+
+	// 3. build_call_session_set_model: result & error; never mutates models_current!
+	proto.store_begin_topic_sub(&store, .Models_List, "s1")
+	_ = proto.parse_stream_frame(&store, SHARED_FIXTURE_MODELS_LIST, true)
+
+	sm_req := proto.build_call_session_set_model(&store, "ses_1", "prov_faux", "faux-thinking", "high")
+	defer delete(sm_req)
+	sm_cid := strings.clone(proto.last_pending_call_id(&store))
+	defer delete(sm_cid)
+	testing.expect(t, strings.contains(sm_req, `"method":"session.set_model"`), "set_model method")
+	testing.expect(t, strings.contains(sm_req, `"provider":"prov_faux"`), "set_model provider")
+	testing.expect(t, strings.contains(sm_req, `"model":"faux-thinking"`), "set_model model")
+	testing.expect(t, strings.contains(sm_req, `"thinking":"high"`), "set_model thinking")
+
+	sm_res := strings.concatenate({`{"kind":"result","callId":"`, sm_cid, `","data":{"ok":true}}`})
+	defer delete(sm_res)
+	ev_sm := proto.parse_stream_frame(&store, transmute([]u8)sm_res, true)
+	testing.expect_value(t, ev_sm.kind, proto.Stream_Event_Kind.Call_Result)
+	testing.expect_value(t, ev_sm.call_kind, proto.Pending_Call_Kind.Session_Set_Model)
+	testing.expect_value(t, ev_sm.call_target_id, "ses_1")
+	testing.expect_value(t, store.models_current.model, "faux-1")
+
+	// 4. build_call_session_compact: omits instructions when empty/blank, escapes when non-empty; pending cleared on disconnect!
+	c_req_empty := proto.build_call_session_compact(&store, "ses_1", "   \n\t ")
+	defer delete(c_req_empty)
+	testing.expect(t, strings.contains(c_req_empty, `"method":"session.compact"`), "compact method")
+	testing.expect(t, !strings.contains(c_req_empty, `"instructions"`), "blank instructions must be omitted")
+
+	c_req_text := proto.build_call_session_compact(&store, "ses_1", "Keep \"API\"\nnotes")
+	defer delete(c_req_text)
+	c_cid := strings.clone(proto.last_pending_call_id(&store))
+	defer delete(c_cid)
+	testing.expect(t, strings.contains(c_req_text, `"instructions":"Keep \"API\"\nnotes"`), "instructions must be JSON-escaped")
+
+	c_err := strings.concatenate({`{"kind":"error","callId":"`, c_cid, `","code":"invalid","message":"nothing to compact"}`})
+	defer delete(c_err)
+	ev_ce := proto.parse_stream_frame(&store, transmute([]u8)c_err, true)
+	testing.expect_value(t, ev_ce.kind, proto.Stream_Event_Kind.Call_Error)
+	testing.expect_value(t, ev_ce.call_kind, proto.Pending_Call_Kind.Session_Compact)
+	testing.expect_value(t, ev_ce.call_target_id, "ses_1")
+	testing.expect_value(t, ev_ce.error_message, "nothing to compact")
+
+	// Still-pending compact call (c_req_empty) has no timeout and is cleared on disconnect.
+	testing.expect_value(t, len(store.pending_calls), 1)
+	proto.store_reset_transport(&store, false)
+	testing.expect_value(t, len(store.pending_calls), 0)
+
+	// 5. build_call_sessions_rename: escapes title; result does NOT mutate store.sessions directly!
+	rn_req := proto.build_call_sessions_rename(&store, "ses_1", "Release \"v1\"\nNotes")
+	defer delete(rn_req)
+	rn_cid := strings.clone(proto.last_pending_call_id(&store))
+	defer delete(rn_cid)
+	testing.expect(t, strings.contains(rn_req, `"method":"sessions.rename"`), "rename method")
+	testing.expect(t, strings.contains(rn_req, `"title":"Release \"v1\"\nNotes"`), "rename title escaped")
+
+	rn_res := strings.concatenate({`{"kind":"result","callId":"`, rn_cid, `","data":{"ok":true}}`})
+	defer delete(rn_res)
+	ev_rn := proto.parse_stream_frame(&store, transmute([]u8)rn_res, true)
+	testing.expect_value(t, ev_rn.kind, proto.Stream_Event_Kind.Call_Result)
+	testing.expect_value(t, ev_rn.call_kind, proto.Pending_Call_Kind.Sessions_Rename)
+	testing.expect_value(t, ev_rn.call_target_id, "ses_1")
+	testing.expect_value(t, store.sessions[0].title, "Original")
+}
+
+@(test)
+test_q4_inbox_history_outcomes_and_a11y :: proc(t: ^testing.T) {
+	mock: Mock_Host_State
+	defer mock_host_destroy(&mock)
+	cb := make_mock_callbacks(&mock)
+	eng := engine_create(cb)
+	defer engine_destroy(eng)
+
+	desc := Surface_Desc{struct_size = size_of(Surface_Desc), kind = .Swap_Chain_Panel, width = 1280, height = 820, scale = 1.0}
+	v := view_create(eng, desc)
+	defer view_destroy(v)
+	view_set_language_pref(v, .En)
+	pi_odin_view_set_active(v, true)
+
+	pi_odin_view_transport_open(v)
+	hello := `{"kind":"hello","v":1,"p4":"1.11.x","piName":"Test Pi","rootWorkspace":"ws_root"}`
+	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
+
+	inb_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Inbox_List))
+	defer delete(inb_sub)
+	inb_snap := strings.concatenate({
+		`{"kind":"snap","subId":"`, inb_sub, `","topic":"inbox.list","data":{"waiting":[],"unreadCount":0,"history":[`,
+		`{"id":"h_exp","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.question","title":"Expired question","outcome":"expired","resolvedAt":1766559000000},`,
+		`{"id":"h_cls_w","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.question","title":"Withdrawn question","outcome":"closed","closedWhy":"withdrawn","resolvedAt":1766558000000},`,
+		`{"id":"h_cls_a","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.question","title":"Asker gone question","outcome":"closed","closedWhy":"asker-gone","resolvedAt":1766557000000},`,
+		`{"id":"h_cls_p","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.elevation","title":"Place gone elevation","outcome":"closed","closedWhy":"place-gone","resolvedAt":1766556000000},`,
+		`{"id":"h_cls_unk","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.question","title":"Unknown why closed","outcome":"closed","closedWhy":"future_why","resolvedAt":1766555000000},`,
+		`{"id":"h_leg_app","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.question","title":"Legacy approved","decision":"approved","resolvedAt":1766554000000},`,
+		`{"id":"h_leg_rej","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.elevation","title":"Legacy rejected","decision":"rejected","resolvedAt":1766553000000},`,
+		`{"id":"h_unk_out","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.question","title":"Future outcome","outcome":"deferred_later","resolvedAt":1766552000000},`,
+		`{"id":"h_empty","sessionId":"s1","sessionTitle":"Sess","kind":"pi.things.question","title":"No outcome or decision","resolvedAt":1766551000000}`,
+		`]}}`,
+	})
+	defer delete(inb_snap)
+	pi_odin_view_transport_recv(v, raw_data(inb_snap), c.size_t(len(inb_snap)), true)
+
+	r_inb := `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`
+	pi_odin_view_page_message(v, string_to_str(r_inb))
+	v.shell.inbox_history_tab = true
+
+	find_detail_status_box :: proc(v: ^View) -> (text: string, is_neutral: bool, found: bool) {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			if b.role == .Status && b.style.border_radius[0] == 10.0 {
+				return b.text, b.style.text_color == v.shell.theme.text_muted_color, true
+			}
+		}
+		return "", false, false
+	}
+
+	has_a11y_name :: proc(v: ^View, substr: string) -> bool {
+		for n in v.a11y_tree.nodes {
+			if strings.contains(n.name, substr) do return true
+		}
+		return false
+	}
+
+	t_now := 1.0
+	// 1. Expired (EN) -> "Expired", neutral tone, NOT "Declined"/"Approved"/"Answered", synced in a11y!
+	ui.shell_set_inbox_selected_id(&v.shell, "h_exp")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	st_txt, st_neutral, st_ok := find_detail_status_box(v)
+	testing.expect(t, st_ok, "expired detail must show status badge")
+	testing.expect_value(t, st_txt, "Expired")
+	testing.expect(t, st_neutral, "expired badge must use neutral color")
+	testing.expect(t, has_a11y_name(v, "Expired question, Expired"), "a11y row label must include Expired")
+
+	// 2. Closed (withdrawn) -> "Closed", neutral, detail shows "Withdrawn"
+	ui.shell_set_inbox_selected_id(&v.shell, "h_cls_w")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	st_txt, st_neutral, st_ok = find_detail_status_box(v)
+	testing.expect(t, st_ok && st_txt == "Closed" && st_neutral, "closed badge must be neutral Closed")
+	testing.expect(t, has_a11y_name(v, "Withdrawn question, Closed"), "a11y row label must include Closed")
+	testing.expect(t, has_a11y_name(v, "Withdrawn"), "closed detail must show Withdrawn reason")
+
+	// 3. Closed (asker-gone) -> detail shows "Requester is gone"
+	ui.shell_set_inbox_selected_id(&v.shell, "h_cls_a")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_a11y_name(v, "Requester is gone"), "closed detail must show asker-gone reason")
+
+	// 4. Closed (place-gone) -> detail shows "Place is gone"
+	ui.shell_set_inbox_selected_id(&v.shell, "h_cls_p")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	testing.expect(t, has_a11y_name(v, "Place is gone"), "closed detail must show place-gone reason")
+
+	// 5. Closed (unknown closedWhy) -> "Closed", unknown reason is NOT rendered
+	ui.shell_set_inbox_selected_id(&v.shell, "h_cls_unk")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	st_txt, st_neutral, st_ok = find_detail_status_box(v)
+	testing.expect(t, st_ok && st_txt == "Closed" && st_neutral, "closed with unknown why still shows Closed")
+	testing.expect(t, !has_a11y_name(v, "future_why"), "unknown closedWhy must not be displayed")
+
+	// 6. Legacy decision without outcome -> Answered (green) / Declined (neutral)
+	ui.shell_set_inbox_selected_id(&v.shell, "h_leg_app")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	st_txt, st_neutral, st_ok = find_detail_status_box(v)
+	testing.expect(t, st_ok && st_txt == "Answered" && !st_neutral, "legacy approved question must show green Answered")
+
+	ui.shell_set_inbox_selected_id(&v.shell, "h_leg_rej")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	st_txt, st_neutral, st_ok = find_detail_status_box(v)
+	testing.expect(t, st_ok && st_txt == "Declined" && st_neutral, "legacy rejected must show neutral Declined")
+
+	// 7. Unknown outcome -> raw neutral label, never guessed!
+	ui.shell_set_inbox_selected_id(&v.shell, "h_unk_out")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	st_txt, st_neutral, st_ok = find_detail_status_box(v)
+	testing.expect(t, st_ok && st_txt == "deferred_later" && st_neutral, "unknown outcome must render raw value neutrally")
+
+	// 8. Neither outcome nor decision -> no status pill guessed!
+	ui.shell_set_inbox_selected_id(&v.shell, "h_empty")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	_, _, st_ok = find_detail_status_box(v)
+	testing.expect(t, !st_ok, "missing outcome and decision must not guess a status badge")
+
+	// 9. zh-Hans verification for Expired & Closed + closedWhy
+	view_set_language_pref(v, .Zh_Hans)
+	ui.shell_set_inbox_selected_id(&v.shell, "h_exp")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	st_txt, st_neutral, st_ok = find_detail_status_box(v)
+	testing.expect(t, st_ok && st_txt == "已过期" && st_neutral, "zh-Hans expired must show 已过期")
+
+	ui.shell_set_inbox_selected_id(&v.shell, "h_cls_a")
+	view_mark_dirty(v)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.1
+	st_txt, st_neutral, st_ok = find_detail_status_box(v)
+	testing.expect(t, st_ok && st_txt == "已关闭" && st_neutral, "zh-Hans closed must show 已关闭")
+	testing.expect(t, has_a11y_name(v, "发起方已不存在"), "zh-Hans asker-gone must show 发起方已不存在")
 }
