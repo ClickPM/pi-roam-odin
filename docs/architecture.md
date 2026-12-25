@@ -133,6 +133,6 @@ sequenceDiagram
 
 ## 5. 输入法编辑器 (IME)、无障碍与第三方插件渐进回退
 
-- **原生中文输入法**：Odin 通过 `ime_caret` 回调实时上报光标矩形（CSS 像素）。macOS `OdinSurfaceNSView` 实现 `NSTextInputClient` 协议；Windows 在包裹控件上接入 `CoreTextServicesManager` / `CoreTextEditContext` 并换算为屏幕物理坐标，确保中日韩预编辑下划线与候选词弹窗精准跟随光标。
+- **原生中文输入法**：Odin 通过 `ime_caret` 回调实时上报光标矩形（CSS 像素）。macOS `OdinSurfaceNSView` 实现 `NSTextInputClient` 协议；Windows 在窗口子类过程里处理 `WM_IME_*`（IMM32），把矩形换算为窗口物理坐标后设置候选窗位置，确保中日韩预编辑下划线与候选词弹窗跟随光标。Odin 主动丢弃组字（例如换了输入框）时，通过 `ime_cancel` 回调让宿主结束系统输入法的组字，宿主不提交任何文字。
 - **无障碍访问 (Accessibility)**：Odin 按需序列化轻量语义树快照（`pi_odin_view_a11y_snapshot`），宿主据此映射为 macOS `NSAccessibilityElement` 与 Windows 自定义 `AutomationPeer`。
 - **渐进式回退**：遇到尚未实现原生视图的设置页或第三方 React 插件自定义视图（如 `html-widgets`、`canvas`）时，Odin 渲染清晰的原生引导卡片并提供一键切至经典模式按钮，不做高耦合的局部网页挖洞混排，保证架构边界干净且从第一天起即可覆盖 100% 业务功能。
