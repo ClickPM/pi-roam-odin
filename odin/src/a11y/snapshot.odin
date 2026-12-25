@@ -35,8 +35,6 @@ Action_Kind :: enum c.int32_t {
 NODE_ROOT                 :: u64(1)
 NODE_TITLEBAR             :: u64(10)
 NODE_BTN_CLASSIC          :: u64(11)
-NODE_BTN_THEME            :: u64(12)
-NODE_BTN_QUICK_MENU       :: u64(13)
 NODE_BTN_SEARCH_TOP       :: u64(14)
 NODE_SIDEBAR              :: u64(20)
 NODE_BTN_SIDEBAR_SEARCH   :: u64(21)

@@ -217,16 +217,16 @@ test_craft_hit_overflow_widens_target_not_rect :: proc(t: ^testing.T) {
 
 	ui.shell_layout_and_build(&sh, &store, &tree, 4.0)
 
-	// Compact 24dp rail search icon button (hit_overflow auto-applied for <= 24dp).
+	// Compact 18dp active tab close icon button (hit_overflow applied for <= 24dp controls).
 	btn: ^ui.UI_Box
 	for _, b in sh.ui.box_cache {
 		if b.last_frame_touched != sh.ui.frame_index do continue
-		if b.a11y_id == a11y.NODE_BTN_SIDEBAR_SEARCH {
+		if b.role == .Button && b.aria.label == "Close tab" {
 			btn = b
 			break
 		}
 	}
-	testing.expect(t, btn != nil, "rail search button must exist")
+	testing.expect(t, btn != nil, "compact tab close button must exist")
 	if btn == nil do return
 
 	m := btn.style.hit_overflow[0]

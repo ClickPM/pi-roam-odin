@@ -169,6 +169,10 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 		if len(s) > 0 do m[s] = true
 	}
 	add(out, store.pi_name)
+	add(out, store.user_name)
+	if len(strings.trim_space(store.user_name)) > 0 {
+		add(out, ui.user_avatar_initial(store.user_name))
+	}
 	add(out, proto.store_topic_error(store, .Sessions_List))
 	add(out, proto.store_topic_error(store, .Transcript_Entries))
 	add(out, proto.store_topic_error(store, .Inbox_List))
@@ -1017,4 +1021,141 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 	for ex, ei in UNTRANSLATED_EXEMPTIONS {
 		testing.expectf(t, untr_hits[ei], "stale UNTRANSLATED_EXEMPTION (remove it!): board=%s owner=%s", ex.board, ex.owner)
 	}
+}
+
+// ============================================================================
+// SD-A A11: Shell Chrome Interactive Click Traversal (every new rail row, footer
+// button, and titlebar right control must produce a real observable effect).
+// ============================================================================
+@(test)
+test_honesty_sda_shell_chrome_click_traversal :: proc(t: ^testing.T) {
+	sh: ui.Shell
+	ui.shell_init(&sh, 1440, 900, 1.0)
+	defer ui.shell_destroy(&sh)
+	ui.shell_set_language_pref(&sh, .En)
+
+	store: proto.Stream_Store
+	proto.store_init(&store)
+	defer proto.store_destroy(&store)
+	store.connected = true
+	_ = proto.parse_stream_frame(&store, transmute([]u8)string(`{"kind":"hello","v":1,"p4":"1.11.0","userName":"Ann","rootWorkspace":"ws_root"}`), true)
+	sub_s := proto.build_sub_sessions(&store)
+	delete(sub_s)
+	_ = proto.parse_stream_frame(&store, transmute([]u8)string(`{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"p1","name":"pi-roam-odin"}],"rows":[{"id":"ses_1","title":"First","projectId":"p1","run":"idle","updatedAt":1766563200000},{"id":"ses_2","title":"Second","projectId":"p1","run":"busy","updatedAt":1766563300000}]}}`), true)
+	store.route_kind = .Coding_Session
+	proto.store_set_active_session(&store, "ses_1")
+
+	tree: a11y.Tree
+	defer a11y.tree_destroy(&tree)
+
+	find_box :: proc(sh: ^ui.Shell, id: string) -> ^ui.UI_Box {
+		for _, b in sh.ui.box_cache {
+			if b.last_frame_touched != sh.ui.frame_index do continue
+			seed := b.parent != nil ? b.parent.key : ui.ui_key_null()
+			if ui.ui_key_eq(b.key, ui.ui_key_from_string(seed, id)) do return b
+		}
+		return nil
+	}
+
+	click_box :: proc(sh: ^ui.Shell, store: ^proto.Stream_Store, tree: ^a11y.Tree, id: string, now: ^f64) -> bool {
+		ui.shell_layout_and_build(sh, store, tree, now^)
+		now^ += 0.02
+		b := find_box(sh, id)
+		if b == nil do return false
+		cx := (b.rect.x0 + b.rect.x1) * 0.5
+		cy := (b.rect.y0 + b.rect.y1) * 0.5
+		_ = ui.shell_handle_pointer(sh, store, tree, ui.Pointer_Input{phase = 0, x = cx, y = cy, timestamp_s = now^})
+		now^ += 0.02
+		_ = ui.shell_handle_pointer(sh, store, tree, ui.Pointer_Input{phase = 1, button = 1, x = cx, y = cy, timestamp_s = now^})
+		now^ += 0.02
+		_ = ui.shell_handle_pointer(sh, store, tree, ui.Pointer_Input{phase = 2, button = 1, x = cx, y = cy, timestamp_s = now^})
+		now^ += 0.02
+		ui.shell_layout_and_build(sh, store, tree, now^)
+		now^ += 0.02
+		return true
+	}
+
+	drain_msgs :: proc(sh: ^ui.Shell) -> int {
+		n := len(sh.effects.page_messages)
+		for m in sh.effects.page_messages do delete(m)
+		clear(&sh.effects.page_messages)
+		return n
+	}
+
+	now: f64 = 1.0
+	ui.shell_layout_and_build(&sh, &store, &tree, now)
+	_ = drain_msgs(&sh)
+
+	// 1. Expanded rail rows: New, Search, Project fold, Session row, Archive
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_new_btn", &now), "click ##rail_new_btn")
+	testing.expect(t, drain_msgs(&sh) > 0, "New row must emit navigation to ~new")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_search_btn", &now), "click ##rail_search_btn")
+	testing.expect(t, sh.palette.open, "Search row must open Command Palette")
+	_ = ui.palette_close(&sh.palette)
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##proj_row_0", &now), "click ##proj_row_0")
+	testing.expect(t, sh.collapsed_projects["p1"], "Project row must collapse project")
+	testing.expect(t, click_box(&sh, &store, &tree, "##proj_row_0", &now), "click ##proj_row_0 again")
+	testing.expect(t, !sh.collapsed_projects["p1"], "Project row must expand project")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##sess_row_ses_2_1", &now), "click session row")
+	testing.expect(t, drain_msgs(&sh) > 0, "Session row must emit navigation")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_archive", &now), "click ##rail_archive")
+	testing.expect(t, sh.archive_expanded, "Archive row must toggle archive_expanded")
+
+	// 2. Expanded rail footer: Home, Inbox, Settings, Collapse
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_home_btn", &now), "click ##rail_home_btn")
+	testing.expect(t, drain_msgs(&sh) > 0, "Rail Home button must emit navigation")
+	// Home hides the sidebar rail; return to Coding_Session before testing the remaining rail buttons.
+	proto.store_set_route(&store, "/at/w/ses_1?app=pi.coding.app")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_foot_inbox", &now), "click ##rail_foot_inbox")
+	testing.expect(t, drain_msgs(&sh) > 0, "Rail Inbox button must emit navigation")
+	proto.store_set_route(&store, "/at/w/ses_1?app=pi.coding.app")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_settings_btn", &now), "click ##rail_settings_btn")
+	testing.expect(t, drain_msgs(&sh) > 0, "Rail Settings button must emit navigation")
+	proto.store_set_route(&store, "/at/w/ses_1?app=pi.coding.app")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_collapse_btn", &now), "click ##rail_collapse_btn")
+	testing.expect(t, sh.rail_collapsed, "Rail Collapse button must collapse sidebar")
+
+	// 3. Collapsed rail buttons: New, Search, Inbox, Settings, Home, Expand
+	testing.expect(t, click_box(&sh, &store, &tree, "##mini_new", &now), "click ##mini_new")
+	testing.expect(t, drain_msgs(&sh) > 0, "Collapsed New must emit navigation")
+	proto.store_set_route(&store, "/at/w/ses_1?app=pi.coding.app")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##mini_search", &now), "click ##mini_search")
+	testing.expect(t, sh.palette.open, "Collapsed Search must open Command Palette")
+	_ = ui.palette_close(&sh.palette)
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##mini_inbox", &now), "click ##mini_inbox")
+	testing.expect(t, drain_msgs(&sh) > 0, "Collapsed Inbox must emit navigation")
+	proto.store_set_route(&store, "/at/w/ses_1?app=pi.coding.app")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##mini_settings", &now), "click ##mini_settings")
+	testing.expect(t, drain_msgs(&sh) > 0, "Collapsed Settings must emit navigation")
+	proto.store_set_route(&store, "/at/w/ses_1?app=pi.coding.app")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##mini_home", &now), "click ##mini_home")
+	testing.expect(t, drain_msgs(&sh) > 0, "Collapsed Home must emit navigation")
+	proto.store_set_route(&store, "/at/w/ses_1?app=pi.coding.app")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##rail_collapse_btn", &now), "click collapsed ##rail_collapse_btn")
+	testing.expect(t, !sh.rail_collapsed, "Collapsed Expand button must expand sidebar")
+
+	// 4. Titlebar right controls: Account button & Classic toggle
+	testing.expect(t, click_box(&sh, &store, &tree, "##tb_acct_btn", &now), "click ##tb_acct_btn")
+	testing.expect_value(t, store.route_kind, proto.Route_Kind.Account_Modal)
+	store.route_kind = .Coding_Session
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##tb_engine_classic", &now), "click ##tb_engine_classic")
+	saw_toggle := false
+	for m in sh.effects.page_messages {
+		if m == `{"type":"toggle"}` do saw_toggle = true
+	}
+	_ = drain_msgs(&sh)
+	testing.expect(t, saw_toggle, "Classic toggle button must emit toggle control message")
 }

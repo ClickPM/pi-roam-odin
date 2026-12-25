@@ -356,8 +356,8 @@ feed_inbox_list :: proc(v: ^pi.View) {
 feed_realistic_pi_data :: proc(v: ^pi.View, lang_pref: ui.Language_Pref) {
 	pi.pi_odin_view_transport_open(v)
 
-	// 1. Handshake v1 + p4 1.11.0
-	send_stream_frame(v, `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Pi Roam · ClickPM","rootWorkspace":"ws_clickpm"}`)
+	// 1. Handshake v1 + p4 1.11.0 (with userName="Ann" for A2/A10 account capsule verification)
+	send_stream_frame(v, `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Pi Roam · ClickPM","userName":"Ann","rootWorkspace":"ws_clickpm"}`)
 
 	// 2. Sessions list with Chinese & English projects and rows (Pinned + Project folders + Archive)
 	send_stream_frame(v, `{"kind":"snap","subId":"s1","topic":"sessions.list","data":{"projects":[{"id":"p_glass","name":"pi-roam-odin"},{"id":"p_render","name":"glass-renderer"}],"rows":[{"id":"ses_deploy","title":"Deploy fix & multi-pane audit","projectId":"p_glass","pinned":true,"run":"busy","updatedAt":1766563200000,"mainConversation":"conv_deploy"},{"id":"ses_blur","title":"WebGPU 毛玻璃双通道模糊调优","projectId":"p_render","pinned":true,"run":"idle","unread":true,"updatedAt":1766563080000,"mainConversation":"conv_blur"},{"id":"ses_cjk","title":"中英文混排字形图集与 IME 对齐","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":1766562360000,"mainConversation":"conv_cjk"},{"id":"ses_winui","title":"WinUI 3 SwapChainPanel Mica 透传","projectId":"p_glass","pinned":false,"run":"idle","updatedAt":1766559600000,"mainConversation":"conv_winui"},{"id":"ses_macos","title":"AppKit CAMetalLayer 实时缩放同步","projectId":"p_render","pinned":false,"run":"idle","updatedAt":1766552400000,"mainConversation":"conv_macos"},{"id":"ses_old","title":"Legacy WebView2 bridge cleanup","projectId":"p_glass","archived":true,"run":"idle","updatedAt":1766390400000,"mainConversation":"conv_old"}]}}`)
@@ -497,9 +497,9 @@ run_locale_suite :: proc(
 	// Prove strict 0% GPU in Classic mode (`active == false`) before activating
 	inactive_ret := pi.pi_odin_view_frame(view, 0.5)
 
-	// Configure Windows host context + safe areas + Dark theme + realistic Pi Roam stream data
+	// Configure Windows host context + safe areas (`WinShell.dc.html`: 48dp tall, 146dp right reserve) + Dark theme
 	send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
-	send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+	send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 	send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 	send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
 	feed_realistic_pi_data(view, lang_pref)
@@ -818,10 +818,9 @@ run_locale_suite :: proc(
 
 		// 11a. Click Classic toggle pill in titlebar -> `{"type":"toggle"}`
 		host_capture_clear_messages(hc)
-		if len(hc.titlebar_rects) > 0 {
-			cls := hc.titlebar_rects[len(hc.titlebar_rects) - 1]
-			cx := cls.x + cls.w * 0.5
-			cy := cls.y + cls.h * 0.5
+		if cls := vr_find_box(view, "##tb_engine_classic"); cls != nil {
+			cx := (cls.rect.x0 + cls.rect.x1) * 0.5
+			cy := (cls.rect.y0 + cls.rect.y1) * 0.5
 			_ = send_pointer(view, 1, 1, cx, cy, 11.10)
 			_ = send_pointer(view, 2, 1, cx, cy, 11.12)
 		}
@@ -831,8 +830,12 @@ run_locale_suite :: proc(
 
 		// 11b. Click second pinned session row (`ses_blur`) in Rail -> `{"type":"navigate",...}`
 		host_capture_clear_messages(hc)
-		_ = send_pointer(view, 1, 1, 120, 148, 11.20)
-		_ = send_pointer(view, 2, 1, 120, 148, 11.22)
+		if row_blur := vr_find_box(view, "##sess_row_ses_blur_1"); row_blur != nil {
+			rx := (row_blur.rect.x0 + row_blur.rect.x1) * 0.5
+			ry := (row_blur.rect.y0 + row_blur.rect.y1) * 0.5
+			_ = send_pointer(view, 1, 1, rx, ry, 11.20)
+			_ = send_pointer(view, 2, 1, rx, ry, 11.22)
+		}
 		for m in hc.page_sends {
 			if strings.contains(m, `"type":"navigate"`) do sr.navigate_emitted = true
 		}
@@ -902,7 +905,7 @@ run_locale_suite :: proc(
 	// Reset viewport back to 1440x900 1x Windows Dark for D11 additional coverage scenarios (13..20).
 	pi.pi_odin_view_resize(view, 1440, 900, 1.0)
 	send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
-	send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+	send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 	send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 
 	// =========================================================================
@@ -1066,7 +1069,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		pi.pi_odin_view_transport_open(view)
-		send_stream_frame(view, `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Pi Roam · ClickPM","rootWorkspace":"ws_clickpm"}`)
+		send_stream_frame(view, `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Pi Roam · ClickPM","userName":"Ann","rootWorkspace":"ws_clickpm"}`)
 		inb_sub := strings.clone(proto.store_topic_sub_id(&view.store, .Inbox_List))
 		defer delete(inb_sub)
 		inb_err := strings.concatenate({`{"kind":"error","subId":"`, inb_sub, `","code":"unavailable","message":"Inbox refresh failed (timeout)"}`})
@@ -1095,7 +1098,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		pi.pi_odin_view_resize(view, 800, 700, 1.0)
-		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":662,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":654,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
 		view.shell.panes.split_count = 2
 		view.shell.panes.zoomed = false
@@ -1121,7 +1124,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
-		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
 		view.shell.panes.split_count = 2
 		view.shell.panes.divider.ratio = 0.462
@@ -3061,7 +3064,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
-		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
 		delete(view.store.files_root_path)
 		view.store.files_root_path = ""
@@ -3498,7 +3501,7 @@ run_locale_suite :: proc(
 	// =========================================================================
 	{
 		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":false}`)
-		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1302,"h":38},"insets":{"top":0,"right":138,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
 		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
 		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
 		view.shell.panes.split_count = 2
@@ -3609,9 +3612,523 @@ run_locale_suite :: proc(
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
 		fmt.printf("[%s 98/98] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
-		// Restore default 1440x900 & Unified layout cleanly for next locale pass
+		// Restore default 1440x900 & Unified layout cleanly for SD-A design-alignment scenes (99..109)
 		ui.shell_set_changes_layout(&view.shell, .Unified)
 		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+	}
+
+	// =========================================================================
+	// SD-A A10: Canvas-aligned 1440x900 shell/tab/rail geometry audit (99..109)
+	// =========================================================================
+	Sda_Geo_Expect :: struct {
+		canvas_source:    string,
+		tb_h:             f32,
+		rail_w:           f32,
+		check_tabs:       bool,
+		first_tab_x0:     f32,
+		first_tab_y0:     f32,
+		add_btn_x0:       f32,
+		acct_x1:          f32,
+		collapsed_rail:   bool,
+		expect_user_name: bool,
+	}
+
+	vr_find_box :: proc(v: ^pi.View, id: string) -> ^ui.UI_Box {
+		for _, b in v.shell.ui.box_cache {
+			if b.last_frame_touched != v.shell.ui.frame_index do continue
+			seed := b.parent != nil ? b.parent.key : ui.ui_key_null()
+			if ui.ui_key_eq(b.key, ui.ui_key_from_string(seed, id)) {
+				return b
+			}
+		}
+		return nil
+	}
+
+	vr_check_sda_geo :: proc(v: ^pi.View, scene: string, exp: Sda_Geo_Expect) -> bool {
+		ok := true
+		near :: proc(got, want: f32) -> bool {
+			return abs(got - want) <= 1.0
+		}
+
+		if !near(v.shell.titlebar.height_dp, exp.tb_h) {
+			fmt.eprintf("  [SDA-GEO FAIL] %s (%s): tb_h got=%.2f want=%.2f\n", scene, exp.canvas_source, v.shell.titlebar.height_dp, exp.tb_h)
+			ok = false
+		}
+
+		rail := vr_find_box(v, "##sidebar_rail")
+		if rail == nil || !near(ui.rect_w(rail.rect), exp.rail_w) {
+			got := rail != nil ? ui.rect_w(rail.rect) : -1.0
+			fmt.eprintf("  [SDA-GEO FAIL] %s (%s): rail_w got=%.2f want=%.2f\n", scene, exp.canvas_source, got, exp.rail_w)
+			ok = false
+		}
+
+		if exp.check_tabs {
+			t0 := vr_find_box(v, "##ptab_0_0")
+			if t0 == nil || !near(t0.rect.x0, exp.first_tab_x0) || !near(t0.rect.y0, exp.first_tab_y0) {
+				gx := t0 != nil ? t0.rect.x0 : -1.0
+				gy := t0 != nil ? t0.rect.y0 : -1.0
+				fmt.eprintf("  [SDA-GEO FAIL] %s (%s): first_tab got=(%.2f,%.2f) want=(%.2f,%.2f)\n", scene, exp.canvas_source, gx, gy, exp.first_tab_x0, exp.first_tab_y0)
+				ok = false
+			}
+			add0 := vr_find_box(v, "##pane_add_0")
+			if add0 == nil || !near(add0.rect.x0, exp.add_btn_x0) {
+				gx := add0 != nil ? add0.rect.x0 : -1.0
+				fmt.eprintf("  [SDA-GEO FAIL] %s (%s): add_btn_x0 got=%.2f want=%.2f\n", scene, exp.canvas_source, gx, exp.add_btn_x0)
+				ok = false
+			}
+		}
+
+		// Right controls from `WindowActions.dc.html` + `Main.dc.html` / `WinShell.dc.html`:
+		// Account right edge = exp.acct_x1; width = 26dp (avatar/icon) or 3+20+6+measure(name)+8;
+		// Engine toggle right edge = acct.x0 - 6dp; width = 4 + (measure(rem)+16) + (measure(cls)+16).
+		seg := vr_find_box(v, "##tb_engine_seg")
+		acct := vr_find_box(v, "##tb_acct_btn")
+		if seg == nil || acct == nil {
+			fmt.eprintf("  [SDA-GEO FAIL] %s (%s): missing right controls seg=%v acct=%v\n", scene, exp.canvas_source, seg != nil, acct != nil)
+			ok = false
+		} else {
+			want_acct_w: f32 = 26.0
+			if exp.expect_user_name && vr_find_box(v, "##tb_acct_name") != nil {
+				name_w := min(f32(96.0), ui.ui_measure_text(&v.shell.ui, strings.trim_space(v.store.user_name), ui.UI_Font_Spec{size_dp = 11.0}))
+				want_acct_w = 3.0 + 20.0 + 6.0 + name_w + 8.0
+			}
+			want_acct_x0 := exp.acct_x1 - want_acct_w
+			seg_font := ui.UI_Font_Spec{size_dp = 10.0}
+			want_seg_w := 4.0 +
+				(ui.ui_measure_text(&v.shell.ui, ui.i18n_tr(&v.shell.i18n, .Window_Engine_Remastered), seg_font) + 16.0) +
+				(ui.ui_measure_text(&v.shell.ui, ui.i18n_tr(&v.shell.i18n, .Window_Engine_Classic), seg_font) + 16.0)
+			want_seg_x1 := want_acct_x0 - 6.0
+			want_seg_x0 := want_seg_x1 - want_seg_w
+			if !near(acct.rect.x1, exp.acct_x1) || !near(acct.rect.x0, want_acct_x0) {
+				fmt.eprintf("  [SDA-GEO FAIL] %s (%s): acct x=[%.2f,%.2f] want=[%.2f,%.2f]\n", scene, exp.canvas_source, acct.rect.x0, acct.rect.x1, want_acct_x0, exp.acct_x1)
+				ok = false
+			}
+			if !near(seg.rect.x0, want_seg_x0) || !near(seg.rect.x1, want_seg_x1) {
+				fmt.eprintf("  [SDA-GEO FAIL] %s (%s): seg x=[%.2f,%.2f] want=[%.2f,%.2f]\n", scene, exp.canvas_source, seg.rect.x0, seg.rect.x1, want_seg_x0, want_seg_x1)
+				ok = false
+			}
+		}
+
+		// Rail footer button left edges from `Rail.dc.html` (252dp, pad-x=8, gap=2, btn=28)
+		// and `RailCompact.dc.html` (48dp, centered 32dp buttons -> x0=8).
+		if exp.collapsed_rail {
+			for id in ([4]string{"##mini_inbox", "##mini_settings", "##rail_collapse_btn", "##mini_home"}) {
+				b := vr_find_box(v, id)
+				if b == nil || !near(b.rect.x0, 8.0) {
+					gx := b != nil ? b.rect.x0 : -1.0
+					fmt.eprintf("  [SDA-GEO FAIL] %s (%s): footer %s x0=%.2f want=8.00\n", scene, exp.canvas_source, id, gx)
+					ok = false
+				}
+			}
+		} else {
+			Exp_Btn :: struct { id: string, want_x0: f32 }
+			// From `Rail.dc.html`: Home=8, Collapse=8+28+2=38, Settings=252-8-28=216, Inbox=216-2-28=186 (Things omitted until S8+).
+			for eb in ([4]Exp_Btn{
+				{"##rail_home_btn", 8.0},
+				{"##rail_collapse_btn", 38.0},
+				{"##rail_foot_inbox", 186.0},
+				{"##rail_settings_btn", 216.0},
+			}) {
+				b := vr_find_box(v, eb.id)
+				if b == nil || !near(b.rect.x0, eb.want_x0) {
+					gx := b != nil ? b.rect.x0 : -1.0
+					fmt.eprintf("  [SDA-GEO FAIL] %s (%s): footer %s x0=%.2f want=%.2f\n", scene, exp.canvas_source, eb.id, gx, eb.want_x0)
+					ok = false
+				}
+			}
+		}
+		return ok
+	}
+
+	sda_reset_coding_split :: proc(v: ^pi.View, right_tab: ui.Pane_Kind, collapsed: bool) {
+		_ = ui.menu_close(&v.shell.menu)
+		ui.dropdown_close(&v.shell.dropdown)
+		_ = ui.palette_close(&v.shell.palette)
+		ui.shell_clear_selection(&v.shell)
+		// Park pointer in neutral content area so leftover rail hover does not replace status dots with `⋯`.
+		_ = send_pointer(v, 0, 0, 720, 450, 99.0)
+		v.shell.rail_collapsed = collapsed
+		v.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		v.shell.panes.split_count = 2
+		v.shell.panes.zoomed = false
+		v.shell.panes.divider.ratio = 0.462 // Main.dc.html: flex 0.86 / (0.86 + 1.0) = 0.46236
+		clear(&v.shell.panes.groups[0].tabs)
+		append(&v.shell.panes.groups[0].tabs, ui.Pane_Kind.Chat)
+		v.shell.panes.groups[0].active_tab = .Chat
+		clear(&v.shell.panes.groups[1].tabs)
+		append(&v.shell.panes.groups[1].tabs, ui.Pane_Kind.Changes, ui.Pane_Kind.Files, ui.Pane_Kind.Terminals)
+		v.shell.panes.groups[1].active_tab = right_tab
+		v.shell.panes.active_group = 0
+		ui.shell_set_changes_layout(&v.shell, .Unified)
+		ui.shell_set_git_scope(&v.shell, &v.store, .Uncommitted)
+		send_page_msg(v, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+	}
+
+	// =========================================================================
+	// 99. 99-sda-main-macos (`Main.dc.html`: 1440x900, macOS, Dark, expanded rail 252)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 100.05)
+		feed_changes_uncommitted(view)
+		view.dirty = true
+
+		base := "99-sda-main-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 100.20)
+		// Canvas: `Main.dc.html` + `Rail.dc.html` + `WindowActions.dc.html`
+		// tb_h=38, rail=252, first_tab=(252, 38-32=6), +=252+64+2=318, acct_x1=1440-6=1434
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "Main.dc.html",
+			tb_h = 38.0, rail_w = 252.0, check_tabs = true,
+			first_tab_x0 = 252.0, first_tab_y0 = 6.0, add_btn_x0 = 318.0,
+			acct_x1 = 1434.0, collapsed_rail = false, expect_user_name = true,
+		})
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 99/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 100. 100-sda-win-main (`WinMain.dc.html` / `Main.dc.html` Windows: 1440x900, Dark, tb=48, right=146)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.dirty = true
+
+		base := "100-sda-win-main"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 101.20)
+		// Canvas: `WinMain.dc.html` + `WinShell.dc.html` + `Rail.dc.html` + `WindowActions.dc.html`
+		// tb_h=48, rail=252, first_tab=(252, 48-32=16), +=252+64+2=318, acct_x1=1440-146=1294
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "WinMain.dc.html",
+			tb_h = 48.0, rail_w = 252.0, check_tabs = true,
+			first_tab_x0 = 252.0, first_tab_y0 = 16.0, add_btn_x0 = 318.0,
+			acct_x1 = 1294.0, collapsed_rail = false, expect_user_name = true,
+		})
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 100/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 101. 101-sda-coding-compact-macos (`CodingCompact.dc.html`: 1440x900, macOS, collapsed rail 48, first tab +28 -> 76)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Files, collapsed = true)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 102.05)
+		feed_files_root_and_text(view)
+		view.dirty = true
+
+		base := "101-sda-coding-compact-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 102.20)
+		// Canvas: `CodingCompact.dc.html` + `RailCompact.dc.html`
+		// tb_h=38, rail=48, first_tab=(48+28=76, 6), +=76+64+2=142, acct_x1=1434
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "CodingCompact.dc.html",
+			tb_h = 38.0, rail_w = 48.0, check_tabs = true,
+			first_tab_x0 = 76.0, first_tab_y0 = 6.0, add_btn_x0 = 142.0,
+			acct_x1 = 1434.0, collapsed_rail = true, expect_user_name = true,
+		})
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 101/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 102. 102-sda-win-coding-compact (`WinCodingCompact.dc.html`: 1440x900, Windows, collapsed rail 48, first tab flush 48)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Files, collapsed = true)
+		view.dirty = true
+
+		base := "102-sda-win-coding-compact"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 103.20)
+		// Canvas: `WinCodingCompact.dc.html` + `RailCompact.dc.html`
+		// tb_h=48, rail=48, first_tab=(48+0=48, 16), +=48+64+2=114, acct_x1=1294
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "WinCodingCompact.dc.html",
+			tb_h = 48.0, rail_w = 48.0, check_tabs = true,
+			first_tab_x0 = 48.0, first_tab_y0 = 16.0, add_btn_x0 = 114.0,
+			acct_x1 = 1294.0, collapsed_rail = true, expect_user_name = true,
+		})
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 102/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 103. 103-sda-inbox-macos (`Inbox.dc.html`: 1440x900, macOS, expanded rail 252, non-tab header + subtitle)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = false
+		ui.shell_set_inbox_selected_id(&view.shell, "inb_1")
+		view.dirty = true
+
+		base := "103-sda-inbox-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 104.20)
+		// Canvas: `Inbox.dc.html` + `Rail.dc.html` + `WindowActions.dc.html`
+		// tb_h=38, rail=252, Inbox title at x0=252+12=264, acct_x1=1434
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "Inbox.dc.html",
+			tb_h = 38.0, rail_w = 252.0, check_tabs = false,
+			acct_x1 = 1434.0, collapsed_rail = false, expect_user_name = true,
+		})
+		tbox := vr_find_box(view, "##tb_page_title")
+		sbox := vr_find_box(view, "##tb_page_subtitle")
+		if tbox == nil || sbox == nil || abs(tbox.rect.x0 - 264.0) > 1.0 {
+			geo_ok = false
+		}
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 103/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 104. 104-sda-win-inbox (`WinInbox.dc.html`: 1440x900, Windows, tb=48, right=146)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		view.dirty = true
+
+		base := "104-sda-win-inbox"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 105.20)
+		// Canvas: `WinInbox.dc.html` + `WinShell.dc.html`
+		// tb_h=48, rail=252, Inbox title at x0=252+12=264, acct_x1=1294
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "WinInbox.dc.html",
+			tb_h = 48.0, rail_w = 252.0, check_tabs = false,
+			acct_x1 = 1294.0, collapsed_rail = false, expect_user_name = true,
+		})
+		tbox := vr_find_box(view, "##tb_page_title")
+		sbox := vr_find_box(view, "##tb_page_subtitle")
+		if tbox == nil || sbox == nil || abs(tbox.rect.x0 - 264.0) > 1.0 {
+			geo_ok = false
+		}
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 104/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 105. 105-sda-menus-macos (`Menus.dc.html`: 1440x900, macOS, collapsed rail 48, frosted cascading menu)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = true)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 106.00)
+		ui.menu_open_quick(&view.shell.menu, ui.Vec2{286, 138}, 1440, 900, 106.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n, false)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Theme, 1440, 900, 106.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		view.dirty = true
+
+		base := "105-sda-menus-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 106.25)
+		// Canvas: `Menus.dc.html` + `RailCompact.dc.html`
+		// tb_h=38, rail=48, first_tab=(76, 6), +=142, acct_x1=1434
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "Menus.dc.html",
+			tb_h = 38.0, rail_w = 48.0, check_tabs = true,
+			first_tab_x0 = 76.0, first_tab_y0 = 6.0, add_btn_x0 = 142.0,
+			acct_x1 = 1434.0, collapsed_rail = true, expect_user_name = true,
+		})
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && view.shell.menu.open && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 105/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 106. 106-sda-win-menus (`WinMenus.dc.html`: 1440x900, Windows, collapsed rail 48, frosted cascading menu)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = true)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 107.00)
+		ui.menu_open_quick(&view.shell.menu, ui.Vec2{286, 148}, 1440, 900, 107.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n, false)
+		_ = ui.menu_expand_submenu(&view.shell.menu, 0, .Sub_Theme, 1440, 900, 107.04, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n)
+		view.dirty = true
+
+		base := "106-sda-win-menus"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 107.25)
+		// Canvas: `WinMenus.dc.html` + `RailCompact.dc.html`
+		// tb_h=48, rail=48, first_tab=(48, 16), +=114, acct_x1=1294
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "WinMenus.dc.html",
+			tb_h = 48.0, rail_w = 48.0, check_tabs = true,
+			first_tab_x0 = 48.0, first_tab_y0 = 16.0, add_btn_x0 = 114.0,
+			acct_x1 = 1294.0, collapsed_rail = true, expect_user_name = true,
+		})
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && view.shell.menu.open && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 106/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 107. 107-sda-win-light (`WinLight.dc.html`: 1440x900, Windows, Default Light, expanded rail 252)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":false}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.dirty = true
+
+		base := "107-sda-win-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 108.20)
+		// Canvas: `WinLight.dc.html` + `Main.dc.html` + `WinShell.dc.html`
+		// tb_h=48, rail=252, first_tab=(252, 16), +=318, acct_x1=1294
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "WinLight.dc.html",
+			tb_h = 48.0, rail_w = 252.0, check_tabs = true,
+			first_tab_x0 = 252.0, first_tab_y0 = 16.0, add_btn_x0 = 318.0,
+			acct_x1 = 1294.0, collapsed_rail = false, expect_user_name = true,
+		})
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && !view.shell.theme.is_dark && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 107/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 108. 108-sda-coding-add-view-macos (`CodingAddView.dc.html` + `AddViewMenu.dc.html`: 200dp, no search, unopened only)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 109.00)
+		add1 := vr_find_box(view, "##pane_add_1")
+		anchor := add1 != nil ? ui.Vec2{add1.rect.x0, add1.rect.y1 + 4.0} : ui.Vec2{1098.0, 39.0}
+		ui.menu_open_add_view(&view.shell.menu, anchor, 1440, 900, 109.02, view.shell.theme.id, view.shell.backdrop, view.shell.rail_collapsed, &view.shell.catalog, &view.shell.i18n, 1)
+		view.dirty = true
+
+		base := "108-sda-coding-add-view-macos"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 109.25)
+		// Canvas: `CodingAddView.dc.html` + `AddViewMenu.dc.html`
+		// tb_h=38, rail=252, first_tab=(252, 6), +=318, acct_x1=1434, menu width=200, 2 unopened views
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "CodingAddView.dc.html",
+			tb_h = 38.0, rail_w = 252.0, check_tabs = true,
+			first_tab_x0 = 252.0, first_tab_y0 = 6.0, add_btn_x0 = 318.0,
+			acct_x1 = 1434.0, collapsed_rail = false, expect_user_name = true,
+		})
+		menu_ok := view.shell.menu.open && !view.shell.menu.show_search &&
+			abs(ui.rect_w(view.shell.menu.levels[0].rect) - 200.0) <= 1.0 &&
+			len(view.shell.menu.levels[0].items) == 2
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && menu_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 108/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 109. 109-sda-win-fullscreen (Windows fullscreen: titlebar_h=0 -> 48dp fallback, no caption inset -> acct_x1=1434, empty userName -> User icon)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":0,"h":0},"insets":{"top":0,"right":0,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_stream_frame(view, `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Pi Roam · ClickPM","rootWorkspace":"ws_clickpm"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		view.dirty = true
+
+		base := "109-sda-win-fullscreen"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 110.20)
+		// Canvas / SD-A A1+A2: Windows fullscreen (titlebar_h=0) keeps 48dp height, drops 146dp caption reserve -> acct_x1=1434,
+		// empty userName renders 26x26 User icon (no name box).
+		geo_ok := vr_check_sda_geo(view, sr.name, Sda_Geo_Expect{
+			canvas_source = "WinShell.dc.html (fullscreen)",
+			tb_h = 48.0, rail_w = 252.0, check_tabs = true,
+			first_tab_x0 = 252.0, first_tab_y0 = 16.0, add_btn_x0 = 318.0,
+			acct_x1 = 1434.0, collapsed_rail = false, expect_user_name = false,
+		})
+		no_name_ok := vr_find_box(view, "##tb_acct_name") == nil && vr_find_box(view, "##tb_acct_avatar") == nil
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && geo_ok && no_name_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 109/109] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

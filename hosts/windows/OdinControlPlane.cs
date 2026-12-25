@@ -54,6 +54,15 @@ readonly record struct ProbeMessage(ProbeMessageKind Kind, string RawJson, strin
 
 static class OdinControlPlane
 {
+	// Matches upstream `TitleBarHeightOption.Tall` (`48dp` in `WinShell.dc.html`).
+	public const double DefaultWindowsTitlebarHeightDip = 48.0;
+
+	public static double ResolveTitlebarHeightCss(double? safeAreaHeightDip, double textScale)
+	{
+		double scale = textScale > 0.0 ? textScale : 1.0;
+		return (safeAreaHeightDip ?? DefaultWindowsTitlebarHeightDip) / scale;
+	}
+
 	/// <summary>
 	/// Parses a `CoreWebView2.WebMessageReceived` JSON payload, accepting ONLY envelopes tagged with
 	/// `"ch": "pi-odin"` so upstream `Pi.Core/HostBridge.cs` (`kind`/`version`) messages never collide.

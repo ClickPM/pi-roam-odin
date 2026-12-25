@@ -554,10 +554,10 @@ ui_session_row :: proc(
 ) -> UI_Signal {
 	id := fmt.tprintf("##sess_row_%s_%d", row.id, idx)
 	box := ui_make_box_s(ctx, id, {.Clickable, .Hoverable, .Draw_Background})
-	box.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
+	box.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
 	box.style.direction = .X
 	box.style.align = {.Start, .Center}
-	box.style.padding = {indented ? 26.0 : 8.0, 0, 8.0, 0}
+	box.style.padding = {indented ? 32.0 : 8.0, 0, 8.0, 0}
 	box.style.gap = 8.0
 	box.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 	box.style.cursor = .Pointer
@@ -576,46 +576,58 @@ ui_session_row :: proc(
 
 	ui_push_parent(ctx, box)
 
-	// Status dot (`7dp` circle)
-	dot := ui_make_box_f(ctx, {.Draw_Background, .No_Touchy}, "%s##dot", id)
-	dot.style.size = {ui_px(7.0), ui_px(7.0)}
-	dot.style.border_radius = {3.5, 3.5, 3.5, 3.5}
-	switch row.run {
-	case .Busy:    dot.style.background_color = theme.accent_color
-	case .Failed:  dot.style.background_color = theme.status_red
-	case .Stopped: dot.style.background_color = theme.status_yellow
-	case .Idle:    dot.style.background_color = row.unread ? theme.accent_color : theme.status_green
-	}
-
 	lbl := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "%s##lbl", id)
 	lbl.text = ui_frame_string(ctx, title)
 	lbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
 	lbl.style.font = {size_dp = 11.5, weight = is_active ? 600 : 400}
 	active_f: f32 = is_active ? 1.0 : 0.0
-	lbl.style.text_color = color_lerp(theme.text_muted_color, theme.text_color, max(box.hot_t, active_f))
+	lbl.style.text_color = color_lerp(theme.l1_muted_color, theme.text_color, max(box.hot_t, active_f))
 	lbl.style.text_align = .Center_Left
 
 	if sig.hovered {
 		more := ui_make_box_f(ctx, {.No_Touchy}, "%s##more", id)
 		more.icon = .Ellipsis
-		more.icon_size = 13.0
-		more.icon_color = theme.text_muted_color
+		more.icon_size = 14.0
+		more.icon_color = theme.l1_muted_color
 		more.style.size = {ui_px(18.0), ui_px(18.0)}
 	} else {
-		if len(updated_label) > 0 {
+		has_dot := false
+		dot_color: Color
+		switch row.run {
+		case .Busy:
+			has_dot = true
+			dot_color = theme.accent_color
+		case .Failed:
+			has_dot = true
+			dot_color = theme.status_red
+		case .Stopped:
+			has_dot = true
+			dot_color = theme.status_yellow
+		case .Idle:
+			if row.unread {
+				has_dot = true
+				dot_color = theme.accent_color
+			}
+		}
+
+		if has_dot {
+			// Static 7dp status dot with 3dp horizontal margin on each side (`Rail.dc.html`).
+			dot_wrap := ui_make_box_f(ctx, {.No_Touchy}, "%s##dotw", id)
+			dot_wrap.style.size = {ui_px(13.0, 1.0), ui_px(13.0, 1.0)}
+			dot_wrap.style.align = {.Center, .Center}
+			ui_push_parent(ctx, dot_wrap)
+			dot := ui_make_box_f(ctx, {.Draw_Background, .No_Touchy}, "%s##dot", id)
+			dot.style.size = {ui_px(7.0, 1.0), ui_px(7.0, 1.0)}
+			dot.style.border_radius = {3.5, 3.5, 3.5, 3.5}
+			dot.style.background_color = dot_color
+			ui_pop_parent(ctx)
+		} else if len(updated_label) > 0 {
 			ts := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "%s##ts", id)
 			ts.text = ui_frame_string(ctx, updated_label)
 			ts.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
 			ts.style.font = {size_dp = 9.5}
-			ts.style.text_color = theme.text_muted_color
+			ts.style.text_color = theme.l1_dim_color
 			ts.style.text_align = .Center_Right
-		}
-		if row.pinned && !indented {
-			pin := ui_make_box_f(ctx, {.No_Touchy}, "%s##pin", id)
-			pin.icon = .Pin
-			pin.icon_size = 10.5
-			pin.icon_color = theme.text_muted_color
-			pin.style.size = {ui_px(12.0), ui_px(12.0)}
 		}
 	}
 

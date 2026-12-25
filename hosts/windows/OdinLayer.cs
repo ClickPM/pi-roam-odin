@@ -255,7 +255,7 @@ sealed partial class OdinLayer : IOdinHostSink
 	{
 		lastTitlebarControls = rects;
 		double textScale = window.CurrentTextScale;
-		double barHeightCss = (window.CurrentSafeAreas?.TitlebarArea.Height ?? 52.0) / textScale;
+		double barHeightCss = OdinControlPlane.ResolveTitlebarHeightCss(window.CurrentSafeAreas?.TitlebarArea.Height, textScale);
 		SendToPage(OdinControlPlane.BuildMirrorJson(barHeightCss, rects));
 		if (remasteredShown) ApplyNonClientRegions();
 	}
@@ -358,7 +358,7 @@ sealed partial class OdinLayer : IOdinHostSink
 
 			remasteredShown = true;
 			SendToPage(OdinControlPlane.BuildEngineJson(remastered: true));
-			double barHeightCss = (window.CurrentSafeAreas?.TitlebarArea.Height ?? 52.0) / window.CurrentTextScale;
+			double barHeightCss = OdinControlPlane.ResolveTitlebarHeightCss(window.CurrentSafeAreas?.TitlebarArea.Height, window.CurrentTextScale);
 			SendToPage(OdinControlPlane.BuildMirrorJson(barHeightCss, lastTitlebarControls));
 			SyncRemasteredAppearance();
 

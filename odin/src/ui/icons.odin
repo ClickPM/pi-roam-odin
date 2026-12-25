@@ -20,6 +20,7 @@ Icon_Kind :: enum u8 {
 	Folder_Open,
 	Message_Square,
 	Panel_Left,
+	Panel_Left_Open,
 	Settings,
 	Layers,
 	Sun,
@@ -215,6 +216,13 @@ draw_vector_icon :: proc(
 		box_r := Rect{center.x - 8.5 * s, center.y - 8.5 * s, center.x + 8.5 * s, center.y + 8.5 * s}
 		dl_push_border_radii(dl, box_r, color, {2.5 * s, 2.5 * s, 2.5 * s, 2.5 * s}, sw, true, clip)
 		line(dl, 9.0, 4.0, 9.0, 20.0, center, s, rotation_rad, sw, color, clip)
+
+	case .Panel_Left_Open:
+		box_r := Rect{center.x - 8.5 * s, center.y - 8.5 * s, center.x + 8.5 * s, center.y + 8.5 * s}
+		dl_push_border_radii(dl, box_r, color, {2.5 * s, 2.5 * s, 2.5 * s, 2.5 * s}, sw, true, clip)
+		line(dl, 9.0, 4.0, 9.0, 20.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 14.0, 9.0, 17.0, 12.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 17.0, 12.0, 14.0, 15.0, center, s, rotation_rad, sw, color, clip)
 
 	case .Settings:
 		dl_push_circle_stroke(dl, center, 4.0 * s, sw, color, clip)

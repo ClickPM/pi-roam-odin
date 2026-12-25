@@ -156,13 +156,11 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	// =========================================================================
 	// Left Pod: Waiting for me / History Tab List
 	// =========================================================================
-	left := ui_make_box_s(&sh.ui, "##inbox_left_pod", {.Clip, .Draw_Background, .Draw_Border})
+	left := ui_make_box_s(&sh.ui, "##inbox_left_pod", {.Clip, .Draw_Background})
 	left.style.size = {ui_px(min(390.0, max(300.0, sh.win_w * 0.28)), 1.0), ui_pct(1.0, 0.0)}
 	left.style.direction = .Y
 	left.style.background_color = sh.theme.background
-	left.style.border_color = sh.theme.hairline_color
-	left.style.border_width = 1.0
-	left.style.border_radius = {0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
+	left.style.border_radius = {PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
 	ui_push_parent(&sh.ui, left)
 
 	// Tabs strip (`38dp`)
@@ -214,12 +212,10 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	// =========================================================================
 	// Right Pod (`Grow`): Scrollable Request Detail Pane
 	// =========================================================================
-	right := ui_make_box_s(&sh.ui, "##inbox_right_pod", {.Clip, .Draw_Background, .Draw_Border})
+	right := ui_make_box_s(&sh.ui, "##inbox_right_pod", {.Clip, .Draw_Background})
 	right.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	right.style.direction = .Y
 	right.style.background_color = sh.theme.background
-	right.style.border_color = sh.theme.hairline_color
-	right.style.border_width = 1.0
 	right.style.border_radius = {PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
 	ui_push_parent(&sh.ui, right)
 

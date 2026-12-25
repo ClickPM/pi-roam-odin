@@ -146,6 +146,33 @@ panes_can_close_right :: proc(pt: ^Pane_Tree) -> bool {
 	return pt.split_count > 1
 }
 
+ADD_VIEW_CANDIDATES :: [5]Pane_Kind{
+	.Files,
+	.Terminals,
+	.Changes,
+	.Session_Settings,
+	.Session_Info,
+}
+
+panes_open_mask :: proc(pt: ^Pane_Tree) -> bit_set[Pane_Kind] {
+	mask: bit_set[Pane_Kind]
+	max_g := pt.split_count > 1 ? 2 : 1
+	for g in 0 ..< max_g {
+		for t in pt.groups[g].tabs {
+			mask += {t}
+		}
+	}
+	return mask
+}
+
+panes_has_addable_views :: proc(pt: ^Pane_Tree) -> bool {
+	open_mask := panes_open_mask(pt)
+	for pk in ADD_VIEW_CANDIDATES {
+		if !(pk in open_mask) do return true
+	}
+	return false
+}
+
 panes_close_right_pane :: proc(pt: ^Pane_Tree) -> bool {
 	if pt.split_count <= 1 do return false
 	clear(&pt.groups[1].tabs)

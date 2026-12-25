@@ -72,6 +72,8 @@ Theme :: struct {
 	on_accent_color:               Color,
 	hairline_color:                Color,
 	line_number_color:             Color,
+	l1_muted_color:                Color,
+	l1_dim_color:                  Color,
 	status_green:                  Color,
 	status_yellow:                 Color,
 	status_red:                    Color,
@@ -323,6 +325,40 @@ finalize_theme_derived :: proc(t: ^Theme) {
 	}
 	// Dedicated solid non-body line number color (meets >= 3.3:1 without alpha stacking).
 	t.line_number_color = solve_oklab_contrast(t.text_muted_color, t.background, 3.35, t.is_dark)
+
+	// L1 translucent surface text colors (`docs/design-system.md` §7.3).
+	// Core four palettes use exact verified values; other palettes solve along OKLab lightness
+	// against `background` (falling back to `text_color` if the target ratio is unreachable).
+	switch t.id {
+	case "default_dark":
+		t.l1_muted_color = color_hex(0xdcdce4)
+		t.l1_dim_color = color_hex(0xc0c2cc)
+	case "default_light":
+		t.l1_muted_color = color_hex(0x3d4149)
+		t.l1_dim_color = color_hex(0x4b4f57)
+	case "merino_dark":
+		t.l1_muted_color = color_hex(0xe0e7ee)
+		t.l1_dim_color = color_hex(0xc2c9d1)
+	case "merino_light":
+		t.l1_muted_color = color_hex(0x3b3f45)
+		t.l1_dim_color = color_hex(0x474b51)
+	case:
+		solve_l1 :: proc(base, bg, text_col: Color, target: f32, lighter: bool) -> Color {
+			if wcag_contrast_ratio(text_col, bg) < target {
+				return text_col
+			}
+			if wcag_contrast_ratio(base, bg) >= target {
+				return base
+			}
+			cand := solve_oklab_contrast(base, bg, target, lighter)
+			if wcag_contrast_ratio(cand, bg) < target - 0.05 {
+				return text_col
+			}
+			return cand
+		}
+		t.l1_muted_color = solve_l1(t.text_muted_color, t.background, t.text_color, t.is_dark ? 13.0 : 9.8, t.is_dark)
+		t.l1_dim_color = solve_l1(t.text_muted_color, t.background, t.text_color, t.is_dark ? 10.0 : 7.8, t.is_dark)
+	}
 
 	if t.is_dark {
 		t.hairline_color = Color{1, 1, 1, 0.08}

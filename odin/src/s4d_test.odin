@@ -392,7 +392,7 @@ test_s4d_x4_text_target_switch_cancels_ime_composition :: proc(t: ^testing.T) {
 	}`)
 	_ = view_render_frame(v, 4.0)
 
-	// 1. Composing in Composer -> open Add View searchable menu via button click -> IME cancels cleanly
+	// 1. Composing in Composer -> open Add View menu via button click -> IME cancels cleanly (A4: no search box)
 	v.shell.composer_focused = true
 	view_set_ime_composition(v, "qitian", 0, 6)
 	testing.expect(t, v.shell.ime_comp.active && v.shell.ime_comp.marked == "qitian")
@@ -401,7 +401,7 @@ test_s4d_x4_text_target_switch_cancels_ime_composition :: proc(t: ^testing.T) {
 	if add_btn != nil {
 		s4b_click_box(v, add_btn, 4.05)
 	}
-	testing.expect(t, v.shell.menu.open && v.shell.menu.show_search)
+	testing.expect(t, v.shell.menu.open && !v.shell.menu.show_search)
 	testing.expect(t, !v.shell.ime_comp.active && len(v.shell.ime_comp.marked) == 0, "X4: opening Add View menu while composing in Composer must end composition")
 	testing.expect_value(t, v.shell.menu.search_query, "")
 	_ = s4a_send_key(v, .Escape)

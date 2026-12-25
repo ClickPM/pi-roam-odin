@@ -45,6 +45,7 @@ I18n_Key :: enum u16 {
 	Common_Undo,
 	Common_Retry,
 	Common_Refresh,
+	Common_Search,
 	Common_Open,
 	Common_View,
 	Common_Archive,
@@ -106,7 +107,6 @@ I18n_Key :: enum u16 {
 	Window_Engine_Classic,
 	Window_Engine_Toggle,
 	Window_Engine_Switch_To_Classic,
-	Window_Quick_Menu,
 	Window_Account_Preferences,
 	Window_Key_Conflicts_One,
 	Window_Key_Conflicts_Other,
@@ -456,6 +456,7 @@ I18n_Key :: enum u16 {
 
 	// inbox.*
 	Inbox_Title,
+	Inbox_Subtitle,
 	Inbox_Waiting_For_Me,
 	Inbox_History,
 	Inbox_Empty,
@@ -524,6 +525,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Common_Undo                 = "common.undo",
 	.Common_Retry                = "common.retry",
 	.Common_Refresh              = "common.refresh",
+	.Common_Search               = "common.search",
 	.Common_Open                 = "common.open",
 	.Common_View                 = "common.view",
 	.Common_Archive              = "common.archive",
@@ -583,7 +585,6 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Window_Engine_Classic       = "window.engine.classic",
 	.Window_Engine_Toggle        = "window.engine.toggle",
 	.Window_Engine_Switch_To_Classic = "window.engine.switch_to_classic",
-	.Window_Quick_Menu           = "window.quick_menu",
 	.Window_Account_Preferences  = "window.account_preferences",
 	.Window_Key_Conflicts_One    = "window.key_conflicts.one",
 	.Window_Key_Conflicts_Other  = "window.key_conflicts.other",
@@ -913,6 +914,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Account_Preferences_Home             = "account.preferences.home",
 
 	.Inbox_Title                 = "inbox.title",
+	.Inbox_Subtitle              = "inbox.subtitle",
 	.Inbox_Waiting_For_Me        = "inbox.waiting_for_me",
 	.Inbox_History               = "inbox.history",
 	.Inbox_Empty                 = "inbox.empty",

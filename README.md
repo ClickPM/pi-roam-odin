@@ -24,7 +24,7 @@
 ```mermaid
 flowchart TB
     subgraph HostWindow["原生外壳窗口 (macOS SwiftUI PiWindow / Windows WinUI 3 PiWindow)"]
-        ChromeBar["顶部共享标题栏行 (窗口控制键 + 前进/后退/主页 + PiSwitcher + 重制/经典切换键)"]
+        ChromeBar["顶部共享标题栏行 (窗口控制键 + 前进/后退/主页 + PiSwitcher + 重制/经典切换键 + 账户入口)"]
         OdinView["顶层：Odin 原生图形层 (CAMetalLayer / SwapChainPanel)\n经典模式下暂停帧调度与交换链呈现 (0% GPU 占用)"]
         ClassicView["底层：官方经典 WebView (WKWebView / WebView2)\n重制模式下隐藏但保持存活，维护权威导航历史与标题栏命中镜像"]
     end

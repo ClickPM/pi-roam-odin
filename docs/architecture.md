@@ -116,7 +116,7 @@ sequenceDiagram
 
 ### 4.2 切换入口与全局快捷键
 
-- **标题栏按钮**：`PiKit` 的 `ChromeTracker` 仅测量内置的 4 个私有标识控件，外部追加的 SwiftUI `.toolbar` 项不会计入网页安全区。因此经典模式下统一通过 `pageHold` + `TitleBarItem` 在网页自身标题栏内渲染切换按钮；重制模式下由 Odin 在对应位置绘制切换按钮。
+- **标题栏按钮**：`PiKit` 的 `ChromeTracker` 仅测量内置的 4 个私有标识控件，外部追加的 SwiftUI `.toolbar` 项不会计入网页安全区。因此经典模式下统一通过 `pageHold` + `TitleBarItem` 在网页自身标题栏内渲染切换按钮；重制模式下标题栏右侧仅保留「重制 / 经典」切换控件与账户入口，由 Odin 原生绘制。
 - **快捷键**：
   - 经典模式：通过 `/v1/web` 的 `command(self, ToggleEngine)` 注册默认键位（通用 `F5`，macOS 额外绑定 `⌥⌘G` 以避开系统查找上一个 `⌘⇧G`），自动集成至 `⌘K` 命令面板并阻止浏览器默认 `F5` 刷新。
   - Windows 将增加 `Ctrl+Alt+G`，与 `⌥⌘G` 对应。设计已定，代码待 [`iterations.md`](iterations.md) 的 SD-B 实现，目前 Windows 只有 `F5`。

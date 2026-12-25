@@ -521,8 +521,21 @@ test_hit_test_titlebar_ime_and_a11y :: proc(t: ^testing.T) {
 	// Hit-test: out-of-bounds (.None), open titlebar drag spacer (.Drag), titlebar button (.Control), composer (.Text)
 	testing.expect_value(t, pi_odin_view_hit_test(view, -5, 10), Hit_Kind.None)
 	testing.expect_value(t, pi_odin_view_hit_test(view, 560, 18), Hit_Kind.Drag)
-	classic_ctrl := mock.titlebar_rects[len(mock.titlebar_rects) - 1] // Classic / 经典 button inside segmented pill
-	testing.expect_value(t, pi_odin_view_hit_test(view, classic_ctrl.x + 8, classic_ctrl.y + 8), Hit_Kind.Control)
+	classic_box: ^ui.UI_Box = nil
+	acct_box: ^ui.UI_Box = nil
+	for _, b in view.shell.ui.box_cache {
+		if b.last_frame_touched != view.shell.ui.frame_index do continue
+		if b.a11y_id == a11y.NODE_BTN_CLASSIC do classic_box = b
+		if b.role == .Button && b.aria.label == "Account and preferences" do acct_box = b
+	}
+	testing.expect(t, classic_box != nil, "titlebar Classic button must exist")
+	testing.expect(t, acct_box != nil, "titlebar Account button must exist")
+	if classic_box != nil && acct_box != nil {
+		testing.expect(t, classic_box.rect.x1 < acct_box.rect.x0, "SD-A A2: Remastered/Classic toggle must sit to the left of Account")
+	}
+	classic_cx := classic_box != nil ? (classic_box.rect.x0 + classic_box.rect.x1) * 0.5 : 0
+	classic_cy := classic_box != nil ? (classic_box.rect.y0 + classic_box.rect.y1) * 0.5 : 0
+	testing.expect_value(t, pi_odin_view_hit_test(view, classic_cx, classic_cy), Hit_Kind.Control)
 	testing.expect_value(
 		t,
 		pi_odin_view_hit_test(view, view.shell.composer_text_rect.x0 + 10, view.shell.composer_text_rect.y0 + 10),
@@ -530,7 +543,7 @@ test_hit_test_titlebar_ime_and_a11y :: proc(t: ^testing.T) {
 	)
 
 	// Clicking Classic toggle pill emits `{"type":"toggle"}`
-	click_at(view, classic_ctrl.x + 12, classic_ctrl.y + 10, 1.0)
+	click_at(view, classic_cx, classic_cy, 1.0)
 	found_toggle := false
 	for m in mock.page_sends {
 		if m == `{"type":"toggle"}` do found_toggle = true
@@ -897,25 +910,32 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 	testing.expect(t, chat_tab_x0 >= 328.5, "macOS pane 0 Chat tab must start at or past 329dp native toolbar boundary")
 	testing.expect(t, search_btn_y0 >= 51.5, "macOS sidebar header must drop below 52dp native toolbar when left_safe > rail_w - 110")
 
-	// Collapsed rail (48dp): expand button must ALSO start >= 329dp!
+	// Collapsed rail (48dp): Chat tab must STILL start >= 329dp, and expand button lives at the bottom of the 48dp rail!
 	sh.rail_collapsed = true
 	ui.shell_layout_and_build(&sh, &store, &tree, 4.1)
+	collapsed_chat_x0: f32 = 0
 	expand_x0: f32 = 0
+	expand_y0: f32 = 0
 	for _, b in sh.ui.box_cache {
 		if b.last_frame_touched != sh.ui.frame_index do continue
+		if b.role == .Tab && b.aria.label == "Chat" {
+			collapsed_chat_x0 = b.rect.x0
+		}
 		if b.a11y_id == a11y.NODE_BTN_TOGGLE_RAIL {
 			expand_x0 = b.rect.x0
+			expand_y0 = b.rect.y0
 		}
 	}
-	testing.expect(t, expand_x0 >= 328.5, "collapsed sidebar expand button must clear macOS 329dp native toolbar")
+	testing.expect(t, collapsed_chat_x0 >= 328.5, "collapsed sidebar Chat tab must still clear macOS 329dp native toolbar")
+	testing.expect(t, expand_x0 >= 0 && expand_x0 < 48.0 && expand_y0 > 500.0, "collapsed sidebar expand button must live at the bottom of the 48dp rail")
 
-	// 7. W-02: 4 tabs in right split pane must keep `+` button at full 22dp width and have zero overlapping titlebar controls!
+	// 7. W-02 / SD-A A3: 4 tabs in right split pane must keep `+` button at full 26dp width and have zero overlapping titlebar controls!
 	sh.win_w = 1440
 	sh.win_h = 900
 	sh.rail_collapsed = false
 	sh.panes.divider.ratio = 0.50
 	store.host_ctx = proto.Host_Context{platform = .Windows, dark = true, backdrop = .Mica, received = true}
-	store.areas = proto.Safe_Areas{titlebar_x = 0, titlebar_y = 0, titlebar_w = 1302, titlebar_h = 38, dpr = 1, received = true}
+	store.areas = proto.Safe_Areas{titlebar_x = 0, titlebar_y = 0, titlebar_w = 1294, titlebar_h = 48, inset_right = 146, dpr = 1, received = true}
 	ui.panes_open_tab(&sh.panes, .Session_Info, 1)
 	ui.shell_layout_and_build(&sh, &store, &tree, 4.2)
 	add_btn_w: f32 = 0
@@ -926,7 +946,7 @@ test_stage2_regressions_wcag_clip_hit_order_and_toolbar_safe_areas :: proc(t: ^t
 			add_btn_w = ui.rect_w(vis)
 		}
 	}
-	testing.expect(t, add_btn_w >= 21.5, "right pane + button must stay at full 22dp width when 4 tabs are open")
+	testing.expect(t, add_btn_w >= 25.5, "right pane + button must stay at full 26dp width when 4 tabs are open")
 	for i in 0 ..< len(sh.titlebar_rects) {
 		for j in i + 1 ..< len(sh.titlebar_rects) {
 			ov := ui.rect_intersect(sh.titlebar_rects[i], sh.titlebar_rects[j])
@@ -5857,14 +5877,14 @@ test_h4_sidebar_sessions_four_states_and_retry :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, resubbed, "clicking Retry in sidebar must resubscribe sessions.list")
 
-	// 4. Empty snapshot arrives (Ready) -> NOW shows "No sessions yet. Press + to create one."
+	// 4. Empty snapshot arrives (Ready) -> NOW shows "No sessions yet. Select New to create one."
 	sub2 := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List))
 	defer delete(sub2)
 	snap_empty := strings.concatenate({`{"kind":"snap","subId":"`, sub2, `","topic":"sessions.list","data":{"projects":[],"rows":[]}}`}, context.temp_allocator)
 	pi_odin_view_transport_recv(v, raw_data(snap_empty), c.size_t(len(snap_empty)), true)
 	_ = pi_odin_view_frame(v, 1.4)
 	testing.expect_value(t, proto.store_topic_status(&v.store, .Sessions_List), proto.Topic_Status.Ready)
-	_, has_empty_ready := find_rail_text(v, "No sessions yet. Press + to create one.")
+	_, has_empty_ready := find_rail_text(v, "No sessions yet. Select New to create one.")
 	testing.expect(t, has_empty_ready, "truly empty Ready sidebar must show empty sessions hint")
 
 	// 5. Populated list then fails -> keeps existing session rows visible AND shows error + Retry!

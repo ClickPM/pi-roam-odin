@@ -17,7 +17,7 @@ import proto "../proto"
 // - L3 Frosted Glass Overlays (`⌘K` Command Palette `1002`, Account `1002`, Settings `80%` `1003`,
 //   Dropdown `1005`, 3-Level Cascading Menus `1008`, 5-Second Undo Toast `1009`).
 
-RAIL_DEFAULT_W_DP   :: f32(240.0)
+RAIL_DEFAULT_W_DP   :: f32(252.0)
 RAIL_MIN_W_DP       :: f32(180.0)
 RAIL_MAX_W_DP       :: f32(360.0)
 RAIL_COLLAPSED_W_DP :: f32(48.0)
@@ -417,6 +417,7 @@ Shell :: struct {
 	// Custom draw structs (frame-stable addresses)
 	logo_draw_main:      Pi_Logo_Draw,
 	logo_draw_mini:      Pi_Logo_Draw,
+	logo_draw_rail:      Pi_Logo_Draw,
 	glyph_coding:        Pixel_Glyph_Draw,
 	glyph_around:        Pixel_Glyph_Draw,
 	safe_tri_draw:       Safe_Tri_Draw_Data,
@@ -3726,6 +3727,7 @@ sync_menu_context :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	sh.menu.in_coding = in_coding
 	sh.menu.can_zoom_pane = in_coding && (sh.panes.split_count > 1 || sh.panes.zoomed)
 	sh.menu.can_close_pane = in_coding && panes_can_close_right(&sh.panes)
+	sh.menu.open_panes = panes_open_mask(&sh.panes)
 }
 
 shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: ^a11y.Tree, now_s: f64, advance_clock: bool = true) {
@@ -3883,31 +3885,31 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		build_multipane_workspace(sh, store, now_s)
 
 	case .Inbox:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, shell_tr(sh, .Inbox_Title), .Inbox, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, store.settings_pending_apply, cur_rail_w)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, shell_tr(sh, .Inbox_Title), shell_tr(sh, .Inbox_Subtitle), store.user_name, false, false, cur_rail_w)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_inbox_split_board(sh, store, now_s)
 
 	case .Start_Project:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", .None, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, store.settings_pending_apply, cur_rail_w)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", "", store.user_name, false, false, cur_rail_w)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			build_start_project_board(sh, store, now_s)
 		}, store, now_s)
 
 	case .Home_Launcher:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", .None, store.pi_name, false, sh.menu.open, true, false, store.settings_pending_apply, 0.0)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", "", store.user_name, true, false, 0.0)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_home_launcher_board(sh, store, now_s)
 
 	case .Plugins_Page:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", .None, store.pi_name, false, sh.menu.open, true, true, store.settings_pending_apply, 0.0)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, "", "", store.user_name, true, true, 0.0)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			build_plugins_page_board(sh, store, now_s)
 		}, store, now_s, full_pad_left = true)
 
 	case .Fallback_Classic:
-		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, shell_tr(sh, .Classic_View), .Layers, store.pi_name, sh.rail_collapsed, sh.menu.open, false, false, store.settings_pending_apply, cur_rail_w)
+		tb_act := titlebar_build(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.host_ctx, store.areas, shell_tr(sh, .Classic_View), "", store.user_name, false, false, cur_rail_w)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 		build_single_pod_wrapper(sh, proc(sh: ^Shell, store: ^proto.Stream_Store, _now_s: f64) {
 			build_fallback_view(sh, store)
@@ -4202,7 +4204,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 
 @(private)
 build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	tb_h := titlebar_compute_height(store.areas)
+	tb_h := titlebar_compute_height(store.host_ctx, store.areas)
 	sh.titlebar.height_dp = tb_h
 	right_safe := titlebar_compute_windows_right_inset(sh.win_w, store.host_ctx, store.areas)
 
@@ -4221,14 +4223,14 @@ build_multipane_workspace :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 		// the invisible grab target extends 3dp into each pod while the visual stays 6dp.
 		div := ui_make_box_s(&sh.ui, "##pane_split_divider", {.Draggable, .Hoverable, .Draw_Background})
 		div.style.size = {ui_px(PANE_MARGIN_DP, 1.0), ui_pct(1.0, 0.0)}
-		div.style.hit_overflow = {3.0, 0.0, 3.0, 0.0} // 6dp visual + 3dp overflow each side = full 6dp forgiving reach from the seam
+		div.style.hit_overflow = {3.0, 0.0, 3.0, 0.0}
 		div.style.cursor = .Resize_EW
 		dsig := ui_signal_from_box(&sh.ui, div)
 		sh.panes.divider.dragging = dsig.dragging
 		sh.panes.divider.rect = div.rect
 		div.style.background_color = (dsig.hovered || dsig.dragging) ? color_with_alpha(sh.theme.scrollbar_active_color, 0.40) : Color{}
 		if dsig.dragging {
-			avail_w := max(400.0, sh.win_w - (sh.rail_collapsed ? RAIL_COLLAPSED_W_DP : sh.rail_width))
+			avail_w := max(400.0, sh.win_w - shell_effective_rail_width(sh))
 			sh.panes.divider.ratio = clamp(sh.panes.divider.ratio + dsig.drag_delta.x / avail_w, 0.28, 0.72)
 			sh.effects.dirty = true
 		}
@@ -4258,12 +4260,31 @@ pane_pod_tab_bridge_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List)
 	tr := d.tab_box.rect
 	if rect_is_empty(tr) do return
 	pod_r := box.draw_rect
-	x0 := max(pod_r.x0 + 1.0, tr.x0 + 1.0)
-	x1 := min(pod_r.x1 - 1.0, tr.x1 - 1.0)
-	if x1 <= x0 + 2.0 do return
-	// Paint seamless 3dp solid L2 bridge directly over the tab bottom + pod top 1px hairline!
-	bridge := Rect{x0, pod_r.y0 - 1.5, x1, pod_r.y0 + 1.5}
-	dl_push_rect(dl, bridge, color_with_alpha(d.bg, d.bg.a * box.draw_opacity), 0, NO_CLIP)
+	if abs(tr.y1 - pod_r.y0) > 2.5 do return
+	bg := color_with_alpha(d.bg, d.bg.a * box.draw_opacity)
+
+	// Seamless solid overlap across the tab-bottom / pod-top seam.
+	x0 := max(pod_r.x0, tr.x0)
+	x1 := min(pod_r.x1, tr.x1)
+	if x1 > x0 {
+		dl_push_rect(dl, Rect{x0, pod_r.y0 - 0.5, x1, pod_r.y0 + 1.0}, bg, 0, NO_CLIP)
+	}
+
+	// Analytical 6dp concave fillets (`Main.dc.html`, `CodingCompact.dc.html`):
+	// a full SDF ring with inner radius `R = 6` (`mid_r = 9`, `thickness = 6`) clipped to the 6x6 corner square.
+	R :: f32(6.0)
+	if tr.x1 + 0.5 < pod_r.x1 {
+		clip_r := Rect{tr.x1, tr.y1 - R, min(pod_r.x1, tr.x1 + R), tr.y1}
+		if rect_w(clip_r) > 0.5 && rect_h(clip_r) > 0.5 {
+			dl_push_arc_ring(dl, Vec2{tr.x1 + R, tr.y1 - R}, 9.0, 6.0, 0.0, f32(2.0 * math.PI), bg, clip_r)
+		}
+	}
+	if tr.x0 - pod_r.x0 >= 1.0 {
+		clip_l := Rect{max(pod_r.x0, tr.x0 - R), tr.y1 - R, tr.x0, tr.y1}
+		if rect_w(clip_l) > 0.5 && rect_h(clip_l) > 0.5 {
+			dl_push_arc_ring(dl, Vec2{tr.x0 - R, tr.y1 - R}, 9.0, 6.0, 0.0, f32(2.0 * math.PI), bg, clip_l)
+		}
+	}
 }
 
 @(private)
@@ -4291,20 +4312,126 @@ build_pane_group_column :: proc(
 	col.style.direction = .Y
 	ui_push_parent(&sh.ui, col)
 
-	// Respect real macOS left toolbar safe inset (e.g., 78dp traffic lights or 329dp unified toolbar) minus sidebar rail width!
+	// Respect macOS left toolbar safe inset (76dp traffic lights or 329dp unified native toolbar) minus sidebar width.
 	rail_w := shell_effective_rail_width(sh)
 	mac_left_safe := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
-	left_pad: f32 = (is_leftmost && store.host_ctx.platform == .MacOS) ? max(0.0, mac_left_safe - rail_w) : 0.0
+	left_pad: f32 = (is_leftmost && titlebar_is_macos(store.host_ctx)) ? max(0.0, mac_left_safe - rail_w) : 0.0
 	right_pad: f32 = has_right_controls ? max(0.0, right_safe - PANE_MARGIN_DP) : 0.0
-	ultra_compact := (store.host_ctx.platform == .MacOS && sh.win_w < 560.0) || (store.host_ctx.platform != .MacOS && sh.win_w < 500.0)
-	right_ctrl_est: f32 = has_right_controls ? (ultra_compact ? 106.0 : 180.0) : 0.0
-	est_pane_w := max(120.0, (sh.win_w - rail_w - PANE_MARGIN_DP) * weight)
-	est_strip_w := est_pane_w - left_pad - right_pad - right_ctrl_est
-	// In ultra-narrow macOS windows (`480–530dp` with `329dp` native toolbar), move tabs cleanly to Row 2 (`M-35`)!
-	tabs_on_row2 := is_leftmost && has_right_controls && est_strip_w < 96.0
 
-	// Fused L1 Titlebar (`tb_h`) — controls center at `tb_h / 2` to match macOS traffic lights & capsules (`M-42`),
-	// while bottom-anchored tabs (`align_self = .End`) remain cleanly bridged to the L2 reading pod!
+	vp_cur := panes_visible(&sh.panes, sh.win_w)
+	split_gap: f32 = vp_cur.show_two ? PANE_MARGIN_DP : 0.0
+	est_pane_w := max(120.0, (sh.win_w - rail_w - PANE_MARGIN_DP - split_gap) * weight)
+
+	show_add_btn := panes_has_addable_views(&sh.panes)
+	right_w_full := has_right_controls ? titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, false) : f32(0.0)
+	right_w_avatar := has_right_controls ? titlebar_measure_right_controls_width(&sh.ui, &sh.i18n, store.user_name, true) : f32(0.0)
+	avail_full := est_pane_w - left_pad - right_pad - right_w_full
+	avail_avatar := est_pane_w - left_pad - right_pad - right_w_avatar
+
+	// In ultra-narrow macOS windows (`480–530dp` with `329dp` native toolbar), move tabs cleanly to Row 2.
+	tabs_on_row2 := is_leftmost && has_right_controls && avail_avatar < 96.0
+
+	// Measure actual tab strip widths to drive overflow shrinking in exact spec order (A3):
+	//   1) Collapse account user name -> avatar only
+	//   2) Collapse inactive non-Chat tabs -> icon only
+	//   3) Compress active tab label (`+` and close buttons never shrink)
+	changes_badge_count :: proc(store: ^proto.Stream_Store) -> int {
+		if proto.store_topic_status(store, .Git_Status) == .Ready &&
+		   len(store.active_session_id) > 0 &&
+		   store.git_status_session == store.active_session_id &&
+		   store.git_status_state == .Normal {
+			return changes_total_file_count(store)
+		}
+		return 0
+	}
+
+	measure_tab_w :: proc(sh: ^Shell, tk: Pane_Kind, on: bool, compact_icon: bool, ch_cnt: int) -> f32 {
+		if compact_icon && !on && tk != .Chat {
+			w := f32(10.0 + 14.0 + 10.0)
+			if tk == .Changes && ch_cnt > 0 {
+				w += 4.0 + ui_measure_text(&sh.ui, fmt.tprintf("%d", ch_cnt), UI_Font_Spec{size_dp = 9.5})
+			}
+			return clamp(w, 34.0, 64.0)
+		}
+		w := f32(12.0 + 8.0)
+		if tk != .Chat {
+			w += 14.0 + 7.0
+		}
+		w += ui_measure_text(&sh.ui, pane_kind_label(tk, &sh.i18n), UI_Font_Spec{size_dp = 11.0})
+		if tk == .Changes && ch_cnt > 0 {
+			w += 7.0 + ui_measure_text(&sh.ui, fmt.tprintf("%d", ch_cnt), UI_Font_Spec{size_dp = 9.5})
+		}
+		if tk != .Chat && on {
+			w += 7.0 + 18.0
+		}
+		return clamp(w, 64.0, 192.0)
+	}
+
+	ch_cnt := changes_badge_count(store)
+	total_tabs := 0
+	tabs_full_w: f32 = 0.0
+	tabs_compact_w: f32 = 0.0
+	active_tab_full_w: f32 = 0.0
+	first_tab_is_active := false
+
+	if merge_other_group {
+		tab_ord := 0
+		for tab_g in 0 ..< 2 {
+			for tk in sh.panes.groups[tab_g].tabs {
+				on := tab_g == g_idx && tk == grp.active_tab
+				if tab_ord == 0 do first_tab_is_active = on
+				fw := measure_tab_w(sh, tk, on, false, ch_cnt)
+				cw := measure_tab_w(sh, tk, on, true, ch_cnt)
+				tabs_full_w += fw
+				tabs_compact_w += cw
+				if on do active_tab_full_w = fw
+				tab_ord += 1
+			}
+		}
+		total_tabs = tab_ord
+	} else {
+		for tk, ti in grp.tabs {
+			on := tk == grp.active_tab
+			if ti == 0 do first_tab_is_active = on
+			fw := measure_tab_w(sh, tk, on, false, ch_cnt)
+			cw := measure_tab_w(sh, tk, on, true, ch_cnt)
+			tabs_full_w += fw
+			tabs_compact_w += cw
+			if on do active_tab_full_w = fw
+		}
+		total_tabs = len(grp.tabs)
+	}
+
+	tab_gaps_w := f32(max(0, total_tabs - 1)) * 1.0
+	add_slot_w := show_add_btn ? f32(28.0) : f32(0.0) // 1dp strip gap + 1dp wrap pad + 26dp button
+	tabs_full_w += tab_gaps_w + add_slot_w
+	tabs_compact_w += tab_gaps_w + add_slot_w
+
+	hide_user_name := false
+	icon_only_inactive := false
+	compress_active := false
+	active_min_w: f32 = 64.0
+
+	if tabs_on_row2 {
+		hide_user_name = has_right_controls && len(strings.trim_space(store.user_name)) > 0 && avail_full < 0.0
+		icon_only_inactive = tabs_full_w > est_pane_w
+		compress_active = icon_only_inactive && (tabs_compact_w > est_pane_w)
+		if compress_active {
+			other_w := tabs_compact_w - active_tab_full_w
+			active_min_w = clamp(est_pane_w - other_w, 36.0, 64.0)
+		}
+	} else {
+		hide_user_name = has_right_controls && len(strings.trim_space(store.user_name)) > 0 && tabs_full_w > avail_full
+		eff_avail := hide_user_name ? avail_avatar : avail_full
+		icon_only_inactive = tabs_full_w > eff_avail
+		compress_active = icon_only_inactive && (tabs_compact_w > eff_avail)
+		if compress_active {
+			other_w := tabs_compact_w - active_tab_full_w
+			active_min_w = clamp(eff_avail - other_w, 36.0, 64.0)
+		}
+	}
+
+	// Fused L1 Titlebar (`tb_h`)
 	tbar := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_tbar_%d", g_idx)
 	if is_leftmost {
 		tbar.role = .Toolbar
@@ -4315,20 +4442,13 @@ build_pane_group_column :: proc(
 	tbar.style.direction = .X
 	tbar.style.align = {.Start, .Center}
 	tbar.style.padding = {left_pad, 0, right_pad, 0}
-	tbar.style.gap = 4.0
+	tbar.style.gap = 0.0
 	ui_push_parent(&sh.ui, tbar)
 
 	active_tab_box: ^UI_Box = nil
 	close_tab_kind := Pane_Kind.Chat
 	close_tab_group := g_idx
 	want_close_tab := false
-	total_tabs := merge_other_group ? (len(sh.panes.groups[0].tabs) + len(sh.panes.groups[1].tabs)) : len(grp.tabs)
-	multi_tabs := total_tabs > 1
-	crowded := total_tabs >= 4
-	// Switch inactive tabs to crisp icon-only mode based on actual per-tab width (handles 3 tabs at 960–1100dp
-	// AND 4 tabs at 1440dp while keeping full 3-tab labels at 1440dp! `M-37`)
-	per_tab_w := (est_strip_w - 26.0) / f32(max(total_tabs, 1))
-	icon_only_inactive := total_tabs >= 3 && !tabs_on_row2 && per_tab_w < 90.0
 
 	emit_single_pane_tab :: proc(
 		sh: ^Shell,
@@ -4338,28 +4458,37 @@ build_pane_group_column :: proc(
 		tk: Pane_Kind,
 		on: bool,
 		ctrl_flag: UI_Box_Flags,
-		multi_tabs, crowded, icon_only_inactive: bool,
+		icon_only_inactive: bool,
+		compress_active: bool,
+		active_min_w: f32,
+		ch_cnt: int,
 		active_tab_box: ^^UI_Box,
 		want_close_tab: ^bool,
 		close_tab_group: ^int,
 		close_tab_kind: ^Pane_Kind,
 	) {
 		compact_icon := icon_only_inactive && !on && tk != .Chat
-		tab := ui_make_box_f(&sh.ui, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background, .Draw_Border} + ctrl_flag, "##ptab_%d_%d", tab_g, ti)
+		tab := ui_make_box_f(&sh.ui, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} + ctrl_flag, "##ptab_%d_%d", tab_g, ti)
 		tab.role = .Tab
 		tab.aria.label = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
 		tab.aria.selected = on
-		tab_strict: f32 = compact_icon ? 1.0 : (multi_tabs ? (on ? (icon_only_inactive ? 0.85 : (crowded ? 0.55 : 0.65)) : (crowded ? 0.05 : 0.15)) : 1.0)
+		tab_strict: f32 = (on && compress_active) ? 0.0 : 1.0
 		tab.style.size = {UI_Size{kind = .Children_Sum, strictness = tab_strict}, ui_px(32.0, 1.0)}
-		min_w: f32 = compact_icon ? 24.0 : (on ? ((crowded && icon_only_inactive) ? 74.0 : (crowded ? 84.0 : 58.0)) : ((crowded && icon_only_inactive) ? 34.0 : (crowded ? 40.0 : 46.0)))
-		tab.style.min_size = {min_w, 28.0}
-		tab.style.max_size = {crowded ? 168.0 : 180.0, 34.0}
+		if compact_icon {
+			tab.style.min_size = {34.0, 32.0}
+			tab.style.max_size = {64.0, 32.0}
+			tab.style.align = {.Center, .Center}
+			tab.style.padding = {10.0, 0, 10.0, 0}
+			tab.style.gap = 4.0
+		} else {
+			tab.style.min_size = {on ? active_min_w : 64.0, 32.0}
+			tab.style.max_size = {192.0, 32.0}
+			tab.style.align = {.Start, .Center}
+			tab.style.padding = {12.0, 0, 8.0, 0}
+			tab.style.gap = 7.0
+		}
 		tab.style.align_self = {.None, .End}
 		tab.style.direction = .X
-		tab.style.align = {.Center, .Center}
-		hpad: f32 = compact_icon ? 5.5 : ((crowded && icon_only_inactive) ? 5.0 : ((crowded || icon_only_inactive) ? 6.0 : 8.0))
-		tab.style.padding = {hpad, 0, (tk != .Chat && on) ? 4.0 : hpad, 0}
-		tab.style.gap = (crowded || icon_only_inactive) ? 3.0 : 4.0
 		tab.style.border_radius = {6.0, 6.0, 0.0, 0.0}
 		tab.style.cursor = .Pointer
 
@@ -4367,11 +4496,8 @@ build_pane_group_column :: proc(
 		if on {
 			active_tab_box^ = tab
 			tab.style.background_color = sh.theme.background
-			tab.style.border_color = sh.theme.hairline_color
-			tab.style.border_width = 1.0
 		} else {
 			tab.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * tab.hot_t)
-			tab.style.border_color = Color{}
 		}
 		if sig.clicked {
 			sh.panes.groups[tab_g].active_tab = tk
@@ -4380,49 +4506,46 @@ build_pane_group_column :: proc(
 			sh.effects.dirty = true
 		}
 
+		on_f: f32 = on ? 1.0 : 0.0
+		ink := color_lerp(sh.theme.l1_muted_color, sh.theme.text_color, max(tab.hot_t, on_f))
+
 		ui_push_parent(&sh.ui, tab)
 		if tk != .Chat {
 			ic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##ptabic_%d_%d", tab_g, ti)
 			ic.icon = pane_kind_icon(tk)
-			ic.icon_size = 12.0
-			ic.icon_color = on ? sh.theme.accent_color : sh.theme.text_muted_color
-			ic.style.size = {ui_px(13.0, 1.0), ui_px(13.0, 1.0)}
+			ic.icon_size = 14.0
+			ic.icon_color = ink
+			ic.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
 		}
 		if !compact_icon {
 			lbl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##ptabl_%d_%d", tab_g, ti)
 			lbl.text = ui_frame_string(&sh.ui, pane_kind_label(tk, &sh.i18n))
 			lbl.style.size = {UI_Size{kind = .Text_Content, value = 0, strictness = 0.0}, ui_px(22.0, 1.0)}
-			lbl.style.font = {size_dp = 11.0, weight = on ? 600 : 400}
-			on_f: f32 = on ? 1.0 : 0.0
-			lbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, max(tab.hot_t, on_f))
-			lbl.style.text_align = tk == .Chat ? .Center : .Center_Left
+			lbl.style.font = {size_dp = 11.0}
+			lbl.style.text_color = ink
+			lbl.style.text_align = .Center_Left
 		}
 
-		if tk == .Changes &&
-		   proto.store_topic_status(store, .Git_Status) == .Ready &&
-		   len(store.active_session_id) > 0 &&
-		   store.git_status_session == store.active_session_id &&
-		   store.git_status_state == .Normal {
-			if ch_total := changes_total_file_count(store); ch_total > 0 {
-				em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", tab_g, ti)
-				em.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", ch_total))
-				em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
-				em.style.font = {size_dp = 9.5}
-				em.style.text_color = sh.theme.accent_color
-			}
+		if tk == .Changes && ch_cnt > 0 {
+			em := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##ptab_cnt_%d_%d", tab_g, ti)
+			em.text = ui_frame_string(&sh.ui, fmt.tprintf("%d", ch_cnt))
+			em.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
+			em.style.font = {size_dp = 9.5}
+			em.style.text_color = sh.theme.l1_dim_color
 		}
 		if tk != .Chat && on {
 			xbtn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##ptabx_%d_%d", tab_g, ti)
 			xbtn.role = .Button
 			xbtn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Tab_Close_Tab))
-			xbtn.style.size = {ui_px(15.0, 1.0), ui_px(15.0, 1.0)}
-			xbtn.style.border_radius = {3.0, 3.0, 3.0, 3.0}
+			xbtn.style.size = {ui_px(18.0, 1.0), ui_px(18.0, 1.0)}
+			xbtn.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+			xbtn.style.hit_overflow = {2.0, 2.0, 2.0, 2.0}
 			xbtn.style.cursor = .Pointer
 			xbtn.icon = .X
-			xbtn.icon_size = 9.5
+			xbtn.icon_size = 12.0
 			xsig := ui_signal_from_box(&sh.ui, xbtn)
-			xbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.14 * xbtn.hot_t)
-			xbtn.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, xbtn.hot_t)
+			xbtn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.10 * xbtn.hot_t)
+			xbtn.icon_color = color_lerp(color_with_alpha(sh.theme.text_color, 0.75), sh.theme.text_color, xbtn.hot_t)
 			if xsig.clicked {
 				want_close_tab^ = true
 				close_tab_group^ = tab_g
@@ -4437,10 +4560,13 @@ build_pane_group_column :: proc(
 		store: ^proto.Stream_Store,
 		grp: ^Pane_Group,
 		g_idx: int,
-		is_leftmost: bool,
 		merge_other_group: bool,
 		in_titlebar: bool,
-		multi_tabs, crowded, icon_only_inactive: bool,
+		icon_only_inactive: bool,
+		compress_active: bool,
+		active_min_w: f32,
+		ch_cnt: int,
+		show_add_btn: bool,
 		now_s: f64,
 		active_tab_box: ^^UI_Box,
 		want_close_tab: ^bool,
@@ -4448,67 +4574,86 @@ build_pane_group_column :: proc(
 		close_tab_kind: ^Pane_Kind,
 	) {
 		ctrl_flag := in_titlebar ? UI_Box_Flags{.Titlebar_Control} : UI_Box_Flags{}
-		if is_leftmost && sh.rail_collapsed {
-			sig := ui_icon_button(&sh.ui, &sh.theme, "##tb_rail_toggle", .Panel_Left, shell_tr(sh, .Rail_Expand), 24.0, false, false, ctrl_flag, a11y.NODE_BTN_TOGGLE_RAIL)
-			if sig.clicked {
-				sh.rail_collapsed = false
-				sh.effects.dirty = true
-			}
-		}
 
 		if merge_other_group {
 			for tab_g in 0 ..< 2 {
 				for tk, ti in sh.panes.groups[tab_g].tabs {
 					on := tab_g == g_idx && tk == grp.active_tab
-					emit_single_pane_tab(sh, store, tab_g, ti, tk, on, ctrl_flag, multi_tabs, crowded, icon_only_inactive, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
+					emit_single_pane_tab(sh, store, tab_g, ti, tk, on, ctrl_flag, icon_only_inactive, compress_active, active_min_w, ch_cnt, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
 				}
 			}
 		} else {
 			for tk, ti in grp.tabs {
 				on := tk == grp.active_tab
-				emit_single_pane_tab(sh, store, g_idx, ti, tk, on, ctrl_flag, multi_tabs, crowded, icon_only_inactive, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
+				emit_single_pane_tab(sh, store, g_idx, ti, tk, on, ctrl_flag, icon_only_inactive, compress_active, active_min_w, ch_cnt, active_tab_box, want_close_tab, close_tab_group, close_tab_kind)
 			}
 		}
 
-		// `+` Add View trigger right next to tabs (rigid width = 22dp so it NEVER shrinks or clips!)
-		add_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##pane_add_%d", g_idx), .Plus, shell_tr(sh, .Tab_Add_View), 22.0, false, false, ctrl_flag)
-		grp.add_rect = add_sig.box.rect
-		if add_sig.clicked {
-			menu_open_add_view(&sh.menu, Vec2{add_sig.box.rect.x0, add_sig.box.rect.y1 + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
-			sh.effects.dirty = true
+		// `+` Add View trigger (`26x26`, `r=6`, `16dp` icon, `2dp` from last tab, `3dp` above titlebar bottom).
+		// Hidden when all 5 optional views are already open across groups (`A4`).
+		if show_add_btn {
+			add_wrap := ui_make_box_f(&sh.ui, {}, "##pane_add_wrap_%d", g_idx)
+			add_wrap.style.size = {ui_px(27.0, 1.0), ui_px(29.0, 1.0)}
+			add_wrap.style.align_self = {.None, .End}
+			add_wrap.style.padding = {1.0, 0.0, 0.0, 3.0} // + 1dp strip gap = 2dp from last tab; 3dp from bottom
+			ui_push_parent(&sh.ui, add_wrap)
+
+			add_open := sh.menu.open && sh.menu.root_sub_id == .Root_Add_View && sh.menu.add_view_has_target && sh.menu.add_view_target_group == g_idx
+			add_btn := ui_make_box_f(&sh.ui, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} + ctrl_flag, "##pane_add_%d", g_idx)
+			add_btn.icon = .Plus
+			add_btn.icon_size = 16.0
+			add_btn.role = .Button
+			add_btn.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Tab_Add_View))
+			add_btn.aria.expanded = add_open
+			add_btn.style.size = {ui_px(26.0, 1.0), ui_px(26.0, 1.0)}
+			add_btn.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+			add_btn.style.cursor = .Pointer
+			add_sig := ui_signal_from_box(&sh.ui, add_btn)
+			add_a: f32 = add_open ? 0.10 : max(0.10 * add_btn.hot_t, 0.18 * add_btn.active_t)
+			add_btn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, add_a)
+			add_btn.icon_color = color_lerp(sh.theme.l1_muted_color, sh.theme.text_color, add_open ? 1.0 : add_btn.hot_t)
+			grp.add_rect = add_btn.rect
+			if add_sig.clicked {
+				sync_menu_context(sh, store)
+				menu_open_add_view(&sh.menu, Vec2{add_btn.rect.x0, add_btn.rect.y1 + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n, g_idx)
+				sh.effects.dirty = true
+			}
+			ui_pop_parent(&sh.ui)
+		} else {
+			grp.add_rect = {}
 		}
 	}
 
-	// Left clipped tab strip (stays empty drag spacer when tabs drop cleanly to Row 2 on ultra-narrow macOS windows!)
+	// Left clipped tab strip (empty drag spacer when tabs drop to Row 2 on ultra-narrow macOS windows)
 	tstrip := ui_make_box_f(&sh.ui, {.Clip, .Titlebar_Drag}, "##pane_tstrip_%d", g_idx)
 	tstrip.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	tstrip.style.direction = .X
-	tstrip.style.align = {.Start, .Center}
-	tstrip.style.gap = 3.0
+	tstrip.style.align = {.Start, .End}
+	tstrip.style.gap = 1.0
 	ui_push_parent(&sh.ui, tstrip)
 	if !tabs_on_row2 {
-		emit_pane_tab_strip_contents(sh, store, grp, g_idx, is_leftmost, merge_other_group, true, multi_tabs, crowded, icon_only_inactive, now_s, &active_tab_box, &want_close_tab, &close_tab_group, &close_tab_kind)
+		emit_pane_tab_strip_contents(sh, store, grp, g_idx, merge_other_group, true, icon_only_inactive, compress_active, active_min_w, ch_cnt, show_add_btn, now_s, &active_tab_box, &want_close_tab, &close_tab_group, &close_tab_kind)
 	}
 	sp := ui_make_box_f(&sh.ui, {.Titlebar_Drag}, "##pane_sp_%d", g_idx)
 	sp.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	ui_pop_parent(&sh.ui) // tstrip
 
-	// Rightmost group gets Titlebar right controls (unified compact style, ultra_compact below 560dp macOS!)
+	// Rightmost group gets Titlebar right controls (`WindowActions.dc.html`)
 	if has_right_controls {
-		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, sh.menu.open, store.settings_pending_apply, compact = true, ultra_compact = ultra_compact)
+		tb_act := titlebar_build_right_controls(&sh.titlebar, &sh.ui, &sh.theme, &sh.i18n, store.user_name, hide_user_name)
 		handle_titlebar_action(sh, store, tb_act, now_s)
 	}
 	ui_pop_parent(&sh.ui) // tbar
 
-	// Row-2 tab bar below the native toolbar band for ultra-narrow windows (`480–530dp`, `M-35`)
+	// Row-2 tab bar below the native toolbar band for ultra-narrow macOS windows (`480–530dp`)
 	if tabs_on_row2 {
 		r2 := ui_make_box_f(&sh.ui, {.Clip}, "##pane_tstrip_row2_%d", g_idx)
 		r2.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
 		r2.style.direction = .X
-		r2.style.align = {.Start, .Center}
-		r2.style.gap = 3.0
+		r2.style.align = {.Start, .End}
+		r2.style.gap = 1.0
 		ui_push_parent(&sh.ui, r2)
-		emit_pane_tab_strip_contents(sh, store, grp, g_idx, is_leftmost, merge_other_group, false, multi_tabs, crowded, false, now_s, &active_tab_box, &want_close_tab, &close_tab_group, &close_tab_kind)
+		emit_pane_tab_strip_contents(sh, store, grp, g_idx, merge_other_group, false, icon_only_inactive, compress_active, active_min_w, ch_cnt, show_add_btn, now_s, &active_tab_box, &want_close_tab, &close_tab_group, &close_tab_kind)
 		ui_pop_parent(&sh.ui)
 	}
 
@@ -4517,9 +4662,11 @@ build_pane_group_column :: proc(
 		sh.effects.dirty = true
 	}
 
-	// L2 Solid `6dp` Rounded Reading Pod (active pane gets subtle accent border + seamless active-tab bridge!)
-	is_active_pane := sh.panes.active_group == g_idx
-	pod := ui_make_box_f(&sh.ui, {.Clip, .Draw_Background, .Draw_Border, .Clickable}, "##pane_pod_%d", g_idx)
+	// L2 Solid `6dp` Rounded Reading Pod — borderless (`Main.dc.html`, `CodingCompact.dc.html`).
+	// Top-left corner is square (`0`) ONLY when the active tab's left edge aligns with the pod's left edge.
+	strip_left_pad := tabs_on_row2 ? f32(0.0) : left_pad
+	active_flush_left := first_tab_is_active && strip_left_pad < 1.0
+	pod := ui_make_box_f(&sh.ui, {.Clip, .Draw_Background, .Clickable}, "##pane_pod_%d", g_idx)
 	pod.role = .Group
 	if is_leftmost {
 		pod.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Window_Workspace_Content))
@@ -4528,10 +4675,7 @@ build_pane_group_column :: proc(
 	pod.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
 	pod.style.direction = .Y
 	pod.style.background_color = sh.theme.background
-	pod.style.border_color = is_active_pane ? color_with_alpha(sh.theme.accent_color, sh.theme.is_dark ? 0.30 : 0.25) : sh.theme.hairline_color
-	pod.style.border_width = 1.0
-	pod.style.border_radius = {0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
-	// Clip forgiveness: the pod's own 1px border and focus accents at pane edges are never shaved.
+	pod.style.border_radius = {active_flush_left ? 0.0 : PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
 	pod.style.clip_overflow = {1.0, 1.0, 1.0, 1.0}
 	sh.pod_bridge_draws[g_idx] = Tab_Bridge_Draw{tab_box = active_tab_box, bg = sh.theme.background}
 	pod.custom_draw = pane_pod_tab_bridge_draw
@@ -4544,9 +4688,7 @@ build_pane_group_column :: proc(
 	sh.pane_pod_boxes[g_idx] = pod
 
 	ui_push_parent(&sh.ui, pod)
-	vp_cur := panes_visible(&sh.panes, sh.win_w)
-	split_gap: f32 = vp_cur.show_two ? PANE_MARGIN_DP : 0.0
-	live_pane_w := max(120.0, (sh.win_w - rail_w - PANE_MARGIN_DP - split_gap) * weight)
+	live_pane_w := est_pane_w
 	live_pane_h := max(60.0, sh.win_h - PANE_MARGIN_DP - tb_h - (tabs_on_row2 ? 32.0 : 0.0))
 	switch grp.active_tab {
 	case .Chat:             build_chat_pane(sh, store, now_s)
@@ -4578,16 +4720,14 @@ build_single_pod_wrapper :: proc(
 	wrap.style.direction = .X
 	ui_push_parent(&sh.ui, wrap)
 
-	pod := ui_make_box_s(&sh.ui, "##content_pod", {.Clip, .Draw_Background, .Draw_Border})
+	pod := ui_make_box_s(&sh.ui, "##content_pod", {.Clip, .Draw_Background})
 	pod.role = .Group
 	pod.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Window_Workspace_Content))
 	pod.a11y_id = a11y.NODE_CONTENT_POD
 	pod.style.size = {ui_grow(1.0, 0.0), ui_pct(1.0, 0.0)}
 	pod.style.direction = .Y
 	pod.style.background_color = sh.theme.background
-	pod.style.border_color = sh.theme.hairline_color
-	pod.style.border_width = 1.0
-	pod.style.border_radius = {full_pad_left ? PANE_RADIUS_DP : 0.0, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
+	pod.style.border_radius = {PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP, PANE_RADIUS_DP}
 	pod.style.clip_overflow = {1.0, 1.0, 1.0, 1.0}
 	ui_push_parent(&sh.ui, pod)
 	body_fn(sh, store, now_s)
@@ -4596,15 +4736,86 @@ build_single_pod_wrapper :: proc(
 }
 
 // ============================================================================
-// Sidebar Rail (Collapsible Project Folder Tree + Authentic Rail Footer)
+// Sidebar Rail (`Rail.dc.html` & `RailCompact.dc.html`)
 // ============================================================================
 
 @(private)
 build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	mini := sh.rail_collapsed || sh.win_w < 540.0
+	forced_mini := sh.win_w < 540.0
+	mini := sh.rail_collapsed || forced_mini
 	rail_w := mini ? RAIL_COLLAPSED_W_DP : clamp(sh.rail_width, RAIL_MIN_W_DP, min(RAIL_MAX_W_DP, sh.win_w * 0.42))
-	tb_h := titlebar_compute_height(store.areas)
-	left_safe := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)
+	tb_h := titlebar_compute_height(store.host_ctx, store.areas)
+
+	rail_l1_icon_btn :: proc(
+		sh: ^Shell,
+		id: string,
+		icon: Icon_Kind,
+		aria_label: string,
+		size_dp: f32,
+		active: bool,
+		show_badge_dot: bool = false,
+		a11y_id: u64 = 0,
+	) -> UI_Signal {
+		box := ui_make_box_s(&sh.ui, id, {.Clickable, .Hoverable, .Draw_Background})
+		box.icon = icon
+		box.icon_size = 16.0
+		box.role = .Button
+		box.aria.label = ui_frame_string(&sh.ui, aria_label)
+		box.aria.expanded = active
+		box.a11y_id = a11y_id
+		box.style.size = {ui_px(size_dp, 1.0), ui_px(size_dp, 1.0)}
+		box.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		box.style.cursor = .Pointer
+
+		sig := ui_signal_from_box(&sh.ui, box)
+		a: f32 = active ? 0.12 : 0.0
+		if !active do a = max(a, 0.10 * box.hot_t)
+		a = max(a, 0.18 * box.active_t)
+		box.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, a)
+		active_f: f32 = active ? 1.0 : 0.0
+		box.icon_color = color_lerp(sh.theme.l1_muted_color, sh.theme.text_color, max(box.hot_t, active_f))
+
+		if show_badge_dot {
+			ui_push_parent(&sh.ui, box)
+			dot := ui_make_box_f(&sh.ui, {.Float_X, .Float_Y, .Draw_Background, .No_Touchy}, "%s##dot", id)
+			dot.float_pos = {size_dp - 10.0, 4.0} // right: 4dp, top: 4dp, 6x6 circle
+			dot.style.size = {ui_px(6.0, 1.0), ui_px(6.0, 1.0)}
+			dot.style.border_radius = {3.0, 3.0, 3.0, 3.0}
+			dot.style.background_color = sh.theme.accent_color
+			ui_pop_parent(&sh.ui)
+		}
+		return sig
+	}
+
+	rail_home_logo_btn :: proc(sh: ^Shell, id: string, size_dp: f32, active: bool) -> UI_Signal {
+		box := ui_make_box_s(&sh.ui, id, {.Clickable, .Hoverable, .Draw_Background})
+		box.role = .Button
+		box.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Open_Home))
+		box.aria.selected = active
+		box.style.size = {ui_px(size_dp, 1.0), ui_px(size_dp, 1.0)}
+		box.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		box.style.cursor = .Pointer
+		sh.logo_draw_rail = Pi_Logo_Draw{size_dp = 18.0, multicolor = true}
+		box.custom_draw = pi_logo_custom_draw
+		box.custom_user = &sh.logo_draw_rail
+
+		sig := ui_signal_from_box(&sh.ui, box)
+		a: f32 = active ? 0.12 : 0.0
+		if !active do a = max(a, 0.10 * box.hot_t)
+		a = max(a, 0.18 * box.active_t)
+		box.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, a)
+		return sig
+	}
+
+	rail_section_heading :: proc(sh: ^Shell, id, text: string) {
+		hdr := ui_make_box_s(&sh.ui, id, {.Draw_Text, .No_Touchy})
+		hdr.text = ui_frame_string(&sh.ui, text)
+		hdr.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
+		hdr.style.padding = {8.0, 12.0, 8.0, 4.0}
+		hdr.style.font = {size_dp = 10.0}
+		hdr.style.text_color = sh.theme.l1_dim_color
+		hdr.style.text_align = .Top_Left
+	}
 
 	rail := ui_make_box_s(&sh.ui, "##sidebar_rail", {.Clip})
 	rail.role = .Group
@@ -4614,71 +4825,29 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	rail.style.direction = .Y
 	ui_push_parent(&sh.ui, rail)
 
-	// Rail Top (`tb_h`, respects macOS traffic lights & unified native toolbar!)
-	// When macOS native toolbar extends across the sidebar (`left_safe > rail_w - 110dp`, e.g., 329dp > 130dp),
-	// keep `rtop` clear underneath the native toolbar and render Brand + Search + Inbox cleanly on row 2 (`M-30`)!
-	use_second_row := !mini && store.host_ctx.platform == .MacOS && left_safe > (rail_w - 110.0)
-
+	// Top bar matches titlebar height (`38dp` macOS / `48dp` Windows) and remains blank for window dragging.
 	rtop := ui_make_box_s(&sh.ui, "##rail_top", {.Titlebar_Drag})
 	rtop.style.size = {ui_pct(1.0, 0.0), ui_px(tb_h, 1.0)}
-	rtop.style.direction = .X
-	rtop.style.align = {.Start, .Center}
-	rtop.style.padding = {mini ? 8.0 : left_safe, 0, 8.0, 0}
-	rtop.style.gap = 4.0
-	ui_push_parent(&sh.ui, rtop)
 
-	emit_rail_header_items :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64, in_titlebar: bool) {
-		brand := ui_make_box_s(&sh.ui, "##rail_brand", in_titlebar ? UI_Box_Flags{.Draw_Text, .Text_Truncate, .Titlebar_Drag} : UI_Box_Flags{.Draw_Text, .Text_Truncate, .No_Touchy})
-		brand.text = store.host_ctx.platform == .MacOS ? "Pi Roam" : (len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : "Pi Roam")
-		brand.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
-		brand.style.font = {size_dp = 12.0, weight = 600}
-		brand.style.text_color = store.host_ctx.platform == .MacOS ? sh.theme.text_muted_color : sh.theme.text_color
-		brand.style.text_align = .Center_Left
-
-		btn_flags := in_titlebar ? UI_Box_Flags{.Titlebar_Control} : UI_Box_Flags{}
-		s_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_top_search", .Search, shell_tr(sh, .Palette_Search_Label), 24.0, false, false, btn_flags, a11y.NODE_BTN_SIDEBAR_SEARCH)
-		if s_sig.clicked {
-			shell_cancel_ime_composition(sh)
-			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
-			sh.effects.dirty = true
-		}
-		inbox_aria := store.inbox_unread_count > 0 ? shell_tr_count(sh, .Rail_Inbox_Unread_One, .Rail_Inbox_Unread_Other, store.inbox_unread_count) : shell_tr(sh, .Inbox_Title)
-		i_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_top_inbox", .Inbox, inbox_aria, 24.0, store.route_kind == .Inbox, store.inbox_unread_count > 0, btn_flags, a11y.NODE_BTN_SIDEBAR_INBOX)
-		if i_sig.clicked {
-			navigate_to_route(sh, store, proto.route_inbox())
-			sh.effects.dirty = true
-		}
-	}
-
-	if !mini && !use_second_row {
-		emit_rail_header_items(sh, store, now_s, in_titlebar = true)
-	}
-	ui_pop_parent(&sh.ui) // rtop
-
-	if use_second_row {
-		rsub := ui_make_box_s(&sh.ui, "##rail_subtop", {})
-		rsub.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
-		rsub.style.direction = .X
-		rsub.style.align = {.Start, .Center}
-		rsub.style.padding = {12.0, 0, 8.0, 0}
-		rsub.style.gap = 4.0
-		ui_push_parent(&sh.ui, rsub)
-		emit_rail_header_items(sh, store, now_s, in_titlebar = false)
-		ui_pop_parent(&sh.ui)
-	}
+	inbox_aria := store.inbox_unread_count > 0 ? shell_tr_count(sh, .Rail_Inbox_Unread_One, .Rail_Inbox_Unread_Other, store.inbox_unread_count) : shell_tr(sh, .Inbox_Title)
 
 	if !mini {
-		// `+ New` Quick Row
-		new_wrap := ui_make_box_s(&sh.ui, "##rail_new_wrap", {})
-		new_wrap.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
-		new_wrap.style.padding = {8.0, 2.0, 8.0, 2.0}
-		ui_push_parent(&sh.ui, new_wrap)
+		// Single scrollable rail area (`Rail.dc.html`): padding `4px 8px`, zero row gap,
+		// containing New, Search, Pinned, Projects, Sessions, and Archive.
+		slist := ui_scroll_begin(&sh.ui, "##rail_sessions_scroll", {8.0, 4.0, 8.0, 4.0}, 0.0)
+		slist.style.clip_overflow = {0.0, 1.0, 0.0, 1.0}
+		slist.role = .Listbox
+		slist.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Sessions))
+		slist.a11y_id = a11y.NODE_SESSION_LIST
 
+		// 1. `New` full-width row (32dp, no shortcut label, active on Start page)
+		new_active := store.route_kind == .Start_Project
 		nrow := ui_make_box_s(&sh.ui, "##rail_new_btn", {.Clickable, .Hoverable, .Draw_Background})
 		nrow.role = .Button
 		nrow.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_New_Session))
+		nrow.aria.selected = new_active
 		nrow.a11y_id = a11y.NODE_BTN_NEW_SESSION
-		nrow.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
+		nrow.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
 		nrow.style.direction = .X
 		nrow.style.align = {.Start, .Center}
 		nrow.style.padding = {8.0, 0, 8.0, 0}
@@ -4686,33 +4855,65 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		nrow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 		nrow.style.cursor = .Pointer
 		nsig := ui_signal_from_box(&sh.ui, nrow)
-		nrow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, store.route_kind == .Start_Project ? 0.12 : 0.08 * nrow.hot_t)
+		nrow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, new_active ? 0.12 : max(0.06 * nrow.hot_t, 0.16 * nrow.active_t))
 		if nsig.clicked {
 			open_new_session_page(sh, store)
 			sh.effects.dirty = true
 		}
 		ui_push_parent(&sh.ui, nrow)
+		new_ink := color_lerp(sh.theme.l1_muted_color, sh.theme.text_color, new_active ? 1.0 : nrow.hot_t)
 		nic := ui_make_box_s(&sh.ui, "##rail_nic", {.No_Touchy})
-		nic.icon = .Plus; nic.icon_size = 14.0
-		nic.icon_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, nrow.hot_t)
-		nic.style.size = {ui_px(15.0), ui_px(15.0)}
-		nlbl := ui_make_box_s(&sh.ui, "##rail_nlbl", {.Draw_Text, .No_Touchy})
+		nic.icon = .Plus
+		nic.icon_size = 16.0
+		nic.icon_color = new_ink
+		nic.style.size = {ui_px(16.0, 1.0), ui_px(16.0, 1.0)}
+		nlbl := ui_make_box_s(&sh.ui, "##rail_nlbl", {.Draw_Text, .Text_Truncate, .No_Touchy})
 		nlbl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_New))
-		nlbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0)}
-		nlbl.style.font = {size_dp = 11.5}
-		nlbl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, nrow.hot_t)
-		_ = ui_kbd_chip(&sh.ui, &sh.theme, "##rail_nkbd", format_shortcut(store.host_ctx.platform, "⌘N"))
-		ui_pop_parent(&sh.ui)
+		nlbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
+		nlbl.style.font = {size_dp = 11.5, weight = new_active ? 600 : 400}
+		nlbl.style.text_color = new_ink
+		nlbl.style.text_align = .Center_Left
 		ui_pop_parent(&sh.ui)
 
-		// Scrollable Tree: Pinned + Collapsible Project Folder Tree + Ungrouped Sessions + Archive
-		slist := ui_scroll_begin(&sh.ui, "##rail_sessions_scroll", {8.0, 2.0, 8.0, 6.0}, 2.0)
-		// Clip forgiveness: pinned rows & project chevrons hugging the rail edge keep their
-		// full 1px borders instead of being shaved by the scissor.
-		slist.style.clip_overflow = {0.0, 1.0, 0.0, 1.0}
-		slist.role = .Listbox
-		slist.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Sessions))
-		slist.a11y_id = a11y.NODE_SESSION_LIST
+		// 2. `Search` full-width row (32dp, trailing plain shortcut text in L1 dim color)
+		srow := ui_make_box_s(&sh.ui, "##rail_search_btn", {.Clickable, .Hoverable, .Draw_Background})
+		srow.role = .Button
+		srow.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Palette_Search_Label))
+		srow.a11y_id = a11y.NODE_BTN_SIDEBAR_SEARCH
+		srow.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
+		srow.style.direction = .X
+		srow.style.align = {.Start, .Center}
+		srow.style.padding = {8.0, 0, 8.0, 0}
+		srow.style.gap = 8.0
+		srow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		srow.style.cursor = .Pointer
+		ssig := ui_signal_from_box(&sh.ui, srow)
+		srow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, max(0.06 * srow.hot_t, 0.16 * srow.active_t))
+		if ssig.clicked {
+			shell_cancel_ime_composition(sh)
+			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
+			sh.effects.dirty = true
+		}
+		ui_push_parent(&sh.ui, srow)
+		search_ink := color_lerp(sh.theme.l1_muted_color, sh.theme.text_color, srow.hot_t)
+		sic := ui_make_box_s(&sh.ui, "##rail_sic", {.No_Touchy})
+		sic.icon = .Search
+		sic.icon_size = 16.0
+		sic.icon_color = search_ink
+		sic.style.size = {ui_px(16.0, 1.0), ui_px(16.0, 1.0)}
+		slbl := ui_make_box_s(&sh.ui, "##rail_slbl", {.Draw_Text, .Text_Truncate, .No_Touchy})
+		slbl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Search))
+		slbl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
+		slbl.style.font = {size_dp = 11.5}
+		slbl.style.text_color = search_ink
+		slbl.style.text_align = .Center_Left
+		skbd := ui_make_box_s(&sh.ui, "##rail_skbd", {.Draw_Text, .No_Touchy})
+		skbd.text = ui_frame_string(&sh.ui, format_shortcut(store.host_ctx.platform, "⌘K"))
+		skbd.style.size = {ui_text_sz(0, 1.0), ui_px(18.0, 1.0)}
+		skbd.style.font = {size_dp = 10.0}
+		skbd.style.text_color = sh.theme.l1_dim_color
+		skbd.style.text_align = .Center_Right
+		ui_pop_parent(&sh.ui)
 
 		sess_status := proto.store_topic_status(store, .Sessions_List)
 		sess_error := proto.store_topic_error(store, .Sessions_List)
@@ -4755,7 +4956,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 				ed.text = ui_frame_string(&sh.ui, err_detail)
 				ed.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 				ed.style.font = {size_dp = 10.5}
-				ed.style.text_color = sh.theme.text_muted_color
+				ed.style.text_color = sh.theme.l1_muted_color
 			}
 
 			rsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("%s_retry", id_prefix), shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Small)
@@ -4780,7 +4981,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			if row.pinned && !row.archived { has_pinned = true; break }
 		}
 		if has_pinned {
-			_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_pinned", shell_tr(sh, .Rail_Pinned), 10.0)
+			rail_section_heading(sh, "##sec_pinned", shell_tr(sh, .Rail_Pinned))
 			for row, idx in store.sessions {
 				if !row.pinned || row.archived do continue
 				is_act := row.id == store.active_session_id && store.route_kind == .Coding_Session
@@ -4792,22 +4993,25 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			}
 		}
 
-		// Collapsible Project Folder Tree
+		// Collapsible Project Folder Tree (no leading chevron; Folder / Folder_Open toggles expand state)
 		if len(store.projects) > 0 {
-			_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_projects", shell_tr(sh, .Rail_Projects), 10.0)
+			rail_section_heading(sh, "##sec_projects", shell_tr(sh, .Rail_Projects))
 			for proj, pi in store.projects {
 				if proj.archived do continue
 				shut := sh.collapsed_projects[proj.id]
 				prow := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background}, "##proj_row_%d", pi)
-				prow.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
+				prow.role = .Button
+				prow.aria.label = ui_frame_string(&sh.ui, proj.name)
+				prow.aria.expanded = !shut
+				prow.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
 				prow.style.direction = .X
 				prow.style.align = {.Start, .Center}
-				prow.style.padding = {6.0, 0, 8.0, 0}
-				prow.style.gap = 6.0
+				prow.style.padding = {8.0, 0, 8.0, 0}
+				prow.style.gap = 8.0
 				prow.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 				prow.style.cursor = .Pointer
 				psig := ui_signal_from_box(&sh.ui, prow)
-				prow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * prow.hot_t)
+				prow.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, max(0.06 * prow.hot_t, 0.16 * prow.active_t))
 				if psig.clicked {
 					if shut {
 						sh.collapsed_projects[proj.id] = false
@@ -4821,19 +5025,18 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 					sh.effects.dirty = true
 				}
 				ui_push_parent(&sh.ui, prow)
-				ch := ui_make_box_f(&sh.ui, {.No_Touchy}, "##proj_ch_%d", pi)
-				ch.icon = shut ? .Chevron_Right : .Chevron_Down
-				ch.icon_size = 11.0; ch.icon_color = sh.theme.text_muted_color
-				ch.style.size = {ui_px(11.0), ui_px(11.0)}
+				proj_ink := color_lerp(sh.theme.l1_muted_color, sh.theme.text_color, prow.hot_t)
 				fic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##proj_ic_%d", pi)
 				fic.icon = shut ? .Folder : .Folder_Open
-				fic.icon_size = 14.0; fic.icon_color = sh.theme.text_muted_color
-				fic.style.size = {ui_px(15.0), ui_px(15.0)}
+				fic.icon_size = 16.0
+				fic.icon_color = proj_ink
+				fic.style.size = {ui_px(16.0, 1.0), ui_px(16.0, 1.0)}
 				pn := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##proj_nm_%d", pi)
 				pn.text = ui_frame_string(&sh.ui, proj.name)
-				pn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-				pn.style.font = {size_dp = 11.5, weight = 600}
-				pn.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, prow.hot_t)
+				pn.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
+				pn.style.font = {size_dp = 11.5}
+				pn.style.text_color = proj_ink
+				pn.style.text_align = .Center_Left
 				ui_pop_parent(&sh.ui)
 
 				if !shut {
@@ -4859,7 +5062,7 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			}
 		}
 		if has_ungrouped || len(store.sessions) == 0 {
-			_ = ui_section_heading(&sh.ui, &sh.theme, "##sec_sessions", shell_tr(sh, .Rail_Sessions))
+			rail_section_heading(sh, "##sec_sessions", shell_tr(sh, .Rail_Sessions))
 			if len(store.sessions) == 0 {
 				if sess_status == .Failed {
 					build_rail_sessions_error_box(sh, store, "##rail_sess_err_empty", sess_error, now_s)
@@ -4867,23 +5070,23 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 					empty := ui_make_box_s(&sh.ui, "##rail_empty_msg", {.Draw_Text, .Text_Wrap, .No_Touchy})
 					empty.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Waiting_Connection))
 					empty.style.size = {ui_pct(1.0, 0.0), ui_text_sz(8.0, 1.0)}
-					empty.style.padding = {10.0, 4.0, 8.0, 4.0}
+					empty.style.padding = {8.0, 4.0, 8.0, 4.0}
 					empty.style.font = {size_dp = 11.0}
-					empty.style.text_color = sh.theme.text_muted_color
+					empty.style.text_color = sh.theme.l1_muted_color
 				} else if sess_status == .Loading {
 					empty := ui_make_box_s(&sh.ui, "##rail_loading_msg", {.Draw_Text, .No_Touchy})
 					empty.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Loading))
 					empty.style.size = {ui_pct(1.0, 0.0), ui_px(28.0)}
-					empty.style.padding = {10.0, 4.0, 8.0, 4.0}
+					empty.style.padding = {8.0, 4.0, 8.0, 4.0}
 					empty.style.font = {size_dp = 11.0}
-					empty.style.text_color = sh.theme.text_muted_color
+					empty.style.text_color = sh.theme.l1_muted_color
 				} else {
 					empty := ui_make_box_s(&sh.ui, "##rail_empty_msg", {.Draw_Text, .Text_Wrap, .No_Touchy})
 					empty.text = ui_frame_string(&sh.ui, shell_tr(sh, .Rail_Empty_Sessions))
 					empty.style.size = {ui_pct(1.0, 0.0), ui_text_sz(8.0, 1.0)}
-					empty.style.padding = {10.0, 4.0, 8.0, 4.0}
+					empty.style.padding = {8.0, 4.0, 8.0, 4.0}
 					empty.style.font = {size_dp = 11.0}
-					empty.style.text_color = sh.theme.text_muted_color
+					empty.style.text_color = sh.theme.l1_muted_color
 				}
 			} else {
 				for row, idx in store.sessions {
@@ -4898,9 +5101,15 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			}
 		}
 
-		// Archive Section Row
+		// Archive Section Row (`8dp` top spacing, `32dp` row, `14dp` trailing chevron)
+		arch_sp := ui_make_box_s(&sh.ui, "##rail_arch_sp", {.No_Touchy})
+		arch_sp.style.size = {ui_pct(1.0, 0.0), ui_px(8.0, 1.0)}
+
 		arch := ui_make_box_s(&sh.ui, "##rail_archive", {.Clickable, .Hoverable, .Draw_Background})
-		arch.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
+		arch.role = .Button
+		arch.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Archive))
+		arch.aria.expanded = sh.archive_expanded
+		arch.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
 		arch.style.direction = .X
 		arch.style.align = {.Start, .Center}
 		arch.style.padding = {8.0, 0, 8.0, 0}
@@ -4908,87 +5117,137 @@ build_sidebar_rail :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		arch.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 		arch.style.cursor = .Pointer
 		asig := ui_signal_from_box(&sh.ui, arch)
-		arch.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * arch.hot_t)
+		arch.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, max(0.06 * arch.hot_t, 0.16 * arch.active_t))
 		if asig.clicked {
 			sh.archive_expanded = !sh.archive_expanded
 			sh.effects.dirty = true
 		}
 		ui_push_parent(&sh.ui, arch)
+		arch_ink := color_lerp(sh.theme.l1_muted_color, sh.theme.text_color, arch.hot_t)
 		aic := ui_make_box_s(&sh.ui, "##rail_arch_ic", {.No_Touchy})
-		aic.icon = .Archive; aic.icon_size = 14.0; aic.icon_color = sh.theme.text_muted_color
-		aic.style.size = {ui_px(15.0), ui_px(15.0)}
-		albl := ui_make_box_s(&sh.ui, "##rail_arch_l", {.Draw_Text, .No_Touchy})
+		aic.icon = .Archive
+		aic.icon_size = 16.0
+		aic.icon_color = arch_ink
+		aic.style.size = {ui_px(16.0, 1.0), ui_px(16.0, 1.0)}
+		albl := ui_make_box_s(&sh.ui, "##rail_arch_l", {.Draw_Text, .Text_Truncate, .No_Touchy})
 		albl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Common_Archive))
-		albl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-		albl.style.font = {size_dp = 11.0}
-		albl.style.text_color = sh.theme.text_muted_color
+		albl.style.size = {ui_grow(1.0, 0.0), ui_px(22.0, 1.0)}
+		albl.style.font = {size_dp = 11.5}
+		albl.style.text_color = arch_ink
+		albl.style.text_align = .Center_Left
 		ach := ui_make_box_s(&sh.ui, "##rail_arch_ch", {.No_Touchy})
 		ach.icon = sh.archive_expanded ? .Chevron_Down : .Chevron_Right
-		ach.icon_size = 12.0; ach.icon_color = sh.theme.text_muted_color
-		ach.style.size = {ui_px(13.0), ui_px(13.0)}
+		ach.icon_size = 14.0
+		ach.icon_color = arch_ink
+		ach.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
 		ui_pop_parent(&sh.ui)
 
 		ui_scroll_end(&sh.ui)
-	} else {
-		mini_col := ui_make_box_s(&sh.ui, "##rail_mini_col", {})
-		mini_col.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
-		mini_col.style.direction = .Y
-		mini_col.style.align = {.Center, .Start}
-		mini_col.style.padding = {0, 6.0, 0, 6.0}
-		mini_col.style.gap = 6.0
-		ui_push_parent(&sh.ui, mini_col)
 
-		s1 := ui_icon_button(&sh.ui, &sh.theme, "##mini_search", .Search, shell_tr(sh, .Palette_Search_Label), 28.0, false, false, {}, a11y.NODE_BTN_SIDEBAR_SEARCH)
-		if s1.clicked do palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
-		mini_inbox_aria := store.inbox_unread_count > 0 ? shell_tr_count(sh, .Rail_Inbox_Unread_One, .Rail_Inbox_Unread_Other, store.inbox_unread_count) : shell_tr(sh, .Inbox_Title)
-		s2 := ui_icon_button(&sh.ui, &sh.theme, "##mini_inbox", .Inbox, mini_inbox_aria, 28.0, store.route_kind == .Inbox, store.inbox_unread_count > 0, {}, a11y.NODE_BTN_SIDEBAR_INBOX)
-		if s2.clicked do navigate_to_route(sh, store, proto.route_inbox())
-		s3 := ui_icon_button(&sh.ui, &sh.theme, "##mini_new", .Plus, shell_tr(sh, .Rail_New_Session), 28.0, false, false, {}, a11y.NODE_BTN_NEW_SESSION)
-		if s3.clicked { open_new_session_page(sh, store); sh.effects.dirty = true }
-		ui_pop_parent(&sh.ui)
-	}
+		// Expanded Rail Footer (`44dp`, padding `0 8 6 8`, gap `2`, `28dp` buttons):
+		// Home (18dp multicolor Pi logo) | Collapse | flex spacer | Inbox (6dp accent dot) | Settings
+		rfoot := ui_make_box_s(&sh.ui, "##rail_foot", {})
+		rfoot.style.size = {ui_pct(1.0, 0.0), ui_px(44.0, 1.0)}
+		rfoot.style.direction = .X
+		rfoot.style.align = {.Start, .Center}
+		rfoot.style.padding = {8.0, 0.0, 8.0, 6.0}
+		rfoot.style.gap = 2.0
+		ui_push_parent(&sh.ui, rfoot)
 
-	// Authentic Rail Footer Bar (`42dp`): Pi Geometric Logo (-> Home) | Collapse Rail | spacer | Things | Settings Gear
-	rfoot := ui_make_box_s(&sh.ui, "##rail_foot", {})
-	rfoot.style.size = {ui_pct(1.0, 0.0), ui_px(42.0, 1.0)}
-	rfoot.style.direction = .X
-	rfoot.style.align = {mini ? .Center : .Start, .Center}
-	rfoot.style.padding = {8.0, 4.0, 8.0, 6.0}
-	rfoot.style.gap = 4.0
-	ui_push_parent(&sh.ui, rfoot)
-
-	if !mini {
-		home_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_home_btn", .Pi_Logo, shell_tr(sh, .Rail_Open_Home), 28.0, store.route_kind == .Home_Launcher)
+		home_sig := rail_home_logo_btn(sh, "##rail_home_btn", 28.0, store.route_kind == .Home_Launcher)
 		if home_sig.clicked {
 			navigate_to_route(sh, store, proto.route_home())
 			sh.effects.dirty = true
 		}
-	}
 
-	rt_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_collapse_btn", .Panel_Left, mini ? shell_tr(sh, .Rail_Expand) : shell_tr(sh, .Rail_Collapse), 28.0, false, false, {}, mini ? 0 : a11y.NODE_BTN_TOGGLE_RAIL)
-	if rt_sig.clicked {
-		sh.rail_collapsed = !sh.rail_collapsed
-		sh.effects.dirty = true
-	}
+		rt_sig := rail_l1_icon_btn(sh, "##rail_collapse_btn", .Panel_Left, shell_tr(sh, .Rail_Collapse), 28.0, false, false, a11y.NODE_BTN_TOGGLE_RAIL)
+		if rt_sig.clicked {
+			sh.rail_collapsed = true
+			sh.effects.dirty = true
+		}
 
-	if !mini {
 		fsp := ui_make_box_s(&sh.ui, "##rail_fsp", {.No_Touchy})
 		fsp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
-		set_sig := ui_icon_button(&sh.ui, &sh.theme, "##rail_settings_btn", .Settings, shell_tr(sh, .Rail_Open_Settings), 28.0, store.route_kind == .Settings_Center)
+		inb_sig := rail_l1_icon_btn(sh, "##rail_foot_inbox", .Inbox, inbox_aria, 28.0, store.route_kind == .Inbox, store.inbox_unread_count > 0, a11y.NODE_BTN_SIDEBAR_INBOX)
+		if inb_sig.clicked {
+			navigate_to_route(sh, store, proto.route_inbox())
+			sh.effects.dirty = true
+		}
+
+		set_sig := rail_l1_icon_btn(sh, "##rail_settings_btn", .Settings, shell_tr(sh, .Rail_Open_Settings), 28.0, store.route_kind == .Settings_Center)
 		if set_sig.clicked {
 			navigate_to_settings(sh, store, now_s)
 			sh.effects.dirty = true
 		}
+		ui_pop_parent(&sh.ui) // rfoot
+	} else {
+		// Collapsed Rail (`RailCompact.dc.html`, `48dp` wide):
+		// Top: New, Search (`32dp`, gap `4`, padding `4 0`)
+		mini_col := ui_make_box_s(&sh.ui, "##rail_mini_col", {})
+		mini_col.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+		mini_col.style.direction = .Y
+		mini_col.style.align = {.Center, .Start}
+		mini_col.style.padding = {0, 4.0, 0, 4.0}
+		mini_col.style.gap = 4.0
+		ui_push_parent(&sh.ui, mini_col)
+
+		s_new := rail_l1_icon_btn(sh, "##mini_new", .Plus, shell_tr(sh, .Rail_New_Session), 32.0, store.route_kind == .Start_Project, false, a11y.NODE_BTN_NEW_SESSION)
+		if s_new.clicked {
+			open_new_session_page(sh, store)
+			sh.effects.dirty = true
+		}
+		s_search := rail_l1_icon_btn(sh, "##mini_search", .Search, shell_tr(sh, .Palette_Search_Label), 32.0, false, false, a11y.NODE_BTN_SIDEBAR_SEARCH)
+		if s_search.clicked {
+			shell_cancel_ime_composition(sh)
+			palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
+			sh.effects.dirty = true
+		}
+		ui_pop_parent(&sh.ui)
+
+		// Bottom: Inbox, Settings, Expand (hidden when forced mini < 540dp), Home (`padding: 4 0 8 0`, gap `4`)
+		rfoot := ui_make_box_s(&sh.ui, "##rail_foot", {})
+		rfoot.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		rfoot.style.direction = .Y
+		rfoot.style.align = {.Center, .End}
+		rfoot.style.padding = {0, 4.0, 0, 8.0}
+		rfoot.style.gap = 4.0
+		ui_push_parent(&sh.ui, rfoot)
+
+		m_inb := rail_l1_icon_btn(sh, "##mini_inbox", .Inbox, inbox_aria, 32.0, store.route_kind == .Inbox, store.inbox_unread_count > 0, a11y.NODE_BTN_SIDEBAR_INBOX)
+		if m_inb.clicked {
+			navigate_to_route(sh, store, proto.route_inbox())
+			sh.effects.dirty = true
+		}
+
+		m_set := rail_l1_icon_btn(sh, "##mini_settings", .Settings, shell_tr(sh, .Rail_Open_Settings), 32.0, store.route_kind == .Settings_Center)
+		if m_set.clicked {
+			navigate_to_settings(sh, store, now_s)
+			sh.effects.dirty = true
+		}
+
+		if !forced_mini {
+			m_exp := rail_l1_icon_btn(sh, "##rail_collapse_btn", .Panel_Left_Open, shell_tr(sh, .Rail_Expand), 32.0, false, false, a11y.NODE_BTN_TOGGLE_RAIL)
+			if m_exp.clicked {
+				sh.rail_collapsed = false
+				sh.effects.dirty = true
+			}
+		}
+
+		m_home := rail_home_logo_btn(sh, "##mini_home", 32.0, store.route_kind == .Home_Launcher)
+		if m_home.clicked {
+			navigate_to_route(sh, store, proto.route_home())
+			sh.effects.dirty = true
+		}
+		ui_pop_parent(&sh.ui) // rfoot
 	}
-	ui_pop_parent(&sh.ui) // rfoot
 
 	// Right-edge interactive rail resize grip (`6dp`, `Resize_EW`)
 	if !mini {
 		grip := ui_make_box_s(&sh.ui, "##rail_resize_grip", {.Float_X, .Float_Y, .Draggable, .Hoverable, .Draw_Background})
 		grip.float_pos = {rail_w - 4.0, tb_h}
 		grip.style.size = {ui_px(6.0), ui_px(max(40.0, sh.win_h - tb_h - 6.0))}
-		grip.style.hit_overflow = {3.0, 0.0, 3.0, 0.0} // 6dp visual + 3dp overflow each side = full 6dp forgiving reach from the seam
+		grip.style.hit_overflow = {3.0, 0.0, 3.0, 0.0}
 		grip.style.cursor = .Resize_EW
 		gsig := ui_signal_from_box(&sh.ui, grip)
 		grip.style.background_color = (gsig.hovered || gsig.dragging) ? color_with_alpha(sh.theme.scrollbar_active_color, 0.45) : Color{}
@@ -5487,8 +5746,10 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	}
 
 	if primary_mod && is_b && !sh.palette.open {
-		sh.rail_collapsed = !sh.rail_collapsed
-		sh.effects.dirty = true
+		if sh.win_w >= 540.0 {
+			sh.rail_collapsed = !sh.rail_collapsed
+			sh.effects.dirty = true
+		}
 		return true
 	}
 
@@ -6755,15 +7016,6 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 		emit_page_msg(sh, proto.build_page_toggle())
 	case a11y.NODE_BTN_FALLBACK_CLASSIC:
 		open_in_classic(sh, store, store.route)
-	case a11y.NODE_BTN_THEME:
-		shell_apply_theme(sh, theme_catalog_next_core(&sh.catalog, sh.theme.id))
-	case a11y.NODE_BTN_QUICK_MENU:
-		if sh.menu.open {
-			_ = menu_close(&sh.menu)
-		} else {
-			sync_menu_context(sh, store)
-			menu_open_quick(&sh.menu, Vec2{sh.win_w - 260.0, sh.titlebar.height_dp + 4.0}, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
-		}
 	case a11y.NODE_BTN_SEARCH_TOP, a11y.NODE_BTN_SIDEBAR_SEARCH:
 		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
 	case a11y.NODE_BTN_SIDEBAR_INBOX:
@@ -6771,7 +7023,9 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 	case a11y.NODE_BTN_NEW_SESSION:
 		open_new_session_page(sh, store)
 	case a11y.NODE_BTN_TOGGLE_RAIL:
-		sh.rail_collapsed = !sh.rail_collapsed
+		if sh.win_w >= 540.0 {
+			sh.rail_collapsed = !sh.rail_collapsed
+		}
 	case a11y.NODE_BTN_BACKDROP:
 		cycle_backdrop(sh, store.host_ctx.platform, now_s)
 	case a11y.NODE_COMPOSER_INPUT:
@@ -6845,33 +7099,8 @@ handle_titlebar_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Titl
 	case .None:
 	case .Toggle_Classic:
 		emit_page_msg(sh, proto.build_page_toggle())
-	case .Cycle_Theme:
-		shell_apply_theme(sh, theme_catalog_next_core(&sh.catalog, sh.theme.id))
-		shell_show_toast(sh, shell_tr_fmt(sh, .Status_Theme_Changed, {{key = "name", value = sh.theme.name}}), now_s)
-	case .Toggle_Quick_Menu:
-		if sh.menu.open {
-			_ = menu_close(&sh.menu)
-		} else {
-			sync_menu_context(sh, store)
-			anchor := Vec2{sh.win_w - 280.0, sh.titlebar.height_dp + 4.0}
-			if !rect_is_empty(sh.titlebar.quick_btn_rect) {
-				anchor = Vec2{sh.titlebar.quick_btn_rect.x0, sh.titlebar.quick_btn_rect.y1 + 4.0}
-			}
-			menu_open_quick(&sh.menu, anchor, sh.win_w, sh.win_h, now_s, sh.theme.id, sh.backdrop, sh.rail_collapsed, &sh.catalog, &sh.i18n)
-		}
-		sh.effects.dirty = true
-	case .Open_Palette:
-		shell_cancel_ime_composition(sh)
-		palette_open(&sh.palette, now_s, sh.theme.id, store, &sh.catalog, &sh.i18n)
-		sh.effects.dirty = true
-	case .Toggle_Rail:
-		sh.rail_collapsed = !sh.rail_collapsed
-		sh.effects.dirty = true
 	case .Open_Account:
 		open_account_modal(sh, store, now_s)
-		sh.effects.dirty = true
-	case .Open_Plugins:
-		navigate_to_route(sh, store, proto.route_plugins())
 		sh.effects.dirty = true
 	case .Go_Home:
 		navigate_to_route(sh, store, proto.route_home())
@@ -6908,7 +7137,9 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 	case .Open_Plugins:
 		navigate_to_route(sh, store, proto.route_plugins())
 	case .Toggle_Rail:
-		sh.rail_collapsed = !sh.rail_collapsed
+		if sh.win_w >= 540.0 {
+			sh.rail_collapsed = !sh.rail_collapsed
+		}
 	case .Set_Theme:
 		if shell_set_theme_by_id(sh, act.arg_str) {
 			shell_show_toast(sh, shell_tr_fmt(sh, .Status_Theme_Changed, {{key = "name", value = sh.theme.name}}), now_s)
@@ -6991,7 +7222,8 @@ execute_menu_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, act: Menu_Ac
 		shell_sync_composer_visibility(sh, store)
 	case .Open_Pane_View:
 		navigate_to_coding(sh, store)
-		panes_open_tab(&sh.panes, act.pane)
+		tg := act.has_target_group ? act.target_group : sh.panes.active_group
+		panes_open_tab(&sh.panes, act.pane, tg)
 		shell_sync_composer_visibility(sh, store)
 	case .Files_Set_Browse_Path:
 		shell_set_files_browse_path(sh, store, act.arg_str)

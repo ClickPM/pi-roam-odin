@@ -493,10 +493,6 @@
       "en": "Switch to Classic",
       "zh-Hans": "切换到经典模式"
     },
-    "window.quick_menu": {
-      "en": "Quick menu",
-      "zh-Hans": "快捷菜单"
-    },
     "window.account_preferences": {
       "en": "Account and preferences",
       "zh-Hans": "账号与偏好设置"
@@ -618,8 +614,8 @@
       "zh-Hans": "收件箱，{count} 个请求待处理"
     },
     "rail.empty_sessions": {
-      "en": "No sessions yet. Press + to create one.",
-      "zh-Hans": "暂无会话，点击 + 新建。"
+      "en": "No sessions yet. Select New to create one.",
+      "zh-Hans": "暂无会话，点击“新建”创建。"
     },
     "rail.waiting_connection": {
       "en": "Waiting for data stream connection…",

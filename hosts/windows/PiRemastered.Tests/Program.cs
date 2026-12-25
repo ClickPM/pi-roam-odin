@@ -85,6 +85,14 @@ Check("Zero-conflict WebMessage envelope between Pi.Core.PageReading and OdinCon
 	Assert(parsedDark.Kind == ProbeMessageKind.Theme && parsedDark.DarkTheme == true, "Expected Theme dark");
 });
 
+Check("Windows titlebar fallback height uses 48dp Tall constant (SD-A A1)", () =>
+{
+	Assert(OdinControlPlane.DefaultWindowsTitlebarHeightDip == 48.0, "DefaultWindowsTitlebarHeightDip != 48.0");
+	Assert(Math.Abs(OdinControlPlane.ResolveTitlebarHeightCss(null, 1.0) - 48.0) < 1e-6, "Null safe area height should fall back to 48dp");
+	Assert(Math.Abs(OdinControlPlane.ResolveTitlebarHeightCss(null, 1.5) - 32.0) < 1e-6, "Fallback height should divide by textScale");
+	Assert(Math.Abs(OdinControlPlane.ResolveTitlebarHeightCss(60.0, 1.25) - 48.0) < 1e-6, "Reported safe area height should take precedence");
+});
+
 Check("Multi-click detection state machine (double/triple click timing & distance threshold)", () =>
 {
 	var tracker = new OdinClickTracker();
