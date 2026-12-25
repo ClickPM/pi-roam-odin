@@ -1714,7 +1714,7 @@ pane_kind_icon :: proc(k: Pane_Kind) -> Icon_Kind {
 	case .Chat:             return .Message_Square
 	case .Changes:          return .Git_Compare
 	case .Files:            return .Folder
-	case .Terminals:        return .Terminal
+	case .Terminals:        return .Square_Terminal
 	case .Markdown:         return .File_Text
 	case .Canvas:           return .Pencil
 	case .Html_Widget:      return .App_Window

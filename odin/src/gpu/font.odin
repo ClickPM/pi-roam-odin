@@ -75,6 +75,7 @@ Font_Atlas :: struct {
 	dirty_y1:      int,
 	needs_reset:   bool,
 	glyphs:        map[Glyph_Key]Glyph_Entry,
+	wordmark:      Wordmark_Cache,
 
 	gpu_ready:     bool,
 	texture:       wgpu.Texture,
@@ -108,6 +109,8 @@ font_atlas_mark_dirty_rows :: proc(fa: ^Font_Atlas, y0, y1: int) {
 
 font_atlas_reset_contents :: proc(fa: ^Font_Atlas) {
 	clear(&fa.glyphs)
+	fa.wordmark.valid = false
+	fa.wordmark.failed_for_w_px = 0
 	for i in 0 ..< len(fa.pixels) do fa.pixels[i] = 0
 	// Seed 2x2 solid white texel at (0,0)
 	fa.pixels[0] = 255

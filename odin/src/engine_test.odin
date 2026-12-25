@@ -6781,14 +6781,14 @@ test_k2_coding_pane_five_states_and_unavailable :: proc(t: ^testing.T) {
 	testing.expect(t, has_text(v, "Running"), "Terminals content must show Running status")
 	testing.expect(t, has_text(v, "Exited"), "Terminals content must show Exited status")
 	testing.expect(t, has_text(v, "Open in Classic"), "Terminals content must include Classic screen card")
-	// K5: Terminal list rows must NOT be clickable/hoverable.
+	// K5 + SD-D D9: Terminal list rows are hover-only (0.06 tint) and must NOT be clickable/selectable.
 	for _, b in v.shell.ui.box_cache {
 		if b.last_frame_touched != v.shell.ui.frame_index do continue
 		if b.text == "zsh — build" || b.text == "test-runner" {
 			testing.expect(t, !(.Clickable in b.flags) && !(.Hoverable in b.flags), "Terminal list row text must not be clickable/hoverable")
 			if b.parent != nil && b.parent.parent != nil {
 				row := b.parent.parent
-				testing.expect(t, !(.Clickable in row.flags) && !(.Hoverable in row.flags), "Terminal list row card must not be clickable/hoverable")
+				testing.expect(t, !(.Clickable in row.flags) && (.Hoverable in row.flags), "Terminal list row card must be hover-only and non-clickable")
 			}
 		}
 	}

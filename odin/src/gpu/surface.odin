@@ -627,6 +627,20 @@ encode_draw_list_to_scene :: proc(
 				}
 			}
 
+		case .Wordmark:
+			sc := clip_rect_to_scissor_px(cmd.wordmark.clip_rect, dpi, tex_w, tex_h)
+			if sc[2] == 0 || sc[3] == 0 do continue
+			first := u32(len(ctx.inst_scratch))
+			font_atlas_emit_wordmark_instance(&ctx.font, &ctx.inst_scratch, cmd.wordmark.rect, cmd.wordmark.color, dpi)
+			count := u32(len(ctx.inst_scratch)) - first
+			if count > 0 {
+				if len(segments) > 0 && segments[len(segments) - 1].kind == .Uber_Batch && segments[len(segments) - 1].scissor_px == sc {
+					segments[len(segments) - 1].inst_count += count
+				} else {
+					append(&segments, Draw_Segment{kind = .Uber_Batch, first_inst = first, inst_count = count, scissor_px = sc})
+				}
+			}
+
 		case .Backdrop_Blur:
 			if cmd.backdrop.part == .Capture || cmd.backdrop.part == .Both {
 				if len(glass_uniforms) < GLASS_MAX_PASSES {

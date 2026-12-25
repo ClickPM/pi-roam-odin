@@ -173,7 +173,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: i
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##term_nosess_%d", pane_idx),
-			.Terminal, sh.theme.text_muted_color,
+			.Square_Terminal, sh.theme.text_muted_color,
 			shell_tr(sh, .Pane_No_Session),
 		)
 		return
@@ -223,7 +223,7 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: i
 		build_pane_state_view(
 			sh, store,
 			fmt.tprintf("##term_empty_%d", pane_idx),
-			.Terminal, sh.theme.text_muted_color,
+			.Square_Terminal, sh.theme.text_muted_color,
 			shell_tr(sh, .Terminals_Empty),
 			retry_topics = {.Terminals_List},
 			classic_route = classic_target,
@@ -248,66 +248,59 @@ build_terminals_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: i
 
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##term_vdiv_%d", pane_idx), false, true)
 
-	// Right Terminal List Sidebar (`176dp`): rows are informational only (NOT clickable/hoverable)
+	// Right Terminal List Sidebar (`156dp`): hover-only informational rows (`40dp` tall, no fake selection)
 	tlist := ui_make_box_f(&sh.ui, {.Clip, .Scroll_Y}, "##term_list_%d", pane_idx)
-	tlist.style.size = {ui_px(176.0, 1.0), ui_pct(1.0, 0.0)}
+	tlist.style.size = {ui_px(156.0, 1.0), ui_pct(1.0, 0.0)}
 	tlist.style.direction = .Y
-	tlist.style.padding = {8.0, 8.0, 8.0, 8.0}
-	tlist.style.gap = 4.0
+	tlist.style.padding = {6.0, 6.0, 6.0, 6.0}
+	tlist.style.gap = 0.0
 	tlist.style.edge_fade = {0.0, 14.0, 0.0, 14.0}
 	_ = ui_signal_from_box(&sh.ui, tlist)
 	ui_push_parent(&sh.ui, tlist)
 
 	for tm, ti in store.terminals {
-		r := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .No_Touchy}, "##tm_r_%d_%d", pane_idx, ti)
-		r.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
-		r.style.direction = .Y
-		r.style.padding = {8.0, 6.0, 8.0, 6.0}
-		r.style.gap = 3.0
-		r.style.border_radius = {5.0, 5.0, 5.0, 5.0}
-		r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.04)
-		r.style.border_color = sh.theme.hairline_color
-		r.style.border_width = 1.0
+		r := ui_make_box_f(&sh.ui, {.Hoverable, .Draw_Background}, "##tm_r_%d_%d", pane_idx, ti)
+		r.style.size = {ui_pct(1.0, 0.0), ui_px(40.0, 1.0)}
+		r.style.direction = .X
+		r.style.align = {.Start, .Center}
+		r.style.padding = {8.0, 0.0, 8.0, 0.0}
+		r.style.gap = 8.0
+		r.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+		_ = ui_signal_from_box(&sh.ui, r)
+		r.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * r.hot_t)
 		ui_push_parent(&sh.ui, r)
 
-		top := ui_make_box_f(&sh.ui, {.No_Touchy}, "##tm_top_%d_%d", pane_idx, ti)
-		top.style.size = {ui_pct(1.0, 0.0), ui_px(18.0, 1.0)}
-		top.style.direction = .X
-		top.style.align = {.Start, .Center}
-		top.style.gap = 6.0
-		ui_push_parent(&sh.ui, top)
-
 		tic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##tm_ic_%d_%d", pane_idx, ti)
-		tic.icon = .Terminal
-		tic.icon_size = 13.0
+		tic.icon = .Square_Terminal
+		tic.icon_size = 14.0
 		tic.icon_color = tm.running ? sh.theme.text_color : sh.theme.text_muted_color
-		tic.style.size = {ui_px(14.0), ui_px(14.0)}
+		tic.style.size = {ui_px(14.0, 1.0), ui_px(14.0, 1.0)}
+
+		mid := ui_make_box_f(&sh.ui, {.No_Touchy}, "##tm_mid_%d_%d", pane_idx, ti)
+		mid.style.size = {ui_grow(1.0, 0.0), ui_children_sum(1.0)}
+		mid.style.direction = .Y
+		mid.style.gap = 1.0
+		ui_push_parent(&sh.ui, mid)
 
 		tl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##tm_l_%d_%d", pane_idx, ti)
 		tl.text = ui_frame_string(&sh.ui, len(tm.title) > 0 ? tm.title : tm.id)
-		tl.style.size = {ui_grow(1.0, 0.0), ui_px(18.0)}
-		tl.style.font = {size_dp = 11.0, weight = 600}
+		tl.style.size = {ui_pct(1.0, 0.0), ui_px(17.0)}
+		tl.style.font = {size_dp = 11.0, weight = 400}
 		tl.style.text_color = sh.theme.text_color
-		ui_pop_parent(&sh.ui)
 
-		st_row := ui_make_box_f(&sh.ui, {.No_Touchy}, "##tm_sr_%d_%d", pane_idx, ti)
-		st_row.style.size = {ui_pct(1.0, 0.0), ui_px(16.0, 1.0)}
-		st_row.style.direction = .X
-		st_row.style.align = {.Start, .Center}
-		st_row.style.gap = 5.0
-		ui_push_parent(&sh.ui, st_row)
-
-		rd := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##tm_d_%d_%d", pane_idx, ti)
-		rd.style.size = {ui_px(6.0), ui_px(6.0)}
-		rd.style.border_radius = {3.0, 3.0, 3.0, 3.0}
-		rd.style.background_color = tm.running ? sh.theme.status_green : sh.theme.text_muted_color
-
-		sl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##tm_sl_%d_%d", pane_idx, ti)
+		sl := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##tm_sl_%d_%d", pane_idx, ti)
 		sl.text = ui_frame_string(&sh.ui, shell_tr(sh, tm.running ? .Terminals_Running : .Terminals_Exited))
-		sl.style.size = {ui_grow(1.0, 0.0), ui_px(16.0)}
-		sl.style.font = {size_dp = 10.0}
+		sl.style.size = {ui_pct(1.0, 0.0), ui_px(14.0)}
+		sl.style.font = {size_dp = 9.5, weight = 400}
 		sl.style.text_color = sh.theme.text_muted_color
 		ui_pop_parent(&sh.ui)
+
+		if tm.running {
+			rd := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##tm_d_%d_%d", pane_idx, ti)
+			rd.style.size = {ui_px(7.0, 1.0), ui_px(7.0, 1.0)}
+			rd.style.border_radius = {3.5, 3.5, 3.5, 3.5}
+			rd.style.background_color = sh.theme.accent_color
+		}
 
 		ui_pop_parent(&sh.ui)
 	}

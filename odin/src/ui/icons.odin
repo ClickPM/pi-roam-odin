@@ -37,6 +37,7 @@ Icon_Kind :: enum u8 {
 	Arrow_Down,
 	Square_Stop,
 	Terminal,
+	Square_Terminal,
 	Pin,
 	Archive,
 	Ellipsis,
@@ -47,6 +48,7 @@ Icon_Kind :: enum u8 {
 	Git_Compare,
 	Git_Commit,
 	File_Code,
+	File_Plus,
 	File_Text,
 	Columns_2,
 	Rows_2,
@@ -81,12 +83,14 @@ Icon_Kind :: enum u8 {
 	Activity,
 	Key_Round,
 	Globe,
+	Languages,
 	Cloud,
 	Wrench,
 	Keyboard,
 	App_Window,
 	Sliders,
 	Rotate_CCW,
+	Refresh_CW,
 	Eye,
 	Play,
 	Link,
@@ -335,6 +339,14 @@ draw_vector_icon :: proc(
 		line(dl, 10.0, 12.0, 4.5, 17.0, center, s, rotation_rad, sw, color, clip)
 		line(dl, 12.0, 18.0, 19.5, 18.0, center, s, rotation_rad, sw, color, clip)
 
+	case .Square_Terminal:
+		// Lucide `square-terminal` (`Icons.dc.html`): rect(3,3,18,18,rx=2) + `m7 11 2-2-2-2` + `M11 13h4`
+		box_r := Rect{center.x - 9.0 * s, center.y - 9.0 * s, center.x + 9.0 * s, center.y + 9.0 * s}
+		dl_push_border_radii(dl, box_r, color, {2.5 * s, 2.5 * s, 2.5 * s, 2.5 * s}, sw, true, clip)
+		line(dl, 7.0, 11.0, 9.5, 9.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 9.5, 9.0, 7.0, 7.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 11.5, 13.0, 15.5, 13.0, center, s, rotation_rad, sw, color, clip)
+
 	case .Pin:
 		line(dl, 8.0, 5.0, 16.0, 5.0, center, s, rotation_rad, sw, color, clip)
 		line(dl, 9.5, 5.0, 9.5, 12.5, center, s, rotation_rad, sw, color, clip)
@@ -405,6 +417,21 @@ draw_vector_icon :: proc(
 		line(dl, 8.0, 13.5, 10.0, 16.0, center, s, rotation_rad, sw, color, clip)
 		line(dl, 14.0, 11.0, 16.0, 13.5, center, s, rotation_rad, sw, color, clip)
 		line(dl, 16.0, 13.5, 14.0, 16.0, center, s, rotation_rad, sw, color, clip)
+
+	case .File_Plus:
+		// Lucide `file-plus` (`Icons.dc.html`): folded-corner document + centered plus
+		line(dl, 14.5, 2.5, 6.0, 2.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 6.0, 2.5, 4.5, 4.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 4.5, 4.0, 4.5, 20.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 4.5, 20.0, 6.0, 21.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 6.0, 21.5, 18.0, 21.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 18.0, 21.5, 19.5, 20.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 19.5, 20.0, 19.5, 7.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 19.5, 7.5, 14.5, 2.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 14.5, 2.5, 14.5, 7.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 14.5, 7.5, 19.5, 7.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 9.0, 15.0, 15.0, 15.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 12.0, 12.0, 12.0, 18.0, center, s, rotation_rad, sw, color, clip)
 
 	case .File_Text:
 		box_r := Rect{center.x - 7.5 * s, center.y - 9.0 * s, center.x + 7.5 * s, center.y + 9.0 * s}
@@ -645,6 +672,17 @@ draw_vector_icon :: proc(
 		line(dl, 3.5, 12.0, 20.5, 12.0, center, s, rotation_rad, sw, color, clip)
 		line(dl, 12.0, 3.5, 12.0, 20.5, center, s, rotation_rad, sw, color, clip)
 
+	case .Languages:
+		// Lucide `languages` (`Icons.dc.html`): 文 + A
+		line(dl, 5.0, 8.0, 11.0, 14.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 4.0, 14.0, 10.0, 8.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 10.0, 8.0, 12.0, 5.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 2.5, 5.0, 13.5, 5.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 7.5, 2.5, 7.5, 5.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 21.5, 21.5, 17.0, 12.0, center, s, rotation_rad, sw, color, clip)
+		line(dl, 17.0, 12.0, 12.5, 21.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 14.2, 18.0, 19.8, 18.0, center, s, rotation_rad, sw, color, clip)
+
 	case .Cloud:
 		box_r := Rect{center.x - 8.5 * s, center.y - 2.5 * s, center.x + 8.5 * s, center.y + 6.5 * s}
 		dl_push_border_radii(dl, box_r, color, {4.5 * s, 4.5 * s, 4.5 * s, 4.5 * s}, sw, true, clip)
@@ -680,6 +718,15 @@ draw_vector_icon :: proc(
 		dl_push_arc_ring(dl, center, 7.8 * s, sw, 0.3, 5.2, color, clip)
 		line(dl, 4.5, 4.5, 4.5, 9.5, center, s, rotation_rad, sw, color, clip)
 		line(dl, 4.5, 9.5, 9.5, 9.5, center, s, rotation_rad, sw, color, clip)
+
+	case .Refresh_CW:
+		// Lucide `refresh-cw` (`Icons.dc.html`): dual clockwise arcs + two arrowheads
+		dl_push_arc_ring(dl, center, 8.2 * s, sw, f32(1.5 * math.PI) + rotation_rad, f32(0.83 * math.PI), color, clip)
+		line(dl, 20.5, 3.5, 20.5, 8.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 20.5, 8.5, 15.5, 8.5, center, s, rotation_rad, sw, color, clip)
+		dl_push_arc_ring(dl, center, 8.2 * s, sw, f32(0.5 * math.PI) + rotation_rad, f32(0.83 * math.PI), color, clip)
+		line(dl, 3.5, 20.5, 3.5, 15.5, center, s, rotation_rad, sw, color, clip)
+		line(dl, 3.5, 15.5, 8.5, 15.5, center, s, rotation_rad, sw, color, clip)
 
 	case .Eye:
 		dl_push_circle_stroke(dl, center, 3.0 * s, sw, color, clip)

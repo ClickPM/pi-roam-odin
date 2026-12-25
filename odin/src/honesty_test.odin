@@ -236,6 +236,10 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 	for pv in store.settings_providers {
 		add(out, pv.id)
 		add(out, pv.name)
+		disp := len(pv.name) > 0 ? pv.name : pv.id
+		if len(strings.trim_space(disp)) > 0 {
+			add(out, ui.user_avatar_initial(disp))
+		}
 	}
 	for pl in store.settings_plugins {
 		add(out, pl.id)
@@ -1142,4 +1146,38 @@ test_honesty_sda_shell_chrome_click_traversal :: proc(t: ^testing.T) {
 	}
 	_ = drain_msgs(&sh)
 	testing.expect(t, saw_toggle, "Classic toggle button must emit toggle control message")
+
+	// 5. SD-D D7/D8: Session Info underline tabs & Inbox detail header "Open in session" link + underline tabs
+	proto.store_begin_topic_sub(&store, .Session_Info, "s10")
+	_ = proto.parse_stream_frame(&store, SHARED_FIXTURE_SESSION_INFO, true)
+	ui.panes_set_single_group(&sh.panes, {.Session_Info}, .Session_Info)
+	sh.session_info_tab = .Overview
+	testing.expect(t, click_box(&sh, &store, &tree, "##si_tab_0_1", &now), "click Session Info Trace underline tab")
+	testing.expect_value(t, sh.session_info_tab, ui.Session_Info_Tab.Trace)
+	testing.expect(t, click_box(&sh, &store, &tree, "##si_tab_0_2", &now), "click Session Info Prompt underline tab")
+	testing.expect_value(t, sh.session_info_tab, ui.Session_Info_Tab.Prompt)
+	testing.expect(t, click_box(&sh, &store, &tree, "##si_tab_0_3", &now), "click Session Info Tasks underline tab")
+	testing.expect_value(t, sh.session_info_tab, ui.Session_Info_Tab.Tasks)
+	testing.expect(t, click_box(&sh, &store, &tree, "##si_tab_0_0", &now), "click Session Info Overview underline tab")
+	testing.expect_value(t, sh.session_info_tab, ui.Session_Info_Tab.Overview)
+
+	proto.store_begin_topic_sub(&store, .Inbox_List, "s2")
+	_ = proto.parse_stream_frame(&store, SHARED_FIXTURE_INBOX_LIST, true)
+	store.route_kind = .Inbox
+	sh.inbox_history_tab = false
+	ui.shell_set_inbox_selected_id(&sh, "req_question_1")
+	_ = drain_msgs(&sh)
+	testing.expect(t, click_box(&sh, &store, &tree, "##inb_rc_req_question_1_open_sess", &now), "click Inbox waiting header Open in session link")
+	testing.expect(t, drain_msgs(&sh) > 0, "Inbox waiting header link must emit session navigation")
+	proto.store_set_route(&store, "/-/~inbox?app=pi.coding.app")
+
+	testing.expect(t, click_box(&sh, &store, &tree, "##inb_tab_hist", &now), "click Inbox History underline tab")
+	testing.expect(t, sh.inbox_history_tab, "Inbox History tab must activate history list")
+	ui.shell_set_inbox_selected_id(&sh, "req_hist_approved")
+	_ = drain_msgs(&sh)
+	testing.expect(t, click_box(&sh, &store, &tree, "##inb_h_req_hist_approved_open_sess", &now), "click Inbox history header Open in session link")
+	testing.expect(t, drain_msgs(&sh) > 0, "Inbox history header link must emit session navigation")
+	proto.store_set_route(&store, "/-/~inbox?app=pi.coding.app")
+	testing.expect(t, click_box(&sh, &store, &tree, "##inb_tab_wait", &now), "click Inbox Waiting underline tab")
+	testing.expect(t, !sh.inbox_history_tab, "Inbox Waiting tab must activate waiting list")
 }

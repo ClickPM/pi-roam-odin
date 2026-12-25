@@ -73,6 +73,7 @@ Draw_Cmd_Kind :: enum u8 {
 	Quad,
 	Text,
 	Backdrop_Blur,
+	Wordmark,
 }
 
 Quad_Cmd :: struct {
@@ -112,11 +113,18 @@ Backdrop_Blur_Cmd :: struct {
 	backdrop_lift: f32,             // 0.4 for Light theme, 0.0 for Dark theme
 }
 
+Wordmark_Cmd :: struct {
+	rect:      Rect,  // Logical CSS dp: width is wordmark span, y1 is SVG baseline (y = 0)
+	color:     Color,
+	clip_rect: Rect,
+}
+
 Draw_Cmd :: struct {
 	kind:     Draw_Cmd_Kind,
 	quad:     Quad_Cmd,
 	text:     Text_Cmd,
 	backdrop: Backdrop_Blur_Cmd,
+	wordmark: Wordmark_Cmd,
 }
 
 Draw_List :: struct {
@@ -349,6 +357,16 @@ dl_push_backdrop_draw :: proc(dl: ^Draw_List, rect: Rect, radii: [4]f32, sigma_d
 			opacity       = clamp(opacity, 0.0, 1.0),
 			backdrop_lift = backdrop_lift,
 		},
+	})
+}
+
+dl_push_wordmark :: proc(dl: ^Draw_List, rect: Rect, color: Color, clip := NO_CLIP) {
+	if color.a <= 0.0001 || rect_is_empty(rect) do return
+	c, ok := resolve_draw_clip(dl, clip)
+	if !ok do return
+	append(&dl.cmds, Draw_Cmd{
+		kind     = .Wordmark,
+		wordmark = Wordmark_Cmd{rect = rect, color = color, clip_rect = c},
 	})
 }
 

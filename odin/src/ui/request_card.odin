@@ -280,15 +280,31 @@ build_request_card :: proc(
 
 	// Header / Pills
 	if scope == .Inbox_Detail {
-		prow := ui_make_box_f(&sh.ui, {}, "##%s_%s_pills", pfx, item.id)
-		prow.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
-		prow.style.direction = .X
-		prow.style.align = {.Start, .Center}
-		prow.style.gap = 8.0
-		ui_push_parent(&sh.ui, prow)
-		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_pkind", pfx, item.id), kind_lbl, .Neutral)
-		build_request_status_pill(sh, pfx, item.id, is_q_kind, dec_state, sub_state)
-		ui_pop_parent(&sh.ui)
+		status_lbl, status_tone := request_status_label_and_tone(sh, is_q_kind, dec_state, sub_state)
+		det_ts := shell_format_time(sh, item.created_at_ms)
+		build_inbox_detail_header(
+			sh,
+			store,
+			fmt.tprintf("%s_%s", pfx, item.id),
+			kind_ic,
+			kind_lbl,
+			item.asker,
+			item.session_title,
+			det_ts,
+			item.session_id,
+			item.has_anchor,
+			item.anchor,
+			fmt.tprintf("##%s_%s_pstat", pfx, item.id),
+			status_lbl,
+			status_tone,
+		)
+		ui_vspacer(&sh.ui, fmt.tprintf("##%s_%s_hsp", pfx, item.id), 16.0)
+
+		body := ui_make_box_f(&sh.ui, {}, "##%s_%s_body", pfx, item.id)
+		body.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		body.style.direction = .Y
+		body.style.gap = 12.0
+		ui_push_parent(&sh.ui, body)
 	} else {
 		hdr := ui_make_box_f(&sh.ui, {}, "##%s_%s_hdr", pfx, item.id)
 		hdr.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
@@ -338,41 +354,6 @@ build_request_card :: proc(
 		ttl.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		ttl.style.font = {size_dp = scope == .Inbox_Detail ? 19.0 : 13.0, weight = 600}
 		ttl.style.text_color = sh.theme.text_color
-	}
-
-	// Metadata row (Inbox detail shows asker, session title, and timestamp)
-	if scope == .Inbox_Detail {
-		det_ts := shell_format_time(sh, item.created_at_ms)
-		if len(item.asker) > 0 || len(item.session_title) > 0 || len(det_ts) > 0 {
-			arow := ui_make_box_f(&sh.ui, {}, "##%s_%s_meta", pfx, item.id)
-			arow.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
-			arow.style.direction = .X
-			arow.style.align = {.Start, .Center}
-			arow.style.gap = 8.0
-			ui_push_parent(&sh.ui, arow)
-			if len(item.asker) > 0 {
-				ak := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##%s_%s_asker", pfx, item.id)
-				ak.text = ui_frame_string(&sh.ui, item.asker)
-				ak.style.size = {ui_text_sz(0, 0.0), ui_px(20.0)}
-				ak.style.font = {size_dp = 10.5, weight = 600}
-				ak.style.text_color = sh.theme.text_color
-			}
-			if len(item.session_title) > 0 && item.session_title != item.asker {
-				sm := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##%s_%s_sess", pfx, item.id)
-				sm.text = ui_frame_string(&sh.ui, item.session_title)
-				sm.style.size = {ui_text_sz(0, 0.0), ui_px(20.0)}
-				sm.style.font = {size_dp = 10.5}
-				sm.style.text_color = sh.theme.text_muted_color
-			}
-			if len(det_ts) > 0 {
-				tm := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##%s_%s_ts", pfx, item.id)
-				tm.text = ui_frame_string(&sh.ui, det_ts)
-				tm.style.size = {ui_text_sz(0, 1.0), ui_px(20.0)}
-				tm.style.font = {size_dp = 10.5}
-				tm.style.text_color = sh.theme.text_muted_color
-			}
-			ui_pop_parent(&sh.ui)
-		}
 	}
 
 	// Reason (`why`, fallback `summary`) — omitted when identical to the displayed question/title.
@@ -601,6 +582,9 @@ build_request_card :: proc(
 		ui_pop_parent(&sh.ui) // acts
 	}
 
+	if scope == .Inbox_Detail {
+		ui_pop_parent(&sh.ui) // body
+	}
 	if scope == .Chat_Inline {
 		ui_pop_parent(&sh.ui) // card
 	}
@@ -630,19 +614,6 @@ request_status_label_and_tone :: proc(
 		return shell_tr(sh, .Inbox_Not_Sent), .Red
 	}
 	return "", .Neutral
-}
-
-@(private)
-build_request_status_pill :: proc(
-	sh: ^Shell,
-	pfx, item_id: string,
-	is_question: bool,
-	dec_state: Inbox_Decline_State,
-	sub_state: Request_Submit_State,
-) {
-	pid := fmt.tprintf("##%s_%s_pstat", pfx, item_id)
-	lbl, tone := request_status_label_and_tone(sh, is_question, dec_state, sub_state)
-	_ = ui_pill_badge(&sh.ui, &sh.theme, pid, lbl, tone)
 }
 
 @(private)

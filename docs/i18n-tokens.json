@@ -2205,6 +2205,10 @@
       "en": "{title}, {status}",
       "zh-Hans": "{title}，{status}"
     },
+    "inbox.waiting_row_a11y": {
+      "en": "{kind}, {title}",
+      "zh-Hans": "{kind}，{title}"
+    },
     "collab.send_to_agent": {
       "en": "Send to agent",
       "zh-Hans": "发送给 Agent"
@@ -2372,6 +2376,10 @@
     "settings.group.prompts_extensions": {
       "en": "Prompts and extensions",
       "zh-Hans": "提示词与扩展"
+    },
+    "settings.group.tools": {
+      "en": "Tools",
+      "zh-Hans": "工具"
     },
     "settings.group.environment_security": {
       "en": "Environment and security",

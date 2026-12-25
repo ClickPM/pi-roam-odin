@@ -403,18 +403,18 @@ sdc_setup_view :: proc(mock: ^Mock_Host_State, plat: proto.Platform_Kind, w, h: 
 	pi_odin_view_focus(v, true)
 	if plat == .Windows {
 		pi_odin_view_page_message(v, string_to_str(`{"type":"host","platform":"windows","dark":true,"backdrop":"mica"}`))
-		areas := fmt.tprintf(`{"type":"areas","titlebar":{"x":0,"y":0,"w":%.0f,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`, max(f32(0), w - 146))
+		areas := strings.concatenate({`{"type":"areas","titlebar":{"x":0,"y":0,"w":`, fmt.tprintf("%.0f", max(f32(0), w - 146)), `,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`}, context.temp_allocator)
 		pi_odin_view_page_message(v, string_to_str(areas))
 	} else {
 		pi_odin_view_page_message(v, string_to_str(`{"type":"host","platform":"macos","dark":true,"backdrop":"vibrancy"}`))
-		areas := fmt.tprintf(`{"type":"areas","titlebar":{"x":76,"y":0,"w":%.0f,"h":38},"insets":{"top":38,"right":0,"bottom":0,"left":76},"dpr":1.0}`, max(f32(0), w - 76))
+		areas := strings.concatenate({`{"type":"areas","titlebar":{"x":76,"y":0,"w":`, fmt.tprintf("%.0f", max(f32(0), w - 76)), `,"h":38},"insets":{"top":38,"right":0,"bottom":0,"left":76},"dpr":1.0}`}, context.temp_allocator)
 		pi_odin_view_page_message(v, string_to_str(areas))
 	}
 	pi_odin_view_transport_open(v)
 	hello := `{"kind":"hello","v":1,"p4":"1.11.0","piName":"Test Pi","rootWorkspace":"ws_root","userName":"Ann"}`
 	pi_odin_view_transport_recv(v, raw_data(hello), c.size_t(len(hello)), true)
 	s_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Sessions_List), context.temp_allocator)
-	sess := fmt.tprintf(`{"kind":"snap","subId":"%s","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"Alpha","run":"idle","updatedAt":1766563200000,"mainConversation":"c1"}]}}`, s_sub)
+	sess := strings.concatenate({`{"kind":"snap","subId":"`, s_sub, `","topic":"sessions.list","data":{"projects":[],"rows":[{"id":"ses_1","title":"Alpha","run":"idle","updatedAt":1766563200000,"mainConversation":"c1"}]}}`}, context.temp_allocator)
 	pi_odin_view_transport_recv(v, raw_data(sess), c.size_t(len(sess)), true)
 	pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/at/w/ses_1?app=pi.coding.app"}`))
 	_ = pi_odin_view_frame(v, 1.0)
@@ -497,36 +497,100 @@ test_sdc_c2_tab_strip_scroll_and_vertical_wheel :: proc(t: ^testing.T) {
 	view_mark_dirty(v)
 	_ = pi_odin_view_frame(v, t_now + 0.1)
 	sc = sdc_find_box(v, "##pane_tscroll_1")
-	if sc != nil {
-		// Find Session Info active tab box and ensure it is within sc.rect!
-		at := sdc_find_box(v, "##ptab_1_4")
-		testing.expect(t, at != nil && at.rect.x0 >= sc.rect.x0 - 0.5 && at.rect.x1 <= sc.rect.x1 + 0.5, "C2: switching active tab must scroll it fully into view")
-	}
+	testing.expect(t, sc != nil, "C2: active group 1 tab scroll container must exist")
+	if sc == nil do return
+	// Find Session Info active tab box and ensure it is within sc.rect!
+	at := sdc_find_box(v, "##ptab_1_4")
+	testing.expect(t, at != nil && at.rect.x0 >= sc.rect.x0 - 0.5 && at.rect.x1 <= sc.rect.x1 + 0.5, "C2: switching active tab must scroll it fully into view")
 
-	// Verify vertical wheel over a wide Markdown table in Chat does NOT scroll the table horizontally!
+	// D1: Verify vertical wheel over a wide Markdown table in Chat scrolls the transcript
+	// vertically and does NOT change the table's horizontal scroll!
 	pi_odin_view_resize(v, 900.0, 720.0, 1.0)
+	pi_odin_view_page_message(v, string_to_str(`{"type":"areas","titlebar":{"x":0,"y":0,"w":754,"h":48},"insets":{"top":48,"right":146,"bottom":0,"left":0},"dpr":1.0}`))
 	ui.panes_set_two_columns(&v.shell.panes, {.Chat}, .Chat, {.Changes}, .Changes, 0.45, 0)
-	tr_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Transcript_Entries), context.temp_allocator)
-	wide_md := "| ColAlphaWide | ColBetaWide | ColGammaWide | ColDeltaWide | ColEpsilonWide | ColZetaWide |\\n| --- | --- | --- | --- | --- | --- |\\n| 1111111111 | 2222222222 | 3333333333 | 4444444444 | 5555555555 | 6666666666 |"
-	tr_snap := fmt.tprintf(`{"kind":"snap","subId":"%s","topic":"transcript.entries","data":{"session":"ses_1","conversation":"c1","run":"idle","entries":[{"id":"e1","role":"assistant","text":"%s"}]}}`, tr_sub, wide_md)
-	pi_odin_view_transport_recv(v, raw_data(tr_snap), c.size_t(len(tr_snap)), true)
 	t_now += 0.2
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.05
+
+	tr_sub := strings.clone(proto.store_topic_sub_id(&v.store, .Transcript_Entries), context.temp_allocator)
+	testing.expect(t, len(tr_sub) > 0, "D1: transcript subscription id must be active")
+	if len(tr_sub) == 0 do return
+
+	wide_md := `| ColAlphaWideHeader | ColBetaWideHeader | ColGammaWideHeader | ColDeltaWideHeader | ColEpsilonWideHeader | ColZetaWideHeader |\n| --- | --- | --- | --- | --- | --- |\n| alpha_1111111111 | beta_2222222222 | gamma_3333333333 | delta_4444444444 | epsilon_5555555555 | zeta_6666666666 |`
+	sb_json := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb_json, `{"kind":"snap","subId":"`)
+	strings.write_string(&sb_json, tr_sub)
+	strings.write_string(&sb_json, `","topic":"transcript.entries","data":{"session":"ses_1","conversation":"c1","run":"idle","entries":[`)
+	for ei in 0 ..< 16 {
+		strings.write_string(&sb_json, `{"id":"e_pad_`)
+		strings.write_int(&sb_json, ei)
+		strings.write_string(&sb_json, `","role":"assistant","text":"Padding transcript message #`)
+		strings.write_int(&sb_json, ei)
+		strings.write_string(&sb_json, ` with enough text to ensure the transcript scrolls vertically."},`)
+	}
+	strings.write_string(&sb_json, `{"id":"e_tbl","role":"assistant","text":"`)
+	strings.write_string(&sb_json, wide_md)
+	strings.write_string(&sb_json, `"}]}}`)
+	tr_snap := strings.to_string(sb_json)
+	pi_odin_view_transport_recv(v, raw_data(tr_snap), c.size_t(len(tr_snap)), true)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.05
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.05
 
-	// Send vertical wheel over every `.Scroll_X` markdown table box (if any) and verify its scroll.x stays 0.
-	found_tbl := false
-	for _, b in v.shell.ui.box_cache {
-		if b.last_frame_touched != v.shell.ui.frame_index do continue
-		if (.Scroll_X in b.flags) && !(.Wheel_Y_To_X in b.flags) && !ui.rect_is_empty(b.rect) {
-			found_tbl = true
-			wh := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 4, x = (b.rect.x0 + b.rect.x1) * 0.5, y = (b.rect.y0 + b.rect.y1) * 0.5, dy = -3.0, timestamp_sec = t_now}
-			_ = pi_odin_view_pointer(v, &wh)
-			_ = pi_odin_view_frame(v, t_now + 0.05)
-			testing.expectf(t, abs(b.scroll.x) < 0.01 && abs(b.scroll_target.x) < 0.01, "C2: vertical wheel must NOT scroll Markdown table horizontally")
+	// 1) Wide table must be parsed, rendered, and horizontally scrollable.
+	ec := v.shell.md_caches["e_tbl"]
+	testing.expect(t, ec != nil && len(ec.blocks) == 1 && len(ec.blocks[0].tables) == 1, "D1: wide Markdown table must exist in md_caches")
+	if ec == nil || len(ec.blocks) == 0 || len(ec.blocks[0].tables) == 0 do return
+	tb := &ec.blocks[0].tables[0]
+	testing.expect(t, tb.has_hscroll && tb.content_w > (tb.x1 - tb.x0) + 40.0, "D1: Markdown table must be wider than the Chat pane")
+
+	saw_tbl_text := false
+	for cmd in v.shell.draw_list.cmds {
+		if cmd.kind != .Text do continue
+		if strings.contains(ui.draw_list_text_slice(&v.shell.draw_list, cmd.text), "ColAlphaWideHeader") {
+			saw_tbl_text = true
+			break
 		}
 	}
-	_ = found_tbl
+	testing.expect(t, saw_tbl_text, "D1: wide Markdown table header must be drawn")
+
+	// Find the rendered Markdown body box for `e_tbl` (the bottommost md_body box).
+	tbl_body: ^ui.UI_Box
+	for _, b in v.shell.ui.box_cache {
+		if b.last_frame_touched != v.shell.ui.frame_index do continue
+		if b.custom_draw == ui.md_body_custom_draw && b.rect.y1 > b.rect.y0 {
+			if tbl_body == nil || b.rect.y0 > tbl_body.rect.y0 {
+				tbl_body = b
+			}
+		}
+	}
+	testing.expect(t, tbl_body != nil, "D1: rendered Markdown body box for wide table must be found")
+	if tbl_body == nil do return
+
+	tr_scroll := v.shell.transcript_scroll_box
+	testing.expect(t, tr_scroll != nil && tr_scroll.scroll.y > 40.0, "D1: transcript must be vertically scrolled near bottom before wheel test")
+	if tr_scroll == nil do return
+
+	tbl_cx := tbl_body.rect.x0 + (tb.x0 + tb.x1) * 0.5
+	tbl_cy := clamp(tbl_body.rect.y0 + tb.y0 + tb.table_h * 0.5, tr_scroll.rect.y0 + 4.0, tr_scroll.rect.y1 - 4.0)
+
+	// Give the table a horizontal scroll first so we verify vertical wheel neither moves it right nor resets it left.
+	wh_x := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 4, x = tbl_cx, y = tbl_cy, dx = -12.0, dy = 0.0, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(v, &wh_x)
+	_ = pi_odin_view_frame(v, t_now); t_now += 0.05
+	tb = &v.shell.md_caches["e_tbl"].blocks[0].tables[0]
+	sx_before := ui.shell_get_table_scroll_x(&v.shell, "e_tbl:0", tb.content_w)
+	testing.expect(t, sx_before > 10.0, "D1: horizontal wheel must scroll the wide table")
+
+	// 2) Vertical wheel over the table must scroll the transcript vertically, and 3) leave table horizontal scroll unchanged!
+	y_before := tr_scroll.scroll.y
+	wh_y := Pointer_Event{struct_size = size_of(Pointer_Event), phase = 4, x = tbl_cx, y = tbl_cy, dx = 0.0, dy = 6.0, timestamp_sec = t_now}
+	_ = pi_odin_view_pointer(v, &wh_y)
+	for _ in 0 ..< 10 {
+		_ = pi_odin_view_frame(v, t_now); t_now += 0.05
+	}
+	tb = &v.shell.md_caches["e_tbl"].blocks[0].tables[0]
+	sx_after := ui.shell_get_table_scroll_x(&v.shell, "e_tbl:0", tb.content_w)
+	testing.expectf(t, tr_scroll.scroll.y < y_before - 10.0, "D1: vertical wheel over table must scroll transcript vertically (before=%.1f after=%.1f)", y_before, tr_scroll.scroll.y)
+	testing.expectf(t, abs(sx_after - sx_before) < 0.01, "D1: vertical wheel must NOT change Markdown table horizontal scroll (before=%.2f after=%.2f)", sx_before, sx_after)
 }
 
 // ============================================================================

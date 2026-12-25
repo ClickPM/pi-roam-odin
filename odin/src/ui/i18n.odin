@@ -403,6 +403,7 @@ I18n_Key :: enum u16 {
 	Settings_Title,
 	Settings_Group_Model_Agent,
 	Settings_Group_Prompts_Extensions,
+	Settings_Group_Tools,
 	Settings_Group_Environment_Security,
 	Settings_Nav_Model_Providers,
 	Settings_Nav_Session_Defaults,
@@ -509,6 +510,7 @@ I18n_Key :: enum u16 {
 	Inbox_Closed_Why_Asker_Gone,
 	Inbox_Closed_Why_Place_Gone,
 	Inbox_History_Row_A11y,
+	Inbox_Waiting_Row_A11y,
 	Inbox_Context_Source,
 	Inbox_Decline_Pending,
 	Inbox_Declining,
@@ -888,6 +890,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Settings_Title                       = "settings.title",
 	.Settings_Group_Model_Agent           = "settings.group.model_agent",
 	.Settings_Group_Prompts_Extensions    = "settings.group.prompts_extensions",
+	.Settings_Group_Tools                 = "settings.group.tools",
 	.Settings_Group_Environment_Security  = "settings.group.environment_security",
 	.Settings_Nav_Model_Providers         = "settings.nav.model_providers",
 	.Settings_Nav_Session_Defaults        = "settings.nav.session_defaults",
@@ -991,6 +994,7 @@ I18N_KEY_NAMES := [I18n_Key]string{
 	.Inbox_Closed_Why_Asker_Gone = "inbox.closed_why.asker_gone",
 	.Inbox_Closed_Why_Place_Gone = "inbox.closed_why.place_gone",
 	.Inbox_History_Row_A11y      = "inbox.history_row_a11y",
+	.Inbox_Waiting_Row_A11y      = "inbox.waiting_row_a11y",
 	.Inbox_Context_Source        = "inbox.context_source",
 	.Inbox_Decline_Pending       = "inbox.decline_pending",
 	.Inbox_Declining             = "inbox.declining",
@@ -1154,6 +1158,53 @@ i18n_tr_count :: proc(state: ^I18n_State, one_key, other_key: I18n_Key, count: i
 	key := count == 1 ? one_key : other_key
 	count_str := fmt.tprintf("%d", count)
 	return i18n_tr_fmt(state, key, {{key = "count", value = count_str}}, allocator)
+}
+
+// Splits a localized template around `{placeholder}` into prefix and suffix fragments so the
+// placeholder value can be styled separately (e.g. bold project name in `start.work_on`),
+// preserving Han-adjacent space collapsing and pseudo-locale markers on non-empty fragments.
+i18n_split_template :: proc(
+	state: ^I18n_State,
+	key: I18n_Key,
+	placeholder: string,
+	value: string,
+	allocator := context.temp_allocator,
+) -> (prefix: string, suffix: string, ok: bool) {
+	tmpl := i18n_raw(state, key)
+	needle := strings.concatenate({"{", placeholder, "}"}, context.temp_allocator)
+	idx := strings.index(tmpl, needle)
+	if idx < 0 {
+		return i18n_tr(state, key, allocator), "", false
+	}
+	pre := tmpl[:idx]
+	suf := tmpl[idx + len(needle):]
+
+	if len(value) > 0 {
+		first_r, _ := utf8.decode_rune_in_string(value)
+		if is_han_rune(first_r) && len(pre) >= 2 && pre[len(pre) - 1] == ' ' {
+			prev_r, _ := utf8.decode_last_rune_in_string(pre[:len(pre) - 1])
+			if is_han_rune(prev_r) {
+				pre = pre[:len(pre) - 1]
+			}
+		}
+		last_r, _ := utf8.decode_last_rune_in_string(value)
+		if is_han_rune(last_r) && len(suf) >= 2 && suf[0] == ' ' {
+			next_r, _ := utf8.decode_rune_in_string(suf[1:])
+			if is_han_rune(next_r) {
+				suf = suf[1:]
+			}
+		}
+	}
+
+	if state.pseudo_mode {
+		if len(pre) > 0 {
+			pre = fmt.aprintf("⟦%s⟧", pre, allocator = allocator)
+		}
+		if len(suf) > 0 {
+			suf = fmt.aprintf("⟦%s⟧", suf, allocator = allocator)
+		}
+	}
+	return pre, suf, true
 }
 
 // Pure placeholder substitution with Han-adjacent space collapsing:

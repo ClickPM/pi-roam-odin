@@ -141,12 +141,13 @@ ui_icon_button :: proc(
 	show_badge_dot: bool = false,
 	extra_flags: UI_Box_Flags = {},
 	a11y_id: u64 = 0,
+	icon_size_dp: f32 = 0.0,
 ) -> UI_Signal {
 	rad: f32 = size_dp <= 24.0 ? 4.0 : 6.0
 	disabled := .Disabled in extra_flags
 	box := ui_make_box_s(ctx, id, UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} + extra_flags)
 	box.icon = icon
-	box.icon_size = size_dp <= 24.0 ? 13.0 : 15.0
+	box.icon_size = icon_size_dp > 0.0 ? icon_size_dp : (size_dp <= 24.0 ? 13.0 : 15.0)
 	box.role = .Button
 	box.aria.label = ui_frame_string(ctx, aria_label)
 	box.aria.expanded = active
@@ -495,6 +496,216 @@ ui_section_heading :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string, le
 	box.style.text_color = theme.text_muted_color
 	box.style.text_align = .Center_Left
 	return box
+}
+
+ui_vspacer :: proc(ctx: ^UI_Context, id: string, h_dp: f32) -> ^UI_Box {
+	sp := ui_make_box_s(ctx, id, {.No_Touchy})
+	sp.style.size = {ui_px(1.0), ui_px(h_dp, 1.0)}
+	return sp
+}
+
+// Shared Settings / Account modal navigation group heading (`32dp`, padding `8 12 8 4`, weight 400).
+ui_nav_group_heading :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string) -> ^UI_Box {
+	box := ui_make_box_s(ctx, id, {.Draw_Text, .Text_Truncate, .No_Touchy})
+	box.text = ui_frame_string(ctx, text)
+	box.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
+	box.style.padding = {8.0, 12.0, 8.0, 4.0}
+	box.style.font = {size_dp = 10.5, weight = 400}
+	box.style.text_color = theme.text_muted_color
+	box.style.text_align = .Bottom_Left
+	return box
+}
+
+// Shared Settings / Account modal navigation row (`28dp` tall, `15dp` icon at x+8, `8dp` gap -> text at nav+39).
+ui_nav_row :: proc(
+	ctx: ^UI_Context,
+	theme: ^Theme,
+	id: string,
+	icon: Icon_Kind,
+	label: string,
+	selected: bool,
+	compact: bool,
+	role: UI_Role = .Option,
+) -> UI_Signal {
+	row := ui_make_box_s(ctx, id, {.Clickable, .Hoverable, .Draw_Background})
+	row.role = role
+	row.aria.label = ui_frame_string(ctx, label)
+	if role == .Option {
+		row.aria.selected = selected
+	}
+	row.style.border_radius = {6.0, 6.0, 6.0, 6.0}
+	row.style.cursor = .Pointer
+
+	if compact {
+		row.icon = icon
+		row.icon_size = 14.0
+		row.style.size = {ui_px(36.0, 1.0), ui_px(26.0, 1.0)}
+		row.style.align = {.Center, .Center}
+		sig := ui_signal_from_box(ctx, row)
+		fg := (selected || sig.hovered) ? theme.text_color : theme.text_muted_color
+		row.icon_color = fg
+		row.style.background_color = selected ? color_with_alpha(theme.overlay_tint_color, 0.12) : (sig.hovered ? color_with_alpha(theme.overlay_tint_color, 0.06) : Color{})
+		return sig
+	}
+
+	row.style.size = {ui_pct(1.0, 0.0), ui_px(28.0, 1.0)}
+	row.style.direction = .X
+	row.style.align = {.Start, .Center}
+	row.style.padding = {8.0, 0.0, 8.0, 0.0}
+	row.style.gap = 8.0
+	sig := ui_signal_from_box(ctx, row)
+	fg := (selected || sig.hovered) ? theme.text_color : theme.text_muted_color
+	row.style.background_color = selected ? color_with_alpha(theme.overlay_tint_color, 0.12) : (sig.hovered ? color_with_alpha(theme.overlay_tint_color, 0.06) : Color{})
+
+	ui_push_parent(ctx, row)
+	ic := ui_make_box_f(ctx, {.No_Touchy}, "%s##ic", id)
+	ic.icon = icon
+	ic.icon_size = 15.0
+	ic.icon_color = fg
+	ic.style.size = {ui_px(15.0, 1.0), ui_px(15.0, 1.0)}
+
+	lbl := ui_make_box_f(ctx, {.Draw_Text, .Text_Truncate, .No_Touchy}, "%s##lbl", id)
+	lbl.text = ui_frame_string(ctx, label)
+	lbl.style.size = {ui_grow(1.0, 0.0), ui_px(20.0, 1.0)}
+	lbl.style.font = {size_dp = 11.0, weight = selected ? 600 : 400}
+	lbl.style.text_color = fg
+	lbl.style.text_align = .Center_Left
+	ui_pop_parent(ctx)
+	return sig
+}
+
+// Shared body group heading for Settings/Account modals and Plugins (`32dp`, bottom-aligned, `6dp` gap to card).
+ui_group_heading :: proc(ctx: ^UI_Context, theme: ^Theme, id, text: string) -> ^UI_Box {
+	box := ui_make_box_s(ctx, id, {.Draw_Text, .Text_Truncate, .No_Touchy})
+	box.text = ui_frame_string(ctx, text)
+	box.style.size = {ui_pct(1.0, 0.0), ui_px(32.0, 1.0)}
+	box.style.padding = {0.0, 16.0, 0.0, 2.0}
+	box.style.font = {size_dp = 10.5, weight = 400}
+	box.style.text_color = theme.text_muted_color
+	box.style.text_align = .Bottom_Left
+	_ = ui_vspacer(ctx, fmt.tprintf("%s##gap", id), 6.0)
+	return box
+}
+
+// Draws an edge-to-edge 1dp bottom hairline inside a card row using `box.style.border_color`.
+ui_card_row_bottom_divider_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	_ = ctx
+	r := box.draw_rect
+	if rect_w(r) <= 0.0 || rect_h(r) <= 1.0 do return
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do return
+	c := color_with_alpha(box.style.border_color, box.style.border_color.a * box.draw_opacity)
+	dl_push_rect(dl, Rect{r.x0, r.y1 - 1.0, r.x1, r.y1}, c, 0.0, clip)
+}
+
+// Shared bordered card container (`radius = 8` default, `6` on Home, 1px hairline border, zero padding).
+ui_card_begin :: proc(ctx: ^UI_Context, theme: ^Theme, id: string, radius: f32 = 8.0, bg: Color = {}) -> ^UI_Box {
+	flags := UI_Box_Flags{.Clip, .Draw_Border}
+	if bg.a > 0.001 do flags += {.Draw_Background}
+	card := ui_make_box_s(ctx, id, flags)
+	card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	card.style.direction = .Y
+	card.style.border_radius = {radius, radius, radius, radius}
+	card.style.background_color = bg
+	card.style.border_color = theme.hairline_color
+	card.style.border_width = 1.0
+	ui_push_parent(ctx, card)
+	return card
+}
+
+ui_card_end :: proc(ctx: ^UI_Context) {
+	ui_pop_parent(ctx)
+}
+
+// Shared card row with optional 1dp bottom hairline included in row height (`40` / `44` / `48+1=49` dp).
+ui_card_row_begin :: proc(
+	ctx: ^UI_Context,
+	theme: ^Theme,
+	id: string,
+	row_h: f32,
+	show_bottom_divider: bool,
+	fixed_height: bool = false,
+	direction: UI_Axis = .X,
+	pad_y: f32 = 7.0,
+	gap: f32 = 12.0,
+) -> ^UI_Box {
+	row := ui_make_box_s(ctx, id, {})
+	if fixed_height {
+		row.style.size = {ui_pct(1.0, 0.0), ui_px(row_h, 1.0)}
+	} else {
+		row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+		row.style.min_size = {0.0, row_h}
+	}
+	row.style.direction = direction
+	row.style.align = direction == .X ? UI_Align2{.Start, .Center} : UI_Align2{.Start, .Start}
+	pad_b := show_bottom_divider ? pad_y + 1.0 : pad_y
+	row.style.padding = {12.0, pad_y, 12.0, pad_b}
+	row.style.gap = gap
+	if show_bottom_divider {
+		row.style.border_color = theme.hairline_color
+		row.custom_draw = ui_card_row_bottom_divider_draw
+	}
+	ui_push_parent(ctx, row)
+	return row
+}
+
+ui_card_row_end :: proc(ctx: ^UI_Context) {
+	ui_pop_parent(ctx)
+}
+
+// Shared 36dp underline tab used by Inbox (`Waiting`/`History`) and Session Info tabs.
+ui_underline_tab :: proc(
+	ctx: ^UI_Context,
+	theme: ^Theme,
+	id: string,
+	label: string,
+	active: bool,
+	badge_count: int = 0,
+) -> UI_Signal {
+	b := ui_make_box_s(ctx, id, {.Clickable, .Hoverable})
+	b.role = .Button
+	b.aria.label = ui_frame_string(ctx, label)
+	b.aria.selected = active
+	b.style.size = {ui_children_sum(1.0), ui_px(36.0, 1.0)}
+	b.style.direction = .Y
+	b.style.align = {.Center, .End}
+	b.style.cursor = .Pointer
+	sig := ui_signal_from_box(ctx, b)
+	ui_push_parent(ctx, b)
+
+	row := ui_make_box_f(ctx, {.No_Touchy}, "%s##r", id)
+	row.style.size = {ui_children_sum(1.0), ui_px(32.0)}
+	row.style.direction = .X
+	row.style.align = {.Start, .Center}
+	row.style.gap = 6.0
+	ui_push_parent(ctx, row)
+
+	tl := ui_make_box_f(ctx, {.Draw_Text, .No_Touchy}, "%s##l", id)
+	tl.text = ui_frame_string(ctx, label)
+	tl.style.size = {ui_text_sz(0, 1.0), ui_px(22.0)}
+	tl.style.font = {size_dp = 11.5, weight = active ? 600 : 400}
+	tl.style.text_color = (active || sig.hovered) ? theme.text_color : theme.text_muted_color
+
+	if badge_count > 0 {
+		cnt := ui_make_box_f(ctx, {.Draw_Background, .Draw_Text, .No_Touchy}, "%s##c", id)
+		cnt.text = ui_frame_string(ctx, fmt.tprintf("%d", badge_count))
+		cnt.style.size = {ui_text_sz(0, 1.0), ui_px(17.0)}
+		cnt.style.min_size = {18.0, 17.0}
+		cnt.style.padding = {5.0, 0, 5.0, 0}
+		cnt.style.border_radius = {8.5, 8.5, 8.5, 8.5}
+		cnt.style.background_color = theme.accent_color
+		cnt.style.font = {size_dp = 9.5, weight = 600}
+		cnt.style.text_color = theme.on_accent_color
+		cnt.style.text_align = .Center
+	}
+	ui_pop_parent(ctx)
+
+	// Active bottom accent bar (`2dp`)
+	bar := ui_make_box_f(ctx, {.Draw_Background, .No_Touchy}, "%s##bar", id)
+	bar.style.size = {ui_pct(1.0, 0.0), ui_px(2.0)}
+	bar.style.background_color = active ? theme.accent_color : Color{}
+	ui_pop_parent(ctx)
+	return sig
 }
 
 ui_scroll_begin :: proc(ctx: ^UI_Context, id: string, pad: [4]f32 = {0, 0, 0, 0}, gap: f32 = 0) -> ^UI_Box {

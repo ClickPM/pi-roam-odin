@@ -1483,7 +1483,10 @@ changes_sync_file_tree :: proc(ch: ^Changes_State, store: ^proto.Stream_Store) {
 
 @(private)
 changes_file_icon :: proc(status: string) -> Icon_Kind {
-	_ = status
+	switch status {
+	case "A", "added", "??", "untracked":
+		return .File_Plus
+	}
 	return .File_Code
 }
 
@@ -2190,7 +2193,7 @@ build_changes_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int
 	ui_pop_parent(&sh.ui) // lseg
 
 	refresh_flags: UI_Box_Flags = gs_status == .Loading ? {.Disabled} : {}
-	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##diff_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 28.0, extra_flags = refresh_flags)
+	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##diff_refresh_%d", pane_idx), .Refresh_CW, shell_tr(sh, .Common_Refresh), 28.0, extra_flags = refresh_flags)
 	if ref_sig.clicked {
 		shell_request_topic_retry(sh, .Git_Status)
 		sh.effects.dirty = true

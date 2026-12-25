@@ -28,7 +28,7 @@ format_file_size :: proc(bytes: int) -> string {
 // ============================================================================
 
 FILES_TREE_ROW_H_DP   :: f32(26.0)
-FILES_TREE_ROW_GAP_DP :: f32(1.0)
+FILES_TREE_ROW_GAP_DP :: f32(0.0)
 FILES_TREE_STRIDE_DP  :: FILES_TREE_ROW_H_DP + FILES_TREE_ROW_GAP_DP
 FILES_TREE_MAX_DEPTH  :: 64
 
@@ -779,7 +779,7 @@ build_files_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int, 
 	ui_pop_parent(&sh.ui) // bc_nav
 
 	refresh_flags: UI_Box_Flags = ft_status == .Loading ? {.Disabled} : {}
-	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##files_refresh_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 26.0, extra_flags = refresh_flags)
+	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##files_refresh_%d", pane_idx), .Refresh_CW, shell_tr(sh, .Common_Refresh), 26.0, extra_flags = refresh_flags)
 	if ref_sig.clicked {
 		shell_refresh_files_pane(sh, store)
 	}

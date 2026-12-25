@@ -143,14 +143,21 @@ build_session_info_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx
 		return
 	}
 
-	// ---- Header: 4 Tabs (Overview, Trace, Prompt, Tasks) + Refresh + Classic ----
+	// ---- Header: 4 Underline Tabs (Overview, Trace, Prompt, Tasks) + Refresh + Classic ----
 	hdr := ui_make_box_f(&sh.ui, {}, "##si_hdr_%d", pane_idx)
-	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(38.0, 1.0)}
+	hdr.style.size = {ui_pct(1.0, 0.0), ui_px(36.0, 1.0)}
 	hdr.style.direction = .X
 	hdr.style.align = {.Start, .Center}
-	hdr.style.padding = {12.0, 0, 10.0, 0}
-	hdr.style.gap = 4.0
+	hdr.style.padding = {14.0, 0, 14.0, 0}
+	hdr.style.gap = 8.0
 	ui_push_parent(&sh.ui, hdr)
+
+	tabs_row := ui_make_box_f(&sh.ui, {}, "##si_tabs_%d", pane_idx)
+	tabs_row.style.size = {ui_children_sum(1.0), ui_px(36.0, 1.0)}
+	tabs_row.style.direction = .X
+	tabs_row.style.align = {.Start, .End}
+	tabs_row.style.gap = 16.0
+	ui_push_parent(&sh.ui, tabs_row)
 
 	tab_defs := [?]struct {
 		tab: Session_Info_Tab,
@@ -163,26 +170,35 @@ build_session_info_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx
 	}
 	for td, ti in tab_defs {
 		active := sh.session_info_tab == td.tab
-		sig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##si_tab_%d_%d", pane_idx, ti), shell_tr(sh, td.key), .None, active ? .Secondary : .Ghost, .Small, active)
+		sig := ui_underline_tab(&sh.ui, &sh.theme, fmt.tprintf("##si_tab_%d_%d", pane_idx, ti), shell_tr(sh, td.key), active)
 		if sig.clicked {
 			sh.session_info_tab = td.tab
 			sh.effects.dirty = true
 		}
 	}
+	ui_pop_parent(&sh.ui) // tabs_row
 
 	sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##si_sp_%d", pane_idx)
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 
+	acts_row := ui_make_box_f(&sh.ui, {}, "##si_acts_%d", pane_idx)
+	acts_row.style.size = {ui_children_sum(1.0), ui_px(36.0, 1.0)}
+	acts_row.style.direction = .X
+	acts_row.style.align = {.End, .Center}
+	acts_row.style.gap = 4.0
+	ui_push_parent(&sh.ui, acts_row)
+
 	refresh_flags: UI_Box_Flags = si_status == .Loading ? {.Disabled} : {}
-	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##si_ref_%d", pane_idx), .Rotate_CCW, shell_tr(sh, .Common_Refresh), 24.0, extra_flags = refresh_flags)
+	ref_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##si_ref_%d", pane_idx), .Refresh_CW, shell_tr(sh, .Common_Refresh), 28.0, extra_flags = refresh_flags, icon_size_dp = 14.0)
 	if ref_sig.clicked {
 		shell_request_topic_retry(sh, .Session_Info)
 	}
-	cl_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##si_cl_%d", pane_idx), .App_Window, shell_tr(sh, .Classic_Open), 24.0)
+	cl_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##si_cl_%d", pane_idx), .App_Window, shell_tr(sh, .Classic_Open), 28.0, icon_size_dp = 14.0)
 	if cl_sig.clicked {
 		open_in_classic(sh, store, classic_target)
 		sh.effects.dirty = true
 	}
+	ui_pop_parent(&sh.ui) // acts_row
 	ui_pop_parent(&sh.ui) // hdr
 
 	_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##si_hdiv_%d", pane_idx), true, true)
@@ -250,6 +266,33 @@ build_sinfo_kv_row :: proc(sh: ^Shell, id, label, value: string, is_mono: bool =
 	ui_pop_parent(&sh.ui)
 }
 
+SINFO_CONTENT_MAX_W_DP :: f32(860.0)
+
+@(private)
+sinfo_scroll_begin :: proc(sh: ^Shell, scroll_id: string, inner_id: string, gap: f32) -> ^UI_Box {
+	scr := ui_make_box_s(&sh.ui, scroll_id, {.Clip, .Scroll_Y})
+	scr.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
+	scr.style.direction = .Y
+	scr.style.align = {.Center, .Start}
+	ui_push_parent(&sh.ui, scr)
+
+	inner := ui_make_box_s(&sh.ui, inner_id, {})
+	inner.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
+	inner.style.max_size = {SINFO_CONTENT_MAX_W_DP, 0}
+	inner.style.direction = .Y
+	inner.style.align = {.Start, .Start}
+	inner.style.padding = {16.0, 12.0, 16.0, 20.0}
+	inner.style.gap = gap
+	ui_push_parent(&sh.ui, inner)
+	return scr
+}
+
+@(private)
+sinfo_scroll_end :: proc(sh: ^Shell) {
+	ui_pop_parent(&sh.ui) // inner
+	ui_pop_parent(&sh.ui) // scr
+}
+
 @(private)
 build_sinfo_overview_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
 	ov := store.session_info.overview
@@ -258,14 +301,14 @@ build_sinfo_overview_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_id
 	has_any := len(sess_id) > 0 || len(ov.model) > 0 || len(ov.thinking) > 0 ||
 		len(ov.working_dir) > 0 || len(ov.branch) > 0 || ov.tokens_used > 0 || ov.cost_usd > 0
 
-	_ = ui_scroll_begin(&sh.ui, fmt.tprintf("##si_ov_scr_%d", pane_idx), {16.0, 12.0, 16.0, 20.0}, 10.0)
+	_ = sinfo_scroll_begin(sh, fmt.tprintf("##si_ov_scr_%d", pane_idx), fmt.tprintf("##si_ov_inner_%d", pane_idx), 10.0)
 	if !has_any {
 		em := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##si_ov_empty_%d", pane_idx)
 		em.text = ui_frame_string(&sh.ui, shell_tr(sh, .Session_Info_Empty))
 		em.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		em.style.font = {size_dp = 11.5}
 		em.style.text_color = sh.theme.text_muted_color
-		ui_scroll_end(&sh.ui)
+		sinfo_scroll_end(sh)
 		return
 	}
 
@@ -332,19 +375,19 @@ build_sinfo_overview_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_id
 		ui_pop_parent(&sh.ui)
 	}
 
-	ui_scroll_end(&sh.ui)
+	sinfo_scroll_end(sh)
 }
 
 @(private)
 build_sinfo_trace_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
-	_ = ui_scroll_begin(&sh.ui, fmt.tprintf("##si_tr_scr_%d", pane_idx), {16.0, 12.0, 16.0, 20.0}, 6.0)
+	_ = sinfo_scroll_begin(sh, fmt.tprintf("##si_tr_scr_%d", pane_idx), fmt.tprintf("##si_tr_inner_%d", pane_idx), 6.0)
 	if len(store.session_info.trace) == 0 {
 		em := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##si_tr_empty_%d", pane_idx)
 		em.text = ui_frame_string(&sh.ui, shell_tr(sh, .Session_Info_Trace_Empty))
 		em.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		em.style.font = {size_dp = 11.5}
 		em.style.text_color = sh.theme.text_muted_color
-		ui_scroll_end(&sh.ui)
+		sinfo_scroll_end(sh)
 		return
 	}
 
@@ -393,16 +436,12 @@ build_sinfo_trace_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: 
 	}
 
 	ui_pop_parent(&sh.ui)
-	ui_scroll_end(&sh.ui)
+	sinfo_scroll_end(sh)
 }
 
 @(private)
 build_sinfo_prompt_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
-	viewer := ui_make_box_f(&sh.ui, {.Clip, .Scroll_Y}, "##si_pr_scr_%d", pane_idx)
-	viewer.style.size = {ui_pct(1.0, 0.0), ui_grow(1.0, 0.0)}
-	viewer.style.direction = .Y
-	viewer.style.padding = {16.0, 12.0, 16.0, 20.0}
-	ui_push_parent(&sh.ui, viewer)
+	viewer := sinfo_scroll_begin(sh, fmt.tprintf("##si_pr_scr_%d", pane_idx), fmt.tprintf("##si_pr_inner_%d", pane_idx), 0.0)
 
 	if len(store.session_info.prompt) == 0 {
 		em := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##si_pr_empty_%d", pane_idx)
@@ -410,7 +449,7 @@ build_sinfo_prompt_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx:
 		em.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		em.style.font = {size_dp = 11.5}
 		em.style.text_color = sh.theme.text_muted_color
-		ui_pop_parent(&sh.ui)
+		sinfo_scroll_end(sh)
 		return
 	}
 
@@ -425,7 +464,8 @@ build_sinfo_prompt_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx:
 	lg := layout.groups[slot]
 	pane_w := lg.visible ? rect_w(lg.pod_rect) : max(240.0, sh.win_w * 0.42)
 	pane_h := lg.visible ? rect_h(lg.pod_rect) : max(200.0, sh.win_h - 100.0)
-	avail_w := rect_w(vlist.rect) > 40.0 ? rect_w(vlist.rect) : max(240.0, pane_w - 40.0)
+	inner_w := min(pane_w, SINFO_CONTENT_MAX_W_DP)
+	avail_w := rect_w(vlist.rect) > 40.0 ? rect_w(vlist.rect) : max(200.0, inner_w - 32.0)
 	virtual_file_cache_sync(pcache, &sh.ui, store.session_info.prompt, store.session_info.prompt_rev, avail_w, prompt_font)
 
 	cur_lsig := Virtual_Layout_Sig{
@@ -469,19 +509,19 @@ build_sinfo_prompt_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx:
 		bsp.style.size = {ui_pct(1.0, 0.0), ui_px(bot_h, 1.0)}
 	}
 	ui_pop_parent(&sh.ui) // vlist
-	ui_pop_parent(&sh.ui) // viewer
+	sinfo_scroll_end(sh)
 }
 
 @(private)
 build_sinfo_tasks_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: int) {
-	_ = ui_scroll_begin(&sh.ui, fmt.tprintf("##si_tk_scr_%d", pane_idx), {16.0, 12.0, 16.0, 20.0}, 6.0)
+	_ = sinfo_scroll_begin(sh, fmt.tprintf("##si_tk_scr_%d", pane_idx), fmt.tprintf("##si_tk_inner_%d", pane_idx), 6.0)
 	if len(store.session_info.tasks) == 0 {
 		em := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##si_tk_empty_%d", pane_idx)
 		em.text = ui_frame_string(&sh.ui, shell_tr(sh, .Session_Info_Tasks_Empty))
 		em.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		em.style.font = {size_dp = 11.5}
 		em.style.text_color = sh.theme.text_muted_color
-		ui_scroll_end(&sh.ui)
+		sinfo_scroll_end(sh)
 		return
 	}
 
@@ -522,5 +562,5 @@ build_sinfo_tasks_tab :: proc(sh: ^Shell, store: ^proto.Stream_Store, pane_idx: 
 	}
 
 	ui_pop_parent(&sh.ui)
-	ui_scroll_end(&sh.ui)
+	sinfo_scroll_end(sh)
 }

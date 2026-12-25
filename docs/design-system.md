@@ -551,7 +551,7 @@ update_menu_safe_triangle :: proc(
 8. **Context Menu & Submenu**：`layer 1008`、`6 dp` 外圆角、`4 dp` 内边距、`24 dp` 行高、`4 dp` 项圆角、`rgba(overlay_tint, 0.12)` 悬停流光、内置顶部即时搜索框、`8 dp / 200 ms` 安全三角。
 9. **Command Palette (`⌘K`)**：`layer 1002`、全屏 `0.35` 暗幕（毛玻璃在暗幕前采样）、宽 `560 dp`、`10 dp` 圆角、`44 dp` 顶部搜索栏支持面包屑 Chip 栈、实时过滤与主题悬停实时预览。
 10. **Modal & Settings Dialog**：全屏 `0.45` 暗幕、`10 dp` 圆角、`(0.5, 0.5)` `0.96 -> 1.0` `100 ms` 入场；普通模态 `0.60` Alpha (`layer 1002`)，双栏设置中心 `max(bg_opacity, 0.80)` (`layer 1003`)。
-11. **Inbox Split View**：左侧 `Waiting for me`（数字徽标）/ `History` 双标签列表 + 悬停 `⋯` 快捷拒绝与 `5 s` Undo 吐司；右侧独立滚动审批/提问详情页配上下切换箭头。对话内请求卡片共用同一表单与状态芯片。
+11. **Inbox Split View**：左侧 `Waiting for me`（数字徽标）/ `History` 36 dp 下划线页签列表（与 Session Info 共用）+ 悬停快捷拒绝与 `5 s` Undo 吐司；右侧独立滚动审批/提问详情页（内容宽 `584 dp`、外层 `640 dp` 居中）配上下切换箭头与单行头部（`28 × 28` 图标块、来历与内联 `Open in session` 链接、右侧状态胶囊）。对话内请求卡片共用同一表单与状态芯片。
 12. **Floating Taskbar & Popover Card**：`8 dp` 圆角毛玻璃胶囊/气泡卡片（上传进度、画中画收纳）。
 13. **Toast**：`layer 1009`、底边居中距底 `24 dp`、`8 dp` 圆角、实心 `surface_color` + `1px divider_color`、`(0.5, 1.0)` `150 ms` 弹入。
 14. **Tooltip**：`layer 1007`、高对比实心 `tooltip_background_color` + `1px tooltip_border_color`、`4 dp` 圆角、极轻阴影 `(0, 2dp, 6dp, rgba(0,0,0,0.05))`。

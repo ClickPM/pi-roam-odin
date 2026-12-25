@@ -4666,7 +4666,375 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && inb_ok && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		if len(sr.file) > 0 do fmt.printf("[%s 129/129] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		if len(sr.file) > 0 do fmt.printf("[%s 129/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// SD-D Visual Review Scenarios (130..143, EN + zh-Hans):
+	// Settings Providers, Home, Start, Plugins pending, Inbox detail/history,
+	// Session Info single-pane, Terminals list, Windows Home/Plugins/Inbox,
+	// and narrow 480x600 Home/Plugins/Inbox overflow checks.
+	// =========================================================================
+
+	sdd_settings_providers_json := `{"kind":"snap","subId":"$SUB","topic":"settings.overview","data":{"pendingApply":2,"providers":[{"id":"prov_anth","name":"Anthropic","modelsCount":3,"status":"signedIn"},{"id":"prov_oai","name":"OpenAI","modelsCount":4,"status":"signInAgain"},{"id":"prov_goog","name":"Google","modelsCount":2,"status":"signedIn"}],"plugins":[{"id":"clickpm.odin","title":"Pi Odin Remastered","source":"yours","enabled":true,"pending":true,"state":"changed"},{"id":"acme.telemetry","title":"Telemetry Bridge","source":"yours","enabled":false,"pending":true,"state":"turning_off"},{"id":"earendil.coding","title":"Coding App","source":"builtin","enabled":true,"state":"loaded","locked":true},{"id":"earendil.home","title":"Home Launcher","source":"builtin","enabled":true,"state":"loaded"}]}}`
+	sdd_home_things_json := `{"kind":"snap","subId":"$SUB","topic":"home.overview","data":{"globalThings":[{"id":"gt1","kind":"doc","title":"Glass spec.md","status":"available"},{"id":"gt2","kind":"canvas","title":"Menu flow","status":"available"},{"id":"gt3","kind":"widget","title":"Frame budget","status":"available"}]}}`
+
+	// 130. 130-sdd-settings-providers (D2/D3: Settings -> Model Providers with real data, macOS 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Changes, collapsed = false)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ws_root/settings"}`)
+		view.shell.settings_section = .Providers
+		view.shell.modal_open_time_s = 131.0
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 131.02)
+		send_sub_snap(view, .Settings_Overview, sdd_settings_providers_json)
+		view.dirty = true
+
+		base := "130-sdd-settings-providers"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 131.25)
+		dlg := vr_find_box(view, "###UI__SettingsDialog")
+		card := vr_find_box(view, "##set_prov##list")
+		ok_g := dlg != nil && card != nil && abs(dlg.rect.y0 - 112.0) <= 1.0 && abs(card.rect.y0 - 202.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 130/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 131. 131-sdd-home (D5: Home with vector ROAM wordmark, Global things & Model Providers, macOS 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.home.app"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 132.02)
+		send_sub_snap(view, .Home_Overview, sdd_home_things_json)
+		send_sub_snap(view, .Settings_Overview, sdd_settings_providers_json)
+		view.dirty = true
+
+		base := "131-sdd-home"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 132.25)
+		hero := vr_find_box(view, "##home_hero")
+		lcol := vr_find_box(view, "##home_lcol")
+		rcol := vr_find_box(view, "##home_rcol")
+		ok_g := hero != nil && lcol != nil && rcol != nil && abs(hero.rect.y0 - 130.0) <= 1.0 && abs(lcol.rect.x0 - 263.0) <= 1.0 && abs(rcol.rect.x0 - 753.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 131/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 132. 132-sdd-start (D6: Start page with bold project name & square gradient Show me around, macOS 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ws_root/-/~new/p_glass?app=pi.coding.app"}`)
+		view.dirty = true
+
+		base := "132-sdd-start"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 133.25)
+		logo := vr_find_box(view, "##start_pi_logo")
+		ar := vr_find_box(view, "##start_around")
+		ok_g := logo != nil && ar != nil && abs(ui.rect_w(logo.rect) - 52.0) <= 1.0 && abs(ui.rect_h(ar.rect) - 32.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 132/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 133. 133-sdd-plugins-pending (D4: Plugins page with pending apply changes bar, macOS 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.chrome.plugins"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 134.02)
+		send_sub_snap(view, .Settings_Overview, sdd_settings_providers_json)
+		view.dirty = true
+
+		base := "133-sdd-plugins-pending"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 134.25)
+		col := vr_find_box(view, "##plug_col")
+		abar := vr_find_box(view, "##plug_apply_bar")
+		ok_g := col != nil && abar != nil && abs(col.rect.x0 - 380.0) <= 1.0 && abs(ui.rect_w(col.rect) - 680.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 133/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 134. 134-sdd-inbox-detail (D8: Inbox Waiting detail with 584dp centered header, macOS 1440x900)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = false
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 135.02)
+		send_sub_snap(view, .Inbox_List, s4b_inbox_json)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_radio")
+		view.dirty = true
+
+		base := "134-sdd-inbox-detail"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 135.25)
+		dhdr := vr_find_box(view, "##inb_rc_req_s4b_radio_dhdr")
+		ok_g := dhdr != nil && abs(dhdr.rect.x0 - 780.0) <= 1.0 && abs(ui.rect_w(dhdr.rect) - 584.0) <= 1.0 && abs(dhdr.rect.y0 - 104.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 134/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 135. 135-sdd-inbox-history (D8: Inbox History tab with inline pill+outcome rows & single-row detail header, macOS 1440x900)
+	{
+		view.shell.inbox_history_tab = true
+		ui.shell_set_inbox_selected_id(&view.shell, "h_s4b_ans")
+		view.dirty = true
+
+		base := "135-sdd-inbox-history"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 136.25)
+		hdhdr := vr_find_box(view, "##inb_h_h_s4b_ans_dhdr")
+		ok_g := hdhdr != nil && abs(hdhdr.rect.x0 - 780.0) <= 1.0 && abs(ui.rect_w(hdhdr.rect) - 584.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 135/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		view.shell.inbox_history_tab = false
+	}
+
+	// 136. 136-sdd-session-info-full (D7: Session Info single-pane full width with 36dp underline tabs & 860dp centered content)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		ui.panes_set_single_group(&view.shell.panes, {.Chat, .Session_Info}, .Session_Info)
+		view.shell.session_info_tab = .Overview
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 137.02)
+		feed_session_info_live(view)
+		view.dirty = true
+
+		base := "136-sdd-session-info-full"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 137.25)
+		sihdr := vr_find_box(view, "##si_hdr_0")
+		inner := vr_find_box(view, "##si_ov_inner_0")
+		ok_g := sihdr != nil && inner != nil && abs(ui.rect_h(sihdr.rect) - 36.0) <= 1.0 && abs(inner.rect.x0 - 413.0) <= 1.0 && abs(ui.rect_w(inner.rect) - 860.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 136/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 137. 137-sdd-terminals-list (D9/D10: Coding split with Terminals 156dp list, 40dp rows & Square_Terminal icons)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":1364,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		sda_reset_coding_split(view, .Terminals, collapsed = false)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 138.02)
+		feed_terminals_list(view)
+		view.dirty = true
+
+		base := "137-sdd-terminals-list"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 138.25)
+		tlist := vr_find_box(view, "##term_list_1")
+		r0 := vr_find_box(view, "##tm_r_1_0")
+		ok_g := tlist != nil && r0 != nil && abs(ui.rect_w(tlist.rect) - 156.0) <= 1.0 && abs(ui.rect_h(r0.rect) - 40.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 137/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 138. 138-sdd-win-home (D5: Windows 1440x900 Home page with 48dp titlebar)
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1440, 900, 1.0)
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.home.app"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 139.02)
+		send_sub_snap(view, .Home_Overview, sdd_home_things_json)
+		send_sub_snap(view, .Settings_Overview, sdd_settings_providers_json)
+		view.dirty = true
+
+		base := "138-sdd-win-home"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 139.25)
+		hero := vr_find_box(view, "##home_hero")
+		ok_g := hero != nil && abs(hero.rect.y0 - 140.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 138/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 139. 139-sdd-win-plugins (D4: Windows 1440x900 Plugins page with pending apply)
+	{
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.chrome.plugins"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 140.02)
+		send_sub_snap(view, .Settings_Overview, sdd_settings_providers_json)
+		view.dirty = true
+
+		base := "139-sdd-win-plugins"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 140.25)
+		hdr := vr_find_box(view, "##plug_hdr")
+		ok_g := hdr != nil && abs(hdr.rect.y0 - 70.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 139/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 140. 140-sdd-win-inbox-detail (D8: Windows 1440x900 Inbox detail with 48dp titlebar)
+	{
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = false
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 141.02)
+		send_sub_snap(view, .Inbox_List, s4b_inbox_json)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_radio")
+		view.dirty = true
+
+		base := "140-sdd-win-inbox-detail"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 141.25)
+		dhdr := vr_find_box(view, "##inb_rc_req_s4b_radio_dhdr")
+		ok_g := dhdr != nil && abs(dhdr.rect.x0 - 780.0) <= 1.0 && abs(dhdr.rect.y0 - 114.0) <= 1.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 140/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 141. 141-sdd-narrow-home (D5/D11: Narrow 480x600 Home page, zero horizontal overflow)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":404,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 480, 600, 1.0)
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.home.app"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 142.02)
+		send_sub_snap(view, .Home_Overview, sdd_home_things_json)
+		send_sub_snap(view, .Settings_Overview, sdd_settings_providers_json)
+		view.dirty = true
+
+		base := "141-sdd-narrow-home"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 142.25)
+		lcol := vr_find_box(view, "##home_lcol")
+		rcol := vr_find_box(view, "##home_rcol")
+		ok_g := lcol != nil && rcol != nil && lcol.rect.x1 <= 480.5 && rcol.rect.x1 <= 480.5
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 141/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 142. 142-sdd-narrow-plugins (D4/D11: Narrow 480x600 Plugins page, zero horizontal overflow)
+	{
+		send_page_msg(view, `{"type":"route","entry":"/?app=pi.chrome.plugins"}`)
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 143.02)
+		send_sub_snap(view, .Settings_Overview, sdd_settings_providers_json)
+		view.dirty = true
+
+		base := "142-sdd-narrow-plugins"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 143.25)
+		col := vr_find_box(view, "##plug_col")
+		sw := vr_find_box(view, "##plug_sw_clickpm.odin")
+		ok_g := col != nil && sw != nil && col.rect.x1 <= 480.5 && sw.rect.x1 <= col.rect.x1 - 11.0
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 142/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 143. 143-sdd-narrow-inbox (D8/D11: Narrow 480x600 Inbox detail, zero horizontal overflow)
+	{
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = false
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 144.02)
+		send_sub_snap(view, .Inbox_List, s4b_inbox_json)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_radio")
+		view.dirty = true
+
+		base := "143-sdd-narrow-inbox"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 144.25)
+		rpod := vr_find_box(view, "##inbox_right_pod")
+		dhdr := vr_find_box(view, "##inb_rc_req_s4b_radio_dhdr")
+		ok_g := rpod != nil && dhdr != nil && rpod.rect.x1 <= 480.5 && dhdr.rect.x1 <= rpod.rect.x1 + 0.5
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 143/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed
