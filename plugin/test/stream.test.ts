@@ -257,20 +257,20 @@ describe("parseClientFrame", () => {
 			assert.equal(badModelsSub.error.subId, "sm_bad");
 		}
 
-		// transcript.withdraw: item=0 is accepted as non-negative integer; negative, fractional, and non-number are rejected.
-		const withdrawZero = parseClientFrame(
+		// T4: transcript.withdraw requires item >= 1 (matching upstream Withdraw int({ min: 1 })).
+		const withdrawOne = parseClientFrame(
 			JSON.stringify({
 				kind: "call",
-				callId: "cw0",
+				callId: "cw1",
 				method: "transcript.withdraw",
-				params: { session: "s1", item: 0 },
+				params: { session: "s1", item: 1 },
 			}),
 		);
-		assert.equal(withdrawZero.ok, true);
-		if (withdrawZero.ok && withdrawZero.frame.kind === "call") {
-			assert.deepEqual(withdrawZero.frame.params, { session: "s1", item: 0 });
+		assert.equal(withdrawOne.ok, true);
+		if (withdrawOne.ok && withdrawOne.frame.kind === "call") {
+			assert.deepEqual(withdrawOne.frame.params, { session: "s1", item: 1 });
 		}
-		for (const badItem of [-1, 1.5, Number.NaN, "1", null]) {
+		for (const badItem of [0, -1, 1.5, Number.NaN, "1", null]) {
 			const res = parseClientFrame(
 				JSON.stringify({
 					kind: "call",

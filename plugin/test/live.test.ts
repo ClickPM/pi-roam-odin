@@ -167,6 +167,28 @@ describe("the data plane on a real Pi", () => {
 			await models.op("replace_models", ({ current }) => current?.model === "faux-thinking");
 			const info = await ann.sub("session.info", { session });
 			assert.deepEqual([info.snap.overview.model, info.snap.overview.thinking], ["faux-thinking", "high"]);
+
+			// T1: changing only thinking on the same model keeps tokensLimit and billing on every frame.
+			await info.op(
+				"replace_session_info",
+				({ overview }) => overview.tokensLimit === 128_000 && overview.billing === "api-key",
+			);
+			const beforeThinkingOps = info.ops().length;
+			assert.deepEqual(
+				await ann.call("session.set_model", { session, provider, model: "faux-thinking", thinking: "low" }),
+				{ ok: true },
+			);
+			await info.op("replace_session_info", ({ overview }) => overview.thinking === "low");
+			const thinkingOps = info
+				.ops()
+				.slice(beforeThinkingOps)
+				.filter((op) => op.op === "replace_session_info");
+			assert.ok(thinkingOps.length > 0);
+			for (const op of thinkingOps) {
+				assert.equal(op.overview.tokensLimit, 128_000);
+				assert.equal(op.overview.billing, "api-key");
+			}
+
 			await ann.call("transcript.send", { session, text: "Again" });
 			await info.op("replace_session_info", ({ trace }) =>
 				trace.some(({ step }) => step === "assistant:faux-thinking"),

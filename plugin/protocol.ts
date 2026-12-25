@@ -1062,8 +1062,8 @@ function validateCallParams(
 		case "transcript.withdraw": {
 			const session = nonEmptyString(params.session, 200);
 			const item = params.item;
-			if (session === undefined || typeof item !== "number" || !Number.isSafeInteger(item) || item < 0) {
-				return bad("transcript.withdraw: session (string) and item (non-negative integer) are required.");
+			if (session === undefined || typeof item !== "number" || !Number.isSafeInteger(item) || item < 1) {
+				return bad("transcript.withdraw: session (string) and item (integer >= 1) are required.");
 			}
 			return { ok: true, params: { session, item } };
 		}

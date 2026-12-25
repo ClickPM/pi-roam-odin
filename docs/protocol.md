@@ -230,7 +230,7 @@
   - `history[]` 的 `decision` 只在 `resolved` 与 `declined` 时带上；过期与关闭的请求没有人作出决定，只有 `outcome`。
 - **`session.info` 的 `contextTokens`**：上游没有公开该值。插件按经典模式页面的算法（`plugins/transcript/conversation-figures.ts` 的 `contextOf`）从已提交的条目推算，算不出时省略。这是一份复制逻辑，升级上游时要核对。
 - **`session.info` 的 `billing`**（上游 `ModelProvider.info.method`）：`oauth` → `"subscription"`，`api_key` → `"api-key"`。读不到时省略。
-- **`transcript.withdraw`**（上游 `AgentConversation.withdraw`）：`text` 是撤回前从队列读到的原文，便于放回输入框；`gone` 表示 Agent 已经取走，或该项不存在。撤回他人的消息返回 `forbidden`。
+- **`transcript.withdraw`**（上游 `AgentConversation.withdraw`）：`item` 必须是不小于 1 的安全整数，否则返回 `invalid_params`；`text` 是撤回前从队列读到的原文，便于放回输入框；`gone` 表示 Agent 已经取走，或该项不存在。撤回他人的消息返回 `forbidden`。
 - **`session.set_model`**（上游 `AgentKind.setModel`）：作用于主对话，主对话的选择同时是新对话的默认值。模型不在列表里时上游返回 `forbidden`。
 - **`session.compact`**（上游 `AgentConversation.compact`）：压缩结束后才返回，可能要几十秒。内容太少、正在压缩或压缩失败时返回 `error`。`instructions` 长度 1–1 000 000，空白等于不带。
 - **`sessions.rename`**（上游 `Workspace.setName`）：`title` 去掉首尾空白后长度 1–200，否则返回 `invalid_params`。

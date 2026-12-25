@@ -47,6 +47,8 @@ export type LiveSub<T extends TopicName> = {
 		op: N,
 		check?: (found: Extract<StreamOp, { readonly op: N }>) => boolean,
 	): Promise<Extract<StreamOp, { readonly op: N }>>;
+	/** All ops received so far on this subscription, in arrival order. */
+	ops(): readonly StreamOp[];
 	close(): void;
 };
 
@@ -116,6 +118,7 @@ export class LiveClient {
 					}
 					return undefined;
 				}),
+			ops: () => this.#frames.flatMap((each) => (each.subId === subId && each.ops !== undefined ? each.ops : [])),
 			close: () => this.#send({ kind: "unsub", subId }),
 		};
 	}

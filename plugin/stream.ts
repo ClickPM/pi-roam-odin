@@ -1379,6 +1379,7 @@ async function readOfferedModels(
 	params: { readonly workspace: WorkspaceId; readonly agents: "own" | "new" },
 	callCtx: Context,
 	deps: ChordServerDeps,
+	options?: { readonly waitForComplete?: boolean },
 ): Promise<OfferedModels | undefined> {
 	const serverCtx = deps.serverCtx();
 	if (serverCtx === undefined) return undefined;
@@ -1387,7 +1388,14 @@ async function readOfferedModels(
 		modelsRef = await serverCtx.get(SessionModels, params);
 		const worker = withTicks(modelsRef, "worker");
 		if (worker === undefined) return undefined;
-		const complete = await modelsComplete(modelsRef, callCtx);
+		let complete: boolean;
+		if (options?.waitForComplete === false) {
+			const completeWatch = await modelsRef.complete.watch(callCtx);
+			complete = completeWatch.value;
+			void completeWatch.stop();
+		} else {
+			complete = await modelsComplete(modelsRef, callCtx);
+		}
 		return { rows: await worker.list({}, callCtx), complete };
 	} catch {
 		return undefined;
@@ -1399,6 +1407,7 @@ async function readOfferedModels(
 async function modelsComplete(modelsRef: Reference<typeof SessionModels>, callCtx: Context): Promise<boolean> {
 	const timeout = new AbortController();
 	const timer = setTimeout(() => timeout.abort(), MODELS_COMPLETE_WAIT_MS);
+	timer.unref?.();
 	try {
 		return await until(modelsRef.complete, (complete) => complete, withAbortSignal(timeout.signal, callCtx));
 	} catch (error) {
@@ -1409,16 +1418,35 @@ async function modelsComplete(modelsRef: Reference<typeof SessionModels>, callCt
 	}
 }
 
+function findContextWindow(rows: readonly ProviderRows[], choice: ModelChoice): number | undefined {
+	const provider = rows.find((row) => row.provider === choice.provider);
+	const contextWindow = provider?.models.find((info) => info.model === choice.model)?.contextWindow;
+	return contextWindow !== undefined && contextWindow > 0 ? contextWindow : undefined;
+}
+
 async function readContextWindow(
 	choice: ModelChoice,
 	session: SessionId,
 	subCtx: Context,
 	deps: ChordServerDeps,
 ): Promise<number | undefined> {
-	const read = await readOfferedModels({ workspace: session, agents: "own" }, subCtx, deps);
-	const provider = read?.rows.find((row) => row.provider === choice.provider);
-	const contextWindow = provider?.models.find((info) => info.model === choice.model)?.contextWindow;
-	return contextWindow !== undefined && contextWindow > 0 ? contextWindow : undefined;
+	const serverCtx = deps.serverCtx();
+	if (serverCtx === undefined) return undefined;
+	let modelsRef: Reference<typeof SessionModels> | undefined;
+	try {
+		modelsRef = await serverCtx.get(SessionModels, { workspace: session, agents: "own" });
+		const worker = withTicks(modelsRef, "worker");
+		if (worker === undefined) return undefined;
+		// T3: Upstream keeps previously listed providers available while `complete` is false; check once before waiting.
+		const immediate = findContextWindow(await worker.list({}, subCtx), choice);
+		if (immediate !== undefined) return immediate;
+		await modelsComplete(modelsRef, subCtx);
+		return findContextWindow(await worker.list({}, subCtx), choice);
+	} catch {
+		return undefined;
+	} finally {
+		modelsRef?.release();
+	}
 }
 
 /** How the login behind `choice` is paid for; `undefined` when the caller may not read it. */
@@ -1458,6 +1486,15 @@ async function subscribeModelsList(
 	const bag = new DisposerBag();
 	const bagAbort = new AbortController();
 	bag.add(() => bagAbort.abort());
+	const onSubAbort = (): void => bag.dispose();
+	if (subCtx.abortSignal !== undefined) {
+		if (subCtx.abortSignal.aborted) {
+			bag.dispose();
+			return bag.dispose;
+		}
+		subCtx.abortSignal.addEventListener("abort", onSubAbort, { once: true });
+		bag.add(() => subCtx.abortSignal?.removeEventListener("abort", onSubAbort));
+	}
 	const liveCtx = withAbortSignal(bagAbort.signal, subCtx);
 	try {
 		const session = asSessionId(params.session);
@@ -1467,6 +1504,7 @@ async function subscribeModelsList(
 		let agentRef: Reference<typeof AgentKind.contract> | undefined;
 		let emitted: ModelsListSnap | undefined;
 		let rowsSeq = 0;
+		let appliedSeq = 0;
 
 		const build = (): ModelsListSnap => ({
 			session,
@@ -1492,7 +1530,7 @@ async function subscribeModelsList(
 		});
 
 		const publish = (): void => {
-			if (emitted === undefined || bag.closed) return;
+			if (emitted === undefined || bag.closed || subCtx.abortSignal?.aborted) return;
 			const next = build();
 			if (JSON.stringify(next) === JSON.stringify(emitted)) return;
 			emitted = next;
@@ -1500,10 +1538,15 @@ async function subscribeModelsList(
 			emitter.emitOps([{ op: "replace_models", ...rest }]);
 		};
 
+		// T2: Apply reads monotonically (`seq > appliedSeq`) so stale reads never overwrite newer ones (R1),
+		// while in-order reads still publish under frequent changes instead of starving until events stop.
 		const refreshRows = async (): Promise<void> => {
 			const seq = ++rowsSeq;
-			const read = await readOfferedModels({ workspace: session, agents: "own" }, liveCtx, deps);
-			if (bag.closed || seq !== rowsSeq) return;
+			const read = await readOfferedModels({ workspace: session, agents: "own" }, liveCtx, deps, {
+				waitForComplete: false,
+			});
+			if (bag.closed || subCtx.abortSignal?.aborted || seq <= appliedSeq) return;
+			appliedSeq = seq;
 			if (read === undefined) {
 				unavailable = "";
 				offered = { rows: [], complete: false };
@@ -1523,17 +1566,79 @@ async function subscribeModelsList(
 			]);
 			bag.addWatch(completeWatch);
 			bag.addWatch(listedWatch);
-			const reread = async (call: { readonly kind: string }): Promise<void> => {
-				if (bag.closed || call.kind !== "value") return;
+
+			// T2: Count the 5-second initial wait for `complete` once from subscription start;
+			// `listed` updates during this wait neither reset the timer nor discard the initial read.
+			let initialWaitDone = completeWatch.value === true || deps.serverCtx() === undefined;
+			let initialWaitResolve: (() => void) | undefined;
+			const resolveInitialWait = (): void => {
+				const done = initialWaitResolve;
+				initialWaitResolve = undefined;
+				done?.();
+			};
+			bag.add(resolveInitialWait);
+
+			completeWatch.start(async (call) => {
+				if (bag.closed) return;
+				if (call.kind !== "value") {
+					initialWaitDone = true;
+					resolveInitialWait();
+					return;
+				}
+				if (!initialWaitDone) {
+					if (call.value) {
+						initialWaitDone = true;
+						resolveInitialWait();
+					}
+					return;
+				}
 				await refreshRows();
 				publish();
-			};
-			completeWatch.start(reread);
-			listedWatch.start(reread);
-			await refreshRows();
+			});
+			listedWatch.start(async (call) => {
+				if (bag.closed || call.kind !== "value") return;
+				if (!initialWaitDone) return;
+				await refreshRows();
+				publish();
+			});
+
+			if (!initialWaitDone && !bag.closed && !liveCtx.abortSignal?.aborted) {
+				await new Promise<void>((resolve) => {
+					let settled = false;
+					const finish = (): void => {
+						if (settled) return;
+						settled = true;
+						initialWaitDone = true;
+						initialWaitResolve = undefined;
+						clearTimeout(timer);
+						liveCtx.abortSignal?.removeEventListener("abort", finish);
+						resolve();
+					};
+					initialWaitResolve = finish;
+					if (completeWatch.value || initialWaitDone || bag.closed || liveCtx.abortSignal?.aborted) {
+						finish();
+						return;
+					}
+					const timer = setTimeout(finish, MODELS_COMPLETE_WAIT_MS);
+					timer.unref?.();
+					liveCtx.abortSignal?.addEventListener("abort", finish, { once: true });
+					if (completeWatch.closed !== undefined) {
+						void completeWatch.closed.then(finish);
+					}
+				});
+			}
+
+			if (!bag.closed && !subCtx.abortSignal?.aborted) {
+				await refreshRows();
+			}
 		} catch (error) {
 			if (!isExpectedUnavailable(error)) throw error;
 			unavailable = error instanceof Error ? error.message : "";
+		}
+
+		if (bag.closed || subCtx.abortSignal?.aborted) {
+			bag.dispose();
+			return bag.dispose;
 		}
 
 		try {
@@ -1559,7 +1664,7 @@ async function subscribeModelsList(
 			if (!isExpectedUnavailable(error)) throw error;
 		}
 
-		if (!bag.closed) {
+		if (!bag.closed && !subCtx.abortSignal?.aborted) {
 			emitted = build();
 			emitter.emitSnap(emitted);
 		}
@@ -2780,6 +2885,8 @@ async function subscribeSessionInfo(
 		let branch: string | undefined;
 		let tokensLimit: number | undefined;
 		let billing: BillingKind | undefined;
+		let modelFactsKey: { readonly provider: ProviderId; readonly model: ModelId } | undefined;
+		let modelFactsInFlight: Promise<void> | undefined;
 		let modelFactsSeq = 0;
 		let fallbackPrompt: string | undefined;
 		let readableSources = 0;
@@ -2802,20 +2909,45 @@ async function subscribeSessionInfo(
 		};
 
 		const refreshModelFacts = async (choice: ModelChoice | null | undefined): Promise<void> => {
+			const nextKey =
+				choice !== null && choice !== undefined ? { provider: choice.provider, model: choice.model } : undefined;
+			const sameModel =
+				nextKey !== undefined &&
+				modelFactsKey !== undefined &&
+				nextKey.provider === modelFactsKey.provider &&
+				nextKey.model === modelFactsKey.model;
+
+			if (sameModel) {
+				// T1: Keep existing facts when only thinking changes; wait on any in-flight read, and only re-read missing facts.
+				if (modelFactsInFlight !== undefined) return modelFactsInFlight;
+				if (tokensLimit !== undefined && billing !== undefined) return;
+			} else {
+				// R1: Omit stale model facts immediately when switching models so old numbers are never paired with the new model.
+				tokensLimit = undefined;
+				billing = undefined;
+				modelFactsKey = nextKey;
+				modelFactsInFlight = undefined;
+			}
+
 			const seq = ++modelFactsSeq;
-			// R1: Omit stale model facts immediately when switching models so old numbers are never paired with the new model.
-			tokensLimit = undefined;
-			billing = undefined;
 			if (bag.closed || choice === null || choice === undefined) {
 				return;
 			}
-			const [limit, method] = await Promise.all([
-				readContextWindow(choice, session, liveCtx, deps),
-				readBilling(choice, session, ctx, liveCtx, deps),
-			]);
-			if (bag.closed || seq !== modelFactsSeq) return;
-			tokensLimit = limit;
-			billing = method;
+			const needLimit = !sameModel || tokensLimit === undefined;
+			const needBilling = !sameModel || billing === undefined;
+			const work = (async () => {
+				const [limit, method] = await Promise.all([
+					needLimit ? readContextWindow(choice, session, liveCtx, deps) : Promise.resolve(tokensLimit),
+					needBilling ? readBilling(choice, session, ctx, liveCtx, deps) : Promise.resolve(billing),
+				]);
+				if (bag.closed || seq !== modelFactsSeq) return;
+				if (needLimit) tokensLimit = limit;
+				if (needBilling) billing = method;
+			})().finally(() => {
+				if (seq === modelFactsSeq) modelFactsInFlight = undefined;
+			});
+			modelFactsInFlight = work;
+			return work;
 		};
 
 		const buildCurrent = (): SessionInfoSnap => {

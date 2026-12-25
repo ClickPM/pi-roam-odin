@@ -3964,10 +3964,11 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		unsubForbid();
 		assert.equal(openRefs, 0, "models.list refusal must release all refs");
 
-		// 3. models.list cancelled mid-subscribe while complete stays false -> zero leaks.
+		// 3. models.list cancelled mid-subscribe while complete stays false -> zero leaks and no snap/ops emitted.
 		modelsMode = "never_complete";
 		const cancelAc = new AbortController();
 		let mCancelled: ModelsListSnap | undefined;
+		const mCancelledOps: StreamOp[] = [];
 		const cancelPromise = backend.subscribe(
 			"s_m_cancel",
 			"models.list",
@@ -3976,7 +3977,7 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 				emitSnap: (d) => {
 					mCancelled = d;
 				},
-				emitOps: () => {},
+				emitOps: (o) => mCancelledOps.push(...o),
 				emitError: () => {},
 			},
 			cancelAc.signal,
@@ -3985,8 +3986,9 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 		cancelAc.abort();
 		const unsubCancel = await cancelPromise;
 		unsubCancel();
+		assert.equal(mCancelled, undefined, "R3/T5: Cancelled models.list subscription must not emit snap");
+		assert.deepEqual(mCancelledOps, [], "R3/T5: Cancelled models.list subscription must not emit ops");
 		assert.equal(openRefs, 0, "models.list mid-subscribe cancel must release all refs");
-		void mCancelled;
 
 		// 4. models.list where complete stays false until 5s timeout -> emits partial:true & releases all refs.
 		t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -4067,5 +4069,740 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 			(err: unknown) => (err as { code?: string }).code === "forbidden",
 		);
 		assert.equal(openRefs, 0, "S3 call methods refusal must release all refs");
+	});
+
+	it("T1: thinking-only change keeps tokensLimit/billing on every frame, preserves in-flight reads, and retries when previous facts were undefined", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		type OfferedRow = {
+			provider: string;
+			name: string;
+			providerName: string;
+			models: Array<{
+				model: string;
+				name: string;
+				reasoning: boolean;
+				contextWindow: number;
+				cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+			}>;
+		};
+
+		let listCalls = 0;
+		let billingCalls = 0;
+		const listResolvers: Array<PromiseWithResolvers<OfferedRow[]>> = [];
+		const billingResolvers: Array<PromiseWithResolvers<"api_key" | "oauth" | undefined>> = [];
+
+		const agentModel = makeWatchable<{ provider: string; model: string; thinking: string } | null>({
+			provider: "prov_a",
+			model: "model-a",
+			thinking: "low",
+		});
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_t1",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef({
+							info: makeWatchable({ present: true, workspace: "ses_1", name: "S1", parent: "ws_root" }),
+							activity: makeWatchable({
+								touchedAt: 1,
+								attention: "none",
+								summary: { run: "idle", main: "1" },
+							}),
+						});
+					case ThingsList.name:
+						if (params?.kind === AgentKind.name) {
+							return trackRef({
+								list: makeWatchable({ rows: [{ thing: "agt_1", kind: AgentKind.name, name: "Agent" }] }),
+							});
+						}
+						return trackRef({ list: makeWatchable({ rows: [] }) });
+					case AgentKind.contract.name:
+						return trackRef({
+							model: agentModel,
+							location: makeWatchable(null),
+							conversations: makeWatchable({ rows: [] }),
+						});
+					case AgentConversation.name:
+						return trackRef({ view: makeWatchable({ entries: [], docs: {} }) }, ["read"]);
+					case SessionModels.name:
+						return trackRef(
+							{
+								complete: makeWatchable(true),
+								listed: makeWatchable({ rows: [{ provider: "prov_a", name: "A", at: 0 }], moreAfter: false }),
+								list: () => {
+									listCalls++;
+									const p = Promise.withResolvers<OfferedRow[]>();
+									listResolvers.push(p);
+									return p.promise;
+								},
+							},
+							["worker"],
+						);
+					default:
+						throw forbidden(`Denied: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const asModelProvider: InterfaceHolder<typeof ModelProvider> = async () => {
+			billingCalls++;
+			const p = Promise.withResolvers<"api_key" | "oauth" | undefined>();
+			billingResolvers.push(p);
+			const method = await p.promise;
+			if (method === undefined) throw forbidden("No provider access");
+			return trackRef({
+				info: makeWatchable({
+					providerType: "anthropic",
+					providerName: "Prov",
+					method,
+					status: "signedIn" as const,
+					catalog: { kind: "listed" as const },
+				}),
+			}) as never;
+		};
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => mockCtx,
+			asModelProvider,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+
+		const abort = new AbortController();
+		const ops: StreamOp[] = [];
+		const unsub = await backend.subscribe(
+			"s_t1",
+			"session.info",
+			{ session: "ses_1" },
+			{
+				emitSnap: () => {},
+				emitOps: (o) => ops.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+
+		// 1. Change thinking WHILE initial read is still in flight -> in-flight read must NOT be discarded!
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(listCalls, 1);
+		assert.equal(billingCalls, 1);
+		const pInFlight = agentModel.update({ provider: "prov_a", model: "model-a", thinking: "medium" });
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(listCalls, 1, "T1: Thinking change while initial read is in flight must reuse it");
+		assert.equal(billingCalls, 1, "T1: Thinking change while initial read is in flight must reuse it");
+		listResolvers.shift()!.resolve([
+			{
+				provider: "prov_a",
+				name: "A",
+				providerName: "A",
+				models: [
+					{
+						model: "model-a",
+						name: "A",
+						reasoning: true,
+						contextWindow: 128_000,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					},
+				],
+			},
+		]);
+		billingResolvers.shift()!.resolve("api_key");
+		await pInFlight;
+		await new Promise((r) => setTimeout(r, 10));
+		const settled = ops.at(-1);
+		assert.equal(settled?.op, "replace_session_info");
+		if (settled?.op === "replace_session_info") {
+			assert.equal(settled.overview.thinking, "medium");
+			assert.equal(settled.overview.tokensLimit, 128_000);
+			assert.equal(settled.overview.billing, "api-key");
+		}
+
+		// 2. Change ONLY thinking after facts are loaded -> every emitted frame keeps tokensLimit & billing, no re-read.
+		const beforeCount = ops.length;
+		await agentModel.update({ provider: "prov_a", model: "model-a", thinking: "high" });
+		await new Promise((r) => setTimeout(r, 10));
+		const thinkingOps = ops.slice(beforeCount).filter((op) => op.op === "replace_session_info");
+		assert.equal(thinkingOps.length, 1);
+		for (const op of thinkingOps) {
+			assert.equal(op.overview.thinking, "high");
+			assert.equal(
+				op.overview.tokensLimit,
+				128_000,
+				"T1: tokensLimit must not flicker to undefined on thinking change",
+			);
+			assert.equal(op.overview.billing, "api-key", "T1: billing must not flicker to undefined on thinking change");
+		}
+		assert.equal(listCalls, 1, "T1: Thinking-only change must not re-read SessionModels");
+		assert.equal(billingCalls, 1, "T1: Thinking-only change must not re-read billing");
+
+		// 3. Switch to model-b whose first read fails (returns undefined) -> thinking change is allowed to retry!
+		const pModelB = agentModel.update({ provider: "prov_b", model: "model-b", thinking: "low" });
+		await new Promise((r) => setTimeout(r, 10));
+		// R1 preserved: switching model immediately omits old model-a numbers.
+		const switchedOp = ops.at(-1);
+		assert.equal(switchedOp?.op, "replace_session_info");
+		if (switchedOp?.op === "replace_session_info") {
+			assert.equal(switchedOp.overview.model, "model-b");
+			assert.equal(switchedOp.overview.tokensLimit, undefined);
+			assert.equal(switchedOp.overview.billing, undefined);
+		}
+		// Resolve first model-b read with empty models & refused billing (both undefined).
+		// Note: T3 fast-path list() finds nothing, then complete=true resolves immediately and calls list() once more.
+		listResolvers.shift()!.resolve([]);
+		billingResolvers.shift()!.resolve(undefined);
+		await new Promise((r) => setTimeout(r, 10));
+		while (listResolvers.length > 0) listResolvers.shift()!.resolve([]);
+		await pModelB;
+
+		const retryPromise = agentModel.update({ provider: "prov_b", model: "model-b", thinking: "high" });
+		await new Promise((r) => setTimeout(r, 10));
+		assert.ok(listResolvers.length >= 1, "T1: Thinking change must allow retrying undefined tokensLimit");
+		assert.ok(billingResolvers.length >= 1, "T1: Thinking change must allow retrying undefined billing");
+		listResolvers.shift()!.resolve([
+			{
+				provider: "prov_b",
+				name: "B",
+				providerName: "B",
+				models: [
+					{
+						model: "model-b",
+						name: "B",
+						reasoning: true,
+						contextWindow: 256_000,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					},
+				],
+			},
+		]);
+		billingResolvers.shift()!.resolve("oauth");
+		await retryPromise;
+		const retriedOp = ops.at(-1);
+		assert.equal(retriedOp?.op, "replace_session_info");
+		if (retriedOp?.op === "replace_session_info") {
+			assert.equal(retriedOp.overview.thinking, "high");
+			assert.equal(retriedOp.overview.tokensLimit, 256_000);
+			assert.equal(retriedOp.overview.billing, "subscription");
+		}
+
+		unsub();
+		assert.equal(openRefs, 0, "Zero leaked Chord references across T1 test");
+	});
+
+	it("T2: models.list initial snap is non-empty when listed changes mid-wait, counts 5s once, and post-snap rereads do not starve or invert order", async (t) => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		type OfferedRow = {
+			provider: string;
+			name: string;
+			providerName: string;
+			models: Array<{
+				model: string;
+				name: string;
+				reasoning: boolean;
+				contextWindow: number;
+				cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+			}>;
+		};
+		const makeRow = (provider: string, model: string): OfferedRow => ({
+			provider,
+			name: provider,
+			providerName: provider,
+			models: [
+				{
+					model,
+					name: model,
+					reasoning: true,
+					contextWindow: 128_000,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				},
+			],
+		});
+
+		type ListedPage = {
+			rows: Array<{ provider: string; name: string; at: number }>;
+			moreAfter: boolean;
+		};
+		let currentRows: OfferedRow[] = [];
+		let manualListQueue: Array<PromiseWithResolvers<OfferedRow[]>> | undefined;
+		let completeWatch = makeWatchable<boolean>(false);
+		let listedWatch = makeWatchable<ListedPage>({
+			rows: [],
+			moreAfter: false,
+		});
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_t2",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef({
+							info: makeWatchable({ present: true, workspace: "ses_1", name: "S1", parent: "ws_root" }),
+							activity: makeWatchable({
+								touchedAt: 1,
+								attention: "none",
+								summary: { run: "idle", main: "1" },
+							}),
+						});
+					case ThingsList.name:
+						if (params?.kind === AgentKind.name) {
+							return trackRef({
+								list: makeWatchable({ rows: [{ thing: "agt_1", kind: AgentKind.name, name: "Agent" }] }),
+							});
+						}
+						return trackRef({ list: makeWatchable({ rows: [] }) });
+					case AgentKind.contract.name:
+						return trackRef(
+							{
+								model: makeWatchable(null),
+								location: makeWatchable(null),
+								conversations: makeWatchable({ rows: [] }),
+							},
+							["configure"],
+						);
+					case ConversationChoice.name:
+						return trackRef({ model: makeWatchable(null) });
+					case SessionModels.name:
+						return trackRef(
+							{
+								complete: completeWatch,
+								listed: listedWatch,
+								list: async () => {
+									if (manualListQueue !== undefined) {
+										const p = Promise.withResolvers<OfferedRow[]>();
+										manualListQueue.push(p);
+										return p.promise;
+									}
+									return currentRows;
+								},
+							},
+							["worker"],
+						);
+					default:
+						throw forbidden(`Denied: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => mockCtx,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+		const abort = new AbortController();
+		const flushMicrotasks = async (): Promise<void> => {
+			for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+		};
+
+		// Part A: `listed` changes while waiting for `complete`, then `complete` becomes true -> initial snap has latest rows (NOT empty!).
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			let snapA: ModelsListSnap | undefined;
+			const subA = backend.subscribe(
+				"s_t2_a",
+				"models.list",
+				{ session: "ses_1" },
+				{
+					emitSnap: (d) => {
+						snapA = d;
+					},
+					emitOps: () => {},
+					emitError: (c, m) => {
+						throw new Error(`${c}: ${m}`);
+					},
+				},
+				abort.signal,
+			);
+			await flushMicrotasks();
+			currentRows = [makeRow("prov_1", "m1")];
+			const pListedA = listedWatch.update({
+				rows: [{ provider: "prov_1", name: "prov_1", at: 0 }],
+				moreAfter: false,
+			});
+			t.mock.timers.tick(1_000);
+			await flushMicrotasks();
+			currentRows = [makeRow("prov_1", "m1"), makeRow("prov_2", "m2")];
+			await completeWatch.update(true);
+			const unsubA = await subA;
+			await pListedA;
+			assert.equal(snapA?.partial, undefined, "T2: Initial snap must not be partial once complete is true");
+			assert.deepEqual(
+				snapA?.providers.map((p) => p.provider),
+				["prov_1", "prov_2"],
+				"T2: Initial snap must carry latest rows instead of empty list",
+			);
+			unsubA();
+
+			// Part B: `listed` changes at 2s and 4s while `complete` stays false -> total wait is still 5s from subscribe!
+			completeWatch = makeWatchable<boolean>(false);
+			listedWatch = makeWatchable<ListedPage>({ rows: [], moreAfter: false });
+			currentRows = [];
+			let snapB: ModelsListSnap | undefined;
+			const getSnapB = (): ModelsListSnap | undefined => snapB;
+			const subB = backend.subscribe(
+				"s_t2_b",
+				"models.list",
+				{ session: "ses_1" },
+				{
+					emitSnap: (d) => {
+						snapB = d;
+					},
+					emitOps: () => {},
+					emitError: (c, m) => {
+						throw new Error(`${c}: ${m}`);
+					},
+				},
+				abort.signal,
+			);
+			await flushMicrotasks();
+			t.mock.timers.tick(2_000);
+			currentRows = [makeRow("prov_1", "m1")];
+			const pListedB1 = listedWatch.update({
+				rows: [{ provider: "prov_1", name: "prov_1", at: 0 }],
+				moreAfter: false,
+			});
+			await flushMicrotasks();
+			t.mock.timers.tick(2_000);
+			currentRows = [makeRow("prov_1", "m1"), makeRow("prov_2", "m2")];
+			const pListedB2 = listedWatch.update({
+				rows: [
+					{ provider: "prov_1", name: "prov_1", at: 0 },
+					{ provider: "prov_2", name: "prov_2", at: 1 },
+				],
+				moreAfter: false,
+			});
+			await flushMicrotasks();
+			assert.equal(getSnapB(), undefined, "T2: Must still wait until 5s total elapsed");
+			// Only 1s left to reach 5s from subscribe start!
+			t.mock.timers.tick(1_000);
+			const unsubB = await subB;
+			try {
+				const finalSnapB = getSnapB();
+				assert.equal(finalSnapB?.partial, true);
+				assert.deepEqual(
+					finalSnapB?.providers.map((p) => p.provider),
+					["prov_1", "prov_2"],
+					"T2: At 5s deadline, initial snap emits already-listed rows instead of empty list",
+				);
+			} finally {
+				unsubB();
+				await Promise.all([pListedB1, pListedB2]);
+			}
+
+			// Part C: Post-snap frequent changes while `complete` is still false must NOT wait 5s, must NOT starve, and must NOT invert order.
+			const opsC: StreamOp[] = [];
+			completeWatch = makeWatchable<boolean>(true);
+			listedWatch = makeWatchable<ListedPage>({
+				rows: [{ provider: "prov_1", name: "prov_1", at: 0 }],
+				moreAfter: false,
+			});
+			currentRows = [makeRow("prov_1", "m1")];
+			const unsubC = await backend.subscribe(
+				"s_t2_c",
+				"models.list",
+				{ session: "ses_1" },
+				{
+					emitSnap: () => {},
+					emitOps: (o) => opsC.push(...o),
+					emitError: (c, m) => {
+						throw new Error(`${c}: ${m}`);
+					},
+				},
+				abort.signal,
+			);
+			// Flip complete=false and trigger rapid listed changes with manual list resolution (zero timer ticks needed!).
+			manualListQueue = [];
+			const pCompleteFalse = completeWatch.update(false);
+			await flushMicrotasks();
+			const r1 = manualListQueue.shift()!;
+			const pListedNext = listedWatch.update({
+				rows: [
+					{ provider: "prov_1", name: "prov_1", at: 0 },
+					{ provider: "prov_2", name: "prov_2", at: 1 },
+				],
+				moreAfter: false,
+			});
+			await flushMicrotasks();
+			const r2 = manualListQueue.shift()!;
+			// Resolve r1 while r2 is still pending -> r1 MUST still update UI (no starvation under frequent changes)!
+			r1.resolve([makeRow("prov_1", "m1_v2")]);
+			await pCompleteFalse;
+			await flushMicrotasks();
+			const afterR1 = opsC.at(-1);
+			assert.equal(
+				afterR1?.op,
+				"replace_models",
+				"T2: In-order read must publish even while a newer read is in flight",
+			);
+			if (afterR1?.op === "replace_models") {
+				assert.equal(afterR1.providers[0]?.models[0]?.model, "m1_v2");
+			}
+			// Now resolve r2 -> updates to r2.
+			r2.resolve([makeRow("prov_1", "m1_v2"), makeRow("prov_2", "m2")]);
+			await pListedNext;
+			await flushMicrotasks();
+			const afterR2 = opsC.at(-1);
+			assert.equal(afterR2?.op, "replace_models");
+			if (afterR2?.op === "replace_models") {
+				assert.deepEqual(
+					afterR2.providers.map((p) => p.provider),
+					["prov_1", "prov_2"],
+				);
+			}
+			// Now launch r3 and r4, resolve r4 BEFORE r3 -> r3 must NOT overwrite r4!
+			const p3 = listedWatch.update({ rows: [{ provider: "prov_3", name: "prov_3", at: 0 }], moreAfter: false });
+			await flushMicrotasks();
+			const r3 = manualListQueue.shift()!;
+			const p4 = listedWatch.update({ rows: [{ provider: "prov_4", name: "prov_4", at: 0 }], moreAfter: false });
+			await flushMicrotasks();
+			const r4 = manualListQueue.shift()!;
+			r4.resolve([makeRow("prov_4", "m4")]);
+			await p4;
+			r3.resolve([makeRow("prov_3", "m3")]);
+			await p3;
+			await flushMicrotasks();
+			const afterR4 = opsC.at(-1);
+			assert.equal(afterR4?.op, "replace_models");
+			if (afterR4?.op === "replace_models") {
+				assert.deepEqual(
+					afterR4.providers.map((p) => p.provider),
+					["prov_4"],
+					"T2/R1: Older read finishing after newer read must be ignored",
+				);
+			}
+			unsubC();
+		} finally {
+			t.mock.timers.reset();
+		}
+
+		assert.equal(openRefs, 0, "Zero leaked Chord references across T2 test");
+	});
+
+	it("T3: readContextWindow uses already-listed model immediately when complete is false, waits only when missing, and releases refs on both paths", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release() {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		let completeWatch = makeWatchable(false);
+		let offeredRows: Array<{
+			provider: string;
+			name: string;
+			providerName: string;
+			models: Array<{
+				model: string;
+				name: string;
+				reasoning: boolean;
+				contextWindow: number;
+				cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+			}>;
+		}> = [
+			{
+				provider: "prov_ready",
+				name: "Ready",
+				providerName: "Ready",
+				models: [
+					{
+						model: "m-ready",
+						name: "Ready",
+						reasoning: false,
+						contextWindow: 128_000,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					},
+				],
+			},
+		];
+		const agentModel = makeWatchable<{ provider: string; model: string; thinking: string } | null>({
+			provider: "prov_ready",
+			model: "m-ready",
+			thinking: "low",
+		});
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_t3",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract, params?: Record<string, unknown>) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef({
+							info: makeWatchable({ present: true, workspace: "ses_1", name: "S1", parent: "ws_root" }),
+							activity: makeWatchable({
+								touchedAt: 1,
+								attention: "none",
+								summary: { run: "idle", main: "1" },
+							}),
+						});
+					case ThingsList.name:
+						if (params?.kind === AgentKind.name) {
+							return trackRef({
+								list: makeWatchable({ rows: [{ thing: "agt_1", kind: AgentKind.name, name: "Agent" }] }),
+							});
+						}
+						return trackRef({ list: makeWatchable({ rows: [] }) });
+					case AgentKind.contract.name:
+						return trackRef({
+							model: agentModel,
+							location: makeWatchable(null),
+							conversations: makeWatchable({ rows: [] }),
+						});
+					case AgentConversation.name:
+						return trackRef({ view: makeWatchable({ entries: [], docs: {} }) }, ["read"]);
+					case SessionModels.name:
+						return trackRef(
+							{
+								complete: completeWatch,
+								listed: makeWatchable({ rows: [], moreAfter: false }),
+								list: async () => offeredRows,
+							},
+							["worker"],
+						);
+					default:
+						throw forbidden(`Denied: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => mockCtx,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+		const abort = new AbortController();
+
+		// Path 1 (fast path): complete is FALSE (another provider is still loading), but current model IS already listed ->
+		// tokensLimit must arrive immediately without waiting 5s!
+		const opsFast: StreamOp[] = [];
+		const unsubFast = await backend.subscribe(
+			"s_t3_fast",
+			"session.info",
+			{ session: "ses_1" },
+			{
+				emitSnap: () => {},
+				emitOps: (o) => opsFast.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		await new Promise((r) => setTimeout(r, 30));
+		const fastOp = opsFast.at(-1);
+		assert.equal(fastOp?.op, "replace_session_info", "T3: Already-listed model must not wait for complete=true");
+		if (fastOp?.op === "replace_session_info") {
+			assert.equal(fastOp.overview.tokensLimit, 128_000);
+		}
+		unsubFast();
+		assert.equal(openRefs, 0, "T3 fast path must release all refs");
+
+		// Path 2 (slow path): current model is NOT listed yet while complete is false -> waits for complete, then finds it.
+		completeWatch = makeWatchable(false);
+		offeredRows = [];
+		await agentModel.update({ provider: "prov_slow", model: "m-slow", thinking: "high" });
+		const opsSlow: StreamOp[] = [];
+		const unsubSlow = await backend.subscribe(
+			"s_t3_slow",
+			"session.info",
+			{ session: "ses_1" },
+			{
+				emitSnap: () => {},
+				emitOps: (o) => opsSlow.push(...o),
+				emitError: (c, m) => {
+					throw new Error(`${c}: ${m}`);
+				},
+			},
+			abort.signal,
+		);
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(opsSlow.length, 0, "T3: Missing model waits for complete=true");
+		offeredRows = [
+			{
+				provider: "prov_slow",
+				name: "Slow",
+				providerName: "Slow",
+				models: [
+					{
+						model: "m-slow",
+						name: "Slow",
+						reasoning: true,
+						contextWindow: 256_000,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					},
+				],
+			},
+		];
+		await completeWatch.update(true);
+		await new Promise((r) => setTimeout(r, 20));
+		const slowOp = opsSlow.at(-1);
+		assert.equal(slowOp?.op, "replace_session_info");
+		if (slowOp?.op === "replace_session_info") {
+			assert.equal(slowOp.overview.tokensLimit, 256_000);
+		}
+		unsubSlow();
+		assert.equal(openRefs, 0, "T3 slow path must release all refs");
 	});
 });

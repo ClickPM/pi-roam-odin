@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）与 S3-3（`a0823f5`）的代码已完成。S1 与 S2 仅差真机验收。S3 收尾（T1–T5）进行中。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（T1–T5）的代码已完成。S1 与 S2 仅差真机验收。
 > **基线**：代码基于 `df6c1e5`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -97,15 +97,15 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-25，S3-3） |
+| 检查 | 结果（2026-12-25，S3 收尾 T1–T5） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
-| Odin 单测 | 100 / 100（S3-3 新增 4 项：Q1 S3 共享 fixture 与缺省/零值语义、Q2 四个新方法请求构造与事件、Q3 `models.list` 订阅推导与生命周期、Q4 Inbox 历史过期/关闭/关闭原因与无障碍），`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
-| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 47 / 47（36 项服务端/适配器/fixture/真实 Pi + 11 项页面，覆盖 23 份跨端共享 fixture，含 8 项真实 Pi 测试与 R1/R2/R3 并发时序、参数边界、队列/失败差量及引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
+| Odin 单测 | 100 / 100，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
+| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 50 / 50（39 项服务端/适配器/fixture/真实 Pi + 11 项页面，覆盖 23 份跨端共享 fixture，含 8 项真实 Pi 测试与 T1–T5/R1–R3 并发时序、参数边界与引用释放断言，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（13 suites，链接当日重编的静态库） |
-| `visual-review` | 78 / 78 帧通过（en / zh-Hans 各 39 帧，新增 4 帧覆盖 Inbox 历史已过期深色与已关闭+关闭原因浅色，深浅色与中英文均已逐张核验） |
-| CI（`.github/workflows/ci.yml`） | `df6c1e5`（S3-2）：Windows、插件（含真实 Pi 测试）、零分叉通过；macOS 在排队。S3-3 的 Windows 构建与测试等本次提交的 CI |
-| 插件在 1.10.0 的包上 | `a0823f5`：类型检查通过，`npm test` 47 / 47（含 8 项真实 Pi 测试） |
+| `visual-review` | 78 / 78 帧通过（en / zh-Hans 各 39 帧；场景 38–39 改由重试加新 `snap` 恢复就绪态，4 张截图均已重新核验） |
+| CI（`.github/workflows/ci.yml`） | `a0823f5`（S3-3）：Windows、插件（含真实 Pi 测试）、零分叉通过；macOS 没有分到 runner。S3 收尾提交的结果见下次更新 |
+| 插件在 1.10.0 的包上 | 类型检查通过，`npm test` 50 / 50（含 8 项真实 Pi 测试） |
 | 真机界面操作 | 未验证（Windows 与 macOS 的真机交互） |
 
 **macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通全部步骤。每次会话要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，用 `DEVELOPER_DIR` 指向 `/Applications` 里的 Xcode 27。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
@@ -690,18 +690,18 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 审查 `a0823f5` 时发现下列问题。Odin 部分没有发现问题；1.10.0 的包上插件测试 47 / 47，真实 Pi 测试连跑 6 次没有偶发失败。
 
-- [ ] **T1 只改思考档位，上下文窗口与计费方式也会闪没**（真实 Pi 上复现，R1 引入）— `plugin/stream.ts`
+- [x] **T1 只改思考档位，上下文窗口与计费方式也会闪没**（真实 Pi 上复现，R1 引入）— `plugin/stream.ts`
   - 现状：`refreshModelFacts` 每次都先清空 `tokensLimit` 与 `billing`。同一个模型从 `low` 改到 `high` 时，界面依次收到 `128000` → 省略 → `128000`。
   - 只有 `provider` 或 `model` 变了才清空。没变时保留原值，也不重新读取。
-- [ ] **T2 `models.list` 首个 `snap` 可能是空的**（mock 复现）— `plugin/stream.ts`
+- [x] **T2 `models.list` 首个 `snap` 可能是空的**（mock 复现）— `plugin/stream.ts`
   - 现状：首次读取还在等 `complete` 时，`listed` 一变就会发起第二次读取，第一次的结果按 R1 被丢弃，首个 `snap` 于是带着空列表和 `partial: true` 发出，第二次读完才补上。
   - 首个 `snap` 用最新一次读取的结果。从订阅开始算总共最多等 5 秒，不能因为重新读取又多等 5 秒；到时间就发已经读到的行。
-- [ ] **T3 一个 Provider 没读完，其他模型的上下文窗口也跟着晚 5 秒**（读代码发现）— `plugin/stream.ts`
+- [x] **T3 一个 Provider 没读完，其他模型的上下文窗口也跟着晚 5 秒**（读代码发现）— `plugin/stream.ts`
   - 现状：`readContextWindow` 一律先等 `complete`。上游在 `complete` 为 `false` 时仍会给出之前已列出的 Provider。
   - 先直接读一次，找到当前模型就用；找不到再等 `complete` 后重读。`sessions.create` 选默认模型仍然要等。
-- [ ] **T4 `item` 的下限与上游不一致** — `docs/protocol.md`、`plugin/protocol.ts`
+- [x] **T4 `item` 的下限与上游不一致** — `docs/protocol.md`、`plugin/protocol.ts`
   - 上游 `Withdraw` 是 `int({ min: 1 })`，插件放行了 `0`，由上游以 `invalid` 拒绝。改为 `item` 至少为 1，否则返回 `invalid_params`。
-- [ ] **T5 测试与整理** — `plugin/test/`、`odin/tools/visual_review/`、`docs/i18n-tokens.json`
+- [x] **T5 测试与整理** — `plugin/test/`、`odin/tools/visual_review/`、`docs/i18n-tokens.json`
   - T1–T4 各有一个修复前会失败的测试；T1 另在 `live.test.ts` 里核对一次。
   - R3 的"订阅中途取消"没有断言结果（`void mCancelled`），补上：取消后不再发 `snap` 或 `ops`。
   - 截图 38、39 直接改了 `store.topics` 的状态来清掉前面场景留下的错误，改为发一帧新的 `snap`。
@@ -726,6 +726,10 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 ## 7. S4：控制面 UI
 
 **目标**：切模型、回答提问、管理排队消息都不用切到经典模式。三条线可并行。
+
+- [ ] **U1 S3 收尾遗留**（读代码发现，目前走不到）— `plugin/stream.ts`
+  - `subscribeModelsList` 等 `complete` 的 `Promise` 里，提前结束的分支会在 `const timer` 声明之前调用 `finish()`，一旦走到就抛 `ReferenceError`。外层已有同样的判断，删掉这个分支即可。
+- 开工时先把 `models.list` 加入 `ENABLED_TOPICS`；四个方法的结果不直接改 store，选中态、队列与标题都以 topic 推送为准。
 
 - [ ] **S4-A 模型** — `menu.odin`、`board_coding.odin` 底栏：模型与思考深度由 `models.list` 驱动；`reasoning` 为 `false` 时不显示思考深度；收到 `result` 后才更新选中态，失败时显示后端原因。加入 `Compact` 与重命名。
 - [ ] **S4-B Inbox** — `board_inbox.odin`、`board_coding.odin` 的对话内卡片：

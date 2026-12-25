@@ -1965,6 +1965,18 @@
       "en": "Could not load Inbox.",
       "zh-Hans": "无法加载收件箱。"
     },
+    "inbox.closed_why.asker_gone": {
+      "en": "Requester is gone",
+      "zh-Hans": "发起方已不存在"
+    },
+    "inbox.closed_why.place_gone": {
+      "en": "Place is gone",
+      "zh-Hans": "目标位置已不存在"
+    },
+    "inbox.history_row_a11y": {
+      "en": "{title}, {status}",
+      "zh-Hans": "{title}，{status}"
+    },
     "collab.send_to_agent": {
       "en": "Send to agent",
       "zh-Hans": "发送给 Agent"
@@ -2932,18 +2944,6 @@
     "session_info.status.length": {
       "en": "Length limit",
       "zh-Hans": "达到长度上限"
-    },
-    "inbox.closed_why.asker_gone": {
-      "en": "Requester is gone",
-      "zh-Hans": "发起方已不存在"
-    },
-    "inbox.closed_why.place_gone": {
-      "en": "Place is gone",
-      "zh-Hans": "目标位置已不存在"
-    },
-    "inbox.history_row_a11y": {
-      "en": "{title}, {status}",
-      "zh-Hans": "{title}，{status}"
     }
   }
 }
