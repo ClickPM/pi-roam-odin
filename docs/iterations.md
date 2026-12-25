@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（`e69cd87`）的代码已完成。S1–S3 仅差真机验收。S4 进行中，S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）与 S4 收尾（`7eea7fc`）已完成，收尾二进行中。
-> **基线**：代码基于 `7eea7fc`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）与 S4 收尾（`7eea7fc`、`579272a`）的代码已完成。S1–S4 仅差真机验收。S5–S7 与 SD 未开始。
+> **基线**：代码基于 `579272a`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -97,14 +97,14 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-24，S4 收尾 `7eea7fc`） |
+| 检查 | 结果（2026-12-24，S4 收尾 `579272a`） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
-| Odin 单测 | 141 / 141，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
+| Odin 单测 | 143 / 143，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
 | 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 57 / 57（46 项服务端 + 11 项页面，含 12 项真实 Pi 测试，连跑 3 次没有偶发失败，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（13 suites，链接当日重编的静态库） |
 | `visual-review` | 130 / 130 帧通过（en / zh-Hans 各 65 帧，新增场景 60–65） |
-| CI（`.github/workflows/ci.yml`） | `fc1708f`：四个任务全部通过。Windows（Odin 121 / 121，宿主 `PiRemastered.Tests` 9 / 9）、macOS（Odin 121 / 121，`swift test` 63 / 63）、插件（54 / 54）、零分叉 |
+| CI（`.github/workflows/ci.yml`） | `579272a`：四个任务全部通过。Windows（Odin 143 / 143，宿主 `PiRemastered.Tests` 9 / 9）、macOS（Odin 143 / 143，`swift test` 63 / 63）、插件（57 / 57）、零分叉 |
 | 插件在 1.10.0 的包上 | 类型检查通过，`npm test` 57 / 57（含 12 项真实 Pi 测试） |
 | 真机界面操作 | 未验证（Windows 与 macOS 的真机交互） |
 
