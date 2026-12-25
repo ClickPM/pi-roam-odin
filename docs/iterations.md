@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（`e69cd87`）的代码已完成。S1–S3 仅差真机验收。S4 进行中，S4-A（`c467f6d`）已完成。
-> **基线**：代码基于 `c467f6d`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（`e69cd87`）的代码已完成。S1–S3 仅差真机验收。S4 进行中，S4-A（`c467f6d`）与 S4-B（`fc1708f`）已完成。
+> **基线**：代码基于 `fc1708f`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -97,15 +97,15 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-24，S4-A `c467f6d`） |
+| 检查 | 结果（2026-12-24，S4-B `fc1708f`） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
-| Odin 单测 | 106 / 106，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
-| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 51 / 51（40 项服务端 + 11 项页面，含 9 项真实 Pi 测试，连跑 3 次没有偶发失败，零引用泄漏），用 Node 26.15.1 运行 |
+| Odin 单测 | 121 / 121，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
+| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 54 / 54（43 项服务端 + 11 项页面，含 10 项真实 Pi 测试，连跑 3 次没有偶发失败，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（13 suites，链接当日重编的静态库） |
-| `visual-review` | 96 / 96 帧通过（en / zh-Hans 各 48 帧，新增场景 40–48） |
-| CI（`.github/workflows/ci.yml`） | `c467f6d`：四个任务全部通过。Windows（Odin 106 / 106，宿主 `PiRemastered.Tests` 9 / 9）、macOS（Odin 106 / 106，`swift test` 63 / 63）、插件（51 / 51）、零分叉 |
-| 插件在 1.10.0 的包上 | 类型检查通过，`npm test` 51 / 51（含 9 项真实 Pi 测试） |
+| `visual-review` | 118 / 118 帧通过（en / zh-Hans 各 59 帧，新增场景 49–59） |
+| CI（`.github/workflows/ci.yml`） | `fc1708f`：四个任务全部通过。Windows（Odin 121 / 121，宿主 `PiRemastered.Tests` 9 / 9）、macOS（Odin 121 / 121，`swift test` 63 / 63）、插件（54 / 54）、零分叉 |
+| 插件在 1.10.0 的包上 | 类型检查通过，`npm test` 54 / 54（含 10 项真实 Pi 测试） |
 | 真机界面操作 | 未验证（Windows 与 macOS 的真机交互） |
 
 **macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通全部步骤。每次会话要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，用 `DEVELOPER_DIR` 指向 `/Applications` 里的 Xcode 27。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
@@ -851,11 +851,75 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 
 ### S4-C 排队与 S4-B 修复
 
-S4-B 审查后细化。
+文件：`plugin/protocol.ts`、`plugin/stream.ts`、`proto/stream.odin`、`ui/shell.odin`、`ui/request_card.odin`、`ui/board_inbox.odin`、`ui/board_coding.odin`、`engine.odin`、`i18n-tokens.json`、`odin/tools/visual_review/`。排队气泡放进新文件 `ui/queued_message.odin`，新测试放进 `s4c_test.odin`。协议只给 `transcript.stop` 的结果加可选字段，见 [`protocol.md`](protocol.md) §2.5。
 
-- [ ] `Queued (steer)` 与 `Queued (follow-up)` 气泡，对照 `QueuedMessage` 画板。
-- [ ] `Edit` 撤回并放回 Composer，不能盖掉已有草稿；`Cancel` 撤回；返回 `gone` 时提示已被取走。
-- [ ] 停止运行时上游会退回排队消息，核对两边不会各留一份。
+#### 先修 S4-B（审查 `fc1708f`，W1–W7 与 W9 已复现，W8 来自截图）
+
+- [ ] **W1 输入法组字期间点"提交"，发出去的文字少了正在输入的部分** — `build_request_card`、`submit_composer`
+  - 复现：答复框显示"保留qitian"（`qitian` 还在组字），点"提交"发出"保留"，组字内容丢失。Composer 的"发送"是同样的问题，早就有。
+  - 正在组字的输入框，它的"提交"或"发送"不能点，鼠标、`Enter` 与无障碍"按下"都一样。组字结束后恢复。只看自己的输入框：在答复框里组字不影响 Composer 的按钮。
+- [ ] **W2 断线后同一张卡片说法矛盾** — `build_request_status_pill`、`build_inbox_waiting_row`
+  - 提交途中断线，提示写"未确认是否送达"，状态标签却写"未发送"。详情、对话卡片与列表行的标签都改为"未确认"（新增文字键）。延迟拒绝的"未发送"是真的没发，保持不变。
+- [ ] **W3 一直停在"正在提交…"** — `shell_handle_call_result`、`shell_on_inbox_updated`
+  - 复现：答复发出后，该请求的更新（例如 `canAnswer` 变为 `false`）先到，`result` 后到。指纹在收到结果时才记，把更新后的样子当成了原样，之后不会再有更新来解除。
+  - 指纹在发送时记。收到结果时请求已经变过，就直接恢复。`canAnswer` 为 `false` 的请求任何时候都不显示"正在提交…"。
+- [ ] **W4 打开再关闭命令面板后，答复框的焦点丢了** — `shell_sync_answer_focus`、`shell_sync_composer_visibility`
+  - 复现：在对话的卡片里输入答复，按 `⌘K` 再按 `Esc`，继续打字进了 Composer。
+  - 命令面板、菜单、下拉框、对话框关闭后，焦点回到打开前的那个输入框。请求已经不在、不能再答，或页面换了，就不恢复，也不把焦点交给 Composer。
+- [ ] **W5 "在会话中打开"有时停在对话开头** — `shell_open_inbox_item_in_session`
+  - `anchor` 没有 `entryId` 时不滚动，而等待中的卡片在末尾。改为滚动到末尾，其余规则与 B7 相同（没读到就先记着，用户先滚动或换会话就放弃）。
+- [ ] **W6 失败提示没有说是哪个会话** — `shell_session_error_toast`
+  - 人在 Inbox 或首页时，`active_session_id` 仍是上一个会话，提示里就没有会话名。改为：只要当前显示的不是该会话的页面，就带上会话名。
+- [ ] **W7 无障碍"聚焦"对答复框无效** — `shell_handle_a11y_action`
+  - "按下"有效，"聚焦"什么都不发生。自动编号的输入框收到"聚焦"时与 Composer 一样得到焦点；按钮收到"聚焦"不触发点击。
+- [ ] **W8 与设计稿不一致** — `request_card.odin`，对照 `RequestCard`、`ElevationRequest`、`Main`
+  - "拒绝"是普通的无底色按钮：文字用正文颜色，没有图标、没有红色，高 34、圆角 7。
+  - 对话卡片标题行右侧的状态是右对齐的灰色普通文字，不是黄色标签。Inbox 里仍用标签。
+  - 单行文字没有垂直居中，比旁边的单选圈、图标约高 3 px，输入框与提示条里也一样。原因多半是 `.Text_Wrap` 的行高与图标高度不同，改在共用的地方，不逐处加偏移。
+- [ ] **W9 小问题** — `board_inbox.odin`、`board_coding.odin`
+  - 离开 Inbox 再回来，仍选着已经处理完的那条，标题计数是"0 / 0"。重新进入时选中第一条等待中的请求；停留期间就地变成已处理的仍然不跳走，此时不显示计数。
+  - 对话每帧为每个条目把全部请求比较一遍，2,000 条对话每帧多约 1.4 ms（调试版）。先挑出属于当前会话的请求，没有就跳过。
+
+#### 排队消息
+
+已经定下来的做法，不再讨论：
+- **`编辑` 与 `取消` 都把文字放回输入框**，与上游一致（`rows/live-rows.tsx` 的 `OwnQueued`：取消也不丢掉写好的内容）。所以两个按钮走同一个过程，名称不同。
+- 别人的消息只看得到，没有按钮。不做拖动排序，也不做原地编辑，上游没有这两种能力。
+- 对话自动贴底滚动属于 S5，本轮不做。
+
+- [ ] **C1 停止时先撤回自己的排队消息** — `plugin/protocol.ts`、`plugin/stream.ts`、`proto/stream.odin`
+  - 现状：上游停止运行时会撤回所有人排队的消息，由发送者的输入框取回（`ReturnsDoc`、`taken-back.ts`）。隐藏的经典模式输入框会先取走，放进它自己的草稿，原生界面的用户看不到，以为文字丢了。
+  - 改为：`transcript.stop` 先确认有 `stop` 权限，再按排队顺序撤回调用者自己的消息，最后停止。撤回到的原文放进可选字段 `returned`。别人的消息不动，仍由上游退给本人。
+  - 返回 `gone` 的跳过。单条撤回失败不影响停止，留给上游处理。没有 `send` 权限时直接停止，不带 `returned`。
+  - 已经撤回了文字而停止失败时，不能用错误响应把文字丢掉：照常返回 `returned`，并带上 `stopError`。一条都没撤回时按原来的方式返回错误。
+- [ ] **C2 排队气泡** — `ui/queued_message.odin`、`build_chat_pane`，对照 `QueuedMessage`，整页看 `Main` 与 `WinMain`
+  - 放在对话最末尾，在等待中的请求卡片与"失败"提示之后，按队列顺序。会话还没有条目时也要显示。
+  - 样式按画板：右对齐，最宽 84%，灰色正文，换行保留；下面一行是时钟图标与 `composer.queued.steer` 或 `composer.queued.follow_up`。别人的消息在这行前面写名字："Pat · 待插话"；没有 `author` 就不写。
+  - 自己的消息（`mine`）下方有"编辑"与"取消"。`text` 为空的（页面发来的内容）只有"取消"。未连接时两个按钮不可点。
+  - 队列只跟随 `snap` 与 `set_queue` 变化，点了按钮不提前去掉气泡。控件的键用 `item`，不用序号，队列变化时不能点错对象。
+- [ ] **C3 编辑与取消** — `shell.odin`、`engine.odin`
+  - 调用 `transcript.withdraw`。从点击到该条离开队列，这一条的两个按钮不可点；不同的消息可以同时撤回，结果可以乱序。
+  - `withdrawn`：文字放回**该会话**的草稿，放在已有内容前面，各占一行，不覆盖任何内容；先后撤回的按撤回顺序排。复用 `Composer_Draft.restored`，上游的位置是"在所有退回的失败消息之前"（`draft.ts` 的 `takenBack`，`send` 为 0），而 `shell_record_failed_draft` 把 `send_seq` 为 0 当作"下一个编号"，要区分开。
+  - 当前就在该会话时，Composer 得到焦点。结果回来时已经换到别的会话，就只写进原会话的草稿，不动当前输入框与焦点。Composer 正在组字时，放回文字不能丢掉或打断组字。
+  - 结果里没有 `text` 时，用点击时记下的原文。
+  - `gone`：提示 `composer.queued.gone`，草稿不变。失败：显示后端的原因，按钮恢复。人不在该会话时按 W6 带上会话名。
+- [ ] **C4 停止** — `shell.odin`、`board_coding.odin`
+  - 三个入口（按钮、`Esc`、无障碍）改用同一个过程。同一会话的停止在途时不重复发送，按钮不可点。
+  - `returned` 整组按顺序放回该会话的草稿，规则同 C3，但不移动焦点。`stopError` 有值时提示停止失败的原因。
+- [ ] **C5 等待结果时断线** — `shell.odin`
+  - 没有结果就不知道是否撤回了。发起时记下会话、`item`、原文，以及这段原文在对话的用户条目里已出现的次数。
+  - 该会话重连后的第一份 `snap` 到达时逐条判断：还在队列里，恢复按钮；不在队列里，而对话里多出了一条相同的用户消息，说明已经送达，不放回；两者都不是，把文字放回草稿，并提示"未确认是否撤回"（新增文字键）。宁可多一份，不能丢。
+  - 期间换到别的会话时记录保留，等回到该会话再判断。
+- [ ] **C6 无障碍**
+  - 每条排队消息是一个节点，名称包含状态、发送者与正文。两个按钮的名称带上正文开头，读屏时能分清是哪一条。"按下"走 V8 的方式。
+- [ ] **C7 测试与截图**
+  - W1–W7、W9 各有回归测试，先确认在修复前会失败。
+  - C1–C6 的每条规则都有测试，尤其是：已有草稿时撤回；连续撤回两条且结果乱序；撤回途中换会话；撤回途中队列变化；`gone`；组字期间放回；连按两次停止；`stopError`；C5 的三种情况；原文含引号、换行、首尾空格与 emoji。
+  - 真实 Pi 测试：
+    - 运行中发送 follow-up 再撤回，从 Agent 之后的全部请求里核对没有这段文字。
+    - 自己排队两条、别人排队一条，然后停止：`returned` 是自己的两条且顺序正确；用上游契约读自己的 `AgentConversation.returned` 为空，别人的那条在对方的 `returned` 里。
+  - 截图：自己的两种排队消息、别人的消息、撤回途中、长文字、与请求卡片同时出现、已有草稿时放回之后的输入框。中英文各一套，并抽查 Windows 外壳与浅色主题。W8 改动后的旧截图重新核对。
+  - `honesty_test` 继续没有豁免。
 
 **完成标准**
 1. 切换模型后，经典模式显示相同模型，下一次运行确由新模型执行。

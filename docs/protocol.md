@@ -206,6 +206,7 @@
 
 **动作方法 (`call.method`)**：
 - `transcript.withdraw`: `{ session: string, item: number }` -> `{ result: "withdrawn" | "gone", text?: string }`
+- `transcript.stop`（扩展结果）: 参数不变 -> `{ ok: true, returned?: string[], stopError?: string }`
 - `session.set_model`: `{ session: string, provider: string, model: string, thinking: "off"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max" }` -> `{ ok: true }`
 - `session.compact`: `{ session: string, instructions?: string }` -> `{ ok: true }`
 - `sessions.rename`: `{ session: string, title: string }` -> `{ ok: true }`
@@ -236,6 +237,10 @@
 - **`session.info` 的 `contextTokens`**：上游没有公开该值。插件按经典模式页面的算法（`plugins/transcript/conversation-figures.ts` 的 `contextOf`）从已提交的条目推算，算不出时省略。这是一份复制逻辑，升级上游时要核对。
 - **`session.info` 的 `billing`**（上游 `ModelProvider.info.method`）：`oauth` → `"subscription"`，`api_key` → `"api-key"`。读不到时省略。
 - **`transcript.withdraw`**（上游 `AgentConversation.withdraw`）：`item` 必须是不小于 1 的安全整数，否则返回 `invalid_params`；`text` 是撤回前从队列读到的原文，便于放回输入框；`gone` 表示 Agent 已经取走，或该项不存在。撤回他人的消息返回 `forbidden`。
+- **`transcript.stop` 的 `returned` 与 `stopError`**（上游 `AgentConversation.withdraw`、`abort`）：
+  - 上游的 `abort` 会撤回所有人排队的消息，记在 `AgentConversation.returned` 里，由发送者的输入框取回。隐藏的经典模式输入框会取走当前用户的那些，原生界面拿不到。所以插件在 `abort` 之前，先按排队顺序用 `withdraw` 撤回调用者自己的、`text` 不为空的消息。别人的消息不处理。
+  - `returned` 是撤回到的原文，按排队顺序，没有时省略。返回 `gone` 或撤回失败的不包含在内。调用者没有 `send` 权限时不撤回。
+  - `stopError` 只在已经撤回了消息、随后 `abort` 失败时出现，内容是失败原因，表示运行没有停下来。此时仍以 `result` 返回，否则撤回的文字会丢失。没有撤回任何消息时，`abort` 失败照常返回 `error`。
 - **`session.set_model`**（上游 `AgentKind.setModel`）：作用于主对话，主对话的选择同时是新对话的默认值。模型不在列表里时上游返回 `forbidden`。
 - **`session.compact`**（上游 `AgentConversation.compact`）：压缩结束后才返回，可能要几十秒。内容太少、正在压缩或压缩失败时返回 `error`。`instructions` 长度 1–1 000 000，空白等于不带。
 - **`sessions.rename`**（上游 `Workspace.setName`）：`title` 去掉首尾空白后长度 1–200，否则返回 `invalid_params`。
