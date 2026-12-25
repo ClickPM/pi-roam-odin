@@ -1,0 +1,2048 @@
+{
+	"cases": [
+		{ "source": "**bold** and *it* and ***both***", "final": "P {b|bold}{| and }{i|it}{| and }{bi|both}" },
+		{ "source": "__b__ _i_ snake_case_name a_b_c", "final": "P {b|b}{| }{i|i}{| snake_case_name a_b_c}" },
+		{ "source": "x **bold", "final": "P {|x **bold}" },
+		{ "source": "x *it", "final": "P {|x *it}" },
+		{ "source": "a `code` b `` a`b `` c", "final": "P {|a }{c|code}{| b }{c|a`b}{| c}" },
+		{ "source": "`unclosed code", "final": "P {|`unclosed code}" },
+		{ "source": "~~gone~~ ~one~", "final": "P {s|gone}{| ~one~}" },
+		{ "source": "重要**重要。**然后", "final": "P {|重要}{b|重要。}{|然后}" },
+		{ "source": "**注意：**请看", "final": "P {b|注意：}{|请看}" },
+		{ "source": "他说**“你好”**然后", "final": "P {|他说}{b|“你好”}{|然后}" },
+		{ "source": "*重要。*然后", "final": "P {i|重要。}{|然后}" },
+		{ "source": "中文_强调_中文", "final": "P {|中文_强调_中文}" },
+		{ "source": "a\\*b\\* \\# \\`x\\` \\\\ \\q", "final": "P {|a*b* # `x` \\\\ \\\\q}" },
+		{
+			"source": "&amp; &lt;b&gt; &quot;q&quot; &nbsp;x &#65; &#x4e2d; &unknown; &amp",
+			"final": "P {|& <b> \"q\"  x A 中 &unknown; &amp}"
+		},
+		{ "source": "[text](https://a.b/c \"title\") end", "final": "P {@https://a.b/c|text}{| end}" },
+		{ "source": "[a **b** c](https://a.b)", "final": "P {@https://a.b|a }{b@https://a.b|b}{@https://a.b| c}" },
+		{ "source": "[x](http://a.b/(c)) y", "final": "P {@http://a.b/(c)|x}{| y}" },
+		{ "source": "[x](<http://a.b/c d>) y", "final": "P {@http://a.b/c%20d|x}{| y}" },
+		{ "source": "[x](javascript:alert(1)) y", "final": "P {|x y}" },
+		{ "source": "[x](file:///etc/passwd)", "final": "P {|x}" },
+		{ "source": "[x](//evil.com)", "final": "P {|x}" },
+		{ "source": "[x](./local.md) [y](#frag)", "final": "P {|x y}" },
+		{ "source": "[x](JaVaScRiPt:1)", "final": "P {|x}" },
+		{ "source": "[x](mailto:a@b.co)", "final": "P {@mailto:a@b.co|x}" },
+		{
+			"source": "[中文](https://例子.com/路径?a=1)",
+			"final": "P {@https://%E4%BE%8B%E5%AD%90.com/%E8%B7%AF%E5%BE%84?a=1|中文}"
+		},
+		{ "source": "[x](https://a.b/%E4%BD%A0%zz)", "final": "P {@https://a.b/%E4%BD%A0%25zz|x}" },
+		{ "source": "<https://a.b/c>", "final": "P {@https://a.b/c|https://a.b/c}" },
+		{ "source": "<mailto:a@b.co>", "final": "P {@mailto:a@b.co|mailto:a@b.co}" },
+		{ "source": "https://example.com。后面", "final": "P {@https://example.com|https://example.com}{|。后面}" },
+		{
+			"source": "看 https://example.com/a?b=c, 然后",
+			"final": "P {|看 }{@https://example.com/a?b=c|https://example.com/a?b=c}{|, 然后}"
+		},
+		{ "source": "(https://example.com/a)", "final": "P {|(}{@https://example.com/a|https://example.com/a}{|)}" },
+		{ "source": "https://example.com/a_(b)", "final": "P {@https://example.com/a_(b)|https://example.com/a_(b)}" },
+		{ "source": "http://a.b/c**d**", "final": "P {@http://a.b/c**d|http://a.b/c**d}{|**}" },
+		{ "source": "mail a@b.co now", "final": "P {|mail }{@mailto:a@b.co|a@b.co}{| now}" },
+		{ "source": "xhttps://a.b", "final": "P {|x}{@https://a.b|https://a.b}" },
+		{ "source": "a\nb\nc", "final": "P {|a}⏎{|b}⏎{|c}" },
+		{ "source": "a  \nb", "final": "P {|a}⏎{|b}" },
+		{ "source": "a\\\nb", "final": "P {|a}⏎{|b}" },
+		{
+			"source": "# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n####### H7",
+			"final": "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}\nH5 {|H5}\nH6 {|H6}\nP {|####### H7}"
+		},
+		{ "source": "# trailing ##", "final": "H1 {|trailing}" },
+		{ "source": "#nospace", "final": "P {|#nospace}" },
+		{ "source": "Title\n===\nbody", "final": "H1 {|Title}\nP {|body}" },
+		{ "source": "Title\n---\nbody", "final": "H2 {|Title}\nP {|body}" },
+		{ "source": "para\n\n---\n\n***\n___", "final": "P {|para}\nHR\nHR\nHR" },
+		{ "source": "- a\n- b\n- c", "final": "I *\n P {|a}\nI *\n P {|b}\nI *\n P {|c}" },
+		{ "source": "* a\n+ b", "final": "I *\n P {|a}\nI *\n P {|b}" },
+		{ "source": "- a\n  - b\n    - c\n- d", "final": "I *\n P {|a}\n I *\n  P {|b}\n  I *\n   P {|c}\nI *\n P {|d}" },
+		{ "source": "1. a\n2. b\n   - c\n3. d", "final": "I 1.\n P {|a}\nI 2.\n P {|b}\n I *\n  P {|c}\nI 3.\n P {|d}" },
+		{ "source": "7. a\n8. b", "final": "I 7.\n P {|a}\nI 8.\n P {|b}" },
+		{ "source": "1) a\n2) b", "final": "I 1.\n P {|a}\nI 2.\n P {|b}" },
+		{ "source": "- a\n\n  para\n- b", "final": "I *\n P {|a}\n P {|para}\nI *\n P {|b}" },
+		{
+			"source": "- [ ] todo\n- [x] done\n- [X] done2\n- [] no",
+			"final": "I * [ ]\n P {|todo}\nI * [x]\n P {|done}\nI * [x]\n P {|done2}\nI *\n P {|[] no}"
+		},
+		{ "source": "- a\nlazy", "final": "I *\n P {|a}⏎{|lazy}" },
+		{ "source": "> q\n> q2\nlazy\n\nafter", "final": "Q\n P {|q}⏎{|q2}⏎{|lazy}\nP {|after}" },
+		{ "source": "> a\n> > b\n> c", "final": "Q\n P {|a}\n Q\n  P {|b}⏎{|c}" },
+		{ "source": "> - a\n> - b\n>\n> ```js\n> x\n> ```", "final": "Q\n I *\n  P {|a}\n I *\n  P {|b}\n C js|x" },
+		{ "source": "```ts\nconst a = 1;\n\n  b\n```\nafter", "final": "C ts|const a = 1;\\n\\n  b\nP {|after}" },
+		{ "source": "```\nno lang\n```", "final": "C |no lang" },
+		{ "source": "~~~py title=\"x\"\na ``` b\n~~~", "final": "C py|a ``` b" },
+		{ "source": "````md\n```\ninner\n```\n````", "final": "C md|```\\ninner\\n```" },
+		{ "source": "```js\nunclosed\nline", "final": "C js|unclosed\\nline" },
+		{ "source": "    indented\n    code\n\npara", "final": "C |indented\\ncode\nP {|para}" },
+		{ "source": "para\n    not code", "final": "P {|para}⏎{|not code}" },
+		{ "source": "- a\n\n      code in item", "final": "I *\n P {|a}\n C |code in item" },
+		{ "source": "- ```js\n  x\n  ```\n- b", "final": "I *\n C js|x\nI *\n P {|b}" },
+		{ "source": "1. a\n\n   ```sh\n   npm i\n   ```\n2. b", "final": "I 1.\n P {|a}\n C sh|npm i\nI 2.\n P {|b}" },
+		{ "source": "para\n- list right after", "final": "P {|para}\nI *\n P {|list right after}" },
+		{ "source": "para\n1. ordered after", "final": "P {|para}\nI 1.\n P {|ordered after}" },
+		{ "source": "para\n2. not list", "final": "P {|para}⏎{|2. not list}" },
+		{ "source": "para\n> quote after", "final": "P {|para}\nQ\n P {|quote after}" },
+		{ "source": "para\n# heading after", "final": "P {|para}\nH1 {|heading after}" },
+		{ "source": "para\n```\ncode\n```", "final": "P {|para}\nC |code" },
+		{ "source": "a | b", "final": "P {|a | b}" },
+		{ "source": "\ttab code", "final": "C |tab code" },
+		{ "source": "- \ta", "final": "I *\n P {|a}" },
+		{ "source": "-", "final": "I *" },
+		{ "source": "- \n- b", "final": "I *\nI *\n P {|b}" },
+		{ "source": "1.", "final": "I 1." },
+		{ "source": ">", "final": "Q" },
+		{ "source": "> ", "final": "Q" },
+		{ "source": "#", "final": "H1 " },
+		{ "source": "##", "final": "H2 " },
+		{ "source": "***", "final": "HR" },
+		{ "source": "* * *", "final": "HR" },
+		{ "source": "- - -", "final": "HR" },
+		{ "source": "--", "final": "P {|--}" },
+		{ "source": "==", "final": "P {|==}" },
+		{ "source": "a\n==", "final": "H1 {|a}" },
+		{ "source": "`` ` ``", "final": "P {c|`}" },
+		{ "source": "` a `", "final": "P {c|a}" },
+		{ "source": "`a\nb`", "final": "P {c|a b}" },
+		{ "source": "**a `b** c`", "final": "P {|**a }{c|b** c}" },
+		{ "source": "*a **b* c**", "final": "P {i|a b c}" },
+		{ "source": "**a *b***", "final": "P {b|a }{bi|b}" },
+		{ "source": "***a** b*", "final": "P {bi|a}{i| b}" },
+		{ "source": "****a****", "final": "P {b|a}" },
+		{ "source": "** a **", "final": "P {|** a **}" },
+		{ "source": "a ** b ** c", "final": "P {|a ** b ** c}" },
+		{ "source": "*a*b", "final": "P {i|a}{|b}" },
+		{ "source": "a*b*c", "final": "P {|a}{i|b}{|c}" },
+		{ "source": "1*2*3", "final": "P {|1}{i|2}{|3}" },
+		{ "source": "**a**b", "final": "P {b|a}{|b}" },
+		{ "source": "[a](b", "final": "P {|[a](b}" },
+		{ "source": "[a]", "final": "P {|[a]}" },
+		{ "source": "[a][b]", "final": "P {|[a][b]}" },
+		{ "source": "![alt text](https://a.b/c.png)", "final": "P {@https://a.b/c.png|alt text}" },
+		{ "source": " x", "final": "P {| x}" },
+		{ "source": "emoji 👩‍👩‍👧 **👍** ok", "final": "P {|emoji 👩‍👩‍👧 }{b|👍}{| ok}" },
+		{ "source": "한국어**강조**입니다", "final": "P {|한국어}{b|강조}{|입니다}" },
+		{ "source": "日本語、**重要**です。", "final": "P {|日本語、}{b|重要}{|です。}" },
+		{ "source": "a\r\nb\r\n\r\nc", "final": "P {|a}⏎{|b}\nP {|c}" },
+		{ "source": "  leading\n   spaces", "final": "P {|leading}⏎{|spaces}" },
+		{ "source": "\n\n\na\n\n\n\nb\n\n", "final": "P {|a}\nP {|b}" },
+		{ "source": "5 < 6 && 7 > 3", "final": "P {|5 < 6 && 7 > 3}" },
+		{ "source": "a <b c", "final": "P {|a <b c}" },
+		{ "source": "- a\n- b\n\n\n- c", "final": "I *\n P {|a}\nI *\n P {|b}\nI *\n P {|c}" },
+		{ "source": "- a\n\nb\n\n- c", "final": "I *\n P {|a}\nP {|b}\nI *\n P {|c}" },
+		{ "source": "10. a\n    - b\n11. c", "final": "I 10.\n P {|a}\n I *\n  P {|b}\nI 11.\n P {|c}" },
+		{ "source": "* **Item**: desc\n* `code`: desc", "final": "I *\n P {b|Item}{|: desc}\nI *\n P {c|code}{|: desc}" },
+		{
+			"source": "1. **第一步**：做\n   1. 子项\n   2. 子项二\n2. **第二步**：好",
+			"final": "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}\nI 2.\n P {b|第二步}{|：好}"
+		},
+		{ "source": "| not | table", "final": "P {|| not | table}" },
+		{ "source": "---\na: b\n---\n", "final": "HR\nH2 {|a: b}" },
+		{ "source": "***bold** x*", "final": "P {bi|bold}{i| x}" },
+		{ "source": "_a_。", "final": "P {i|a}{|。}" },
+		{ "source": "__重要。__然后", "final": "P {b|重要。}{|然后}" },
+		{ "source": "“**引用**”", "final": "P {|“}{b|引用}{|”}" },
+		{ "source": "**a**，**b**；*c*", "final": "P {b|a}{|，}{b|b}{|；}{i|c}" },
+		{ "source": "https://a.b/c）后", "final": "P {@https://a.b/c|https://a.b/c}{|）后}" },
+		{ "source": "（https://a.b/c）", "final": "P {|（}{@https://a.b/c|https://a.b/c}{|）}" },
+		{ "source": "http://localhost:3000/x", "final": "P {@http://localhost:3000/x|http://localhost:3000/x}" },
+		{ "source": "HTTP://A.B/C", "final": "P {@HTTP://A.B/C|HTTP://A.B/C}" },
+		{
+			"source": "# 计划\n\n先看 **现状**，再改 `plugin/stream.ts`。\n\n- 第一项\n  - 子项 *斜体*\n    1. 更深\n    2. 再深\n- 第二项 [文档](https://example.com/a/b?c=d)\n\n> 引用 **重点**\n> - 条目\n\n```ts\nconst x = 1;\n\nfunction f() {}\n```\n\n结束 ~~删除~~。\n",
+			"final": "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f() {}\nP {|结束 }{s|删除}{|。}"
+		},
+		{
+			"source": "Here is the fix:\n\n1. Open `main.odin`\n2. Change **line 3**:\n\n   ```odin\n   x := 1\n   ```\n\n3. Done — see https://example.com/very/long/path.\n\nTitle\n---\n\n* * *\n\nAll ``a `b`` good.\n",
+			"final": "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All }{c|a `b}{| good.}"
+		},
+		{
+			"source": "para one\nline two\n- a\n- b\n\n~~~\nraw *text*\n~~~\n### End ###\n",
+			"final": "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *text*\nH3 {|End}"
+		},
+		{
+			"source": "见https://example.com/a，后面",
+			"final": "P {|见}{@https://example.com/a|https://example.com/a}{|，后面}"
+		},
+		{ "source": "看https://a.b/c", "final": "P {|看}{@https://a.b/c|https://a.b/c}" },
+		{ "source": "访问www.example.com查看", "final": "P {|访问www.example.com查看}" },
+		{
+			"source": "1. 做:\n   ```sh\n   npm i\n   ```\n然后运行",
+			"final": "I 1.\n P {|做:}\n C sh|npm i\nP {|然后运行}"
+		},
+		{ "source": "- a\n  ```\n  x\n  ```\nafter", "final": "I *\n P {|a}\n C |x\nP {|after}" },
+		{ "source": "- a\n  # h\nafter", "final": "I *\n P {|a}\n H1 {|h}\nP {|after}" },
+		{ "source": "> # h\nafter", "final": "Q\n H1 {|h}\nP {|after}" },
+		{ "source": "> ```\n> code\nafter", "final": "Q\n C |code\nP {|after}" },
+		{ "source": "> ```\n> x\n> ```\nafter", "final": "Q\n C |x\nP {|after}" },
+		{ "source": "> - a\nlazy", "final": "Q\n I *\n  P {|a}⏎{|lazy}" },
+		{ "source": "- > q\nlazy", "final": "I *\n Q\n  P {|q}⏎{|lazy}" },
+		{ "source": "- a\n\n  ```\n  x\n  ```\n\nafter", "final": "I *\n P {|a}\n C |x\nP {|after}" },
+		{ "source": "> text\n===", "final": "Q\n P {|text}⏎{|===}" },
+		{ "source": "> text\n---\nx", "final": "Q\n P {|text}\nHR\nP {|x}" },
+		{ "source": "---\n**粗体**", "final": "HR\nP {b|粗体}" },
+		{ "source": "***\n_a_", "final": "HR\nP {i|a}" },
+		{ "source": "- a\n---\n**b**", "final": "I *\n P {|a}\nHR\nP {b|b}" },
+		{ "source": "~~~\na ``` b\n~~~\n", "final": "C |a ``` b" },
+		{ "source": "~~~\necho \"`x\"\n~~~", "final": "C |echo \"`x\"" },
+		{ "source": "```\necho \"`x\"\n```", "final": "C |echo \"`x\"" },
+		{ "source": "```\na **b\n```", "final": "C |a **b" },
+		{ "source": "~~~\na **b\n~~~", "final": "C |a **b" },
+		{ "source": "~~~js\n// `a\n~~~\n\nafter", "final": "C js|// `a\nP {|after}" },
+		{ "source": "1. a\n   ~~~\n   `x\n   ~~~", "final": "I 1.\n P {|a}\n C |`x" },
+		{ "source": "> ~~~\n> `x\n> ~~~", "final": "Q\n C |`x" },
+		{ "source": "文字：\n- 一\n- 二", "final": "P {|文字：}\nI *\n P {|一}\nI *\n P {|二}" },
+		{ "source": "a\n1. b\n2. c", "final": "P {|a}\nI 1.\n P {|b}\nI 2.\n P {|c}" },
+		{ "source": "* a\n\n* b\n\n\n* c\ntext", "final": "I *\n P {|a}\nI *\n P {|b}\nI *\n P {|c}⏎{|text}" },
+		{ "source": "- a\n    - b\n    - c\n- d", "final": "I *\n P {|a}\n I *\n  P {|b}\n I *\n  P {|c}\nI *\n P {|d}" },
+		{ "source": "1. a\n  - b\n  - c\n2. d", "final": "I 1.\n P {|a}\nI *\n P {|b}\nI *\n P {|c}\nI 2.\n P {|d}" },
+		{ "source": "- [x] **b**: d\n- [ ] `c`", "final": "I * [x]\n P {b|b}{|: d}\nI * [ ]\n P {c|c}" },
+		{ "source": "[a](https://x.y/a b)", "final": "P {|[a](}{@https://x.y/a|https://x.y/a}{| b)}" },
+		{ "source": "[a](https://x.y/a_(b)_c)", "final": "P {@https://x.y/a_(b)_c|a}" },
+		{ "source": "[a]( https://x.y )", "final": "P {@https://x.y|a}" },
+		{ "source": "[`code`](https://x.y)", "final": "P {c@https://x.y|code}" },
+		{ "source": "[**b**](https://x.y) z", "final": "P {b@https://x.y|b}{| z}" },
+		{ "source": "**[b](https://x.y)**", "final": "P {b@https://x.y|b}" },
+		{ "source": "*a **b***", "final": "P {i|a }{bi|b}" },
+		{ "source": "**中文**English**混**", "final": "P {b|中文}{|English}{b|混}" },
+		{ "source": "“**a**”", "final": "P {|“}{b|a}{|”}" },
+		{ "source": "**a:**b", "final": "P {|**a:**b}" },
+		{ "source": "**a：**b", "final": "P {b|a：}{|b}" },
+		{ "source": "a**b：**c", "final": "P {|a}{b|b：}{|c}" },
+		{ "source": "A**（b）**C", "final": "P {|A}{b|（b）}{|C}" },
+		{ "source": "*（b）*C", "final": "P {i|（b）}{|C}" },
+		{ "source": "_（b）_C", "final": "P {i|（b）}{|C}" },
+		{ "source": "a_（b）_C", "final": "P {|a}{i|（b）}{|C}" },
+		{ "source": "a\\", "final": "P {|a\\\\}" },
+		{ "source": "a\\\\b", "final": "P {|a\\\\b}" },
+		{ "source": "`a\\`b", "final": "P {c|a\\\\}{|b}" },
+		{ "source": "a  b   c", "final": "P {|a  b   c}" },
+		{ "source": "a\tb", "final": "P {|a\tb}" },
+		{ "source": "\ta", "final": "C |a" },
+		{ "source": "- a\n\n\n\nb", "final": "I *\n P {|a}\nP {|b}" },
+		{ "source": "1. x\n1. y\n1. z", "final": "I 1.\n P {|x}\nI 2.\n P {|y}\nI 3.\n P {|z}" },
+		{ "source": "0. x\n1. y", "final": "I 0.\n P {|x}\nI 1.\n P {|y}" },
+		{ "source": "-a", "final": "P {|-a}" },
+		{ "source": "1.a", "final": "P {|1.a}" },
+		{ "source": "+ a\n+ b", "final": "I *\n P {|a}\nI *\n P {|b}" },
+		{ "source": "# ", "final": "H1 " },
+		{ "source": "##  a  ##  ", "final": "H2 {|a}" },
+		{ "source": "# a #b", "final": "H1 {|a #b}" },
+		{ "source": "#\ta", "final": "H1 {|a}" },
+		{ "source": "Setext\nmulti\n===", "final": "H1 {|Setext}⏎{|multi}" },
+		{ "source": "a\n\n    code\n\n    more\nb", "final": "P {|a}\nC |code\\n\\nmore\nP {|b}" },
+		{ "source": "```c++ {1,2}\nx\n```", "final": "C c++|x" },
+		{ "source": "``` js\nx\n```", "final": "C js|x" },
+		{ "source": "```js`x\n", "final": "P {|```js`x}" },
+		{ "source": "```\n```", "final": "C |" },
+		{ "source": "```\n\n```", "final": "C |" },
+		{ "source": "`````\n````\n`````", "final": "C |````" },
+		{ "source": "- ```\n  a\n- b", "final": "I *\n C |a\nI *\n P {|b}" },
+		{ "source": "a b", "final": "P {|a b}" },
+		{ "source": "line1 \nline2", "final": "P {|line1 }⏎{|line2}" },
+		{ "source": "a <https://x.y> b", "final": "P {|a }{@https://x.y|https://x.y}{| b}" },
+		{ "source": "\\- a", "final": "P {|- a}" },
+		{ "source": "2024. year", "final": "I 2024.\n P {|year}" },
+		{ "source": "2024. a\n2025. b", "final": "I 2024.\n P {|a}\nI 2025.\n P {|b}" },
+		{ "source": "a:\n\n* b\n+ c", "final": "P {|a:}\nI *\n P {|b}\nI *\n P {|c}" },
+		{ "source": "**a\nb**", "final": "P {b|a}⏎{b|b}" },
+		{ "source": "*a\nb*", "final": "P {i|a}⏎{i|b}" },
+		{ "source": "`a\n\nb`", "final": "P {|`a}\nP {|b`}" },
+		{ "source": "**a\n\nb**", "final": "P {|**a}\nP {|b**}" },
+		{ "source": "http://a.b.", "final": "P {@http://a.b|http://a.b}{|.}" },
+		{ "source": "http://a.b/?q=\"x\"", "final": "P {@http://a.b/?q=%22x|http://a.b/?q=\"x}{|\"}" },
+		{ "source": "https://a.b/c&d=e", "final": "P {@https://a.b/c&d=e|https://a.b/c&d=e}" },
+		{ "source": "https://a.b:80/x", "final": "P {@https://a.b:80/x|https://a.b:80/x}" },
+		{ "source": "https://1.2.3.4/x", "final": "P {@https://1.2.3.4/x|https://1.2.3.4/x}" },
+		{ "source": "https://a_b.c/x", "final": "P {@https://a_b.c/x|https://a_b.c/x}" },
+		{
+			"source": "https://github.com/a/b/issues/1#issuecomment-1",
+			"final": "P {@https://github.com/a/b/issues/1#issuecomment-1|https://github.com/a/b/issues/1#issuecomment-1}"
+		},
+		{ "source": "http://a.b/~x~", "final": "P {@http://a.b/~x|http://a.b/~x}{|~}" },
+		{ "source": "**https://a.b/c**", "final": "P {b@https://a.b/c|https://a.b/c}" },
+		{ "source": "*https://a.b*", "final": "P {i@https://a.b|https://a.b}" },
+		{ "source": "`https://a.b`", "final": "P {c|https://a.b}" },
+		{ "source": "“https://a.b”", "final": "P {|“}{@https://a.b|https://a.b}{|”}" },
+		{ "source": "https://a.b、https://c.d", "final": "P {@https://a.b|https://a.b}{|、}{@https://c.d|https://c.d}" },
+		{ "source": "[https://a.b](https://a.b)", "final": "P {@https://a.b|https://a.b}" },
+		{ "source": "a@b.co，", "final": "P {@mailto:a@b.co|a@b.co}{|，}" },
+		{ "source": "中文a@b.co", "final": "P {|中文}{@mailto:a@b.co|a@b.co}" },
+		{ "source": "区间 [0, 1) 见 [链接](https://e.com)", "final": "P {|区间 [0, 1) 见 }{@https://e.com|链接}" },
+		{ "source": "数组 a[i] 和 [链接](https://e.com)", "final": "P {|数组 a[i] 和 }{@https://e.com|链接}" },
+		{ "source": "[a*b](https://a.b)", "final": "P {@https://a.b|a*b}" },
+		{ "source": "[x_1 * y](https://a.b)", "final": "P {@https://a.b|x_1 * y}" },
+		{ "source": "[**a** *b](https://a.b)", "final": "P {b@https://a.b|a}{@https://a.b| *b}" },
+		{ "source": "[[a]](https://a.b)", "final": "P {@https://a.b|[a]}" },
+		{ "source": "a [b [c](https://a.b)", "final": "P {|a [b }{@https://a.b|c}" },
+		{
+			"source": "1. **第一步**\n\n   说明文字\n\n2. **第二步**\n\n   更多",
+			"final": "I 1.\n P {b|第一步}\n P {|说明文字}\nI 2.\n P {b|第二步}\n P {|更多}"
+		},
+		{ "source": "- a\n\n- b\n\n- c", "final": "I *\n P {|a}\nI *\n P {|b}\nI *\n P {|c}" },
+		{ "source": "1. a\n\n1. b\n\n1. c", "final": "I 1.\n P {|a}\nI 2.\n P {|b}\nI 3.\n P {|c}" },
+		{ "source": "- a\n\n  ```\n  x\n  ```\n\n- b", "final": "I *\n P {|a}\n C |x\nI *\n P {|b}" },
+		{ "source": "    code\n\n    more", "final": "C |code\\n\\nmore" },
+		{ "source": "- a\n\n  > q\n\n  b\n\nc", "final": "I *\n P {|a}\n Q\n  P {|q}\n P {|b}\nP {|c}" },
+		{
+			"source": "1. a\n\n   - b\n\n   - c\n\n2. d",
+			"final": "I 1.\n P {|a}\n I *\n  P {|b}\n I *\n  P {|c}\nI 2.\n P {|d}"
+		},
+		{ "source": "| a | b |\n|---|---|\n| 1 | 2 |", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]" },
+		{ "source": "a | b\n--- | ---\n1 | 2", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]" },
+		{ "source": "| a |\n|---|\n| 1 |", "final": "T 1\n H [-{|a}]\n R [-{|1}]" },
+		{ "source": "a\n:-:\nx", "final": "T 1\n H [c{|a}]\n R [c{|x}]" },
+		{ "source": "| a\n|---\n| 1", "final": "T 1\n H [-{|a}]\n R [-{|1}]" },
+		{ "source": "a |\n--|\n1 |", "final": "T 1\n H [-{|a}]\n R [-{|1}]" },
+		{ "source": "a\n---", "final": "H2 {|a}" },
+		{ "source": "| a | b |\n|---|\n| 1 | 2 |", "final": "P {|| a | b |}⏎{||---|}⏎{|| 1 | 2 |}" },
+		{ "source": "| a |\n|---|---|\n| 1 |", "final": "P {|| a |}⏎{||---|---|}⏎{|| 1 |}" },
+		{
+			"source": "| a | b |\n|:--|--:|\n| 1 |\n| 1 | 2 | 3 |",
+			"final": "T 2\n H [s{|a}][e{|b}]\n R [s{|1}][e]\n R [s{|1}][e{|2}]"
+		},
+		{
+			"source": "| a | b |\n|:-:|---|\nfoo\nbar | baz\n\nafter",
+			"final": "T 2\n H [c{|a}][-{|b}]\n R [c{|foo}][-]\n R [c{|bar}][-{|baz}]\nP {|after}"
+		},
+		{ "source": "| a | b |\n|---|---|\n| `x|y` | z |", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|`x}][-{|y`}]" },
+		{
+			"source": "| a | b |\n|---|---|\n| `x\\|y` | z\\|w |",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{c|x|y}][-{|z|w}]"
+		},
+		{ "source": "| a | b |\n|---|---|\n| **b|c** | z |", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|**b}][-{|c**}]" },
+		{
+			"source": "文字\n| a | b |\n|---|---|\n| 1 | 2 |",
+			"final": "P {|文字}\nT 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]"
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n# h",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nH1 {|h}"
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n- x",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nI *\n P {|x}"
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n> x",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nQ\n P {|x}"
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n```\nx\n```",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nC |x"
+		},
+		{ "source": "| a | b |\n|---|---|\n| 1 | 2 |\n---", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nHR" },
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n1. x",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nI 1.\n P {|x}"
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n    code",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nC |code"
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\nafter text",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|after text}][-]"
+		},
+		{
+			"source": "- | a | b |\n  |---|---|\n  | 1 | 2 |\n- x",
+			"final": "I *\n T 2\n  H [-{|a}][-{|b}]\n  R [-{|1}][-{|2}]\nI *\n P {|x}"
+		},
+		{
+			"source": "- t\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
+			"final": "I *\n P {|t}\n T 2\n  H [-{|a}][-{|b}]\n  R [-{|1}][-{|2}]"
+		},
+		{ "source": "> | a | b |\n> |---|---|\n> | 1 | 2 |", "final": "Q\n T 2\n  H [-{|a}][-{|b}]\n  R [-{|1}][-{|2}]" },
+		{ "source": "> | a | b |\n> |---|---|\n| 1 | 2 |", "final": "Q\n T 2\n  H [-{|a}][-{|b}]\nP {|| 1 | 2 |}" },
+		{ "source": "- | a | b |\n  |---|---|\n| 1 | 2 |", "final": "I *\n T 2\n  H [-{|a}][-{|b}]\n  R [-{|1}][-{|2}]" },
+		{ "source": "| a | b |\n|---|---|", "final": "T 2\n H [-{|a}][-{|b}]" },
+		{ "source": "| a | b |\n| - | - |\n| 1 | 2 |", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]" },
+		{ "source": "|a|b|\n|-|-|\n|1|2|", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]" },
+		{
+			"source": "| a | b |\n|---|---|\n|  | 2 |\n||3|",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-][-{|2}]\n R [-][-{|3}]"
+		},
+		{
+			"source": "| [l](https://a.b) | https://c.d |\n|---|---|\n| *i* | ~~s~~ |",
+			"final": "T 2\n H [-{@https://a.b|l}][-{@https://c.d|https://c.d}]\n R [-{i|i}][-{s|s}]"
+		},
+		{
+			"source": "| 名称 | 说明 |\n| :--- | ---: |\n| **重要。**然后 | `code` |",
+			"final": "T 2\n H [s{|名称}][e{|说明}]\n R [s{b|重要。}{|然后}][e{c|code}]"
+		},
+		{ "source": "  | a | b |\n  |---|---|\n  | 1 | 2 |", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]" },
+		{ "source": "    | a | b |\n    |---|---|", "final": "C || a | b |\\n|---|---|" },
+		{ "source": "| a | b |\r\n|---|---|\r\n| 1 | 2 |", "final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]" },
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n\n| c |\n|---|\n| 3 |",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nT 1\n H [-{|c}]\n R [-{|3}]"
+		},
+		{
+			"source": "# h\n| a | b |\n|---|---|\n| 1 | 2 |",
+			"final": "H1 {|h}\nT 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]"
+		},
+		{
+			"source": "| a | b\n| c | d |\n|---|---|\n| 1 | 2 |",
+			"final": "P {|| a | b}\nT 2\n H [-{|c}][-{|d}]\n R [-{|1}][-{|2}]"
+		},
+		{ "source": "| a \\| b |\n|---|\n| 1 |", "final": "T 1\n H [-{|a | b}]\n R [-{|1}]" },
+		{ "source": "| a | b |\n|--- ---|---|\n| 1 | 2 |", "final": "P {|| a | b |}⏎{||--- ---|---|}⏎{|| 1 | 2 |}" },
+		{ "source": "| a | b |\n|:|---|\n| 1 | 2 |", "final": "P {|| a | b |}⏎{||:|---|}⏎{|| 1 | 2 |}" },
+		{ "source": "x\ty | z\n---|---\n1 | 2", "final": "T 2\n H [-{|x\ty}][-{|z}]\n R [-{|1}][-{|2}]" },
+		{ "source": "| **a | b** |\n|---|---|\n| 1 | 2 |", "final": "T 2\n H [-{|**a}][-{|b**}]\n R [-{|1}][-{|2}]" },
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |  \n| 3 | 4 | ",
+			"final": "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|3}][-{|4}]"
+		},
+		{
+			"source": "见下表：\n\n| 键 | 值 |\n|---|---|\n| `a` | 1 |\n| `b` | 2 |\n\n完成。",
+			"final": "P {|见下表：}\nT 2\n H [-{|键}][-{|值}]\n R [-{c|a}][-{|1}]\n R [-{c|b}][-{|2}]\nP {|完成。}"
+		},
+		{ "source": "| a | b |\n|===|===|\n| 1 | 2 |", "final": "P {|| a | b |}⏎{||===|===|}⏎{|| 1 | 2 |}" },
+		{ "source": "===\n| a |\n|---|", "final": "P {|===}\nT 1\n H [-{|a}]" },
+		{ "source": "| |\n|-|\n| |", "final": "T 1\n H [-]\n R [-]" },
+		{ "source": "|\n|-", "final": "P {||}⏎{||-}" },
+		{ "source": "||\n|-|", "final": "T 1\n H [-]" },
+		{ "source": "- | 1 | a |\n  | --: |\n  ", "final": "I *\n P {|| 1 | a |}⏎{|| --: |}" },
+		{
+			"source": "- 中文说明\n  --\n  `c`\n  `p|q`\n  `p|q`",
+			"final": "I *\n H2 {|中文说明}\n P {c|c}⏎{c|p|q}⏎{c|p|q}"
+		},
+		{
+			"source": "|  |  |\n| - | - |\n| `p|q` | `p|q` |\n| \\| |",
+			"final": "T 2\n H [-][-]\n R [-{|`p}][-{|q`}]\n R [-{||}][-]"
+		},
+		{
+			"source": "> 文字\n> | *i | 1 | *i |\n> | -- | -- | -- |\n> ---",
+			"final": "Q\n P {|文字}\n T 3\n  H [-{|*i}][-{|1}][-{|*i}]\n HR"
+		},
+		{
+			"source": "> 文字\n> | *i | 1 | `c` |\n> | --- | :-- | :-- |\n> | [l](https://a.b) | [l](https://a.b) | [l](https://a.b) |\n> ```\n> x\n> ```",
+			"final": "Q\n P {|文字}\n T 3\n  H [-{|*i}][s{|1}][s{c|c}]\n  R [-{@https://a.b|l}][s{@https://a.b|l}][s{@https://a.b|l}]\n C |x"
+		},
+		{
+			"source": "| `c` | *i |  |\n| :-- | -- | -- |\n|  | [l](https://a.b) | a |\n",
+			"final": "T 3\n H [s{c|c}][-{|*i}][-]\n R [s][-{@https://a.b|l}][-{|a}]"
+		},
+		{
+			"source": "\n|  |  | [l](https://a.b) | a |\n| - | - | - | --- |\n# h",
+			"final": "T 4\n H [-][-][-{@https://a.b|l}][-{|a}]\nH1 {|h}"
+		},
+		{ "source": "x y\n---\n`c`\n1\n*i\n\nafter", "final": "H2 {|x y}\nP {c|c}⏎{|1}⏎{|*i}\nP {|after}" },
+		{
+			"source": "|  |  |\n| :-- | :-: |\n| x y | *i |\n# h",
+			"final": "T 2\n H [s][c]\n R [s{|x y}][c{|*i}]\nH1 {|h}"
+		},
+		{ "source": "\\|\n--:\n", "final": "T 1\n H [e{||}]" },
+		{
+			"source": "> x y\n> :-:\n> 中文说明\n> \\|\n> 1\n> \n> after",
+			"final": "Q\n T 1\n  H [c{|x y}]\n  R [c{|中文说明}]\n  R [c{||}]\n  R [c{|1}]\n P {|after}"
+		},
+		{ "source": "| *i | *i | 名称 |\n| :-: | :-- | :-- |\n", "final": "T 3\n H [c{|*i}][s{|*i}][s{|名称}]" },
+		{
+			"source": "> - x\n> \\|\n> :--\n> *i\n> 1",
+			"final": "Q\n I *\n  P {|x}\n  T 1\n   H [s{||}]\n   R [s{|*i}]\n   R [s{|1}]"
+		},
+		{
+			"source": "- \n  `p|q`\n  :--\n  [l](https://a.b)\n  # h",
+			"final": "I *\n P {c|p|q}⏎{|:--}⏎{@https://a.b|l}\n H1 {|h}"
+		},
+		{
+			"source": "- | *i | *i | *i | 名称 |\n  | --- | --- | --- | --: |\n  | `c` | `p|q` | x y | x y |\n  | 中文说明 | 名称 |",
+			"final": "I *\n T 4\n  H [-{|*i}][-{|*i}][-{|*i}][e{|名称}]\n  R [-{c|c}][-{|`p}][-{|q`}][e{|x y}]\n  R [-{|中文说明}][-{|名称}][-][e]"
+		},
+		{
+			"source": "> 文字\n> | `p|q` | 名称 | `p|q` |\n> | -- | -- | :-: |\n> | a | [l](https://a.b) | [l](https://a.b) |\n> # h",
+			"final": "Q\n P {|文字}⏎{|| }{c|p|q}{| | 名称 | }{c|p|q}{| |}⏎{|| -- | -- | :-: |}⏎{|| a | }{@https://a.b|l}{| | }{@https://a.b|l}{| |}\n H1 {|h}"
+		},
+		{
+			"source": "- \\|\n  --\n  a\n  *i | *i | `c` | `c`\n  `p|q`",
+			"final": "I *\n H2 {||}\n P {|a}⏎{|*i | *i | }{c|c}{| | }{c|c}⏎{c|p|q}"
+		},
+		{ "source": "a\n:--\nx y | x y | a | [l](https://a.b)\n", "final": "T 1\n H [s{|a}]\n R [s{|x y}]" },
+		{
+			"source": "- | `p|q` | `p|q` | 名称 |\n  | :-: | :-- | :-: |\n  | x y | x y | **b** |",
+			"final": "I *\n P {|| }{c|p|q}{| | }{c|p|q}{| | 名称 |}⏎{|| :-: | :-- | :-: |}⏎{|| x y | x y | }{b|b}{| |}"
+		},
+		{
+			"source": "\n| 1 | 1 | 1 |\n| :-- | -- | :-: |\n| **b** | **b** | **b** |\n| 中文说明 | **b** | 1 |\n| `c` | *i | [l](https://a.b) |\n",
+			"final": "T 3\n H [s{|1}][-{|1}][c{|1}]\n R [s{b|b}][-{b|b}][c{b|b}]\n R [s{|中文说明}][-{b|b}][c{|1}]\n R [s{c|c}][-{|*i}][c{@https://a.b|l}]"
+		},
+		{ "source": "> > q\n> `c`\n> -\n> ", "final": "Q\n Q\n  P {|q}⏎{c|c}\n I *" },
+		{ "source": "a\n--\n*i\n*i\n`c`\n\nafter", "final": "H2 {|a}\nP {|*i}⏎{|*i}⏎{c|c}\nP {|after}" },
+		{ "source": "- | [l](https://a.b) | a |\n  | - |", "final": "I *\n P {|| }{@https://a.b|l}{| | a |}⏎{|| - |}" },
+		{
+			"source": "\n| 1 | 1 | `c` | 名称 |\n| -- | :-- | --: | :-: |\n|  | 名称 |  | x y |\n",
+			"final": "T 4\n H [-{|1}][s{|1}][e{c|c}][c{|名称}]\n R [-][s{|名称}][e][c{|x y}]"
+		},
+		{
+			"source": "- > q\n  x y\n  :-:\n  `c`\n  1\n  1\n  \n  after",
+			"final": "I *\n Q\n  P {|q}\n  T 1\n   H [c{|x y}]\n   R [c{c|c}]\n   R [c{|1}]\n   R [c{|1}]\n P {|after}"
+		},
+		{
+			"source": "a | [l](https://a.b)\n- | --:\n*i | `c`\n1 | *i\n---",
+			"final": "T 2\n H [-{|a}][e{@https://a.b|l}]\n R [-{|*i}][e{c|c}]\n R [-{|1}][e{|*i}]\nHR"
+		},
+		{
+			"source": "| **b** | 名称 | \\| |\n| -- | --: | - |\n| 名称 | `p|q` | x y |\n",
+			"final": "T 3\n H [-{b|b}][e{|名称}][-{||}]\n R [-{|名称}][e{|`p}][-{|q`}]"
+		},
+		{
+			"source": "> | **b** | 1 | *i | 1 |\n> | :-- | :-: | --- | - |",
+			"final": "Q\n T 4\n  H [s{b|b}][c{|1}][-{|*i}][-{|1}]"
+		},
+		{
+			"source": "**b** | `c` | *i | `c`\n--: | --: | -- | --\n`p|q` | `p|q` | x y | a\n# h",
+			"final": "T 4\n H [e{b|b}][e{c|c}][-{|*i}][-{c|c}]\n R [e{|`p}][e{|q`}][-{|`p}][-{|q`}]\nH1 {|h}"
+		},
+		{
+			"source": "| x y | x y | x y | \\| |\n| -- | :-- | -- | :-- |\n| *i | `c` | 1 | `c` |\n| *i | `c` | `p|q` |  |\n| [l](https://a.b) | 中文说明 | a | x y |\n- li",
+			"final": "T 4\n H [-{|x y}][s{|x y}][-{|x y}][s{||}]\n R [-{|*i}][s{c|c}][-{|1}][s{c|c}]\n R [-{|*i}][s{c|c}][-{|`p}][s{|q`}]\n R [-{@https://a.b|l}][s{|中文说明}][-{|a}][s{|x y}]\nI *\n P {|li}"
+		},
+		{
+			"source": "> q\n| 中文说明 | 中文说明 | **b** | **b** |\n| --- | --- | --: | --- |\n| *i | 1 | `c` | 1 |\n|  |  | `p|q` | x y |\n# h",
+			"final": "Q\n P {|q}\n T 4\n  H [-{|中文说明}][-{|中文说明}][e{b|b}][-{b|b}]\n  R [-{|*i}][-{|1}][e{c|c}][-{|1}]\n  R [-][-][e{|`p}][-{|q`}]\nH1 {|h}"
+		},
+		{
+			"source": "| **b** |\n| :-: |\n| 1 |\n| `p|q` |\n|  |",
+			"final": "T 1\n H [c{b|b}]\n R [c{|1}]\n R [c{|`p}]\n R [c]"
+		},
+		{ "source": "文字\n1 | *i\n:-- | :-:\n", "final": "P {|文字}\nT 2\n H [s{|1}][c{|*i}]" },
+		{
+			"source": "> | *i | *i |  | `p|q` |\n> | - | --: | :-- | --- |\n> | *i | 名称 |  | 名称 |\n> | [l](https://a.b) | x y | [l](https://a.b) | x y |",
+			"final": "Q\n P {|| *i | *i |  | }{c|p|q}{| |}⏎{|| - | --: | :-- | --- |}⏎{|| *i | 名称 |  | 名称 |}⏎{|| }{@https://a.b|l}{| | x y | }{@https://a.b|l}{| | x y |}"
+		},
+		{
+			"source": "- x\n|  | `p|q` | `p|q` |  |\n| :-- | -- | --: | --- |\n# h",
+			"final": "I *\n P {|x}⏎{||  | }{c|p|q}{| | }{c|p|q}{| |  |}⏎{|| :-- | -- | --: | --- |}\nH1 {|h}"
+		},
+		{
+			"source": "- x\n[l](https://a.b)\n-\n中文说明\n**b**\n中文说明\n---",
+			"final": "I *\n P {|x}⏎{@https://a.b|l}\nI *\nH2 {|中文说明}⏎{b|b}⏎{|中文说明}"
+		},
+		{
+			"source": "> # h\n> | 1 | `c` | `c` |\n> | --- | :-- | :-- |\n> # h",
+			"final": "Q\n H1 {|h}\n T 3\n  H [-{|1}][s{c|c}][s{c|c}]\n H1 {|h}"
+		},
+		{
+			"source": "[l](https://a.b)\n-\n1\n*i\n`c`\n> q",
+			"final": "H2 {@https://a.b|l}\nP {|1}⏎{|*i}⏎{c|c}\nQ\n P {|q}"
+		},
+		{ "source": "| 名称 | x y |\n| --- |\n", "final": "P {|| 名称 | x y |}⏎{|| --- |}" },
+		{ "source": "x y\n--\n\\|\n1\n1\n---", "final": "H2 {|x y}\nH2 {||}⏎{|1}⏎{|1}" },
+		{
+			"source": "|  |  | a |\n| --: | --- | :-: |\n| x y | x y | x y |\n| 中文说明 | \\| | \\| |\n| 1 | 1 | 1 |\n\nafter",
+			"final": "T 3\n H [e][-][c{|a}]\n R [e{|x y}][-{|x y}][c{|x y}]\n R [e{|中文说明}][-{||}][c{||}]\n R [e{|1}][-{|1}][c{|1}]\nP {|after}"
+		},
+		{ "source": "- x\n| 名称 | x y | x y |\n| - |", "final": "I *\n P {|x}⏎{|| 名称 | x y | x y |}⏎{|| - |}" },
+		{ "source": "> x y\n> ---\n> # h", "final": "Q\n H2 {|x y}\n H1 {|h}" },
+		{ "source": "中文说明\n--\n*i\n1", "final": "H2 {|中文说明}\nP {|*i}⏎{|1}" },
+		{
+			"source": "[l](https://a.b) | [l](https://a.b)\n--: | ---",
+			"final": "T 2\n H [e{@https://a.b|l}][-{@https://a.b|l}]"
+		},
+		{ "source": "`c`\n---\n`p|q`\n名称", "final": "H2 {c|c}\nP {c|p|q}⏎{|名称}" },
+		{
+			"source": "- | x y | x y |\n  | :-: | --: | --- | --- |\n  \n  after",
+			"final": "I *\n P {|| x y | x y |}⏎{|| :-: | --: | --- | --- |}\n P {|after}"
+		},
+		{
+			"source": "- | `p|q` | a |\n  | :-- | :-: |\n  | \\| | 1 |\n  | `p|q` | `p|q` |\n  | a | [l](https://a.b) |",
+			"final": "I *\n P {|| }{c|p|q}{| | a |}⏎{|| :-- | :-: |}⏎{|| | | 1 |}⏎{|| }{c|p|q}{| | }{c|p|q}{| |}⏎{|| a | }{@https://a.b|l}{| |}"
+		},
+		{ "source": "- | *i | a | 1 | x y |\n  | --: |\n  ", "final": "I *\n P {|| *i | a | 1 | x y |}⏎{|| --: |}" },
+		{ "source": "# h\n中文说明\n--\n名称\n1\n名称", "final": "H1 {|h}\nH2 {|中文说明}\nP {|名称}⏎{|1}⏎{|名称}" },
+		{ "source": "> - x\n> a\n> -\n> ", "final": "Q\n I *\n  P {|x}⏎{|a}\n I *" },
+		{
+			"source": "[l](https://a.b)\n:-:\na\n`c`\n1\n---",
+			"final": "T 1\n H [c{@https://a.b|l}]\n R [c{|a}]\n R [c{c|c}]\n R [c{|1}]\nHR"
+		},
+		{ "source": "> q\n|  | x y |\n| --: |\n", "final": "Q\n P {|q}⏎{||  | x y |}⏎{|| --: |}" },
+		{ "source": "- a\n  --:\n  ", "final": "I *\n T 1\n  H [e{|a}]" },
+		{ "source": "> 中文说明\n> :-:\n> \\|\n> ---", "final": "Q\n T 1\n  H [c{|中文说明}]\n  R [c{||}]\n HR" },
+		{ "source": "> > q\n> | 名称 | a |\n> | --: |\n> ", "final": "Q\n Q\n  P {|q}⏎{|| 名称 | a |}⏎{|| --: |}" },
+		{
+			"source": "- # h\n  | 1 | *i | `c` | *i |\n  | -- | :-: | :-- | - |\n  | 1 | `c` | `c` | *i |\n  | *i | 名称 | [l](https://a.b) | a |\n  ",
+			"final": "I *\n H1 {|h}\n T 4\n  H [-{|1}][c{|*i}][s{c|c}][-{|*i}]\n  R [-{|1}][c{c|c}][s{c|c}][-{|*i}]\n  R [-{|*i}][c{|名称}][s{@https://a.b|l}][-{|a}]"
+		},
+		{
+			"source": "> [l](https://a.b) | [l](https://a.b) | `c` | *i\n> --- | --: | :-- | --\n> `p|q` |  | `p|q` | ",
+			"final": "Q\n T 4\n  H [-{@https://a.b|l}][e{@https://a.b|l}][s{c|c}][-{|*i}]\n  R [-{|`p}][e{|q`}][s][-{|`p}]"
+		},
+		{ "source": "| *i |\n| :-- |\n|  |\nafter", "final": "T 1\n H [s{|*i}]\n R [s]\n R [s{|after}]" },
+		{
+			"source": "- | \\| | 中文说明 | \\| | **b** |\n  | :-- | -- | -- | --- |\n  ---",
+			"final": "I *\n T 4\n  H [s{||}][-{|中文说明}][-{||}][-{b|b}]\n HR"
+		},
+		{ "source": "|  | 名称 |\n| :-- | -- |\n|  | 名称 |", "final": "T 2\n H [s][-{|名称}]\n R [s][-{|名称}]" },
+		{ "source": "|  | 名称 |\n| --: |", "final": "P {||  | 名称 |}⏎{|| --: |}" },
+		{
+			"source": "| \\| | **b** | \\| | \\| |\n| - | --- | --: | --- |\n| `c` | 1 | `c` | `p|q` |\n| 名称 |  | x y | [l](https://a.b) |\n# h",
+			"final": "T 4\n H [-{||}][-{b|b}][e{||}][-{||}]\n R [-{c|c}][-{|1}][e{c|c}][-{|`p}]\n R [-{|名称}][-][e{|x y}][-{@https://a.b|l}]\nH1 {|h}"
+		},
+		{
+			"source": "> 文字\n> | `c` | 1 |\n> | :-- | -- |\n> | `p|q` | 名称 |",
+			"final": "Q\n P {|文字}\n T 2\n  H [s{c|c}][-{|1}]\n  R [s{|`p}][-{|q`}]"
+		},
+		{ "source": "> \n> \\|\n> --\n> `c`\n> 1", "final": "Q\n H2 {||}\n P {c|c}⏎{|1}" },
+		{
+			"source": "# h\n**b**\n:-:\n中文说明\n**b**\n**b**\n---",
+			"final": "H1 {|h}\nT 1\n H [c{b|b}]\n R [c{|中文说明}]\n R [c{b|b}]\n R [c{b|b}]\nHR"
+		},
+		{
+			"source": "| `c` | 名称 | 名称 |\n| --: | - | --- |\n- li",
+			"final": "T 3\n H [e{c|c}][-{|名称}][-{|名称}]\nI *\n P {|li}"
+		},
+		{
+			"source": "> | **b** | *i | `c` | *i |\n> | - | :-: | -- | --: |\n> ```\n> x\n> ```",
+			"final": "Q\n T 4\n  H [-{b|b}][c{|*i}][-{c|c}][e{|*i}]\n C |x"
+		},
+		{
+			"source": "文字\n| **b** | 1 | 1 | 1 |\n| :-: | -- | :-: | --- |\n# h",
+			"final": "P {|文字}\nT 4\n H [c{b|b}][-{|1}][c{|1}][-{|1}]\nH1 {|h}"
+		},
+		{
+			"source": "| x y | a | [l](https://a.b) | a |\n| - | --- | -- | :-: |\n| *i | 1 | `c` |  |\n| a | `c` | `c` | 1 |\n| 名称 | `p|q` | [l](https://a.b) | 1 |\n\nafter",
+			"final": "T 4\n H [-{|x y}][-{|a}][-{@https://a.b|l}][c{|a}]\n R [-{|*i}][-{|1}][-{c|c}][c]\n R [-{|a}][-{c|c}][-{c|c}][c{|1}]\n R [-{|名称}][-{|`p}][-{|q`}][c{@https://a.b|l}]\nP {|after}"
+		},
+		{ "source": "> q\n| `c` | a |\n| --- | - |", "final": "Q\n P {|q}\n T 2\n  H [-{c|c}][-{|a}]" },
+		{
+			"source": "> | *i | `c` | 1 | *i |\n> | --: | --- | --- | --: |\n> | 1 | 名称 | `p|q` |  |\n> |  | 名称 |  | x y |\n> # h",
+			"final": "Q\n T 4\n  H [e{|*i}][-{c|c}][-{|1}][e{|*i}]\n  R [e{|1}][-{|名称}][-{|`p}][e{|q`}]\n  R [e][-{|名称}][-][e{|x y}]\n H1 {|h}"
+		},
+		{ "source": "> \\|\n> --:\n> # h", "final": "Q\n T 1\n  H [e{||}]\n H1 {|h}" },
+		{ "source": "- | `c` |\n  | --- |\n  ```\n  x\n  ```", "final": "I *\n T 1\n  H [-{c|c}]\n C |x" },
+		{
+			"source": "| **b** | \\| | 中文说明 | \\| |\n| --: | --: | - | --: |\n| 1 | *i | 1 | 1 |\n| `c` | 名称 | 名称 | `p|q` |",
+			"final": "T 4\n H [e{b|b}][e{||}][-{|中文说明}][e{||}]\n R [e{|1}][e{|*i}][-{|1}][e{|1}]\n R [e{c|c}][e{|名称}][-{|名称}][e{|`p}]"
+		},
+		{
+			"source": "| [l](https://a.b) |\n| :-: |\n| [l](https://a.b) | a |\n| `p|q` |",
+			"final": "T 1\n H [c{@https://a.b|l}]\n R [c{@https://a.b|l}]\n R [c{|`p}]"
+		},
+		{
+			"source": "| 中文说明 | **b** | **b** | 中文说明 |\n| --: | --- | --: | - |\n| *i | `c` | 1 | 1 |\n| 名称 | 名称 | `p|q` | a |\n# h",
+			"final": "T 4\n H [e{|中文说明}][-{b|b}][e{b|b}][-{|中文说明}]\n R [e{|*i}][-{c|c}][e{|1}][-{|1}]\n R [e{|名称}][-{|名称}][e{|`p}][-{|q`}]\nH1 {|h}"
+		},
+		{
+			"source": "| **b** | **b** | **b** | 中文说明 |\n| :-: | -- | :-- | - |\n|  |  | 名称 | 名称 |\n|  | 名称 | x y | 1 |\n",
+			"final": "T 4\n H [c{b|b}][-{b|b}][s{b|b}][-{|中文说明}]\n R [c][-][s{|名称}][-{|名称}]\n R [c][-{|名称}][s{|x y}][-{|1}]"
+		},
+		{
+			"source": "| 1 |  | 名称 | `p|q` |\n| -- | :-: | - | --- |\n# h",
+			"final": "P {|| 1 |  | 名称 | }{c|p|q}{| |}⏎{|| -- | :-: | - | --- |}\nH1 {|h}"
+		},
+		{
+			"source": "| \\| | 中文说明 | \\| | `c` |\n| - | --: | --- | - |\n| 名称 |  |  | a |\n| x y | [l](https://a.b) |\n",
+			"final": "T 4\n H [-{||}][e{|中文说明}][-{||}][-{c|c}]\n R [-{|名称}][e][-][-{|a}]\n R [-{|x y}][e{@https://a.b|l}][-][-]"
+		},
+		{ "source": "# h\n\\|\n-\n[l](https://a.b)\n# h", "final": "H1 {|h}\nH2 {||}\nP {@https://a.b|l}\nH1 {|h}" },
+		{
+			"source": "| `p|q` | 名称 | a | x y |\n| - |\n| \\| | \\| | 1 | `c` |\n| `c` | `c` | `c` | *i |\n| *i | `c` |  | 中文说明 |",
+			"final": "P {|| }{c|p|q}{| | 名称 | a | x y |}⏎{|| - |}⏎{|| | | | | 1 | }{c|c}{| |}⏎{|| }{c|c}{| | }{c|c}{| | }{c|c}{| | *i |}⏎{|| *i | }{c|c}{| |  | 中文说明 |}"
+		},
+		{ "source": "- # h\n  中文说明 | 名称\n  -", "final": "I *\n H1 {|h}\n H2 {|中文说明 | 名称}" },
+		{
+			"source": "- | **b** | 中文说明 | **b** | 中文说明 |\n  | - | --- | --- | --: |\n  | *i | *i | `p|q` | \\| |\n  | 名称 | 名称 | 名称 | 名称 |",
+			"final": "I *\n T 4\n  H [-{b|b}][-{|中文说明}][-{b|b}][e{|中文说明}]\n  R [-{|*i}][-{|*i}][-{|`p}][e{|q`}]\n  R [-{|名称}][-{|名称}][-{|名称}][e{|名称}]"
+		},
+		{
+			"source": "| 名称 | a |\n| - | :-: |\n| `p|q` | a |\n# h",
+			"final": "T 2\n H [-{|名称}][c{|a}]\n R [-{|`p}][c{|q`}]\nH1 {|h}"
+		},
+		{
+			"source": "**b**\n:-:\n1\n\na | x y | a | \n# h",
+			"final": "T 1\n H [c{b|b}]\n R [c{|1}]\nP {|a | x y | a |}\nH1 {|h}"
+		},
+		{ "source": "| 中文说明 |\n| - |\n", "final": "T 1\n H [-{|中文说明}]" },
+		{ "source": "> `c`\n> -\n> 1\n> `c`\n> ---", "final": "Q\n H2 {c|c}\n H2 {|1}⏎{c|c}" },
+		{
+			"source": "| 中文说明 | \\| |\n| :-: | -- |\n| `c` | *i |\n| 1 | `c` |\n\nafter",
+			"final": "T 2\n H [c{|中文说明}][-{||}]\n R [c{c|c}][-{|*i}]\n R [c{|1}][-{c|c}]\nP {|after}"
+		},
+		{
+			"source": "> \n> | `c` | *i | `p|q` |\n> | -- | --: | --: |\n> ```\n> x\n> ```",
+			"final": "Q\n P {|| }{c|c}{| | *i | }{c|p|q}{| |}⏎{|| -- | --: | --: |}\n C |x"
+		},
+		{
+			"source": "| [l](https://a.b) | [l](https://a.b) | 中文说明 |\n| :-: | :-: | --- |\n| a | *i | a |\n",
+			"final": "T 3\n H [c{@https://a.b|l}][c{@https://a.b|l}][-{|中文说明}]\n R [c{|a}][c{|*i}][-{|a}]"
+		},
+		{
+			"source": "- > q\n  | *i | `c` | 名称 |  |\n  | :-- | - | --- | - |\n  ```\n  x\n  ```",
+			"final": "I *\n Q\n  P {|q}\n  T 4\n   H [s{|*i}][-{c|c}][-{|名称}][-]\n C |x"
+		},
+		{
+			"source": "| *i | `c` | 1 | *i |\n| - | -- | -- | -- |\n---",
+			"final": "T 4\n H [-{|*i}][-{c|c}][-{|1}][-{|*i}]\nHR"
+		},
+		{
+			"source": "| a | x y |\n| :-: | :-: |\n| 中文说明 | **b** |\n| 中文说明 | 中文说明 |\n| **b** | 中文说明 |",
+			"final": "T 2\n H [c{|a}][c{|x y}]\n R [c{|中文说明}][c{b|b}]\n R [c{|中文说明}][c{|中文说明}]\n R [c{b|b}][c{|中文说明}]"
+		},
+		{
+			"source": "- x\n| *i | `c` | `c` |\n| :-: | -- | -- |\n```\nx\n```",
+			"final": "I *\n P {|x}\n T 3\n  H [c{|*i}][-{c|c}][-{c|c}]\nC |x"
+		},
+		{
+			"source": "| 中文说明 | **b** | \\| | **b** |\n| --- | --- | -- | :-- |\n| [l](https://a.b) | a | \\| | **b** |",
+			"final": "T 4\n H [-{|中文说明}][-{b|b}][-{||}][s{b|b}]\n R [-{@https://a.b|l}][-{|a}][-{||}][s{b|b}]"
+		},
+		{
+			"source": "- x\n| [l](https://a.b) | x y | 1 |\n| --- |\n",
+			"final": "I *\n P {|x}⏎{|| }{@https://a.b|l}{| | x y | 1 |}⏎{|| --- |}"
+		},
+		{
+			"source": "| x y | **b** | \\| | \\| |\n| :-- | :-- | :-: | :-: |\n| `c` | 1 | 1 | `c` |\n| 1 | *i | 1 | 1 |",
+			"final": "T 4\n H [s{|x y}][s{b|b}][c{||}][c{||}]\n R [s{c|c}][s{|1}][c{|1}][c{c|c}]\n R [s{|1}][s{|*i}][c{|1}][c{|1}]"
+		},
+		{
+			"source": "- x\n| **b** | \\| |\n| :-- | :-: |\n| *i | `p|q` |\n|  | 名称 |",
+			"final": "I *\n P {|x}\n T 2\n  H [s{b|b}][c{||}]\n  R [s{|*i}][c{|`p}]\n  R [s][c{|名称}]"
+		},
+		{
+			"source": "> 文字\n> | [l](https://a.b) | x y |\n> | --: |\n> | 中文说明 | `c` |\n> | `c` | 1 |\n> | `p|q` | `p|q` |",
+			"final": "Q\n P {|文字}⏎{|| }{@https://a.b|l}{| | x y |}⏎{|| --: |}⏎{|| 中文说明 | }{c|c}{| |}⏎{|| }{c|c}{| | 1 |}⏎{|| }{c|p|q}{| | }{c|p|q}{| |}"
+		},
+		{
+			"source": "# h\n| x y | a |\n| - | :-: |\n| 中文说明 | **b** |\n| \\| | 中文说明 |\n| \\| | 中文说明 |",
+			"final": "H1 {|h}\nT 2\n H [-{|x y}][c{|a}]\n R [-{|中文说明}][c{b|b}]\n R [-{||}][c{|中文说明}]\n R [-{||}][c{|中文说明}]"
+		},
+		{
+			"source": "- | `c` | `c` | 1 |\n  | - | :-: | -- |\n  # h",
+			"final": "I *\n T 3\n  H [-{c|c}][c{c|c}][-{|1}]\n H1 {|h}"
+		},
+		{ "source": "| a | a |\n| --: |\n", "final": "P {|| a | a |}⏎{|| --: |}" },
+		{ "source": "1\n-\n", "final": "H2 {|1}" },
+		{
+			"source": "> \n> | `p|q` |  |\n> | --- | --: |\n> | `p|q` |  |",
+			"final": "Q\n P {|| }{c|p|q}{| |  |}⏎{|| --- | --: |}⏎{|| }{c|p|q}{| |  |}"
+		},
+		{ "source": "- |  | 名称 |\n  | - | --: |\n  ", "final": "I *\n T 2\n  H [-][e{|名称}]" },
+		{
+			"source": "> - x\n> | *i | `c` | 1 | `c` |\n> | --: | --- | -- | :-: |\n> | 1 |  |  | 名称 |\n> | 名称 | a | x y | x y |",
+			"final": "Q\n I *\n  P {|x}\n  T 4\n   H [e{|*i}][-{c|c}][-{|1}][c{c|c}]\n   R [e{|1}][-][-][c{|名称}]\n   R [e{|名称}][-{|a}][-{|x y}][c{|x y}]"
+		},
+		{
+			"source": "> x y | 中文说明\n> :-: | :-:\n> 中文说明 | *i\n> *i | *i\n> *i | *i",
+			"final": "Q\n T 2\n  H [c{|x y}][c{|中文说明}]\n  R [c{|中文说明}][c{|*i}]\n  R [c{|*i}][c{|*i}]\n  R [c{|*i}][c{|*i}]"
+		},
+		{
+			"source": "> q\n[l](https://a.b)\n:--\n`c`\n1\n*i\n\nafter",
+			"final": "Q\n P {|q}\n T 1\n  H [s{@https://a.b|l}]\n  R [s{c|c}]\n  R [s{|1}]\n  R [s{|*i}]\nP {|after}"
+		},
+		{
+			"source": "- - x\n  | 1 | *i | 1 |\n  | -- | :-- | -- |\n  | [l](https://a.b) | [l](https://a.b) | x y |\n  # h",
+			"final": "I *\n I *\n  P {|x}\n  T 3\n   H [-{|1}][s{|*i}][-{|1}]\n   R [-{@https://a.b|l}][s{@https://a.b|l}][-{|x y}]\n H1 {|h}"
+		},
+		{
+			"source": "- | \\| | **b** | `c` | `c` |\n  | :-- | --- | --: | - |\n  ",
+			"final": "I *\n T 4\n  H [s{||}][-{b|b}][e{c|c}][-{c|c}]"
+		},
+		{ "source": "[l](https://a.b)\n---\n", "final": "H2 {@https://a.b|l}" },
+		{
+			"source": "- > q\n  | a | a | [l](https://a.b) | 中文说明 |\n  | --- | --: | - | --: |\n  | *i | *i | *i | 1 |\n  | 1 | 1 | 1 | `p|q` |",
+			"final": "I *\n Q\n  P {|q}\n  T 4\n   H [-{|a}][e{|a}][-{@https://a.b|l}][e{|中文说明}]\n   R [-{|*i}][e{|*i}][-{|*i}][e{|1}]\n   R [-{|1}][e{|1}][-{|1}][e{|`p}]"
+		},
+		{
+			"source": "> q\n|  | [l](https://a.b) |\n| - | --: |",
+			"final": "Q\n P {|q}\n T 2\n  H [-][e{@https://a.b|l}]"
+		},
+		{
+			"source": "文字\n| **b** | **b** | 中文说明 | 中文说明 |\n| - | --: | --: | --: |\n| [l](https://a.b) | x y | x y | \\| |\n| \\| | 1 | [l](https://a.b) | x y |\n",
+			"final": "P {|文字}\nT 4\n H [-{b|b}][e{b|b}][e{|中文说明}][e{|中文说明}]\n R [-{@https://a.b|l}][e{|x y}][e{|x y}][e{||}]\n R [-{||}][e{|1}][e{@https://a.b|l}][e{|x y}]"
+		},
+		{
+			"source": "> q\n|  | `p|q` | a | [l](https://a.b) |\n| :-: | --: | - | --: |\n```\nx\n```",
+			"final": "Q\n P {|q}⏎{||  | }{c|p|q}{| | a | }{@https://a.b|l}{| |}⏎{|| :-: | --: | - | --: |}\nC |x"
+		},
+		{
+			"source": "> | `c` | 1 | `c` | 1 |\n> | --- | --: | --- | - |\n> | `p|q` | 名称 | x y | *i |\n> | [l](https://a.b) | 中文说明 | 中文说明 |\n> ---",
+			"final": "Q\n T 4\n  H [-{c|c}][e{|1}][-{c|c}][-{|1}]\n  R [-{|`p}][e{|q`}][-{|名称}][-{|x y}]\n  R [-{@https://a.b|l}][e{|中文说明}][-{|中文说明}][-]\n HR"
+		},
+		{
+			"source": "- x\n| [l](https://a.b) | `c` |\n| --- |\n| \\| | \\| |\n| **b** | **b** |\n| 中文说明 | 中文说明 |\n",
+			"final": "I *\n P {|x}⏎{|| }{@https://a.b|l}{| | }{c|c}{| |}⏎{|| --- |}⏎{|| | | | |}⏎{|| }{b|b}{| | }{b|b}{| |}⏎{|| 中文说明 | 中文说明 |}"
+		},
+		{
+			"source": "- | 1 | `c` | `c` | `c` |\n  | --- | - | --: | --- |\n  |  | a | a | **b** |\n  | [l](https://a.b) | a | [l](https://a.b) | a |\n  - li",
+			"final": "I *\n T 4\n  H [-{|1}][-{c|c}][e{c|c}][-{c|c}]\n  R [-][-{|a}][e{|a}][-{b|b}]\n  R [-{@https://a.b|l}][-{|a}][e{@https://a.b|l}][-{|a}]\n I *\n  P {|li}"
+		},
+		{
+			"source": "| \\| | **b** | **b** | *i |\n| - | --- | - | - |\n| `p|q` | [l](https://a.b) | a | a |\n| 中文说明 | **b** |",
+			"final": "T 4\n H [-{||}][-{b|b}][-{b|b}][-{|*i}]\n R [-{|`p}][-{|q`}][-{@https://a.b|l}][-{|a}]\n R [-{|中文说明}][-{b|b}][-][-]"
+		},
+		{
+			"source": "- | **b** | 1 | `c` | `c` |\n  | --: | - | --: | --- |\n  | `c` | *i | `c` | `c` |\n  | *i | `c` | *i | `c` |\n  \n  after",
+			"final": "I *\n T 4\n  H [e{b|b}][-{|1}][e{c|c}][-{c|c}]\n  R [e{c|c}][-{|*i}][e{c|c}][-{c|c}]\n  R [e{|*i}][-{c|c}][e{|*i}][-{c|c}]\n P {|after}"
+		},
+		{
+			"source": "> q\n| x y | [l](https://a.b) |\n| --- |",
+			"final": "Q\n P {|q}⏎{|| x y | }{@https://a.b|l}{| |}⏎{|| --- |}"
+		},
+		{
+			"source": "| 1 | `p|q` | 名称 |\n| :-- | -- | -- |\n| a | [l](https://a.b) | a | a |",
+			"final": "P {|| 1 | }{c|p|q}{| | 名称 |}⏎{|| :-- | -- | -- |}⏎{|| a | }{@https://a.b|l}{| | a | a |}"
+		},
+		{
+			"source": "> \n> [l](https://a.b)\n> :-: | :-: | :-: | --\n> 1\n> 1\n> \n> after",
+			"final": "Q\n P {@https://a.b|l}⏎{|:-: | :-: | :-: | --}⏎{|1}⏎{|1}\n P {|after}"
+		},
+		{
+			"source": "|  | [l](https://a.b) | [l](https://a.b) |\n| :-: | :-: | --: |\n|  |  | `p|q` |\n| a | x y | a | x y |\n",
+			"final": "T 3\n H [c][c{@https://a.b|l}][e{@https://a.b|l}]\n R [c][c][e{|`p}]\n R [c{|a}][c{|x y}][e{|a}]"
+		},
+		{
+			"source": "| \\| | **b** | \\| | `c` |\n| --: | --: | --: | -- |\n| x y | [l](https://a.b) | a | x y |\n```\nx\n```",
+			"final": "T 4\n H [e{||}][e{b|b}][e{||}][-{c|c}]\n R [e{|x y}][e{@https://a.b|l}][e{|a}][-{|x y}]\nC |x"
+		},
+		{
+			"source": "# h\n| 中文说明 | \\| | \\| | **b** |\n| -- | -- | -- | :-: |\n| `p|q` | x y | x y | a |\n| 中文说明 | 中文说明 | 1 | `c` |\n---",
+			"final": "H1 {|h}\nT 4\n H [-{|中文说明}][-{||}][-{||}][c{b|b}]\n R [-{|`p}][-{|q`}][-{|x y}][c{|x y}]\n R [-{|中文说明}][-{|中文说明}][-{|1}][c{c|c}]\nHR"
+		},
+		{
+			"source": "文字\n| *i | *i | `c` |\n| --- | --- | --: |\n| `c` | *i | 名称 |\n| `p|q` | a | 1 |\n",
+			"final": "P {|文字}\nT 3\n H [-{|*i}][-{|*i}][e{c|c}]\n R [-{c|c}][-{|*i}][e{|名称}]\n R [-{|`p}][-{|q`}][e{|a}]"
+		},
+		{
+			"source": "- | \\| |\n  | --: |\n  | \\| |\n  | **b** |\n  | **b** |\n  ",
+			"final": "I *\n T 1\n  H [e{||}]\n  R [e{||}]\n  R [e{b|b}]\n  R [e{b|b}]"
+		},
+		{ "source": "a\n--:\n", "final": "T 1\n H [e{|a}]" },
+		{
+			"source": "- a\n  :--\n  *i\n  `c`\n  *i\n  \n  after",
+			"final": "I *\n T 1\n  H [s{|a}]\n  R [s{|*i}]\n  R [s{c|c}]\n  R [s{|*i}]\n P {|after}"
+		},
+		{
+			"source": "| 名称 | `p|q` |\n| -- | --- |\n# h",
+			"final": "P {|| 名称 | }{c|p|q}{| |}⏎{|| -- | --- |}\nH1 {|h}"
+		},
+		{ "source": "> > q\n> a\n> ---\n> `c`\n> 名称\n> ", "final": "Q\n Q\n  P {|q}⏎{|a}\n HR\n P {c|c}⏎{|名称}" },
+		{ "source": "- x\na\n--:\n", "final": "I *\n P {|x}\n T 1\n  H [e{|a}]" },
+		{
+			"source": "- | **b** | 中文说明 | 中文说明 | **b** |\n  | - | --: | --: | --: |\n  | 1 |  | `p|q` | 名称 |\n  | 名称 | 名称 | x y | [l](https://a.b) |\n  ```\n  x\n  ```",
+			"final": "I *\n T 4\n  H [-{b|b}][e{|中文说明}][e{|中文说明}][e{b|b}]\n  R [-{|1}][e][e{|`p}][e{|q`}]\n  R [-{|名称}][e{|名称}][e{|x y}][e{@https://a.b|l}]\n C |x"
+		},
+		{ "source": "- \\|\n  -\n  # h", "final": "I *\n H2 {||}\n H1 {|h}" },
+		{
+			"source": "> \n> [l](https://a.b)\n> --\n> \\|\n> 1\n> `c`\n> > q",
+			"final": "Q\n H2 {@https://a.b|l}\n P {||}⏎{|1}⏎{c|c}\n Q\n  P {|q}"
+		},
+		{ "source": "> | 名称 | 名称 |\n> | :-: | --- |", "final": "Q\n T 2\n  H [c{|名称}][-{|名称}]" },
+		{
+			"source": "| \\| | \\| | **b** | `c` |\n| --- | - | -- | -- |\n|  | 名称 | x y | [l](https://a.b) |\n# h",
+			"final": "T 4\n H [-{||}][-{||}][-{b|b}][-{c|c}]\n R [-][-{|名称}][-{|x y}][-{@https://a.b|l}]\nH1 {|h}"
+		},
+		{ "source": "a\n-\n\\|\n*i\n*i\n---", "final": "H2 {|a}\nH2 {||}⏎{|*i}⏎{|*i}" },
+		{
+			"source": "- | `p|q` | \\| | **b** |\n  | --- | :-: | :-- |\n  | 名称 | a | [l](https://a.b) |\n  ",
+			"final": "I *\n P {|| }{c|p|q}{| | | | }{b|b}{| |}⏎{|| --- | :-: | :-- |}⏎{|| 名称 | a | }{@https://a.b|l}{| |}"
+		},
+		{
+			"source": "> | \\| |\n> | :-- |\n> | 中文说明 |\n> | 1 |\n> | `c` |\n> ---",
+			"final": "Q\n T 1\n  H [s{||}]\n  R [s{|中文说明}]\n  R [s{|1}]\n  R [s{c|c}]\n HR"
+		},
+		{
+			"source": "# h\n| `p|q` | [l](https://a.b) | a |\n| --: |\n",
+			"final": "H1 {|h}\nP {|| }{c|p|q}{| | }{@https://a.b|l}{| | a |}⏎{|| --: |}"
+		},
+		{ "source": "> - x\n> x y\n> --\n> 1\n> > q", "final": "Q\n I *\n  P {|x}⏎{|x y}⏎{|--}⏎{|1}\n Q\n  P {|q}" },
+		{
+			"source": "- |  | `p|q` |\n  | --- | --- |\n  | 中文说明 | \\| |\n  | `c` | 1 |\n  | `p|q` | `p|q` |",
+			"final": "I *\n P {||  | }{c|p|q}{| |}⏎{|| --- | --- |}⏎{|| 中文说明 | | |}⏎{|| }{c|c}{| | 1 |}⏎{|| }{c|p|q}{| | }{c|p|q}{| |}"
+		},
+		{
+			"source": "- \n  | `p|q` |  |\n  | :-: | --- |\n  - li",
+			"final": "I *\n P {|| }{c|p|q}{| |  |}⏎{|| :-: | --- |}\n I *\n  P {|li}"
+		},
+		{
+			"source": "> q\n| \\| | `c` | *i | *i |\n| - | - | --- | -- |\n| `p|q` | a | `c` | x y |\n",
+			"final": "Q\n P {|q}\n T 4\n  H [-{||}][-{c|c}][-{|*i}][-{|*i}]\n  R [-{|`p}][-{|q`}][-{|a}][-{c|c}]"
+		},
+		{ "source": "\\|\n:-:\n1\n1\na\n", "final": "T 1\n H [c{||}]\n R [c{|1}]\n R [c{|1}]\n R [c{|a}]" },
+		{
+			"source": "> | 中文说明 | a | [l](https://a.b) | \\| |\n> | :-- | - | --- | --- |\n> | 1 | *i | 1 | 名称 |\n> | [l](https://a.b) | [l](https://a.b) | [l](https://a.b) | x y |",
+			"final": "Q\n T 4\n  H [s{|中文说明}][-{|a}][-{@https://a.b|l}][-{||}]\n  R [s{|1}][-{|*i}][-{|1}][-{|名称}]\n  R [s{@https://a.b|l}][-{@https://a.b|l}][-{@https://a.b|l}][-{|x y}]"
+		},
+		{
+			"source": "- |  | `p|q` | 名称 | a |\n  | --: |",
+			"final": "I *\n P {||  | }{c|p|q}{| | 名称 | a |}⏎{|| --: |}"
+		}
+	],
+	"streams": [
+		{
+			"source": "x **bold",
+			"writing": [
+				[1, "P {|x}"],
+				[5, "P {|x }{b|b}"],
+				[6, "P {|x }{b|bo}"],
+				[7, "P {|x }{b|bol}"],
+				[8, "P {|x }{b|bold}"]
+			]
+		},
+		{ "source": "x *it", "writing": [[1, "P {|x}"], [4, "P {|x }{i|i}"], [5, "P {|x }{i|it}"]] },
+		{
+			"source": "a `code` b `` a`b `` c",
+			"writing": [
+				[1, "P {|a}"],
+				[4, "P {|a }{c|c}"],
+				[5, "P {|a }{c|co}"],
+				[6, "P {|a }{c|cod}"],
+				[7, "P {|a }{c|code}"],
+				[10, "P {|a }{c|code}{| b}"],
+				[15, "P {|a }{c|code}{| b }{c| a}"],
+				[17, "P {|a }{c|code}{| b }{c| a`b}"],
+				[20, "P {|a }{c|code}{| b }{c|a`b}"],
+				[22, "P {|a }{c|code}{| b }{c|a`b}{| c}"]
+			]
+		},
+		{
+			"source": "`unclosed code",
+			"writing": [
+				[2, "P {c|u}"],
+				[3, "P {c|un}"],
+				[4, "P {c|unc}"],
+				[5, "P {c|uncl}"],
+				[6, "P {c|unclo}"],
+				[7, "P {c|unclos}"],
+				[8, "P {c|unclose}"],
+				[9, "P {c|unclosed}"],
+				[11, "P {c|unclosed c}"],
+				[12, "P {c|unclosed co}"],
+				[13, "P {c|unclosed cod}"],
+				[14, "P {c|unclosed code}"]
+			]
+		},
+		{
+			"source": "~~gone~~ ~one~",
+			"writing": [
+				[3, "P {s|g}"],
+				[4, "P {s|go}"],
+				[5, "P {s|gon}"],
+				[6, "P {s|gone}"],
+				[11, "P {s|gone}{| ~o}"],
+				[12, "P {s|gone}{| ~on}"],
+				[13, "P {s|gone}{| ~one}"]
+			]
+		},
+		{
+			"source": "重要**重要。**然后",
+			"writing": [
+				[1, "P {|重}"],
+				[2, "P {|重要}"],
+				[5, "P {|重要**重}"],
+				[6, "P {|重要**重要}"],
+				[7, "P {|重要**重要。}"],
+				[10, "P {|重要}{b|重要。}{|然**}"],
+				[11, "P {|重要}{b|重要。}{|然后**}"]
+			]
+		},
+		{
+			"source": "**注意：**请看",
+			"writing": [
+				[3, "P {b|注}"],
+				[4, "P {b|注意}"],
+				[5, "P {b|注意：}"],
+				[8, "P {b|注意：}{|请}"],
+				[9, "P {b|注意：}{|请看}"]
+			]
+		},
+		{
+			"source": "他说**“你好”**然后",
+			"writing": [
+				[1, "P {|他}"],
+				[2, "P {|他说}"],
+				[5, "P {|他说}{b|“}"],
+				[6, "P {|他说}{b|“你}"],
+				[7, "P {|他说}{b|“你好}"],
+				[8, "P {|他说}{b|“你好”}"],
+				[11, "P {|他说}{b|“你好”}{|然}"],
+				[12, "P {|他说}{b|“你好”}{|然后}"]
+			]
+		},
+		{
+			"source": "[text](https://a.b/c \"title\") end",
+			"writing": [
+				[29, "P {@https://a.b/c|text}"],
+				[31, "P {@https://a.b/c|text}{| e}"],
+				[32, "P {@https://a.b/c|text}{| en}"],
+				[33, "P {@https://a.b/c|text}{| end}"]
+			]
+		},
+		{
+			"source": "[a **b** c](https://a.b)",
+			"writing": [[24, "P {@https://a.b|a }{b@https://a.b|b}{@https://a.b| c}"]]
+		},
+		{ "source": "a\nb\nc", "writing": [[1, "P {|a}"], [3, "P {|a}⏎{|b}"], [5, "P {|a}⏎{|b}⏎{|c}"]] },
+		{
+			"source": "# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n####### H7",
+			"writing": [
+				[3, "H1 {|H}"],
+				[4, "H1 {|H1}"],
+				[9, "H1 {|H1}\nH2 {|H}"],
+				[10, "H1 {|H1}\nH2 {|H2}"],
+				[16, "H1 {|H1}\nH2 {|H2}\nH3 {|H}"],
+				[17, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}"],
+				[24, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H}"],
+				[25, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}"],
+				[33, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}\nH5 {|H}"],
+				[34, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}\nH5 {|H5}"],
+				[43, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}\nH5 {|H5}\nH6 {|H}"],
+				[44, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}\nH5 {|H5}\nH6 {|H6}"],
+				[52, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}\nH5 {|H5}\nH6 {|H6}\nP {|#######}"],
+				[54, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}\nH5 {|H5}\nH6 {|H6}\nP {|####### H}"],
+				[55, "H1 {|H1}\nH2 {|H2}\nH3 {|H3}\nH4 {|H4}\nH5 {|H5}\nH6 {|H6}\nP {|####### H7}"]
+			]
+		},
+		{
+			"source": "Title\n===\nbody",
+			"writing": [
+				[1, "P {|T}"],
+				[2, "P {|Ti}"],
+				[3, "P {|Tit}"],
+				[4, "P {|Titl}"],
+				[5, "P {|Title}"],
+				[10, "H1 {|Title}"],
+				[11, "H1 {|Title}\nP {|b}"],
+				[12, "H1 {|Title}\nP {|bo}"],
+				[13, "H1 {|Title}\nP {|bod}"],
+				[14, "H1 {|Title}\nP {|body}"]
+			]
+		},
+		{
+			"source": "Title\n---\nbody",
+			"writing": [
+				[1, "P {|T}"],
+				[2, "P {|Ti}"],
+				[3, "P {|Tit}"],
+				[4, "P {|Titl}"],
+				[5, "P {|Title}"],
+				[10, "H2 {|Title}"],
+				[11, "H2 {|Title}\nP {|b}"],
+				[12, "H2 {|Title}\nP {|bo}"],
+				[13, "H2 {|Title}\nP {|bod}"],
+				[14, "H2 {|Title}\nP {|body}"]
+			]
+		},
+		{
+			"source": "para\n\n---\n\n***\n___",
+			"writing": [
+				[1, "P {|p}"],
+				[2, "P {|pa}"],
+				[3, "P {|par}"],
+				[4, "P {|para}"],
+				[10, "P {|para}\nHR"],
+				[16, "P {|para}\nHR\nHR"]
+			]
+		},
+		{
+			"source": "- a\n- b\n- c",
+			"writing": [
+				[3, "I *\n P {|a}"],
+				[7, "I *\n P {|a}\nI *\n P {|b}"],
+				[11, "I *\n P {|a}\nI *\n P {|b}\nI *\n P {|c}"]
+			]
+		},
+		{
+			"source": "- a\n  - b\n    - c\n- d",
+			"writing": [
+				[3, "I *\n P {|a}"],
+				[9, "I *\n P {|a}\n I *\n  P {|b}"],
+				[17, "I *\n P {|a}\n I *\n  P {|b}\n  I *\n   P {|c}"],
+				[21, "I *\n P {|a}\n I *\n  P {|b}\n  I *\n   P {|c}\nI *\n P {|d}"]
+			]
+		},
+		{
+			"source": "1. a\n2. b\n   - c\n3. d",
+			"writing": [
+				[1, "P {|1}"],
+				[2, ""],
+				[4, "I 1.\n P {|a}"],
+				[6, "I 1.\n P {|a}⏎{|2}"],
+				[7, "I 1.\n P {|a}"],
+				[9, "I 1.\n P {|a}\nI 2.\n P {|b}"],
+				[16, "I 1.\n P {|a}\nI 2.\n P {|b}\n I *\n  P {|c}"],
+				[18, "I 1.\n P {|a}\nI 2.\n P {|b}\n I *\n  P {|c}⏎{|3}"],
+				[19, "I 1.\n P {|a}\nI 2.\n P {|b}\n I *\n  P {|c}"],
+				[21, "I 1.\n P {|a}\nI 2.\n P {|b}\n I *\n  P {|c}\nI 3.\n P {|d}"]
+			]
+		},
+		{
+			"source": "- a\n\n  para\n- b",
+			"writing": [
+				[3, "I *\n P {|a}"],
+				[8, "I *\n P {|a}\n P {|p}"],
+				[9, "I *\n P {|a}\n P {|pa}"],
+				[10, "I *\n P {|a}\n P {|par}"],
+				[11, "I *\n P {|a}\n P {|para}"],
+				[15, "I *\n P {|a}\n P {|para}\nI *\n P {|b}"]
+			]
+		},
+		{
+			"source": "- [ ] todo\n- [x] done\n- [X] done2\n- [] no",
+			"writing": [
+				[7, "I * [ ]\n P {|t}"],
+				[8, "I * [ ]\n P {|to}"],
+				[9, "I * [ ]\n P {|tod}"],
+				[10, "I * [ ]\n P {|todo}"],
+				[18, "I * [ ]\n P {|todo}\nI * [x]\n P {|d}"],
+				[19, "I * [ ]\n P {|todo}\nI * [x]\n P {|do}"],
+				[20, "I * [ ]\n P {|todo}\nI * [x]\n P {|don}"],
+				[21, "I * [ ]\n P {|todo}\nI * [x]\n P {|done}"],
+				[29, "I * [ ]\n P {|todo}\nI * [x]\n P {|done}\nI * [x]\n P {|d}"],
+				[30, "I * [ ]\n P {|todo}\nI * [x]\n P {|done}\nI * [x]\n P {|do}"],
+				[31, "I * [ ]\n P {|todo}\nI * [x]\n P {|done}\nI * [x]\n P {|don}"],
+				[32, "I * [ ]\n P {|todo}\nI * [x]\n P {|done}\nI * [x]\n P {|done}"],
+				[33, "I * [ ]\n P {|todo}\nI * [x]\n P {|done}\nI * [x]\n P {|done2}"],
+				[40, "I * [ ]\n P {|todo}\nI * [x]\n P {|done}\nI * [x]\n P {|done2}\nI *\n P {|[] n}"],
+				[41, "I * [ ]\n P {|todo}\nI * [x]\n P {|done}\nI * [x]\n P {|done2}\nI *\n P {|[] no}"]
+			]
+		},
+		{
+			"source": "> q\n> q2\nlazy\n\nafter",
+			"writing": [
+				[3, "Q\n P {|q}"],
+				[7, "Q\n P {|q}⏎{|q}"],
+				[8, "Q\n P {|q}⏎{|q2}"],
+				[10, "Q\n P {|q}⏎{|q2}⏎{|l}"],
+				[11, "Q\n P {|q}⏎{|q2}⏎{|la}"],
+				[12, "Q\n P {|q}⏎{|q2}⏎{|laz}"],
+				[13, "Q\n P {|q}⏎{|q2}⏎{|lazy}"],
+				[16, "Q\n P {|q}⏎{|q2}⏎{|lazy}\nP {|a}"],
+				[17, "Q\n P {|q}⏎{|q2}⏎{|lazy}\nP {|af}"],
+				[18, "Q\n P {|q}⏎{|q2}⏎{|lazy}\nP {|aft}"],
+				[19, "Q\n P {|q}⏎{|q2}⏎{|lazy}\nP {|afte}"],
+				[20, "Q\n P {|q}⏎{|q2}⏎{|lazy}\nP {|after}"]
+			]
+		},
+		{
+			"source": "> - a\n> - b\n>\n> ```js\n> x\n> ```",
+			"writing": [
+				[5, "Q\n I *\n  P {|a}"],
+				[11, "Q\n I *\n  P {|a}\n I *\n  P {|b}"],
+				[25, "Q\n I *\n  P {|a}\n I *\n  P {|b}\n C js|x"]
+			]
+		},
+		{
+			"source": "```ts\nconst a = 1;\n\n  b\n```\nafter",
+			"writing": [
+				[7, "C ts|c"],
+				[8, "C ts|co"],
+				[9, "C ts|con"],
+				[10, "C ts|cons"],
+				[11, "C ts|const"],
+				[13, "C ts|const a"],
+				[15, "C ts|const a ="],
+				[17, "C ts|const a = 1"],
+				[18, "C ts|const a = 1;"],
+				[21, "C ts|const a = 1;\\n\\n"],
+				[23, "C ts|const a = 1;\\n\\n  b"],
+				[29, "C ts|const a = 1;\\n\\n  b\nP {|a}"],
+				[30, "C ts|const a = 1;\\n\\n  b\nP {|af}"],
+				[31, "C ts|const a = 1;\\n\\n  b\nP {|aft}"],
+				[32, "C ts|const a = 1;\\n\\n  b\nP {|afte}"],
+				[33, "C ts|const a = 1;\\n\\n  b\nP {|after}"]
+			]
+		},
+		{
+			"source": "```\nno lang\n```",
+			"writing": [[5, "C |n"], [6, "C |no"], [8, "C |no l"], [9, "C |no la"], [10, "C |no lan"], [11, "C |no lang"]]
+		},
+		{
+			"source": "~~~py title=\"x\"\na ``` b\n~~~",
+			"writing": [[17, "C py|a"], [19, "C py|a `"], [20, "C py|a ``"], [21, "C py|a ```"], [23, "C py|a ``` b"]]
+		},
+		{
+			"source": "````md\n```\ninner\n```\n````",
+			"writing": [
+				[11, "C md|```"],
+				[12, "C md|```\\ni"],
+				[13, "C md|```\\nin"],
+				[14, "C md|```\\ninn"],
+				[15, "C md|```\\ninne"],
+				[16, "C md|```\\ninner"],
+				[21, "C md|```\\ninner\\n```"]
+			]
+		},
+		{
+			"source": "```js\nunclosed\nline",
+			"writing": [
+				[7, "C js|u"],
+				[8, "C js|un"],
+				[9, "C js|unc"],
+				[10, "C js|uncl"],
+				[11, "C js|unclo"],
+				[12, "C js|unclos"],
+				[13, "C js|unclose"],
+				[14, "C js|unclosed"],
+				[16, "C js|unclosed\\nl"],
+				[17, "C js|unclosed\\nli"],
+				[18, "C js|unclosed\\nlin"],
+				[19, "C js|unclosed\\nline"]
+			]
+		},
+		{ "source": "- ```js\n  x\n  ```\n- b", "writing": [[11, "I *\n C js|x"], [21, "I *\n C js|x\nI *\n P {|b}"]] },
+		{
+			"source": "1. a\n\n   ```sh\n   npm i\n   ```\n2. b",
+			"writing": [
+				[1, "P {|1}"],
+				[2, ""],
+				[4, "I 1.\n P {|a}"],
+				[19, "I 1.\n P {|a}\n C sh|n"],
+				[20, "I 1.\n P {|a}\n C sh|np"],
+				[21, "I 1.\n P {|a}\n C sh|npm"],
+				[23, "I 1.\n P {|a}\n C sh|npm i"],
+				[32, "I 1.\n P {|a}\n C sh|npm i\nP {|2}"],
+				[33, "I 1.\n P {|a}\n C sh|npm i"],
+				[35, "I 1.\n P {|a}\n C sh|npm i\nI 2.\n P {|b}"]
+			]
+		},
+		{ "source": "a\n==", "writing": [[1, "P {|a}"]] },
+		{
+			"source": "**a `b** c`",
+			"writing": [
+				[3, "P {b|a}"],
+				[6, "P {b|a }{bc|b}"],
+				[7, "P {b|a }{bc|b*}"],
+				[8, "P {b|a }{bc|b**}"],
+				[10, "P {b|a }{bc|b** c}"]
+			]
+		},
+		{ "source": "a ** b ** c", "writing": [[1, "P {|a}"], [6, "P {|a ** b}"], [11, "P {|a ** b ** c}"]] },
+		{ "source": "[a](b", "writing": [] },
+		{
+			"source": "10. a\n    - b\n11. c",
+			"writing": [
+				[1, "P {|1}"],
+				[2, "P {|10}"],
+				[3, ""],
+				[5, "I 10.\n P {|a}"],
+				[13, "I 10.\n P {|a}\n I *\n  P {|b}"],
+				[15, "I 10.\n P {|a}\n I *\n  P {|b}⏎{|1}"],
+				[16, "I 10.\n P {|a}\n I *\n  P {|b}⏎{|11}"],
+				[17, "I 10.\n P {|a}\n I *\n  P {|b}"],
+				[19, "I 10.\n P {|a}\n I *\n  P {|b}\nI 11.\n P {|c}"]
+			]
+		},
+		{
+			"source": "1. **第一步**：做\n   1. 子项\n   2. 子项二\n2. **第二步**：好",
+			"writing": [
+				[1, "P {|1}"],
+				[2, ""],
+				[6, "I 1.\n P {b|第}"],
+				[7, "I 1.\n P {b|第一}"],
+				[8, "I 1.\n P {b|第一步}"],
+				[11, "I 1.\n P {b|第一步}{|：}"],
+				[12, "I 1.\n P {b|第一步}{|：做}"],
+				[17, "I 1.\n P {b|第一步}{|：做}⏎{|1}"],
+				[18, "I 1.\n P {b|第一步}{|：做}"],
+				[20, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子}"],
+				[21, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}"],
+				[26, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}⏎{|2}"],
+				[27, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}"],
+				[29, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子}"],
+				[30, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项}"],
+				[31, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}"],
+				[33, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}⏎{|2}"],
+				[34, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}"],
+				[38, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}\nI 2.\n P {b|第}"],
+				[39, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}\nI 2.\n P {b|第二}"],
+				[40, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}\nI 2.\n P {b|第二步}"],
+				[43, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}\nI 2.\n P {b|第二步}{|：}"],
+				[44, "I 1.\n P {b|第一步}{|：做}\n I 1.\n  P {|子项}\n I 2.\n  P {|子项二}\nI 2.\n P {b|第二步}{|：好}"]
+			]
+		},
+		{
+			"source": "# 计划\n\n先看 **现状**，再改 `plugin/stream.ts`。\n\n- 第一项\n  - 子项 *斜体*\n    1. 更深\n    2. 再深\n- 第二项 [文档](https://example.com/a/b?c=d)\n\n> 引用 **重点**\n> - 条目\n\n```ts\nconst x = 1;\n\nfunction f() {}\n```\n\n结束 ~~删除~~。\n",
+			"writing": [
+				[3, "H1 {|计}"],
+				[4, "H1 {|计划}"],
+				[7, "H1 {|计划}\nP {|先}"],
+				[8, "H1 {|计划}\nP {|先看}"],
+				[12, "H1 {|计划}\nP {|先看 }{b|现}"],
+				[13, "H1 {|计划}\nP {|先看 }{b|现状}"],
+				[16, "H1 {|计划}\nP {|先看 }{b|现状}{|，}"],
+				[17, "H1 {|计划}\nP {|先看 }{b|现状}{|，再}"],
+				[18, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改}"],
+				[21, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|p}"],
+				[22, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|pl}"],
+				[23, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plu}"],
+				[24, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plug}"],
+				[25, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugi}"],
+				[26, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin}"],
+				[27, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/}"],
+				[28, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/s}"],
+				[29, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/st}"],
+				[30, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/str}"],
+				[31, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stre}"],
+				[32, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/strea}"],
+				[33, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream}"],
+				[34, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.}"],
+				[35, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.t}"],
+				[36, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}"],
+				[38, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}"],
+				[43, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第}"],
+				[44, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一}"],
+				[45, "H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}"],
+				[
+					51,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子}"
+				],
+				[
+					52,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项}"
+				],
+				[
+					55,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜}"
+				],
+				[
+					56,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}"
+				],
+				[
+					63,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}⏎{|1}"
+				],
+				[
+					64,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}"
+				],
+				[
+					66,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更}"
+				],
+				[
+					67,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}"
+				],
+				[
+					73,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}⏎{|2}"
+				],
+				[
+					74,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}"
+				],
+				[
+					76,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再}"
+				],
+				[
+					77,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}"
+				],
+				[
+					81,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第}"
+				],
+				[
+					82,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二}"
+				],
+				[
+					83,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项}"
+				],
+				[
+					117,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}"
+				],
+				[
+					122,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引}"
+				],
+				[
+					123,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用}"
+				],
+				[
+					127,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重}"
+				],
+				[
+					128,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}"
+				],
+				[
+					136,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条}"
+				],
+				[
+					137,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}"
+				],
+				[
+					146,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|c"
+				],
+				[
+					147,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|co"
+				],
+				[
+					148,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|con"
+				],
+				[
+					149,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|cons"
+				],
+				[
+					150,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const"
+				],
+				[
+					152,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x"
+				],
+				[
+					154,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x ="
+				],
+				[
+					156,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1"
+				],
+				[
+					157,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;"
+				],
+				[
+					160,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nf"
+				],
+				[
+					161,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfu"
+				],
+				[
+					162,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfun"
+				],
+				[
+					163,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunc"
+				],
+				[
+					164,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunct"
+				],
+				[
+					165,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfuncti"
+				],
+				[
+					166,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunctio"
+				],
+				[
+					167,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction"
+				],
+				[
+					169,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f"
+				],
+				[
+					170,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f("
+				],
+				[
+					171,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f()"
+				],
+				[
+					173,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f() {"
+				],
+				[
+					174,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f() {}"
+				],
+				[
+					181,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f() {}\nP {|结}"
+				],
+				[
+					182,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f() {}\nP {|结束}"
+				],
+				[
+					186,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f() {}\nP {|结束 }{s|删}"
+				],
+				[
+					187,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f() {}\nP {|结束 }{s|删除}"
+				],
+				[
+					190,
+					"H1 {|计划}\nP {|先看 }{b|现状}{|，再改 }{c|plugin/stream.ts}{|。}\nI *\n P {|第一项}\n I *\n  P {|子项 }{i|斜体}\n  I 1.\n   P {|更深}\n  I 2.\n   P {|再深}\nI *\n P {|第二项 }{@https://example.com/a/b?c=d|文档}\nQ\n P {|引用 }{b|重点}\n I *\n  P {|条目}\nC ts|const x = 1;\\n\\nfunction f() {}\nP {|结束 }{s|删除}{|。}"
+				]
+			]
+		},
+		{
+			"source": "Here is the fix:\n\n1. Open `main.odin`\n2. Change **line 3**:\n\n   ```odin\n   x := 1\n   ```\n\n3. Done — see https://example.com/very/long/path.\n\nTitle\n---\n\n* * *\n\nAll ``a `b`` good.\n",
+			"writing": [
+				[1, "P {|H}"],
+				[2, "P {|He}"],
+				[3, "P {|Her}"],
+				[4, "P {|Here}"],
+				[6, "P {|Here i}"],
+				[7, "P {|Here is}"],
+				[9, "P {|Here is t}"],
+				[10, "P {|Here is th}"],
+				[11, "P {|Here is the}"],
+				[13, "P {|Here is the f}"],
+				[14, "P {|Here is the fi}"],
+				[15, "P {|Here is the fix}"],
+				[16, "P {|Here is the fix:}"],
+				[19, "P {|Here is the fix:}\nP {|1}"],
+				[20, "P {|Here is the fix:}"],
+				[22, "P {|Here is the fix:}\nI 1.\n P {|O}"],
+				[23, "P {|Here is the fix:}\nI 1.\n P {|Op}"],
+				[24, "P {|Here is the fix:}\nI 1.\n P {|Ope}"],
+				[25, "P {|Here is the fix:}\nI 1.\n P {|Open}"],
+				[28, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|m}"],
+				[29, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|ma}"],
+				[30, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|mai}"],
+				[31, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main}"],
+				[32, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.}"],
+				[33, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.o}"],
+				[34, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.od}"],
+				[35, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odi}"],
+				[36, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}"],
+				[39, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}⏎{|2}"],
+				[40, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}"],
+				[42, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|C}"],
+				[43, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Ch}"],
+				[44, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Cha}"],
+				[45, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Chan}"],
+				[46, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Chang}"],
+				[47, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change}"],
+				[51, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|l}"],
+				[52, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|li}"],
+				[53, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|lin}"],
+				[54, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line}"],
+				[56, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}"],
+				[59, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}"],
+				[76, "P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x"],
+				[
+					78,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x :"
+				],
+				[
+					79,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x :="
+				],
+				[
+					81,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1"
+				],
+				[
+					91,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nP {|3}"
+				],
+				[
+					92,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1"
+				],
+				[
+					94,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|D}"
+				],
+				[
+					95,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Do}"
+				],
+				[
+					96,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Don}"
+				],
+				[
+					97,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done}"
+				],
+				[
+					99,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done —}"
+				],
+				[
+					101,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — s}"
+				],
+				[
+					102,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — se}"
+				],
+				[
+					103,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see}"
+				],
+				[
+					105,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see h}"
+				],
+				[
+					106,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see ht}"
+				],
+				[
+					107,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see htt}"
+				],
+				[
+					108,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see http}"
+				],
+				[
+					109,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see https}"
+				],
+				[
+					110,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see https:}"
+				],
+				[
+					111,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see https:/}"
+				],
+				[
+					112,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see}"
+				],
+				[
+					140,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}"
+				],
+				[
+					142,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nP {|T}"
+				],
+				[
+					143,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nP {|Ti}"
+				],
+				[
+					144,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nP {|Tit}"
+				],
+				[
+					145,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nP {|Titl}"
+				],
+				[
+					146,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nP {|Title}"
+				],
+				[
+					151,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}"
+				],
+				[
+					159,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR"
+				],
+				[
+					160,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|A}"
+				],
+				[
+					161,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|Al}"
+				],
+				[
+					162,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All}"
+				],
+				[
+					166,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All }{c|a}"
+				],
+				[
+					169,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All }{c|a `b}"
+				],
+				[
+					173,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All }{c|a `b}{| g}"
+				],
+				[
+					174,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All }{c|a `b}{| go}"
+				],
+				[
+					175,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All }{c|a `b}{| goo}"
+				],
+				[
+					176,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All }{c|a `b}{| good}"
+				],
+				[
+					177,
+					"P {|Here is the fix:}\nI 1.\n P {|Open }{c|main.odin}\nI 2.\n P {|Change }{b|line 3}{|:}\n C odin|x := 1\nI 3.\n P {|Done — see }{@https://example.com/very/long/path|https://example.com/very/long/path}{|.}\nH2 {|Title}\nHR\nP {|All }{c|a `b}{| good.}"
+				]
+			]
+		},
+		{
+			"source": "para one\nline two\n- a\n- b\n\n~~~\nraw *text*\n~~~\n### End ###\n",
+			"writing": [
+				[1, "P {|p}"],
+				[2, "P {|pa}"],
+				[3, "P {|par}"],
+				[4, "P {|para}"],
+				[6, "P {|para o}"],
+				[7, "P {|para on}"],
+				[8, "P {|para one}"],
+				[10, "P {|para one}⏎{|l}"],
+				[11, "P {|para one}⏎{|li}"],
+				[12, "P {|para one}⏎{|lin}"],
+				[13, "P {|para one}⏎{|line}"],
+				[15, "P {|para one}⏎{|line t}"],
+				[16, "P {|para one}⏎{|line tw}"],
+				[17, "P {|para one}⏎{|line two}"],
+				[21, "P {|para one}⏎{|line two}\nI *\n P {|a}"],
+				[25, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}"],
+				[32, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |r"],
+				[33, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |ra"],
+				[34, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw"],
+				[36, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *"],
+				[37, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *t"],
+				[38, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *te"],
+				[39, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *tex"],
+				[40, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *text"],
+				[41, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *text*"],
+				[51, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *text*\nH3 {|E}"],
+				[52, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *text*\nH3 {|En}"],
+				[53, "P {|para one}⏎{|line two}\nI *\n P {|a}\nI *\n P {|b}\nC |raw *text*\nH3 {|End}"]
+			]
+		},
+		{
+			"source": "见https://example.com/a，后面",
+			"writing": [
+				[1, "P {|见}"],
+				[2, "P {|见h}"],
+				[3, "P {|见ht}"],
+				[4, "P {|见htt}"],
+				[5, "P {|见http}"],
+				[6, "P {|见https}"],
+				[7, "P {|见https:}"],
+				[8, "P {|见https:/}"],
+				[9, "P {|见}"]
+			]
+		},
+		{
+			"source": "1. 做:\n   ```sh\n   npm i\n   ```\n然后运行",
+			"writing": [
+				[1, "P {|1}"],
+				[2, ""],
+				[4, "I 1.\n P {|做}"],
+				[5, "I 1.\n P {|做:}"],
+				[19, "I 1.\n P {|做:}\n C sh|n"],
+				[20, "I 1.\n P {|做:}\n C sh|np"],
+				[21, "I 1.\n P {|做:}\n C sh|npm"],
+				[23, "I 1.\n P {|做:}\n C sh|npm i"],
+				[32, "I 1.\n P {|做:}\n C sh|npm i\nP {|然}"],
+				[33, "I 1.\n P {|做:}\n C sh|npm i\nP {|然后}"],
+				[34, "I 1.\n P {|做:}\n C sh|npm i\nP {|然后运}"],
+				[35, "I 1.\n P {|做:}\n C sh|npm i\nP {|然后运行}"]
+			]
+		},
+		{
+			"source": "- a\n  ```\n  x\n  ```\nafter",
+			"writing": [
+				[3, "I *\n P {|a}"],
+				[13, "I *\n P {|a}\n C |x"],
+				[21, "I *\n P {|a}\n C |x\nP {|a}"],
+				[22, "I *\n P {|a}\n C |x\nP {|af}"],
+				[23, "I *\n P {|a}\n C |x\nP {|aft}"],
+				[24, "I *\n P {|a}\n C |x\nP {|afte}"],
+				[25, "I *\n P {|a}\n C |x\nP {|after}"]
+			]
+		},
+		{
+			"source": "- a\n  # h\nafter",
+			"writing": [
+				[3, "I *\n P {|a}"],
+				[9, "I *\n P {|a}\n H1 {|h}"],
+				[11, "I *\n P {|a}\n H1 {|h}\nP {|a}"],
+				[12, "I *\n P {|a}\n H1 {|h}\nP {|af}"],
+				[13, "I *\n P {|a}\n H1 {|h}\nP {|aft}"],
+				[14, "I *\n P {|a}\n H1 {|h}\nP {|afte}"],
+				[15, "I *\n P {|a}\n H1 {|h}\nP {|after}"]
+			]
+		},
+		{
+			"source": "> # h\nafter",
+			"writing": [
+				[5, "Q\n H1 {|h}"],
+				[7, "Q\n H1 {|h}\nP {|a}"],
+				[8, "Q\n H1 {|h}\nP {|af}"],
+				[9, "Q\n H1 {|h}\nP {|aft}"],
+				[10, "Q\n H1 {|h}\nP {|afte}"],
+				[11, "Q\n H1 {|h}\nP {|after}"]
+			]
+		},
+		{
+			"source": "> ```\n> code\nafter",
+			"writing": [
+				[9, "Q\n C |c"],
+				[10, "Q\n C |co"],
+				[11, "Q\n C |cod"],
+				[12, "Q\n C |code"],
+				[14, "Q\n C |code\nP {|a}"],
+				[15, "Q\n C |code\nP {|af}"],
+				[16, "Q\n C |code\nP {|aft}"],
+				[17, "Q\n C |code\nP {|afte}"],
+				[18, "Q\n C |code\nP {|after}"]
+			]
+		},
+		{
+			"source": "> ```\n> x\n> ```\nafter",
+			"writing": [
+				[9, "Q\n C |x"],
+				[17, "Q\n C |x\nP {|a}"],
+				[18, "Q\n C |x\nP {|af}"],
+				[19, "Q\n C |x\nP {|aft}"],
+				[20, "Q\n C |x\nP {|afte}"],
+				[21, "Q\n C |x\nP {|after}"]
+			]
+		},
+		{ "source": "---\n**粗体**", "writing": [[4, "HR"], [7, "HR\nP {b|粗}"], [8, "HR\nP {b|粗体}"]] },
+		{ "source": "***\n_a_", "writing": [[5, "HR"], [6, "HR\nP {i|a}"]] },
+		{
+			"source": "~~~\na ``` b\n~~~\n",
+			"writing": [[5, "C |a"], [7, "C |a `"], [8, "C |a ``"], [9, "C |a ```"], [11, "C |a ``` b"]]
+		},
+		{
+			"source": "~~~\necho \"`x\"\n~~~",
+			"writing": [
+				[5, "C |e"],
+				[6, "C |ec"],
+				[7, "C |ech"],
+				[8, "C |echo"],
+				[10, "C |echo \""],
+				[11, "C |echo \"`"],
+				[12, "C |echo \"`x"],
+				[13, "C |echo \"`x\""]
+			]
+		},
+		{
+			"source": "```\necho \"`x\"\n```",
+			"writing": [
+				[5, "C |e"],
+				[6, "C |ec"],
+				[7, "C |ech"],
+				[8, "C |echo"],
+				[10, "C |echo \""],
+				[11, "C |echo \"`"],
+				[12, "C |echo \"`x"],
+				[13, "C |echo \"`x\""]
+			]
+		},
+		{ "source": "```\na **b\n```", "writing": [[5, "C |a"], [7, "C |a *"], [8, "C |a **"], [9, "C |a **b"]] },
+		{ "source": "~~~\na **b\n~~~", "writing": [[5, "C |a"], [7, "C |a *"], [8, "C |a **"], [9, "C |a **b"]] },
+		{
+			"source": "~~~js\n// `a\n~~~\n\nafter",
+			"writing": [
+				[7, "C js|/"],
+				[8, "C js|//"],
+				[10, "C js|// `"],
+				[11, "C js|// `a"],
+				[18, "C js|// `a\nP {|a}"],
+				[19, "C js|// `a\nP {|af}"],
+				[20, "C js|// `a\nP {|aft}"],
+				[21, "C js|// `a\nP {|afte}"],
+				[22, "C js|// `a\nP {|after}"]
+			]
+		},
+		{
+			"source": "1. a\n   ~~~\n   `x\n   ~~~",
+			"writing": [
+				[1, "P {|1}"],
+				[2, ""],
+				[4, "I 1.\n P {|a}"],
+				[16, "I 1.\n P {|a}\n C |`"],
+				[17, "I 1.\n P {|a}\n C |`x"],
+				[24, "I 1.\n P {|a}\n C |`x\\n~~~`"]
+			]
+		},
+		{ "source": "> ~~~\n> `x\n> ~~~", "writing": [[9, "Q\n C |`"], [10, "Q\n C |`x"], [16, "Q\n C |`x\\n~~~`"]] },
+		{
+			"source": "a\n\n    code\n\n    more\nb",
+			"writing": [
+				[1, "P {|a}"],
+				[8, "P {|a}\nC |c"],
+				[9, "P {|a}\nC |co"],
+				[10, "P {|a}\nC |cod"],
+				[11, "P {|a}\nC |code"],
+				[18, "P {|a}\nC |code\\n\\nm"],
+				[19, "P {|a}\nC |code\\n\\nmo"],
+				[20, "P {|a}\nC |code\\n\\nmor"],
+				[21, "P {|a}\nC |code\\n\\nmore"],
+				[23, "P {|a}\nC |code\\n\\nmore\nP {|b}"]
+			]
+		},
+		{ "source": "- ```\n  a\n- b", "writing": [[9, "I *\n C |a"], [13, "I *\n C |a\nI *\n P {|b}"]] },
+		{ "source": "区间 [0, 1) 见 [链接](https://e.com)", "writing": [[1, "P {|区}"], [2, "P {|区间}"]] },
+		{
+			"source": "1. **第一步**\n\n   说明文字\n\n2. **第二步**\n\n   更多",
+			"writing": [
+				[1, "P {|1}"],
+				[2, ""],
+				[6, "I 1.\n P {b|第}"],
+				[7, "I 1.\n P {b|第一}"],
+				[8, "I 1.\n P {b|第一步}"],
+				[16, "I 1.\n P {b|第一步}\n P {|说}"],
+				[17, "I 1.\n P {b|第一步}\n P {|说明}"],
+				[18, "I 1.\n P {b|第一步}\n P {|说明文}"],
+				[19, "I 1.\n P {b|第一步}\n P {|说明文字}"],
+				[22, "I 1.\n P {b|第一步}\n P {|说明文字}\nP {|2}"],
+				[23, "I 1.\n P {b|第一步}\n P {|说明文字}"],
+				[27, "I 1.\n P {b|第一步}\n P {|说明文字}\nI 2.\n P {b|第}"],
+				[28, "I 1.\n P {b|第一步}\n P {|说明文字}\nI 2.\n P {b|第二}"],
+				[29, "I 1.\n P {b|第一步}\n P {|说明文字}\nI 2.\n P {b|第二步}"],
+				[37, "I 1.\n P {b|第一步}\n P {|说明文字}\nI 2.\n P {b|第二步}\n P {|更}"],
+				[38, "I 1.\n P {b|第一步}\n P {|说明文字}\nI 2.\n P {b|第二步}\n P {|更多}"]
+			]
+		},
+		{
+			"source": "- a\n\n- b\n\n- c",
+			"writing": [
+				[3, "I *\n P {|a}"],
+				[8, "I *\n P {|a}\nI *\n P {|b}"],
+				[13, "I *\n P {|a}\nI *\n P {|b}\nI *\n P {|c}"]
+			]
+		},
+		{
+			"source": "1. a\n\n1. b\n\n1. c",
+			"writing": [
+				[1, "P {|1}"],
+				[2, ""],
+				[4, "I 1.\n P {|a}"],
+				[7, "I 1.\n P {|a}\nP {|1}"],
+				[8, "I 1.\n P {|a}"],
+				[10, "I 1.\n P {|a}\nI 2.\n P {|b}"],
+				[13, "I 1.\n P {|a}\nI 2.\n P {|b}\nP {|1}"],
+				[14, "I 1.\n P {|a}\nI 2.\n P {|b}"],
+				[16, "I 1.\n P {|a}\nI 2.\n P {|b}\nI 3.\n P {|c}"]
+			]
+		},
+		{
+			"source": "- a\n\n  ```\n  x\n  ```\n\n- b",
+			"writing": [[3, "I *\n P {|a}"], [14, "I *\n P {|a}\n C |x"], [25, "I *\n P {|a}\n C |x\nI *\n P {|b}"]]
+		},
+		{
+			"source": "    code\n\n    more",
+			"writing": [
+				[5, "C |c"],
+				[6, "C |co"],
+				[7, "C |cod"],
+				[8, "C |code"],
+				[15, "C |code\\n\\nm"],
+				[16, "C |code\\n\\nmo"],
+				[17, "C |code\\n\\nmor"],
+				[18, "C |code\\n\\nmore"]
+			]
+		},
+		{
+			"source": "- a\n\n  > q\n\n  b\n\nc",
+			"writing": [
+				[3, "I *\n P {|a}"],
+				[10, "I *\n P {|a}\n Q\n  P {|q}"],
+				[15, "I *\n P {|a}\n Q\n  P {|q}\n P {|b}"],
+				[18, "I *\n P {|a}\n Q\n  P {|q}\n P {|b}\nP {|c}"]
+			]
+		},
+		{
+			"source": "1. a\n\n   - b\n\n   - c\n\n2. d",
+			"writing": [
+				[1, "P {|1}"],
+				[2, ""],
+				[4, "I 1.\n P {|a}"],
+				[12, "I 1.\n P {|a}\n I *\n  P {|b}"],
+				[20, "I 1.\n P {|a}\n I *\n  P {|b}\n I *\n  P {|c}"],
+				[23, "I 1.\n P {|a}\n I *\n  P {|b}\n I *\n  P {|c}\nP {|2}"],
+				[24, "I 1.\n P {|a}\n I *\n  P {|b}\n I *\n  P {|c}"],
+				[26, "I 1.\n P {|a}\n I *\n  P {|b}\n I *\n  P {|c}\nI 2.\n P {|d}"]
+			]
+		},
+		{ "source": "| a | b |\n|---|---|\n| 1 | 2 |", "writing": [[20, "T 2\n H [-{|a}][-{|b}]"]] },
+		{ "source": "| a |\n|---|\n| 1 |", "writing": [[12, "T 1\n H [-{|a}]"]] },
+		{
+			"source": "| a | b |\n|:--|--:|\n| 1 |\n| 1 | 2 | 3 |",
+			"writing": [[20, "T 2\n H [s{|a}][e{|b}]"], [26, "T 2\n H [s{|a}][e{|b}]\n R [s{|1}][e]"]]
+		},
+		{
+			"source": "文字\n| a | b |\n|---|---|\n| 1 | 2 |",
+			"writing": [[1, "P {|文}"], [2, "P {|文字}"], [23, "P {|文字}\nT 2\n H [-{|a}][-{|b}]"]]
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n# h",
+			"writing": [
+				[20, "T 2\n H [-{|a}][-{|b}]"],
+				[30, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]"],
+				[33, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nH1 {|h}"]
+			]
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\n```\nx\n```",
+			"writing": [
+				[20, "T 2\n H [-{|a}][-{|b}]"],
+				[30, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]"],
+				[35, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\nC |x"]
+			]
+		},
+		{
+			"source": "| a | b |\n|---|---|\n| 1 | 2 |\nafter text",
+			"writing": [
+				[20, "T 2\n H [-{|a}][-{|b}]"],
+				[30, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]"],
+				[31, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|a}][-]"],
+				[32, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|af}][-]"],
+				[33, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|aft}][-]"],
+				[34, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|afte}][-]"],
+				[35, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|after}][-]"],
+				[37, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|after t}][-]"],
+				[38, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|after te}][-]"],
+				[39, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|after tex}][-]"],
+				[40, "T 2\n H [-{|a}][-{|b}]\n R [-{|1}][-{|2}]\n R [-{|after text}][-]"]
+			]
+		},
+		{
+			"source": "- | a | b |\n  |---|---|\n  | 1 | 2 |\n- x",
+			"writing": [
+				[3, "I *\n P {||}"],
+				[5, "I *\n P {|| a}"],
+				[7, "I *\n P {|| a |}"],
+				[9, "I *\n P {|| a | b}"],
+				[11, "I *\n P {|| a | b |}"],
+				[25, "I *\n T 2\n  H [-{|a}][-{|b}]"],
+				[27, "I *\n P {|| a | b |}"],
+				[39, "I *\n T 2\n  H [-{|a}][-{|b}]\n  R [-{|1}][-{|2}]\nI *\n P {|x}"]
+			]
+		},
+		{
+			"source": "- t\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
+			"writing": [
+				[3, "I *\n P {|t}"],
+				[17, "I *\n P {|t}⏎{|| a | b |}"],
+				[19, "I *\n P {|t}"],
+				[28, "I *\n P {|t}\n T 2\n  H [-{|a}][-{|b}]"]
+			]
+		},
+		{ "source": "> | a | b |\n> |---|---|\n> | 1 | 2 |", "writing": [[24, "Q\n T 2\n  H [-{|a}][-{|b}]"]] },
+		{
+			"source": "| 名称 | 说明 |\n| :--- | ---: |\n| **重要。**然后 | `code` |",
+			"writing": [[28, "T 2\n H [s{|名称}][e{|说明}]"]]
+		},
+		{
+			"source": "# h\n| a | b |\n|---|---|\n| 1 | 2 |",
+			"writing": [[3, "H1 {|h}"], [24, "H1 {|h}\nT 2\n H [-{|a}][-{|b}]"]]
+		},
+		{ "source": "| **a | b** |\n|---|---|\n| 1 | 2 |", "writing": [[24, "T 2\n H [-{|**a}][-{|b**}]"]] }
+	]
+}

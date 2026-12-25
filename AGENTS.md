@@ -39,6 +39,7 @@
 | `hosts/macos/`、`hosts/windows/` | SwiftUI + Metal、WinUI 3 + DX12 薄宿主 |
 | `docs/i18n-tokens.json` | 界面文字的中英文对照，编译期嵌入 Odin |
 | `odin/tools/visual_review/` | 离屏渲染画板截图，输出到 `.artifacts/visual-review/` |
+| `odin/tools/markdown_cases/` | 用上游解析器生成 Markdown 对照用例 |
 
 ## 命令
 

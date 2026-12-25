@@ -1,0 +1,10 @@
+{
+	"name": "markdown-cases",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@earendil-works/elanor-markdown": "0.3.0",
+		"marked": "18.3.0",
+		"marked-cjk-friendly": "0.1.3"
+	}
+}
