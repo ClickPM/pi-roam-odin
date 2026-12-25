@@ -996,14 +996,14 @@ S5 分四轮：S5-A 拆分文件，S5-B Markdown，S5-C 贴底跟随与表格，
 
 只搬移代码，不改任何行为。这一轮单独提交，不带其他改动。
 
-- [ ] **A1 拆分** — `odin/src/ui/board_coding.odin`
+- [x] **A1 拆分** — `odin/src/ui/board_coding.odin`
   - `board_chat.odin`：`anchor_matches_transcript_entry`、`build_chat_pane`、`build_composer_widget`、`build_quoted_reply`、`build_transcript_entry_box`。
   - `board_review.odin`：`changes_status_badge`、`strip_trailing_sep`、`files_can_go_up`、`files_parent_path`、`format_file_size`、`build_changes_pane`、`build_files_pane`、`build_code_line`。
   - `board_coding.odin` 保留两边共用的 `build_pane_state_view`、`build_pane_notice_banner`，以及 `build_terminals_pane`、`build_summary_pane`、`build_session_settings_pane`。
   - 过程正文逐字搬移，不改名、不改顺序、不顺手整理。每个文件的开头注释只说自己的内容，`import` 只留用到的。
   - `build_composer_widget` 仍归 S6 改，S5 不动它的行为。
-- [ ] **A2 文档** — 附录 D 里 `board_coding.odin` 的四行改成拆分后的文件名：对话在 `board_chat.odin`，审阅在 `board_review.odin`，其余两行不变。
-- [ ] **A3 验收**：`visual-review` 的全部 PNG 与拆分前逐字节相同；单测数量不变。
+- [x] **A2 文档** — 附录 D 里 `board_coding.odin` 的四行改成拆分后的文件名：对话在 `board_chat.odin`，审阅在 `board_review.odin`，其余两行不变。
+- [x] **A3 验收**：`visual-review` 的全部 PNG 与拆分前逐字节相同；单测数量不变。
 
 **完成标准**（S5 整体）：流式输出一段含未闭合代码块、嵌套列表与长链接的回复，布局不跳动；120 Hz 下帧耗时不超过 8.3 ms；输出结束后不再请求帧。
 
@@ -1233,8 +1233,8 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 | `panes.odin` | `CodingAddView`、`AddViewMenu`、`Tab` | SD |
 | `menu.odin`：右键菜单、下拉框 | `Menus`、`ContextMenu`、`Dropdown`、`MenuItem` | SD；模型下拉框 S4 |
 | `menu.odin`：命令面板 | `Palette`、`CommandPalette`；消息搜索 `PaletteMessages`、`MessageSearch` | S2；消息搜索 S8+ |
-| `board_coding.odin`：对话 | `Main`、`Transcript`、`Composer`、`QueuedMessage`、`RequestCard`、`SettledRequest`、`ChatDock` | S4、S5、S6 |
-| `board_coding.odin`：审阅 | `CodingBranch`、`ChangesPane`、`FilesPane`、`PathMenu`；评审线程 `ReviewThread` | S2、S7；评审线程 S8+ |
+| `board_chat.odin`：对话 | `Main`、`Transcript`、`Composer`、`QueuedMessage`、`RequestCard`、`SettledRequest`、`ChatDock` | S4、S5、S6 |
+| `board_review.odin`：审阅 | `CodingBranch`、`ChangesPane`、`FilesPane`、`PathMenu`；评审线程 `ReviewThread` | S2、S7；评审线程 S8+ |
 | `board_coding.odin`：终端、会话设置 | `CodingTerminals`、`CodingSessionSettings` | S8+，之前是经典模式卡片 |
 | `board_coding.odin`：提权 | `CodingElevated`、`ElevationPopover`、`ElevationRequest` | S8+ |
 | `board_inbox.odin` | `Inbox`、`InboxList`、`InboxHistory`、`InboxConversation` | S4 |
