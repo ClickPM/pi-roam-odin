@@ -286,3 +286,44 @@
   - 类型名 `pi.files.file` 没有公开导出，直接写字符串，由 `live.test.ts` 对真实 Pi 验证；升级上游时要核对。
   - 文件内容由上游在运行时读取，插件不读。
 - **`unreadMentions`**（上游 `inputMentions`，`@earendil-works/pi-roam/v1/harness`）：Agent 没能读到的引用的 `label`，即 `outcome` 为 `unavailable` 或 `failed` 的项，按出现顺序，去重。没有时省略。
+
+### 2.8 S7 扩展：文件树与更改 (`v1` 向后兼容扩展)
+
+| 位置 | 新增 |
+| :--- | :--- |
+| `files.tree` 参数 | `hidden?: boolean` |
+| `files.tree` 的快照与 `replace_tree` | `home?: string`、`reach?: string[]`；条目增加 `link?: true` |
+| 方法 `files.list` | `{ session: string, path: string, hidden?: boolean }` -> `{ path, total?: number, entries }`，`entries` 与 `files.tree` 相同 |
+| 方法 `files.info` | `{ session: string, path: string }` -> `{ path: string, kind: "file"\|"dir", size?: number }` |
+| `git.status` 参数 | `scope` 增加取值 `"auto"`；`commit?: string` |
+| `git.status` 的快照与 `replace_git` | `rev?: number`、`scope?: "uncommitted"\|"branch"`、`commit?: string`、`machine?: string`、`root?: string`、`range?: { from: string, to: string }`、`commits?: Array<{ id, short, title, author?, at? }>`、`commitsCut?: true`；`changedFiles[]` 增加 `previous?: string` |
+| 方法 `git.patch` | `{ session, machine, root, from, to, path, previous? }`（均为字符串）-> `{ text: string, cut?: true }` |
+
+以下契约在上游 1.10.0 与 1.11.0 中完全相同。
+
+- **`files.tree` 与 `files.list`**（上游 `FolderListing`）：
+  - `files.tree` 只负责树的根目录，展开的子目录各发一次 `files.list`。上游的列表除了上传文件之外不会自己变化，所以子目录不需要订阅。
+  - `hidden` 原样传给上游，缺省为 `false`。哪些名字算隐藏由上游决定，插件与界面都不另写规则。
+  - 上游每页 200 项。插件用 `more` 继续取，最多 2000 项，整帧 JSON 不超过 `768 KiB`；`total` 仍是目录里的总数，界面用它说明还有多少项没显示。
+  - `link: true`：上游 `kind` 为 `symlink` 的条目，`kind` 仍是 `"file"`。它指向什么由 `files.info` 回答。
+  - `files.list` 读不到目录时返回 `error`，`message` 是上游 `ReadFailure.details` 或拒绝的原文。首次读取还没完成时等它完成，不返回空列表。
+- **`home` 与 `reach`**（上游 `Files.home` 与 `Files.access`）：
+  - `home` 是那台机器的主目录（`HomeRead.kind === "found"`），用来把路径写成 `~`。读不到时省略。
+  - `reach` 只在当前用户对机器只有读权限（`FilesReach.kind === "read"`）时带上，内容是能到达的目录；有使用权限时省略，表示整台机器都能到达。
+  - 两项都不能推迟首个 `snap`，也不能让它失败：来不及就先发列表，读到后用 `replace_tree` 补上。
+- **`files.info`**（上游 `Files.info`）：`path` 是解析链接之后的完整路径。链接失效、没有权限时返回上游的 `error` 原文。
+- **`git.status` 的 `scope: "auto"` 与 `commit`**（上游 `Stack.revisions`）：
+  - `"auto"`：有未提交的更改时等于 `"uncommitted"`，否则等于 `"branch"`，与上游界面默认的选择相同。结果里的 `scope` 是实际使用的范围，每次重读都重新判断。
+  - `commit` 是 `commits[].id`，只看这一个提交（`from` 与 `to` 都是它），优先于 `scope`。提交已经不在 `revisions` 里（例如变基之后）就忽略它，按 `"branch"` 返回。生效时结果带同名字段 `commit`，且 `scope` 为 `"branch"`。
+- **`git.status` 的其余字段**：
+  - `machine`、`root`、`range` 是读这份列表时用的机器、仓库根目录（`Stack.root`）与范围，客户端原样传给 `git.patch`，两边因此总是同一个仓库和同一段修改。没有可显示的范围时省略 `range`。
+  - `commits` 是 `revisions` 里 `kind: "commit"` 的项，新的在前，不含工作区；`id` 是 `revision`，`short` 是短哈希，`at` 是毫秒整数。`commitsCut` 来自 `Stack.cut`。
+  - `previous` 是重命名或复制之前的路径。
+  - `rev` 从 1 开始，插件每重读一次加 1，并且**每次重读都推送** `replace_git`：文件内容变了而增删行数没变时，列表看不出区别，客户端靠 `rev` 知道要重读差异。重读期间又有活动时，合并成结束后的一次。
+  - 整帧 JSON 超过 `768 KiB` 时从末尾去掉文件并置 `cut: true`。
+- **`git.patch`**（上游 `Vcs.patch`）：
+  - `text` 是上游返回的 unified diff 原文，由客户端解析。不再拆成逐行对象，每行的 JSON 开销会让大文件更早被截断。
+  - `cut: true`：上游已截断（`PATCH_MAX`，`1 MiB`），或编码后超过 `768 KiB` 由插件在行尾截断。
+  - 重命名与复制的文件必须带 `previous`。不带时 git 只看到新路径，会把整个文件当成新增。
+  - 客户端同时最多发 4 个，与上游界面相同。
+- **`git.diff`**：保留给旧客户端，不再扩展，重制版从 S7-B 起不再订阅。它不带 `previous`，重命名的文件会显示成整份新增。
