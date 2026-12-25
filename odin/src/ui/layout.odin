@@ -659,10 +659,11 @@ emit_box_subtree :: proc(
 		is_bold := box.style.font.weight >= 600
 		if (.Text_Wrap in box.flags) && len(box.wrapped_lines) > 0 {
 			line_h := max(font_sz * 1.52, 16.0)
-			ty := r.y0 + box.style.padding[1]
+			half_leading := max(0.0, (line_h - font_sz) * 0.5)
+			ty := r.y0 + box.style.padding[1] + half_leading - 0.25
 			line_spec := UI_Font_Spec{size_dp = font_sz, weight = box.style.font.weight, is_mono = box.style.font.is_mono}
 			for line in box.wrapped_lines {
-				if ty + line_h >= text_clip.y0 && ty <= text_clip.y1 {
+				if ty + line_h - half_leading >= text_clip.y0 && ty - half_leading <= text_clip.y1 {
 					tx := r.x0 + left_pad
 					switch box.style.text_align {
 					case .Center, .Top_Center, .Bottom_Center:

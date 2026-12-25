@@ -261,7 +261,7 @@ build_request_card :: proc(
 	} else {
 		draft = shell_get_request_draft(sh, item.id)
 	}
-	sub_state := draft != nil ? draft.submit_state : .Idle
+	sub_state := (can_answer && draft != nil) ? draft.submit_state : .Idle
 	is_submitting := sub_state == .Sending || sub_state == .Accepted
 	locked := !can_answer || dec_state == .Pending || dec_state == .Sending || is_submitting || sub_state == .Disconnected
 
@@ -326,7 +326,7 @@ build_request_card :: proc(
 			hsp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
 		}
 
-		build_request_status_pill(sh, pfx, item.id, is_q_kind, dec_state, sub_state)
+		build_request_inline_status_text(sh, pfx, item.id, is_q_kind, dec_state, sub_state)
 		ui_pop_parent(&sh.ui)
 	}
 
@@ -470,6 +470,7 @@ build_request_card :: proc(
 				ed.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Question_Placeholder))
 				ed.aria.value_text = ui_frame_string(&sh.ui, ime.text_buffer_string(&draft.text))
 				ed.aria.disabled = locked
+				ed.a11y_focus_req_id = ui_frame_string(&sh.ui, item.id)
 				ed.style.size = {ui_pct(1.0, 0.0), ui_px(34.0, 1.0)}
 				ed.style.padding = {10.0, 8.0, 10.0, 8.0}
 				ed.style.border_radius = {6.0, 6.0, 6.0, 6.0}
@@ -547,26 +548,27 @@ build_request_card :: proc(
 		} else if dec_state == .Sending {
 			_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_declining", pfx, item.id), shell_tr(sh, .Inbox_Declining), .Accent)
 		} else if is_submitting {
-			_ = ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_decline", pfx, item.id), shell_tr(sh, .Common_Decline), .X, .Danger, .Large, false, {.Disabled}, item_reject_a11y)
+			_ = ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_decline", pfx, item.id), shell_tr(sh, .Common_Decline), .None, .Ghost, .Large, false, {.Disabled}, item_reject_a11y)
 			_ = ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_submit", pfx, item.id), shell_tr(sh, .Inbox_Question_Submitting), .Clock, .Primary, .Large, false, {.Disabled})
 		} else if sub_state == .Disconnected {
-			_ = ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_decline", pfx, item.id), shell_tr(sh, .Common_Decline), .X, .Danger, .Large, false, {.Disabled}, item_reject_a11y)
+			_ = ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_decline", pfx, item.id), shell_tr(sh, .Common_Decline), .None, .Ghost, .Large, false, {.Disabled}, item_reject_a11y)
 			_ = ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_submit", pfx, item.id), shell_tr(sh, .Common_Submit), .None, .Primary, .Large, false, {.Disabled})
 		} else {
 			if dec_state == .Not_Sent {
-				rsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_retry_dec", pfx, item.id), shell_tr(sh, .Common_Retry), .Rotate_CCW, .Danger, .Large, false, {}, item_reject_a11y)
+				rsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_retry_dec", pfx, item.id), shell_tr(sh, .Common_Retry), .Rotate_CCW, .Secondary, .Large, false, {}, item_reject_a11y)
 				if rsig.clicked {
 					shell_retry_inbox_decline(sh, store)
 				}
 			} else {
-				dsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_decline", pfx, item.id), shell_tr(sh, .Common_Decline), .X, .Danger, .Large, false, {}, item_reject_a11y)
+				dsig := ui_button(&sh.ui, &sh.theme, fmt.tprintf("##%s_%s_decline", pfx, item.id), shell_tr(sh, .Common_Decline), .None, .Ghost, .Large, false, {}, item_reject_a11y)
+				dsig.box.style.text_color = sh.theme.text_color
 				if dsig.clicked {
 					shell_start_inbox_decline(sh, store, item.id)
 				}
 			}
 
 			if is_exact_q {
-				sub_disabled := !can_submit || !store.connected || !store.hello_valid
+				sub_disabled := !can_submit || !store.connected || !store.hello_valid || shell_is_inbox_answer_composing(sh, store, item.id)
 				ssig := ui_button(
 					&sh.ui,
 					&sh.theme,
@@ -598,6 +600,32 @@ build_request_card :: proc(
 }
 
 @(private)
+request_status_label_and_tone :: proc(
+	sh: ^Shell,
+	is_question: bool,
+	dec_state: Inbox_Decline_State,
+	sub_state: Request_Submit_State,
+) -> (label: string, tone: Pill_Tone) {
+	if sub_state == .Sending || sub_state == .Accepted {
+		return shell_tr(sh, .Inbox_Question_Submitting), .Accent
+	}
+	if sub_state == .Disconnected {
+		return shell_tr(sh, .Inbox_Status_Unconfirmed), .Yellow
+	}
+	switch dec_state {
+	case .None:
+		return is_question ? shell_tr(sh, .Inbox_Status_Waiting_Answer) : shell_tr(sh, .Inbox_Status_Waiting_Approval), .Yellow
+	case .Pending:
+		return shell_tr(sh, .Inbox_Decline_Pending), .Accent
+	case .Sending:
+		return shell_tr(sh, .Inbox_Declining), .Accent
+	case .Not_Sent:
+		return shell_tr(sh, .Inbox_Not_Sent), .Red
+	}
+	return "", .Neutral
+}
+
+@(private)
 build_request_status_pill :: proc(
 	sh: ^Shell,
 	pfx, item_id: string,
@@ -606,30 +634,25 @@ build_request_status_pill :: proc(
 	sub_state: Request_Submit_State,
 ) {
 	pid := fmt.tprintf("##%s_%s_pstat", pfx, item_id)
-	if sub_state == .Sending || sub_state == .Accepted {
-		_ = ui_pill_badge(&sh.ui, &sh.theme, pid, shell_tr(sh, .Inbox_Question_Submitting), .Accent)
-		return
-	}
-	if sub_state == .Disconnected {
-		_ = ui_pill_badge(&sh.ui, &sh.theme, pid, shell_tr(sh, .Inbox_Not_Sent), .Yellow)
-		return
-	}
-	switch dec_state {
-	case .None:
-		_ = ui_pill_badge(
-			&sh.ui,
-			&sh.theme,
-			pid,
-			is_question ? shell_tr(sh, .Inbox_Status_Waiting_Answer) : shell_tr(sh, .Inbox_Status_Waiting_Approval),
-			.Yellow,
-		)
-	case .Pending:
-		_ = ui_pill_badge(&sh.ui, &sh.theme, pid, shell_tr(sh, .Inbox_Decline_Pending), .Accent)
-	case .Sending:
-		_ = ui_pill_badge(&sh.ui, &sh.theme, pid, shell_tr(sh, .Inbox_Declining), .Accent)
-	case .Not_Sent:
-		_ = ui_pill_badge(&sh.ui, &sh.theme, pid, shell_tr(sh, .Inbox_Not_Sent), .Red)
-	}
+	lbl, tone := request_status_label_and_tone(sh, is_question, dec_state, sub_state)
+	_ = ui_pill_badge(&sh.ui, &sh.theme, pid, lbl, tone)
+}
+
+@(private)
+build_request_inline_status_text :: proc(
+	sh: ^Shell,
+	pfx, item_id: string,
+	is_question: bool,
+	dec_state: Inbox_Decline_State,
+	sub_state: Request_Submit_State,
+) {
+	lbl, _ := request_status_label_and_tone(sh, is_question, dec_state, sub_state)
+	st := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##%s_%s_pstat", pfx, item_id)
+	st.text = ui_frame_string(&sh.ui, lbl)
+	st.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+	st.style.font = {size_dp = 11.0}
+	st.style.text_color = sh.theme.text_muted_color
+	st.style.text_align = .Center_Right
 }
 
 @(private)

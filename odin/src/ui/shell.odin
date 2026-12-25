@@ -69,6 +69,7 @@ Composer_Draft :: struct {
 Write_Call_Kind :: enum u8 {
 	Transcript_Send,
 	Transcript_Stop,
+	Transcript_Withdraw,
 	Sessions_Create,
 	Sessions_Pin,
 	Sessions_Archive,
@@ -90,6 +91,23 @@ Write_Call :: struct {
 	mode:         proto.Send_Mode,
 	flag:         bool,
 	send_seq:     u64,
+	item:         i64,
+}
+
+Withdraw_Call_Info :: struct {
+	call_id:                string,
+	session_id:             string,
+	item:                   i64,
+	text:                   string,
+	prior_user_matches:     int,
+	awaiting_queue_removal: bool,
+}
+
+Unconfirmed_Withdrawal :: struct {
+	session_id:         string,
+	item:               i64,
+	text:               string,
+	prior_user_matches: int,
 }
 
 Ui_Hit_Kind :: enum i32 {
@@ -228,12 +246,16 @@ Shell :: struct {
 	// Composer & Dropdown state
 	send_mode:           proto.Send_Mode,
 	dropdown:            Dropdown_State,
-	// In-flight write call maps keyed by call_id -> session_id (kept separate so model switches and compactions can run concurrently).
-	model_switch_calls:  map[string]string,
-	compact_calls:       map[string]string,
+	// In-flight write call maps keyed by call_id -> session_id (kept separate so model switches, compactions, and stops can run concurrently).
+	model_switch_calls:      map[string]string,
+	compact_calls:           map[string]string,
+	stop_calls:              map[string]string,
+	withdraw_calls:          [dynamic]Withdraw_Call_Info,
+	unconfirmed_withdrawals: [dynamic]Unconfirmed_Withdrawal,
 
 	// Board 4 Inbox state
 	inbox_history_tab:         bool,
+	was_on_inbox:              bool,
 	inbox_selected_id:         string,
 	inbox_selection_cleared:   bool,
 	request_drafts:            map[string]^Request_Draft,
@@ -370,6 +392,22 @@ shell_destroy :: proc(sh: ^Shell) {
 		delete(v)
 	}
 	delete(sh.compact_calls)
+	for k, v in sh.stop_calls {
+		delete(k)
+		delete(v)
+	}
+	delete(sh.stop_calls)
+	for w in sh.withdraw_calls {
+		if len(w.call_id) > 0 do delete(w.call_id)
+		if len(w.session_id) > 0 do delete(w.session_id)
+		if len(w.text) > 0 do delete(w.text)
+	}
+	delete(sh.withdraw_calls)
+	for uw in sh.unconfirmed_withdrawals {
+		if len(uw.session_id) > 0 do delete(uw.session_id)
+		if len(uw.text) > 0 do delete(uw.text)
+	}
+	delete(sh.unconfirmed_withdrawals)
 	palette_destroy(&sh.palette)
 	panes_destroy(&sh.panes)
 	for k in sh.collapsed_projects {
@@ -654,6 +692,7 @@ shell_submit_inbox_answer :: proc(sh: ^Shell, store: ^proto.Stream_Store, item_i
 	item, found := shell_find_inbox_waiting_item(store, item_id)
 	if !found || !inbox_item_is_question(item) || !inbox_item_can_answer(item) do return false
 	if !store.connected || !store.hello_valid do return false
+	if shell_is_inbox_answer_composing(sh, store, item_id) do return false
 
 	// Mutual exclusion with delayed decline on the same request.
 	dec := shell_inbox_decline_state(sh, item_id)
@@ -672,6 +711,8 @@ shell_submit_inbox_answer :: proc(sh: ^Shell, store: ^proto.Stream_Store, item_i
 		sh.inbox_answer_calls[strings.clone(call_id)] = strings.clone(item_id)
 	}
 	draft.submit_state = .Sending
+	// W3: Record item fingerprint at send time so an update arriving before `result` releases the lock.
+	draft.accepted_sig = inbox_item_signature(item)
 	if sh.focused_answer_request_id == item_id {
 		shell_blur_inbox_answer(sh)
 	}
@@ -940,15 +981,22 @@ after_restored_lines :: proc(value: string, restored: []Restored_Send) -> (rest:
 	return value[pos + 1:], true
 }
 
-// Mirrors upstream `plugins/transcript/draft.ts` `putBack`:
-// Prepends a failed send on its own line before the target's existing text, ordered by `send_seq`.
-shell_record_failed_draft :: proc(
+// Shared draft put-back helper mirroring upstream `plugins/transcript/draft.ts` `putBack` / `takenBack`:
+// - `is_taken_back = true` uses `send_seq = 0`, placing withdrawn/stopped messages BEFORE all failed
+//   sends (`send_seq >= 1`) while preserving insertion order among multiple taken-back messages.
+// - Never overwrites existing user text; preserves live IME preedit when the Composer is composing;
+//   writes into `target_id`'s draft without disturbing the active Composer or focus when viewing
+//   another session.
+@(private)
+shell_put_back_draft :: proc(
 	sh: ^Shell,
 	store: ^proto.Stream_Store,
 	is_new: bool,
 	target_id: string,
 	text: string,
+	is_taken_back: bool,
 	send_seq: u64 = 0,
+	focus_composer: bool = false,
 ) {
 	if len(text) == 0 do return
 	shell_sync_composer_draft(sh, store)
@@ -957,6 +1005,7 @@ shell_record_failed_draft :: proc(
 	if len(key) == 0 do return
 
 	is_current := key == sh.active_draft_key
+	was_composing := is_current && shell_is_composer_composing(sh, store)
 	if is_current {
 		save_live_composer_to_draft(sh)
 	}
@@ -971,10 +1020,15 @@ shell_record_failed_draft :: proc(
 		draft_clear_restored(d)
 	}
 
-	eff_seq := send_seq
-	if eff_seq == 0 {
-		d.next_send_seq += 1
-		eff_seq = d.next_send_seq
+	eff_seq: u64 = 0
+	if !is_taken_back {
+		eff_seq = send_seq
+		if eff_seq == 0 {
+			d.next_send_seq += 1
+			eff_seq = d.next_send_seq
+		} else if eff_seq > d.next_send_seq {
+			d.next_send_seq = eff_seq
+		}
 	}
 
 	insert_at := len(d.restored)
@@ -998,6 +1052,9 @@ shell_record_failed_draft :: proc(
 	if len(rest_copy) > 0 {
 		if len(d.restored) > 0 do strings.write_byte(&b, '\n')
 		strings.write_string(&b, rest_copy)
+	} else if was_composing && len(d.restored) > 0 {
+		// Keep in-progress IME preedit on its own line below the restored text so committing never merges lines.
+		strings.write_byte(&b, '\n')
 	}
 
 	new_text := strings.to_string(b)
@@ -1016,7 +1073,220 @@ shell_record_failed_draft :: proc(
 
 	if is_current {
 		load_draft_to_live_composer(sh, d)
+		if focus_composer && shell_composer_visible(sh, store) && !shell_has_blocking_overlay(sh, store) {
+			shell_blur_inbox_answer(sh)
+			sh.composer_focused = true
+			sh.composer_restore_focus = false
+		}
 		sh.effects.dirty = true
+	}
+}
+
+// Mirrors upstream `plugins/transcript/draft.ts` `putBack`:
+// Prepends a failed send on its own line before the target's existing text, ordered by `send_seq` (>= 1).
+shell_record_failed_draft :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	is_new: bool,
+	target_id: string,
+	text: string,
+	send_seq: u64 = 0,
+) {
+	shell_put_back_draft(sh, store, is_new, target_id, text, is_taken_back = false, send_seq = send_seq, focus_composer = false)
+}
+
+// Mirrors upstream `plugins/transcript/draft.ts` `takenBack`:
+// Prepends a withdrawn or stop-returned queued message (`send_seq = 0`, before all failed sends).
+shell_record_taken_back_draft :: proc(
+	sh: ^Shell,
+	store: ^proto.Stream_Store,
+	session_id: string,
+	text: string,
+	focus_composer: bool = false,
+) {
+	shell_put_back_draft(sh, store, false, session_id, text, is_taken_back = true, send_seq = 0, focus_composer = focus_composer)
+}
+
+@(private)
+transcript_queue_has_item :: proc(store: ^proto.Stream_Store, item: i64) -> bool {
+	if store == nil do return false
+	for q in store.transcript_queue {
+		if q.item == item do return true
+	}
+	return false
+}
+
+@(private)
+withdraw_call_info_destroy :: proc(w: ^Withdraw_Call_Info) {
+	if len(w.call_id) > 0 {
+		delete(w.call_id)
+		w.call_id = ""
+	}
+	if len(w.session_id) > 0 {
+		delete(w.session_id)
+		w.session_id = ""
+	}
+	if len(w.text) > 0 {
+		delete(w.text)
+		w.text = ""
+	}
+}
+
+@(private)
+unconfirmed_withdrawal_destroy :: proc(uw: ^Unconfirmed_Withdrawal) {
+	if len(uw.session_id) > 0 {
+		delete(uw.session_id)
+		uw.session_id = ""
+	}
+	if len(uw.text) > 0 {
+		delete(uw.text)
+		uw.text = ""
+	}
+}
+
+// True while a queued message has an in-flight withdrawal, an accepted withdrawal waiting for `set_queue`,
+// or an unconfirmed post-disconnect withdrawal waiting for reconnect `snap`.
+shell_is_queued_item_withdrawing :: proc(sh: ^Shell, session_id: string, item: i64) -> bool {
+	if len(session_id) == 0 || item < 1 do return false
+	for w in sh.withdraw_calls {
+		if w.session_id == session_id && w.item == item do return true
+	}
+	for uw in sh.unconfirmed_withdrawals {
+		if uw.session_id == session_id && uw.item == item do return true
+	}
+	return false
+}
+
+// C3: Shared withdrawal path used by both "Edit" and "Cancel" on own queued messages.
+shell_withdraw_queued_message :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id: string, item: i64, text: string) -> bool {
+	if len(session_id) == 0 || item < 1 do return false
+	if shell_is_queued_item_withdrawing(sh, session_id, item) do return false
+
+	prior_matches := 0
+	if len(text) > 0 && store.transcript_session == session_id {
+		for e in store.transcript_entries {
+			if e.role == "user" && e.text == text {
+				prior_matches += 1
+			}
+		}
+	}
+
+	if !shell_send_write_call(sh, store, Write_Call{
+		kind       = .Transcript_Withdraw,
+		session_id = session_id,
+		item       = item,
+	}) {
+		return false
+	}
+
+	cid := proto.last_pending_call_id(store)
+	append(&sh.withdraw_calls, Withdraw_Call_Info{
+		call_id            = len(cid) > 0 ? strings.clone(cid) : "",
+		session_id         = strings.clone(session_id),
+		item               = item,
+		text               = len(text) > 0 ? strings.clone(text) : "",
+		prior_user_matches = prior_matches,
+	})
+	sh.effects.dirty = true
+	return true
+}
+
+shell_is_stopping :: proc(sh: ^Shell, session_id: string) -> bool {
+	if len(session_id) == 0 do return false
+	for _, sid in sh.stop_calls {
+		if sid == session_id do return true
+	}
+	return false
+}
+
+// C4: Unified stop path shared by the Stop button, Esc shortcut, and a11y NODE_BTN_STOP.
+shell_stop_session :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id: string) -> bool {
+	if len(session_id) == 0 do return false
+	if shell_is_stopping(sh, session_id) do return false
+	if !shell_send_write_call(sh, store, Write_Call{
+		kind       = .Transcript_Stop,
+		session_id = session_id,
+	}) {
+		return false
+	}
+	cid := proto.last_pending_call_id(store)
+	if len(cid) > 0 {
+		sh.stop_calls[strings.clone(cid)] = strings.clone(session_id)
+	}
+	sh.effects.dirty = true
+	return true
+}
+
+// C3/C5: Reconciles completed withdrawals waiting for queue removal and post-disconnect
+// unconfirmed withdrawals when `transcript.entries` updates or snapshots.
+shell_on_transcript_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_snapshot: bool) {
+	if store == nil || len(store.transcript_session) == 0 do return
+
+	// Prune accepted/gone withdrawals once the item has left the session's queue.
+	wi := 0
+	for wi < len(sh.withdraw_calls) {
+		w := &sh.withdraw_calls[wi]
+		if w.awaiting_queue_removal && w.session_id == store.transcript_session && !transcript_queue_has_item(store, w.item) {
+			withdraw_call_info_destroy(w)
+			ordered_remove(&sh.withdraw_calls, wi)
+			sh.effects.dirty = true
+			continue
+		}
+		wi += 1
+	}
+
+	// C5: On the first snapshot after reconnect for a session with unconfirmed withdrawals:
+	// 1. Still in queue -> restore buttons;
+	// 2. Not in queue & user transcript gained another matching message -> delivered, do not put back;
+	// 3. Otherwise -> put text back into draft & notify unconfirmed.
+	// Records for other sessions are preserved until their snapshot arrives.
+	if !is_snapshot || len(sh.unconfirmed_withdrawals) == 0 do return
+
+	user_counts := make(map[string]int, 16, context.temp_allocator)
+	for e in store.transcript_entries {
+		if e.role == "user" && len(e.text) > 0 {
+			user_counts[e.text] = user_counts[e.text] + 1
+		}
+	}
+	consumed := make(map[string]int, 8, context.temp_allocator)
+
+	restored_any := false
+	ui_idx := 0
+	for ui_idx < len(sh.unconfirmed_withdrawals) {
+		uw := &sh.unconfirmed_withdrawals[ui_idx]
+		if uw.session_id != store.transcript_session {
+			ui_idx += 1
+			continue
+		}
+		if transcript_queue_has_item(store, uw.item) {
+			// Case 1: Still queued -> buttons recover immediately.
+			unconfirmed_withdrawal_destroy(uw)
+			ordered_remove(&sh.unconfirmed_withdrawals, ui_idx)
+			sh.effects.dirty = true
+			continue
+		}
+		if len(uw.text) > 0 && user_counts[uw.text] > uw.prior_user_matches + consumed[uw.text] {
+			// Case 2: Delivered to the transcript -> do not duplicate into draft.
+			consumed[uw.text] = consumed[uw.text] + 1
+			unconfirmed_withdrawal_destroy(uw)
+			ordered_remove(&sh.unconfirmed_withdrawals, ui_idx)
+			sh.effects.dirty = true
+			continue
+		}
+		// Case 3: Gone from queue and not delivered -> put back so no user text is lost.
+		sid_tmp := strings.clone(uw.session_id, context.temp_allocator)
+		txt_tmp := len(uw.text) > 0 ? strings.clone(uw.text, context.temp_allocator) : ""
+		unconfirmed_withdrawal_destroy(uw)
+		ordered_remove(&sh.unconfirmed_withdrawals, ui_idx)
+		if len(txt_tmp) > 0 {
+			shell_record_taken_back_draft(sh, store, sid_tmp, txt_tmp, focus_composer = false)
+			restored_any = true
+		}
+		sh.effects.dirty = true
+	}
+
+	if restored_any {
+		shell_show_toast(sh, shell_tr(sh, .Composer_Queued_Unconfirmed), 0)
 	}
 }
 
@@ -1064,22 +1334,40 @@ shell_blur_inbox_answer :: proc(sh: ^Shell) {
 	sh.effects.dirty = true
 }
 
-shell_focused_answer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> (^Request_Draft, bool) {
-	if store == nil || len(sh.focused_answer_request_id) == 0 do return nil, false
-	if sh.palette.open || (sh.menu.open && sh.menu.show_search) || sh.plugin_confirm_disable_self {
-		return nil, false
+shell_has_blocking_overlay :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
+	if sh.palette.open || sh.menu.open || sh.dropdown.open || sh.plugin_confirm_disable_self {
+		return true
 	}
-	if store.route_kind == .Settings_Center || store.route_kind == .Account_Modal {
-		return nil, false
+	if store != nil && (store.route_kind == .Settings_Center || store.route_kind == .Account_Modal) {
+		return true
 	}
-	item, found := shell_find_inbox_waiting_item(store, sh.focused_answer_request_id)
+	return false
+}
+
+shell_is_ime_composing :: proc(sh: ^Shell) -> bool {
+	return sh.ime_comp.active || len(sh.ime_comp.marked) > 0
+}
+
+shell_is_composer_composing :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
+	return shell_is_ime_composing(sh) && shell_active_text_target(sh, store) == .Composer
+}
+
+shell_is_inbox_answer_composing :: proc(sh: ^Shell, store: ^proto.Stream_Store, req_id: string) -> bool {
+	return len(req_id) > 0 && shell_is_ime_composing(sh) && shell_active_text_target(sh, store) == .Inbox_Answer && sh.focused_answer_request_id == req_id
+}
+
+@(private)
+shell_answer_request_valid_on_page :: proc(sh: ^Shell, store: ^proto.Stream_Store, req_id: string) -> (^Request_Draft, bool) {
+	if store == nil || len(req_id) == 0 do return nil, false
+	item, found := shell_find_inbox_waiting_item(store, req_id)
 	if !found || !inbox_item_is_question(item) || !inbox_item_can_answer(item) || inbox_item_has_choices(item) {
 		return nil, false
 	}
+	_, page_kind := proto.overlay_page_route(store, context.temp_allocator)
 	visible := false
-	if store.route_kind == .Inbox {
+	if page_kind == .Inbox {
 		visible = !sh.inbox_history_tab && sh.inbox_selected_id == item.id
-	} else if store.route_kind == .Coding_Session {
+	} else if page_kind == .Coding_Session {
 		vp := panes_visible(&sh.panes, sh.win_w)
 		visible = (.Chat in vp.mask) && len(store.active_session_id) > 0 && item.has_anchor && item.anchor.session == store.active_session_id
 	}
@@ -1091,22 +1379,31 @@ shell_focused_answer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> (^
 	return draft, true
 }
 
+shell_focused_answer_draft :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> (^Request_Draft, bool) {
+	if store == nil || len(sh.focused_answer_request_id) == 0 do return nil, false
+	if shell_has_blocking_overlay(sh, store) do return nil, false
+	return shell_answer_request_valid_on_page(sh, store, sh.focused_answer_request_id)
+}
+
 shell_is_inbox_answer_focused :: proc(sh: ^Shell, store: ^proto.Stream_Store, req_id: string) -> bool {
 	if len(req_id) == 0 || sh.focused_answer_request_id != req_id do return false
 	_, ok := shell_focused_answer_draft(sh, store)
 	return ok
 }
 
+// W4: Preserves `focused_answer_request_id` while a blocking overlay (palette/menu/dropdown/modal)
+// is open on top of the page, blurring it only if the underlying request vanished, became
+// unanswerable, or the underlying page/session changed.
 shell_sync_answer_focus :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if len(sh.focused_answer_request_id) == 0 do return
-	if _, ok := shell_focused_answer_draft(sh, store); !ok {
+	if _, valid := shell_answer_request_valid_on_page(sh, store, sh.focused_answer_request_id); !valid {
 		shell_blur_inbox_answer(sh)
 	}
 }
 
 shell_composer_visible :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
 	if store == nil do return false
-	if sh.palette.open || (sh.menu.open && sh.menu.show_search) do return false
+	if shell_has_blocking_overlay(sh, store) do return false
 	if store.route_kind == .Start_Project do return true
 	if store.route_kind == .Coding_Session {
 		vp := panes_visible(&sh.panes, sh.win_w)
@@ -1118,8 +1415,9 @@ shell_composer_visible :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
 shell_active_text_target :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> Active_Text_Target {
 	if sh.menu.open && sh.menu.show_search do return .Menu_Search
 	if sh.palette.open do return .Palette
+	if shell_has_blocking_overlay(sh, store) do return .None
 	if _, ok := shell_focused_answer_draft(sh, store); ok do return .Inbox_Answer
-	if shell_composer_visible(sh, store) do return .Composer
+	if sh.composer_focused && shell_composer_visible(sh, store) do return .Composer
 	return .None
 }
 
@@ -1359,6 +1657,23 @@ shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store
 	shell_sync_coding_session_state(sh, store)
 	shell_sync_composer_draft(sh, store)
 	shell_sync_composer_visibility(sh, store)
+	// W9: Re-entering Inbox from another page selects the first waiting request instead of staying on a previously settled item.
+	_, page_kind := proto.overlay_page_route(store, context.temp_allocator)
+	on_inbox := page_kind == .Inbox
+	if on_inbox && !sh.was_on_inbox {
+		if !sh.inbox_history_tab && shell_find_inbox_waiting_idx(store, sh.inbox_selected_id) < 0 {
+			if len(store.inbox_waiting) > 0 {
+				shell_set_inbox_selected_id(sh, store.inbox_waiting[0].id)
+			} else {
+				if len(sh.inbox_selected_id) > 0 {
+					delete(sh.inbox_selected_id)
+					sh.inbox_selected_id = ""
+				}
+				sh.inbox_selection_cleared = false
+			}
+		}
+	}
+	sh.was_on_inbox = on_inbox
 	if sh.pending_jump.active {
 		if store.route_kind != .Coding_Session || store.active_session_id != sh.pending_jump.session_id {
 			shell_clear_transcript_jump(sh)
@@ -1632,6 +1947,31 @@ shell_handle_transport_closed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 		clear(&sh.compact_calls)
 		sh.effects.dirty = true
 	}
+	// C4: Clear in-flight stop tracking on disconnect so the Stop button recovers.
+	if len(sh.stop_calls) > 0 {
+		for k, v in sh.stop_calls {
+			delete(k)
+			delete(v)
+		}
+		clear(&sh.stop_calls)
+		sh.effects.dirty = true
+	}
+	// C5: Promote unconfirmed in-flight withdrawals so reconnect `snap` can decide whether to restore text.
+	if len(sh.withdraw_calls) > 0 {
+		for &w in sh.withdraw_calls {
+			if !w.awaiting_queue_removal {
+				append(&sh.unconfirmed_withdrawals, Unconfirmed_Withdrawal{
+					session_id         = strings.clone(w.session_id),
+					item               = w.item,
+					text               = len(w.text) > 0 ? strings.clone(w.text) : "",
+					prior_user_matches = w.prior_user_matches,
+				})
+			}
+			withdraw_call_info_destroy(&w)
+		}
+		clear(&sh.withdraw_calls)
+		sh.effects.dirty = true
+	}
 
 	had_in_flight_send := false
 	for pc in store.pending_calls {
@@ -1710,6 +2050,11 @@ shell_on_inbox_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_snapsh
 				sh.effects.dirty = true
 			}
 			if !inbox_item_can_answer(item) {
+				if draft.submit_state == .Accepted {
+					draft.submit_state = .Idle
+					draft.accepted_sig = 0
+					sh.effects.dirty = true
+				}
 				if sh.focused_answer_request_id == req_id {
 					shell_blur_inbox_answer(sh)
 				}
@@ -1884,6 +2229,10 @@ shell_handle_call_result :: proc(
 	call_decision: string = "",
 	call_target_id: string = "",
 	restart_needed: bool = false,
+	call_withdraw_result: string = "",
+	call_text: string = "",
+	call_returned: []string = nil,
+	call_stop_error: string = "",
 ) {
 	// B3: Only match reject results as decline success; approve results must never trigger "Declined".
 	is_reject := call_kind == .Inbox_Respond && call_decision == "reject"
@@ -1896,9 +2245,13 @@ shell_handle_call_result :: proc(
 			defer delete(k)
 			defer delete(req_id)
 			if draft := shell_get_request_draft(sh, req_id); draft != nil {
-				draft.submit_state = .Accepted
-				if item, ok := shell_find_inbox_waiting_item(store, req_id); ok {
-					draft.accepted_sig = inbox_item_signature(item)
+				item, ok := shell_find_inbox_waiting_item(store, req_id)
+				if !ok || !inbox_item_can_answer(item) || inbox_item_signature(item) != draft.accepted_sig {
+					// W3: Request already changed (or became read-only) while the call was in flight -> release immediately.
+					draft.submit_state = .Idle
+					draft.accepted_sig = 0
+				} else {
+					draft.submit_state = .Accepted
 				}
 				request_draft_set_error(draft, "")
 			}
@@ -1940,14 +2293,74 @@ shell_handle_call_result :: proc(
 			delete(v)
 		}
 		sh.effects.dirty = true
+	} else if call_kind == .Transcript_Withdraw {
+		found_idx := -1
+		for w, idx in sh.withdraw_calls {
+			if len(call_id) > 0 && w.call_id == call_id {
+				found_idx = idx
+				break
+			}
+		}
+		orig_sid := call_target_id
+		item_id: i64 = 0
+		saved_text := ""
+		if found_idx >= 0 {
+			orig_sid = strings.clone(sh.withdraw_calls[found_idx].session_id, context.temp_allocator)
+			item_id = sh.withdraw_calls[found_idx].item
+			saved_text = len(sh.withdraw_calls[found_idx].text) > 0 ? strings.clone(sh.withdraw_calls[found_idx].text, context.temp_allocator) : ""
+		}
+
+		if call_withdraw_result == "withdrawn" {
+			put_text := len(call_text) > 0 ? call_text : saved_text
+			if len(put_text) > 0 && len(orig_sid) > 0 {
+				shell_record_taken_back_draft(sh, store, orig_sid, put_text, focus_composer = true)
+			}
+		} else if call_withdraw_result == "gone" {
+			shell_session_error_toast(sh, store, orig_sid, shell_tr(sh, .Composer_Queued_Gone))
+		}
+
+		if found_idx >= 0 {
+			still_in_active_queue := store != nil && store.transcript_session == orig_sid && transcript_queue_has_item(store, item_id)
+			different_session := store == nil || store.transcript_session != orig_sid
+			if still_in_active_queue || different_session {
+				// Keep buttons disabled until `set_queue` or `snap` removes the item from the queue.
+				if len(sh.withdraw_calls[found_idx].call_id) > 0 {
+					delete(sh.withdraw_calls[found_idx].call_id)
+					sh.withdraw_calls[found_idx].call_id = ""
+				}
+				sh.withdraw_calls[found_idx].awaiting_queue_removal = true
+			} else {
+				withdraw_call_info_destroy(&sh.withdraw_calls[found_idx])
+				ordered_remove(&sh.withdraw_calls, found_idx)
+			}
+		}
+		sh.effects.dirty = true
+	} else if call_kind == .Stop_Run {
+		orig_sid := call_target_id
+		if k, v := delete_key(&sh.stop_calls, call_id); len(k) > 0 {
+			orig_sid = strings.clone(v, context.temp_allocator)
+			delete(k)
+			delete(v)
+		}
+		if len(call_returned) > 0 && len(orig_sid) > 0 {
+			for txt in call_returned {
+				if len(txt) > 0 {
+					shell_record_taken_back_draft(sh, store, orig_sid, txt, focus_composer = false)
+				}
+			}
+		}
+		if len(call_stop_error) > 0 {
+			shell_session_error_toast(sh, store, orig_sid, call_stop_error)
+		}
+		sh.effects.dirty = true
 	}
 }
 
 @(private)
 shell_session_error_toast :: proc(sh: ^Shell, store: ^proto.Stream_Store, orig_sid, error_msg: string) {
 	raw := len(error_msg) > 0 ? error_msg : shell_tr(sh, .Common_Unavailable)
-	active_sid := store != nil ? store.active_session_id : ""
-	if len(active_sid) > 0 && len(orig_sid) > 0 && orig_sid != active_sid {
+	showing_this_session := store != nil && store.route_kind == .Coding_Session && store.active_session_id == orig_sid
+	if len(orig_sid) > 0 && !showing_this_session {
 		sess_title := shell_tr(sh, .Common_Session)
 		if store != nil {
 			for row in store.sessions {
@@ -2055,6 +2468,31 @@ shell_handle_call_error :: proc(
 	}
 	if call_kind == .Sessions_Rename {
 		shell_session_error_toast(sh, store, call_target_id, error_msg)
+		sh.effects.dirty = true
+		return true
+	}
+	if call_kind == .Transcript_Withdraw {
+		orig_sid := call_target_id
+		for &w, idx in sh.withdraw_calls {
+			if len(call_id) > 0 && w.call_id == call_id {
+				orig_sid = strings.clone(w.session_id, context.temp_allocator)
+				withdraw_call_info_destroy(&w)
+				ordered_remove(&sh.withdraw_calls, idx)
+				break
+			}
+		}
+		shell_session_error_toast(sh, store, orig_sid, error_msg)
+		sh.effects.dirty = true
+		return true
+	}
+	if call_kind == .Stop_Run {
+		orig_sid := call_target_id
+		if k, v := delete_key(&sh.stop_calls, call_id); len(k) > 0 {
+			orig_sid = strings.clone(v, context.temp_allocator)
+			delete(k)
+			delete(v)
+		}
+		shell_session_error_toast(sh, store, orig_sid, error_msg)
 		sh.effects.dirty = true
 		return true
 	}
@@ -3641,7 +4079,7 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 			return true
 		}
 		if store.transcript_run == .Busy && len(store.active_session_id) > 0 {
-			_ = shell_send_write_call(sh, store, Write_Call{kind = .Transcript_Stop, session_id = store.active_session_id})
+			_ = shell_stop_session(sh, store, store.active_session_id)
 			sh.effects.dirty = true
 			return true
 		}
@@ -3860,6 +4298,9 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 	shell_sync_composer_visibility(sh, store)
 	if sh.composer_focused && shell_composer_visible(sh, store) {
 		if is_enter {
+			if shell_is_composer_composing(sh, store) {
+				return true
+			}
 			if shift {
 				ime.text_buffer_insert(&sh.composer, "\n")
 			} else {
@@ -4099,7 +4540,7 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 		}
 	case a11y.NODE_BTN_STOP:
 		if len(store.active_session_id) > 0 {
-			_ = shell_send_write_call(sh, store, Write_Call{kind = .Transcript_Stop, session_id = store.active_session_id})
+			_ = shell_stop_session(sh, store, store.active_session_id)
 		}
 	case:
 		if node_id >= a11y.NODE_SESSION_BASE && node_id < a11y.NODE_INBOX_REJECT_BASE {
@@ -4117,17 +4558,27 @@ shell_handle_a11y_action :: proc(sh: ^Shell, store: ^proto.Stream_Store, node_id
 			if len(req_id) > 0 {
 				shell_start_inbox_decline(sh, store, req_id)
 			}
-		} else if action == .Press && node_id != 0 {
-			// V8: Auto-assigned a11y IDs derived from retained `box.key` produce a normal `clicked`
-			// on the next frame, ignoring missing, disabled, hidden, or occluded boxes.
+		} else if (action == .Press || action == .Focus) && node_id != 0 {
+			// V8 / W7: Auto-assigned a11y IDs derived from retained `box.key`:
+			// - `.Press` produces a normal `clicked` on the next frame for `.Clickable` boxes;
+			// - `.Focus` focuses `.Text_Input` boxes (never triggering clicks on buttons).
 			for _, b in sh.ui.box_cache {
 				if b.last_frame_touched != sh.ui.frame_index do continue
 				if b.a11y_id != 0 || ui_auto_a11y_id(b.key) != node_id do continue
 				if (.Hidden in b.flags) || (.Disabled in b.flags) || (.No_Touchy in b.flags) || b.aria.disabled {
 					return
 				}
-				if !(.Clickable in b.flags) do return
 				if shell_box_occluded_for_a11y(sh, b) do return
+				if action == .Focus {
+					if !(.Text_Input in b.flags) || !(.Focusable in b.flags) do return
+					if len(b.a11y_focus_req_id) > 0 {
+						shell_focus_inbox_answer(sh, b.a11y_focus_req_id)
+					}
+					sh.ui.focus_key = b.key
+					sh.effects.dirty = true
+					return
+				}
+				if !(.Clickable in b.flags) do return
 				sh.ui.pending_a11y_click_key = b.key
 				sh.effects.dirty = true
 				return
@@ -4368,7 +4819,7 @@ shell_open_inbox_item_in_session :: proc(
 	panes_open_tab(&sh.panes, .Chat, 0)
 	select_session_by_id(sh, store, target_sid)
 	shell_clear_transcript_jump(sh)
-	if has_anchor && len(anchor.entry_id) > 0 {
+	if has_anchor {
 		sh.pending_jump.active = true
 		sh.pending_jump.session_id = strings.clone(target_sid)
 		sh.pending_jump.conversation = strings.clone(anchor.conversation)
@@ -4492,6 +4943,8 @@ shell_send_write_call :: proc(sh: ^Shell, store: ^proto.Stream_Store, call: Writ
 		emit_transport_msg(sh, proto.build_call_transcript_send(store, call.session_id, call.text, call.mode, call.send_seq))
 	case .Transcript_Stop:
 		emit_transport_msg(sh, proto.build_call_transcript_stop(store, call.session_id))
+	case .Transcript_Withdraw:
+		emit_transport_msg(sh, proto.build_call_transcript_withdraw(store, call.session_id, call.item))
 	case .Sessions_Create:
 		emit_transport_msg(sh, proto.build_call_sessions_create(store, call.project_id, call.title, call.text, call.send_seq))
 	case .Sessions_Pin:
@@ -4562,6 +5015,7 @@ find_project_name :: proc(store: ^proto.Stream_Store, project_id: string) -> str
 }
 
 submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
+	if shell_is_composer_composing(sh, store) do return
 	shell_sync_composer_draft(sh, store)
 	txt := strings.trim_space(ime.text_buffer_string(&sh.composer))
 	if len(txt) == 0 do return
@@ -4635,7 +5089,9 @@ submit_composer :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	}
 	if sent {
 		ime.text_buffer_clear(&sh.composer)
-		ime.composition_destroy(&sh.ime_comp)
+		if shell_active_text_target(sh, store) == .Composer {
+			ime.composition_destroy(&sh.ime_comp)
+		}
 		sh.composer_scroll_x = 0
 		if len(target_key) > 0 {
 			if d, ok := &sh.drafts[target_key]; ok {

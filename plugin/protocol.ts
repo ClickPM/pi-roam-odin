@@ -609,7 +609,11 @@ export type CallParamsMap = {
 
 export type CallResultMap = {
 	readonly "transcript.send": { readonly ok: true };
-	readonly "transcript.stop": { readonly ok: true };
+	readonly "transcript.stop": {
+		readonly ok: true;
+		readonly returned?: readonly string[];
+		readonly stopError?: string;
+	};
 	readonly "sessions.create": { readonly id: string; readonly route: string };
 	readonly "sessions.pin": { readonly ok: true };
 	readonly "sessions.archive": { readonly ok: true };

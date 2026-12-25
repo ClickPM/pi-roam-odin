@@ -570,7 +570,9 @@ Stream_Event :: struct {
 	call_target_id:       string,
 	call_send_seq:        u64,
 	call_item:            i64,
-	call_withdraw_result: string, // "withdrawn" | "gone" for .Transcript_Withdraw result
+	call_withdraw_result: string,   // "withdrawn" | "gone" for .Transcript_Withdraw result
+	call_returned:        []string, // returned queued texts for .Stop_Run result (temp-allocated)
+	call_stop_error:      string,   // stopError for .Stop_Run result when abort failed after withdrawing
 	call_restart_needed:  bool,
 	created_id:           string,
 	created_route:        string,
@@ -1943,6 +1945,21 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 					if wt := get_str(data_obj, "text"); len(wt) > 0 {
 						ev.call_text = strings.clone(wt, context.temp_allocator)
 					}
+				case .Stop_Run:
+					if rv, has_r := data_obj["returned"]; has_r {
+						if arr, is_arr := rv.(json.Array); is_arr && len(arr) > 0 {
+							ret := make([dynamic]string, 0, len(arr), context.temp_allocator)
+							for item in arr {
+								if sv, is_s := item.(json.String); is_s && len(sv) > 0 {
+									append(&ret, strings.clone(string(sv), context.temp_allocator))
+								}
+							}
+							ev.call_returned = ret[:]
+						}
+					}
+					if se := get_str(data_obj, "stopError"); len(se) > 0 {
+						ev.call_stop_error = strings.clone(se, context.temp_allocator)
+					}
 				case .Session_Set_Model, .Session_Compact, .Sessions_Rename:
 					// Q2: Result only confirms server acceptance; store updates wait for topic pushes.
 				}
@@ -2922,7 +2939,7 @@ build_call_transcript_send :: proc(s: ^Stream_Store, session_id, text: string, m
 }
 
 build_call_transcript_stop :: proc(s: ^Stream_Store, session_id: string, allocator := context.allocator) -> string {
-	call_id := next_call_id(s, .Stop_Run)
+	call_id := next_call_id(s, .Stop_Run, target_id = session_id)
 	defer delete(call_id)
 
 	b: strings.Builder

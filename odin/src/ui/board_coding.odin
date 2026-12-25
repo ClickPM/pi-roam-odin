@@ -42,19 +42,36 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 	sess_error := proto.store_topic_error(store, .Sessions_List)
 	rt := proto.resolve_coding_route_target(store)
 
-	placed_waiting := make([]bool, len(store.inbox_waiting), context.temp_allocator)
-	has_session_waiting := false
+	// W9: Pre-filter Inbox requests belonging to the current session so large transcripts
+	// avoid O(entries * total_requests) scanning every frame.
+	session_waiting := make([dynamic]int, 0, 4, context.temp_allocator)
+	anchored_waiting := make([dynamic]int, 0, 4, context.temp_allocator)
+	anchored_history := make([dynamic]int, 0, 4, context.temp_allocator)
 	if len(store.active_session_id) > 0 {
-		for w in store.inbox_waiting {
+		for w, wi in store.inbox_waiting {
 			if w.has_anchor && w.anchor.session == store.active_session_id {
-				has_session_waiting = true
-				break
+				append(&session_waiting, wi)
+				if len(w.anchor.entry_id) > 0 && len(store.transcript_conv) > 0 && w.anchor.conversation == store.transcript_conv {
+					append(&anchored_waiting, wi)
+				}
+			}
+		}
+		if len(store.transcript_conv) > 0 {
+			for h, hi in store.inbox_history {
+				if h.has_anchor && h.anchor.session == store.active_session_id &&
+				   len(h.anchor.entry_id) > 0 && h.anchor.conversation == store.transcript_conv {
+					append(&anchored_history, hi)
+				}
 			}
 		}
 	}
+	placed_waiting := make([]bool, len(store.inbox_waiting), context.temp_allocator)
+	has_session_waiting := len(session_waiting) > 0
+	has_session_queue := len(store.active_session_id) > 0 && store.transcript_session == store.active_session_id && len(store.transcript_queue) > 0
 
 	if len(store.transcript_entries) == 0 {
-		show_empty_hero := !(has_session_waiting && store.connected && store.hello_valid && tr_status == .Ready && rt.kind != .Unresolved_Id)
+		show_empty_hero := !((has_session_waiting && store.connected && store.hello_valid && tr_status == .Ready && rt.kind != .Unresolved_Id) ||
+			(has_session_queue && proto.store_topic_showable(store, .Transcript_Entries) && rt.kind != .Unresolved_Id))
 		if show_empty_hero {
 			hero_box := ui_make_box_s(&sh.ui, "##start_hero", {})
 			hero_box.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
@@ -246,32 +263,33 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			   (len(sh.pending_jump.conversation) == 0 || (len(store.transcript_conv) > 0 && sh.pending_jump.conversation == store.transcript_conv)) {
 				sh.pending_jump_target_box = entry_box
 			}
-			// B6: Anchored waiting & settled cards right after their transcript entry.
-			for w, wi in store.inbox_waiting {
-				if placed_waiting[wi] || !w.has_anchor do continue
-				if anchor_matches_transcript_entry(w.anchor, store.active_session_id, store.transcript_conv, entry.id) {
-					placed_waiting[wi] = true
-					build_request_card(sh, store, w, .Chat_Inline, now_s)
+			// B6/W9: Anchored waiting & settled cards right after their transcript entry (only when present).
+			if len(anchored_waiting) > 0 && len(entry.id) > 0 {
+				for wi in anchored_waiting {
+					if placed_waiting[wi] do continue
+					w := store.inbox_waiting[wi]
+					if w.anchor.entry_id == entry.id {
+						placed_waiting[wi] = true
+						build_request_card(sh, store, w, .Chat_Inline, now_s)
+					}
 				}
 			}
-			for h in store.inbox_history {
-				if !h.has_anchor do continue
-				if anchor_matches_transcript_entry(h.anchor, store.active_session_id, store.transcript_conv, entry.id) {
-					build_settled_request_card(sh, h)
+			if len(anchored_history) > 0 && len(entry.id) > 0 {
+				for hi in anchored_history {
+					h := store.inbox_history[hi]
+					if h.anchor.entry_id == entry.id {
+						build_settled_request_card(sh, h)
+					}
 				}
 			}
 		}
 	}
 
 	// B6: Unplaced waiting requests for this session (subagent conversations, unmatched entryId, or 0 entries yet).
-	if len(store.active_session_id) > 0 {
-		for w, wi in store.inbox_waiting {
-			if placed_waiting[wi] || !w.has_anchor do continue
-			if w.anchor.session == store.active_session_id {
-				placed_waiting[wi] = true
-				build_request_card(sh, store, w, .Chat_Inline, now_s)
-			}
-		}
+	for wi in session_waiting {
+		if placed_waiting[wi] do continue
+		placed_waiting[wi] = true
+		build_request_card(sh, store, store.inbox_waiting[wi], .Chat_Inline, now_s)
 	}
 
 	if store.transcript_run == .Failed && store.transcript_has_run_error {
@@ -318,6 +336,14 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 		ui_pop_parent(&sh.ui)
 	}
 
+	// C2: Queued messages sit at the very tail of the transcript, after waiting request cards and run errors.
+	if has_session_queue {
+		avail_w := rect_w(tr_scroll.rect) > 60.0 ? min(760.0, rect_w(tr_scroll.rect) - 40.0) : 720.0
+		for q in store.transcript_queue {
+			build_queued_message_bubble(sh, store, q, avail_w)
+		}
+	}
+
 	ui_pop_parent(&sh.ui) // col
 	ui_scroll_end(&sh.ui)
 
@@ -362,7 +388,7 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 	wrap.style.gap = 5.0
 	ui_push_parent(&sh.ui, wrap)
 
-	has_modal := sh.palette.open || (sh.menu.open && sh.menu.show_search) || store.route_kind == .Settings_Center || store.route_kind == .Account_Modal
+	has_modal := shell_has_blocking_overlay(sh, store)
 	comp_active := sh.composer_focused && !has_modal
 
 	// A6: Static compacting status bar above the Composer (zero idle frames; shown only on the compacting session).
@@ -478,11 +504,11 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 
 	is_busy := store.transcript_run == .Busy && !is_start
 	if is_busy {
-		stop_disabled := !store.connected || !store.hello_valid
+		stop_disabled := !store.connected || !store.hello_valid || shell_is_stopping(sh, store.active_session_id)
 		stop_flags := stop_disabled ? UI_Box_Flags{.Disabled} : UI_Box_Flags{}
 		stop_sig := ui_button(&sh.ui, &sh.theme, "##composer_stop", shell_tr(sh, .Composer_Stop), .Square_Stop, .Ghost, .Default, false, stop_flags, a11y.NODE_BTN_STOP)
 		if !stop_disabled && stop_sig.clicked && len(store.active_session_id) > 0 {
-			_ = shell_send_write_call(sh, store, Write_Call{kind = .Transcript_Stop, session_id = store.active_session_id})
+			_ = shell_stop_session(sh, store, store.active_session_id)
 			sh.effects.dirty = true
 		}
 	}
@@ -504,8 +530,9 @@ build_composer_widget :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64
 			send_lbl = send_mode_label(sh, sh.send_mode)
 		}
 	}
-	send_sig := ui_button(&sh.ui, &sh.theme, "##composer_send", send_lbl, .Arrow_Up, .Primary, .Default, false, {}, a11y.NODE_BTN_SEND)
-	if send_sig.clicked {
+	send_disabled := shell_is_composer_composing(sh, store)
+	send_sig := ui_button(&sh.ui, &sh.theme, "##composer_send", send_lbl, .Arrow_Up, .Primary, .Default, false, send_disabled ? UI_Box_Flags{.Disabled} : UI_Box_Flags{}, a11y.NODE_BTN_SEND)
+	if !send_disabled && send_sig.clicked {
 		submit_composer(sh, store, now_s)
 		sh.effects.dirty = true
 	}

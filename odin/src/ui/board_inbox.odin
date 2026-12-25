@@ -280,11 +280,13 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 		}
 	}
 
-	cnt_lbl := ui_make_box_s(&sh.ui, "##inb_counter", {.Draw_Text, .No_Touchy})
-	cnt_lbl.text = ui_frame_string(&sh.ui, (total_cnt > 0 && sel_idx >= 0) ? fmt.tprintf("%d / %d", sel_idx + 1, total_cnt) : fmt.tprintf("0 / %d", total_cnt))
-	cnt_lbl.style.size = {ui_text_sz(4.0, 1.0), ui_px(20.0)}
-	cnt_lbl.style.font = {size_dp = 10.5}
-	cnt_lbl.style.text_color = sh.theme.text_muted_color
+	if settled_hist_idx < 0 {
+		cnt_lbl := ui_make_box_s(&sh.ui, "##inb_counter", {.Draw_Text, .No_Touchy})
+		cnt_lbl.text = ui_frame_string(&sh.ui, (total_cnt > 0 && sel_idx >= 0) ? fmt.tprintf("%d / %d", sel_idx + 1, total_cnt) : fmt.tprintf("0 / %d", total_cnt))
+		cnt_lbl.style.size = {ui_text_sz(4.0, 1.0), ui_px(20.0)}
+		cnt_lbl.style.font = {size_dp = 10.5}
+		cnt_lbl.style.text_color = sh.theme.text_muted_color
+	}
 
 	sp := ui_make_box_s(&sh.ui, "##inb_dh_sp", {.No_Touchy})
 	sp.style.size = {ui_grow(1.0, 0.0), ui_px(1.0)}
@@ -605,7 +607,7 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	dec_state := shell_inbox_decline_state(sh, item.id)
 	can_answer := inbox_item_can_answer(item)
 	draft := shell_get_request_draft(sh, item.id)
-	sub_state := draft != nil ? draft.submit_state : .Idle
+	sub_state := (can_answer && draft != nil) ? draft.submit_state : .Idle
 
 	// Top meta line: kind icon, kind label, session title, timestamp or hover Decline button
 	m := ui_make_box_f(&sh.ui, {}, "##inb_wm_%d", idx)
@@ -646,7 +648,7 @@ build_inbox_waiting_row :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: pr
 	if sub_state == .Sending || sub_state == .Accepted {
 		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Question_Submitting), .Accent)
 	} else if sub_state == .Disconnected {
-		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Not_Sent), .Yellow)
+		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Status_Unconfirmed), .Yellow)
 	} else if dec_state == .Pending {
 		_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##inb_wst_%d", idx), shell_tr(sh, .Inbox_Decline_Pending), .Accent)
 	} else if dec_state == .Sending {

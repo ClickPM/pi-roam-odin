@@ -4030,8 +4030,50 @@ async function callTranscriptStop(
 		if (stopper === undefined) {
 			throw forbidden("You do not have permission to stop runs in this session.");
 		}
-		await stopper.abort(callCtx);
-		return { ok: true };
+		// Withdraw the caller's own non-empty queued messages in queue order before `abort`,
+		// so the hidden Classic composer never steals them from `AgentConversation.returned`.
+		const returned: string[] = [];
+		const sender = withTicks(convRef, "send");
+		const reader = withTicks(convRef, "read");
+		const me = ctx.principal?.kind === "person" ? ctx.principal.person : undefined;
+		if (sender !== undefined && reader !== undefined && me !== undefined) {
+			let ownQueued: QueuedInput[] = [];
+			try {
+				const viewWatch = await reader.view.watch(callCtx);
+				try {
+					const viewVal = viewWatch.value as ConversationView | null | undefined;
+					if (viewVal != null) {
+						ownQueued = readQueue(viewVal, me).filter((q) => q.mine && q.text !== "");
+					}
+				} finally {
+					void viewWatch.stop();
+				}
+			} catch {
+				// Reading the queue must never block stopping; leave remaining items to upstream.
+			}
+			for (const q of ownQueued) {
+				try {
+					const res = await sender.withdraw({ item: q.item }, callCtx);
+					if (res === "withdrawn") {
+						returned.push(q.text);
+					}
+				} catch {
+					// Single-item withdrawal failure does not block stopping; leave it to upstream.
+				}
+			}
+		}
+		try {
+			await stopper.abort(callCtx);
+		} catch (err) {
+			if (returned.length === 0) throw err;
+			const stopError = isChordError(err) ? err.message : err instanceof Error ? err.message : String(err);
+			return {
+				ok: true,
+				returned,
+				stopError: stopError !== "" ? stopError : "Stop failed.",
+			};
+		}
+		return { ok: true, ...(returned.length > 0 ? { returned } : {}) };
 	} finally {
 		convRef.release();
 	}

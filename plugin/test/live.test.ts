@@ -305,6 +305,120 @@ describe("the data plane on a real Pi", () => {
 		});
 	});
 
+	it("never sends a withdrawn follow-up in any subsequent agent request", async () => {
+		const withdrawnText = "WITHDRAWN_FOLLOW_UP_SHOULD_NOT_DELIVER";
+		await withPi(["Hello.", HOLD, "After hold.", "Next reply."], async ({ ann, server }) => {
+			const session = await answered(ann, "Hi");
+			const folder = await folderOf(ann, session);
+			const transcript = await ann.sub("transcript.entries", { session });
+
+			await ann.call("transcript.send", { session, text: "Start hold" });
+			await transcript.op("upsert_entry", ({ entry }) => entry.toolName === "bash");
+
+			await ann.call("transcript.send", { session, text: withdrawnText, mode: "follow-up" });
+			const queuedOp = await transcript.op("set_queue", (op) =>
+				op.queue.some((q) => q.mine && q.text === withdrawnText),
+			);
+			const queued = queuedOp.queue.find((q) => q.mine && q.text === withdrawnText)!;
+			assert.deepEqual(await ann.call("transcript.withdraw", { session, item: queued.item }), {
+				result: "withdrawn",
+				text: withdrawnText,
+			});
+			await transcript.op("set_queue", (op) => op.queue.length === 0);
+
+			await writeFile(join(folder, "go"), "");
+			await transcript.op("upsert_entry", ({ entry }) => entry.role === "assistant" && entry.text === "After hold.");
+			await transcript.op("set_run", ({ run }) => run !== "busy");
+
+			await ann.call("transcript.send", { session, text: "Follow-on turn" });
+			await transcript.op("upsert_entry", ({ entry }) => entry.role === "assistant" && entry.text === "Next reply.");
+			await transcript.op("set_run", ({ run }) => run !== "busy");
+
+			// Check every committed entry and model message sent to the agent after withdrawal.
+			const allModelPayloads: string[] = await server.host.root(async (ctx) => {
+				const conv = await ctx.get(AgentConversation, { session: session as SessionId, conversation: ROOT_MAIN });
+				try {
+					assert.ok(conv.view !== undefined, "conversation must expose view");
+					const watch = await conv.view.watch(ctx);
+					const viewVal = watch.value as ConversationView | null | undefined;
+					void watch.stop();
+					return (viewVal?.entries ?? []).map((e) => JSON.stringify(e));
+				} finally {
+					conv.release();
+				}
+			}, BACKGROUND_CONTEXT);
+			for (const payload of allModelPayloads) {
+				assert.ok(!payload.includes(withdrawnText), `Withdrawn follow-up leaked into agent entry: ${payload}`);
+			}
+			transcript.close();
+		});
+	});
+
+	it("stop returns caller's own queued messages in order and leaves others' in upstream returned", async () => {
+		await withPi(["Hello.", HOLD, "After."], async ({ ann, join: joinPi, server }) => {
+			const session = await answered(ann, "Hi");
+			const transcript = await ann.sub("transcript.entries", { session });
+			const pat = await joinPi("Pat", "participant");
+
+			await ann.call("transcript.send", { session, text: "Hold run" });
+			await transcript.op("upsert_entry", ({ entry }) => entry.toolName === "bash");
+
+			await ann.call("transcript.send", { session, text: "Ann queued first", mode: "follow-up" });
+			await pat.call("transcript.send", { session, text: "Pat queued middle", mode: "steer" });
+			await ann.call("transcript.send", { session, text: "Ann queued second", mode: "follow-up" });
+			await transcript.op("set_queue", (op) => op.queue.length === 3);
+
+			const stopRes = await ann.call("transcript.stop", { session });
+			assert.deepEqual(stopRes, {
+				ok: true,
+				returned: ["Ann queued first", "Ann queued second"],
+			});
+			await transcript.op("set_run", ({ run }) => run !== "busy");
+
+			const readReturned = async (
+				client: LiveClient,
+				wantAtLeast: number,
+			): Promise<readonly { readonly said: string }[]> => {
+				const host = await server.client(client.principal, BACKGROUND_CONTEXT);
+				return host.root(async (ctx) => {
+					const conv = await ctx.get(AgentConversation, {
+						session: session as SessionId,
+						conversation: ROOT_MAIN,
+					});
+					try {
+						assert.ok(conv.returned !== undefined, "conversation must expose returned");
+						const watch = await conv.returned.watch(ctx);
+						try {
+							const deadline = Date.now() + 10_000;
+							for (;;) {
+								const rows = (watch.value ?? []) as readonly { readonly said: string }[];
+								if (rows.length >= wantAtLeast || wantAtLeast === 0) return rows;
+								if (Date.now() >= deadline) return rows;
+								await new Promise((r) => setTimeout(r, 25));
+							}
+						} finally {
+							void watch.stop();
+						}
+					} finally {
+						conv.release();
+					}
+				}, BACKGROUND_CONTEXT);
+			};
+
+			// Ann's own queued messages were withdrawn before abort -> upstream `returned` for Ann is empty!
+			const annReturned = await readReturned(ann, 0);
+			assert.deepEqual(annReturned, []);
+
+			// Pat's queued message was untouched by Ann's pre-abort withdraw -> upstream `abort` placed it in Pat's `returned`!
+			const patReturned = await readReturned(pat, 1);
+			assert.deepEqual(
+				patReturned.map(({ said }) => said),
+				["Pat queued middle"],
+			);
+			transcript.close();
+		});
+	});
+
 	it("carries a question whole, answers it, and tells how requests ended", async () => {
 		const script = [
 			ask({ question: "Which colour?", choices: ["red", "blue"], why: "I need a colour." }),
@@ -413,6 +527,7 @@ describe("the data plane on a real Pi", () => {
 			const modelReplies: string[] = await server.host.root(async (ctx) => {
 				const conv = await ctx.get(AgentConversation, { session: session as SessionId, conversation: ROOT_MAIN });
 				try {
+					assert.ok(conv.view !== undefined, "conversation must expose view");
 					assert.ok(conv.view !== undefined, "conversation must expose view");
 					const watch = await conv.view.watch(ctx);
 					const viewVal = watch.value as ConversationView | null | undefined;

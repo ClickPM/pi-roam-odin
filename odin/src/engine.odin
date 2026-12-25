@@ -429,7 +429,11 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		ui.shell_on_models_updated(&v.shell, &v.store)
 		view_mark_dirty(v)
 
-	case .Transcript_Updated, .Files_Updated, .File_Content_Loaded,
+	case .Transcript_Updated:
+		ui.shell_on_transcript_updated(&v.shell, &v.store, ev.is_snapshot)
+		view_mark_dirty(v)
+
+	case .Files_Updated, .File_Content_Loaded,
 		.Terminals_Updated, .Session_Info_Updated, .Home_Updated, .Settings_Updated:
 		view_mark_dirty(v)
 
@@ -481,7 +485,19 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 		view_mark_dirty(v)
 
 	case .Call_Result:
-		ui.shell_handle_call_result(&v.shell, &v.store, ev.call_id, ev.call_kind, ev.call_decision, ev.call_target_id, ev.call_restart_needed)
+		ui.shell_handle_call_result(
+			&v.shell,
+			&v.store,
+			ev.call_id,
+			ev.call_kind,
+			ev.call_decision,
+			ev.call_target_id,
+			ev.call_restart_needed,
+			ev.call_withdraw_result,
+			ev.call_text,
+			ev.call_returned,
+			ev.call_stop_error,
+		)
 		view_mark_dirty(v)
 
 	case .Sub_Error:
@@ -567,7 +583,10 @@ view_set_focus :: proc(v: ^View, focused: bool) {
 	v.focused = focused
 	v.shell.window_focused = focused
 	if focused {
-		if ui.shell_composer_visible(&v.shell, &v.store) {
+		if len(v.shell.focused_answer_request_id) > 0 {
+			v.shell.composer_focused = false
+			v.shell.composer_restore_focus = false
+		} else if ui.shell_composer_visible(&v.shell, &v.store) {
 			v.shell.composer_focused = true
 			v.shell.composer_restore_focus = false
 		} else {

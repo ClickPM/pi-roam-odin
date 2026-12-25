@@ -302,6 +302,10 @@ collect_store_backend_texts :: proc(store: ^proto.Stream_Store, out: ^map[string
 		add(out, e.thinking)
 		add(out, e.tool_name)
 	}
+	for q in store.transcript_queue {
+		add(out, q.text)
+		add(out, q.author)
+	}
 	for w in store.inbox_waiting {
 		add(out, w.id)
 		add(out, w.title)
@@ -961,6 +965,15 @@ test_honesty_empty_store_and_pseudo_locale :: proc(t: ^testing.T) {
 		run_screen(t, &sh, &pop_store, &tree, fmt.tprintf("Palette/S4A_%v", pg), "menu", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
 		_ = ui.palette_close(&sh.palette)
 	}
+
+	// S4-C: Honesty & pseudo-locale audit for Queued Message bubbles (own steer, own follow-up, own empty,
+	// others' with author, others' without author, offline disabled).
+	_ = proto.parse_stream_frame(&pop_store, transmute([]u8)string(`{"kind":"snap","subId":"s2","topic":"transcript.entries","data":{"session":"ses_live","conversation":"c1","run":"busy","entries":[{"id":"e1","role":"user","text":"__test_user_msg__"}],"queue":[{"item":10,"mode":"steer","text":"__test_own_steer__","author":"__test_me__","mine":true},{"item":11,"mode":"follow-up","text":"__test_own_fu__","mine":true},{"item":12,"mode":"follow-up","text":"","mine":true},{"item":13,"mode":"steer","text":"__test_other_author__","author":"__test_pat__","mine":false},{"item":14,"mode":"follow-up","text":"__test_other_anon__","mine":false}]}}`), true)
+	collect_store_backend_texts(&pop_store, &pop_backend)
+	run_screen(t, &sh, &pop_store, &tree, "Coding/S4C_Queued_Messages", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.connected = false
+	run_screen(t, &sh, &pop_store, &tree, "Coding/S4C_Queued_Offline", "board_coding", &t_now, &texts, &pop_backend, fake_hits, untr_hits)
+	pop_store.connected = true
 
 	// Verify NO exemption entry is stale (tables may only shrink, never retain obsolete entries).
 	for ex, ei in FAKE_DATA_EXEMPTIONS {

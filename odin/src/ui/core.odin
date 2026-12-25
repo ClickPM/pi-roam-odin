@@ -294,6 +294,7 @@ UI_Box :: struct {
 	icon_color:    Color,
 	role:          UI_Role,
 	aria:          UI_Aria,
+	a11y_focus_req_id: string, // frame-arena request ID when `.Text_Input` belongs to an Inbox answer box (W7)
 	float_pos:     [2]f32,
 
 	// Custom draw hook (e.g., composer caret / IME preedit underline)
@@ -569,6 +570,7 @@ ui_make_box :: proc(ctx: ^UI_Context, key: UI_Key, flags: UI_Box_Flags = {}) -> 
 	box.icon_color = {}
 	box.role = .None
 	box.aria = {}
+	box.a11y_focus_req_id = ""
 	box.a11y_id = 0
 	box.float_pos = {0, 0}
 	box.custom_draw = nil

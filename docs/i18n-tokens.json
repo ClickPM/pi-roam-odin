@@ -1281,6 +1281,34 @@
       "en": "That message was no longer queued.",
       "zh-Hans": "该消息已不在队列中。"
     },
+    "composer.queued.unconfirmed": {
+      "en": "Connection lost. Not sure whether the message was withdrawn.",
+      "zh-Hans": "连接已断开，未确认是否撤回。"
+    },
+    "composer.queued.author_mode": {
+      "en": "{author} · {status}",
+      "zh-Hans": "{author} · {status}"
+    },
+    "composer.queued.a11y_item": {
+      "en": "{status}: {text}",
+      "zh-Hans": "{status}：{text}"
+    },
+    "composer.queued.a11y_item_author": {
+      "en": "{author}, {status}: {text}",
+      "zh-Hans": "{author}，{status}：{text}"
+    },
+    "composer.queued.a11y_edit": {
+      "en": "Edit queued message: {text}",
+      "zh-Hans": "编辑排队消息：{text}"
+    },
+    "composer.queued.a11y_cancel": {
+      "en": "Cancel queued message: {text}",
+      "zh-Hans": "取消排队消息：{text}"
+    },
+    "composer.queued.a11y_cancel_empty": {
+      "en": "Cancel queued message",
+      "zh-Hans": "取消排队消息"
+    },
     "composer.subagents_running.one": {
       "en": "Subagents · {count} running",
       "zh-Hans": "子 Agent · {count} 个运行中"
@@ -1912,6 +1940,10 @@
     "inbox.status.withdrawn": {
       "en": "Withdrawn",
       "zh-Hans": "已撤回"
+    },
+    "inbox.status.unconfirmed": {
+      "en": "Unconfirmed",
+      "zh-Hans": "未确认"
     },
     "inbox.decline_pending": {
       "en": "Declining in 5 seconds",

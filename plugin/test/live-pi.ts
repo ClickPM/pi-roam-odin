@@ -53,12 +53,14 @@ export type LiveSub<T extends TopicName> = {
 };
 
 export class LiveClient {
+	readonly principal: Person;
 	readonly #frames: Frame[] = [];
 	readonly #waiting = new Set<() => void>();
 	readonly #socket: WebSocket;
 	#seq = 0;
 
-	constructor(port: number, token: string) {
+	constructor(port: number, token: string, principal: Person) {
+		this.principal = principal;
 		// Node's WebSocket takes headers; the DOM type doesn't say so.
 		const options = { headers: { authorization: `Bearer ${token}` } } as unknown as string[];
 		this.#socket = new WebSocket(`ws://127.0.0.1:${port}/x/clickpm.odin/stream`, options);
@@ -192,7 +194,7 @@ export async function livePi(script: readonly string[] | "no provider"): Promise
 				? ""
 				: await testModelProvider(server, { workspace: pi, by: machineOwner, script }, context);
 		const connect = async (principal: Person): Promise<LiveClient> => {
-			const client = new LiveClient(server.port, server.token(principal));
+			const client = new LiveClient(server.port, server.token(principal), principal);
 			clients.push(client);
 			await client.hello();
 			return client;

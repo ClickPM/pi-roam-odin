@@ -1961,7 +1961,143 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.host_ctx.platform == .Windows && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 59/59] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 59/65] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 60. 60-s4c-queued-own-and-others-dark (C2: Own steer/follow-up + others' with/without author, Dark)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1440,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		ime.text_buffer_clear(&view.shell.composer)
+		send_sub_snap(view, .Inbox_List, `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":0,"waiting":[],"history":[]}}`)
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"检查并发迁移与回滚路径，并跑一遍回归测试。","createdAt":1766536200000},{"id":"q2","role":"assistant","text":"正在检查迁移脚本并运行回归测试…","createdAt":1766536260000}],"queue":[{"item":101,"mode":"steer","text":"同时核对 Windows 端的快捷键对照表。","author":"Alice","mine":true},{"item":102,"mode":"follow-up","text":"修完后再跑一遍完整的画板截图检查。","author":"Alice","mine":true},{"item":103,"mode":"steer","text":"顺便看看浅色主题下气泡边框的对比度。","author":"Pat","mine":false},{"item":104,"mode":"follow-up","text":"测试全部通过后直接汇总结果即可。","mine":false}]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"Audit the concurrent migration rollback path and run the regression suite.","createdAt":1766536200000},{"id":"q2","role":"assistant","text":"Inspecting migration scripts and running the regression suite…","createdAt":1766536260000}],"queue":[{"item":101,"mode":"steer","text":"Also check the Windows shortcut table while you are there.","author":"Alice","mine":true},{"item":102,"mode":"follow-up","text":"Run the full visual review pass once the fix lands.","author":"Alice","mine":true},{"item":103,"mode":"steer","text":"Check the hairline border contrast in light theme too.","author":"Pat","mine":false},{"item":104,"mode":"follow-up","text":"Summarize the verification results once everything is green.","mine":false}]}}`)
+		view.dirty = true
+
+		base := "60-s4c-queued-own-and-others-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 60.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && len(view.store.transcript_queue) == 4 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 60/65] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 61. 61-s4c-queued-withdrawing-dark (C3: First item mid-withdrawal disabled, second still enabled, Dark)
+	// =========================================================================
+	{
+		_ = ui.shell_withdraw_queued_message(&view.shell, &view.store, "ses_deploy", 101, view.store.transcript_queue[0].text)
+		view.dirty = true
+
+		base := "61-s4c-queued-withdrawing-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 61.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ui.shell_is_queued_item_withdrawing(&view.shell, "ses_deploy", 101) && !ui.shell_is_queued_item_withdrawing(&view.shell, "ses_deploy", 102) && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		// Clear in-flight withdraw via error/result cleanup (simulate set_queue removal after result)
+		cid := strings.clone(proto.last_pending_call_id(&view.store), context.temp_allocator)
+		res_b: strings.Builder
+		strings.builder_init(&res_b, context.temp_allocator)
+		strings.write_string(&res_b, `{"kind":"error","callId":"`)
+		strings.write_string(&res_b, cid)
+		strings.write_string(&res_b, `","code":"aborted","message":""}`)
+		send_stream_frame(view, strings.to_string(res_b))
+		view.shell.toast_active = false
+		fmt.printf("[%s 61/65] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 62. 62-s4c-queued-long-multiline-dark (C2: Long 84%-wrapped multiline + empty-text Cancel-only, Dark)
+	// =========================================================================
+	{
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"检查并发迁移与回滚路径。","createdAt":1766536200000}],"queue":[{"item":201,"mode":"follow-up","text":"这是一条较长的多行排队消息，用来验证气泡在最大 84% 宽度处的自动折行与显式换行保留：\n1. 第一项：核对撤回后的草稿顺序（在失败发送之前，不覆盖已有输入）。\n2. 第二项：核对断线重连后三种未确认撤回分支的处理是否准确无误。","author":"Alice","mine":true},{"item":202,"mode":"follow-up","text":"","author":"Alice","mine":true}]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"Audit the concurrent migration rollback path.","createdAt":1766536200000}],"queue":[{"item":201,"mode":"follow-up","text":"This is a longer multi-line queued message verifying 84% max-width wrapping and preserved explicit line breaks:\n1. First: verify withdrawn drafts prepend before failed sends without overwriting user input.\n2. Second: verify all three post-disconnect reconciliation cases settle cleanly on reconnect.","author":"Alice","mine":true},{"item":202,"mode":"follow-up","text":"","author":"Alice","mine":true}]}}`)
+		view.dirty = true
+
+		base := "62-s4c-queued-long-multiline-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 62.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && len(view.store.transcript_queue) == 2 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 62/65] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 63. 63-s4c-queued-with-request-card-dark (C2 + W8: Inline RequestCard + queued bubble at tail, Dark)
+	// =========================================================================
+	{
+		send_sub_snap(view, .Inbox_List, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"req_s4c_inline","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.question","title":"迁移前是否先清理旧索引？","question":"迁移前是否先清理旧索引？","why":"生产库上有 3 张历史表仍带旧命名索引。","asker":"迁移助手","choices":["先保留旧索引，验证后再删","迁移前立即清理"],"canAnswer":true,"anchor":{"session":"ses_deploy","conversation":"conv_deploy","entryId":"q1"},"createdAt":1766536300000}],"history":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":1,"waiting":[{"id":"req_s4c_inline","sessionId":"ses_deploy","sessionTitle":"Deploy fix & multi-pane audit","kind":"pi.things.question","title":"Drop legacy indices before migrating?","question":"Drop legacy indices before migrating?","why":"Three production tables still carry the old index naming convention.","asker":"Migration helper","choices":["Keep legacy indices until verified","Drop before migrating"],"canAnswer":true,"anchor":{"session":"ses_deploy","conversation":"conv_deploy","entryId":"q1"},"createdAt":1766536300000}],"history":[]}}`)
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"开始执行数据库索引迁移前的检查。","createdAt":1766536200000}],"queue":[{"item":301,"mode":"steer","text":"回答完上面的提问后，请直接把检查报告写进 notes。","author":"Alice","mine":true}]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"Run the pre-migration checks for the legacy session indices.","createdAt":1766536200000}],"queue":[{"item":301,"mode":"steer","text":"After I answer the question above, write the audit summary to notes.","author":"Alice","mine":true}]}}`)
+		view.dirty = true
+
+		base := "63-s4c-queued-with-request-card-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 63.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && len(view.store.inbox_waiting) == 1 && len(view.store.transcript_queue) == 1 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 63/65] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 64. 64-s4c-queued-putback-composer-light (C3: Put-back into existing Composer draft, Light)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		send_sub_snap(view, .Inbox_List, `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":0,"waiting":[],"history":[]}}`)
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"检查并发迁移与回滚路径。","createdAt":1766536200000},{"id":"q2","role":"assistant","text":"正在核对回滚步骤…","createdAt":1766536260000}],"queue":[{"item":401,"mode":"follow-up","text":"等测试全绿后再通知发布团队。","author":"Pat","mine":false}]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"Audit the concurrent migration rollback path.","createdAt":1766536200000},{"id":"q2","role":"assistant","text":"Reviewing rollback steps…","createdAt":1766536260000}],"queue":[{"item":401,"mode":"follow-up","text":"Ping the release channel once all checks pass.","author":"Pat","mine":false}]}}`)
+		ime.text_buffer_clear(&view.shell.composer)
+		ime.text_buffer_insert(&view.shell.composer, lang_pref == .Zh_Hans ? "补充：顺便验证一下离线重连。" : "Note: also verify offline reconnect.")
+		ui.shell_record_taken_back_draft(&view.shell, &view.store, "ses_deploy", lang_pref == .Zh_Hans ? "同时核对 Windows 端的快捷键对照表。" : "Also check the Windows shortcut table.", focus_composer = true)
+		view.dirty = true
+
+		base := "64-s4c-queued-putback-composer-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 64.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.composer_focused && strings.contains(ime.text_buffer_string(&view.shell.composer), "\n") && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		ime.text_buffer_clear(&view.shell.composer)
+		fmt.printf("[%s 64/65] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 65. 65-s4c-win-queued-light (C2/C7: Windows shell + Light theme queued bubbles & inline card)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"windows","backdrop":"mica","dark":false}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1294,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"检查并发迁移与回滚路径。","createdAt":1766536200000},{"id":"q2","role":"assistant","text":"正在检查回滚步骤…","createdAt":1766536260000}],"queue":[{"item":501,"mode":"steer","text":"把 Windows 外壳的浅色主题对比度也确认一下。","author":"Alice","mine":true},{"item":502,"mode":"follow-up","text":"收到，马上补充验证。","author":"Pat","mine":false}]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"q1","role":"user","text":"Audit the concurrent migration rollback path.","createdAt":1766536200000},{"id":"q2","role":"assistant","text":"Reviewing rollback steps…","createdAt":1766536260000}],"queue":[{"item":501,"mode":"steer","text":"Verify Windows shell light theme contrast too.","author":"Alice","mine":true},{"item":502,"mode":"follow-up","text":"Will check right after this pass.","author":"Pat","mine":false}]}}`)
+		view.dirty = true
+
+		base := "65-s4c-win-queued-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 65.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.host_ctx.platform == .Windows && len(view.store.transcript_queue) == 2 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 65/65] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

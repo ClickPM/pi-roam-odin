@@ -663,10 +663,12 @@ ui_text_input_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List
 	pad_l := box.style.padding[0]
 	pad_t := box.style.padding[1]
 	pad_r := box.style.padding[2]
+	pad_b := box.style.padding[3]
 	content_x0 := r.x0 + pad_l
 	content_x1 := max(content_x0 + 1.0, r.x1 - pad_r)
 	avail_w := content_x1 - content_x0
-	ty := r.y0 + pad_t
+	content_h := max(d.font_size, rect_h(r) - pad_t - pad_b)
+	ty := r.y0 + pad_t + (content_h - d.font_size) * 0.5 - 0.25
 	clip := rect_intersect(box.scissor_rect, Rect{content_x0, r.y0, content_x1, r.y1})
 	if rect_is_empty(clip) do return
 

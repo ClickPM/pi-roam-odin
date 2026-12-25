@@ -29,6 +29,7 @@ import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import { Machines } from "@earendil-works/pi-roam/v1/environments";
 import { Files, FolderListing } from "@earendil-works/pi-roam/v1/files";
+import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import type { InterfaceHolder, Things } from "@earendil-works/pi-roam/v1/server";
@@ -5002,5 +5003,176 @@ describe("createChordStreamBackend principal wiring & zero-leak teardown", () =>
 
 		unsub();
 		assert.equal(openRefs, 0, "B1 test must release all Chord refs");
+	});
+
+	it("C1: transcript.stop checks stop permission first, withdraws own non-empty items before abort, and preserves text on stopError", async () => {
+		let openRefs = 0;
+		const trackRef = <T extends Record<string, unknown>>(
+			obj: T,
+			ticks: readonly string[] = [],
+		): T & { release(): void; granted: ReadonlySet<string> } => {
+			openRefs++;
+			let released = false;
+			return {
+				...obj,
+				granted: new Set(ticks),
+				release: () => {
+					if (!released) {
+						released = true;
+						openRefs--;
+					}
+				},
+			};
+		};
+
+		let convTicks: string[] = ["read", "send", "stop"];
+		let abortError: Error | undefined;
+		const withdrawBehavior: Record<number, "withdrawn" | "gone" | "throw"> = {
+			10: "withdrawn",
+			12: "gone",
+			14: "throw",
+			15: "withdrawn",
+		};
+		let queueItems: unknown[] = [
+			{
+				id: 10,
+				mode: "followUp",
+				content: "First mine",
+				entry: { kind: INPUT_ENTRY, data: { author: { kind: "person", person: "per_1", name: "Alice" } } },
+			},
+			{
+				id: 11,
+				mode: "steer",
+				content: "Pat's message",
+				entry: { kind: INPUT_ENTRY, data: { author: { kind: "person", person: "per_2", name: "Pat" } } },
+			},
+			{
+				id: 12,
+				mode: "followUp",
+				content: "Already gone",
+				entry: { kind: INPUT_ENTRY, data: { author: { kind: "person", person: "per_1", name: "Alice" } } },
+			},
+			{
+				id: 13,
+				mode: "followUp",
+				content: "",
+				entry: { kind: INPUT_ENTRY, data: { author: { kind: "person", person: "per_1", name: "Alice" } } },
+			},
+			{
+				id: 14,
+				mode: "followUp",
+				content: "Throws on withdraw",
+				entry: { kind: INPUT_ENTRY, data: { author: { kind: "person", person: "per_1", name: "Alice" } } },
+			},
+			{
+				id: 15,
+				mode: "steer",
+				content: "Second mine",
+				entry: { kind: INPUT_ENTRY, data: { author: { kind: "person", person: "per_1", name: "Alice" } } },
+			},
+		];
+		const callOrder: string[] = [];
+
+		const mockCtx = {
+			...BACKGROUND_CONTEXT,
+			principal: { kind: "person", person: "per_1", name: "Alice", signIn: "si_1" },
+			incarnation: "inc_c1_stop",
+			admittedOrigin: undefined,
+			trace: async (_n: string, _a: unknown, fn: (c: unknown) => Promise<unknown>) => fn(mockCtx),
+			get: async (Type: Contract) => {
+				switch (Type.name) {
+					case Workspace.name:
+						return trackRef(
+							{
+								activity: makeWatchable({
+									touchedAt: 1,
+									attention: "none",
+									summary: { run: "busy", main: "1" },
+								}),
+							},
+							["read"],
+						);
+					case AgentConversation.name:
+						return trackRef(
+							{
+								view: makeWatchable({
+									entries: [],
+									docs: { "pi.inbox": { items: queueItems } },
+								}),
+								withdraw: async (args: { readonly item: number }) => {
+									callOrder.push(`withdraw:${args.item}`);
+									const mode = withdrawBehavior[args.item] ?? "withdrawn";
+									if (mode === "throw") throw forbidden("withdraw failed");
+									return mode;
+								},
+								abort: async () => {
+									callOrder.push("abort");
+									if (abortError !== undefined) throw abortError;
+									return null;
+								},
+							},
+							convTicks,
+						);
+					default:
+						throw forbidden(`Denied: ${Type.name}`);
+				}
+			},
+		} as unknown as Ctx<PiRoamPrincipal>;
+
+		const backend = createChordStreamBackend(mockCtx, {
+			things: { pi: async () => "ws_root" } as unknown as Reference<typeof Things>,
+			serverCtx: () => mockCtx,
+			machineKeep: () => undefined,
+			fallbackPiName: () => "Pi",
+		});
+		const abort = new AbortController();
+
+		// 1. Happy path: withdraws own non-empty items (10, 12, 14, 15) BEFORE abort; skips Pat (11) & empty (13);
+		// skips gone (12) & failed withdraw (14) without blocking abort; returns withdrawn texts in queue order.
+		const res1 = await backend.call("transcript.stop", { session: "ses_1" }, abort.signal);
+		assert.deepEqual(res1, { ok: true, returned: ["First mine", "Second mine"] });
+		assert.deepEqual(callOrder, ["withdraw:10", "withdraw:12", "withdraw:14", "withdraw:15", "abort"]);
+		assert.equal(openRefs, 0, "C1 happy path must release all refs");
+
+		// 2. No stop permission (even with send & read): throws forbidden WITHOUT withdrawing anything!
+		callOrder.length = 0;
+		convTicks = ["read", "send"];
+		await assert.rejects(
+			backend.call("transcript.stop", { session: "ses_1" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "forbidden",
+		);
+		assert.deepEqual(callOrder, [], "C1: must not withdraw without stop permission");
+		assert.equal(openRefs, 0, "C1 no-stop must release all refs");
+
+		// 3. Has stop permission but NO send permission: calls abort directly, no withdraw, no returned field.
+		callOrder.length = 0;
+		convTicks = ["read", "stop"];
+		const resNoSend = await backend.call("transcript.stop", { session: "ses_1" }, abort.signal);
+		assert.deepEqual(resNoSend, { ok: true });
+		assert.deepEqual(callOrder, ["abort"]);
+		assert.equal(openRefs, 0, "C1 no-send must release all refs");
+
+		// 4. Withdrew messages, then abort fails: MUST return { ok: true, returned, stopError } instead of throwing!
+		callOrder.length = 0;
+		convTicks = ["read", "send", "stop"];
+		abortError = forbidden("worker busy");
+		const resStopErr = await backend.call("transcript.stop", { session: "ses_1" }, abort.signal);
+		assert.deepEqual(resStopErr, {
+			ok: true,
+			returned: ["First mine", "Second mine"],
+			stopError: "worker busy",
+		});
+		assert.equal(openRefs, 0, "C1 stopError must release all refs");
+
+		// 5. Nothing withdrawn (queue empty or all gone), then abort fails: MUST throw error as usual!
+		callOrder.length = 0;
+		queueItems = [];
+		abortError = forbidden("cannot abort");
+		await assert.rejects(
+			backend.call("transcript.stop", { session: "ses_1" }, abort.signal),
+			(err: unknown) => (err as { code?: string }).code === "forbidden",
+		);
+		assert.deepEqual(callOrder, ["abort"]);
+		assert.equal(openRefs, 0, "C1 empty-queue abort failure must release all refs");
 	});
 });
