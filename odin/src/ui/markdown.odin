@@ -3470,9 +3470,42 @@ Md_Table_HScroll_Drag :: struct {
 }
 
 Md_List_Item_Meta :: struct {
-	text_start: u32,
-	text_end:   u32,
-	prefix:     string, // owned: "- " or "1. ", "2. ", etc.
+	text_start:   u32,
+	text_end:     u32,
+	indent_cols:  u16,    // cumulative indentation columns from parent list markers
+	marker_width: u16,    // width of this item's own list marker (`- ` => 2, `1. ` => 3, `10. ` => 4)
+	prefix:       string, // owned: "- ", "1. ", "- [ ] ", "- [x] "
+}
+
+@(private)
+md_list_item_marker_width :: proc(blk: ^Md_Block, it: ^Md_List_Item, item_idx: int) -> int {
+	if it.is_task || !blk.ordered {
+		return 2
+	}
+	num := blk.list_start + item_idx
+	digits := 1
+	v := num
+	if v < 0 {
+		digits += 1
+		v = -v
+	}
+	for v >= 10 {
+		digits += 1
+		v /= 10
+	}
+	return digits + 2 // "<digits>. "
+}
+
+@(private)
+md_list_item_prefix :: proc(blk: ^Md_Block, it: ^Md_List_Item, item_idx: int, allocator := context.allocator) -> (prefix: string, marker_width: int) {
+	if it.is_task {
+		return strings.clone(it.checked ? "- [x] " : "- [ ] ", allocator), 2
+	}
+	if blk.ordered {
+		pref := fmt.aprintf("%d. ", blk.list_start + item_idx, allocator = allocator)
+		return pref, len(pref)
+	}
+	return strings.clone("- ", allocator), 2
 }
 
 Md_Code_Range :: struct {
@@ -4224,6 +4257,7 @@ md_lb_layout_block :: proc(
 	y_start: f32,
 	in_quote: bool,
 	in_list_item: bool,
+	list_indent: int = 0,
 ) -> f32 {
 	switch blk.kind {
 	case .Paragraph:
@@ -4271,7 +4305,7 @@ md_lb_layout_block :: proc(
 				strings.write_string(&lb.plain_b, "\n\n")
 			}
 			after_sep := strings.builder_len(lb.plain_b)
-			cur_y = md_lb_layout_block(lb, &ch, inner_x, cur_y, in_quote = true, in_list_item = false)
+			cur_y = md_lb_layout_block(lb, &ch, inner_x, cur_y, in_quote = true, in_list_item = false, list_indent = list_indent)
 			if strings.builder_len(lb.plain_b) == after_sep {
 				resize(&lb.plain_b.buf, before_len)
 			} else {
@@ -4355,10 +4389,13 @@ md_lb_layout_block :: proc(
 			}
 			item_t0 := u32(strings.builder_len(lb.plain_b))
 			item_slot := len(lb.cb.list_items)
+			item_prefix, item_marker_w := md_list_item_prefix(blk, &it, ii)
 			append(&lb.cb.list_items, Md_List_Item_Meta{
-				text_start = item_t0,
-				text_end   = item_t0,
-				prefix     = blk.ordered ? fmt.aprintf("%d. ", blk.list_start + ii) : strings.clone("- "),
+				text_start   = item_t0,
+				text_end     = item_t0,
+				indent_cols  = u16(list_indent),
+				marker_width = u16(item_marker_w),
+				prefix       = item_prefix,
 			})
 
 			item_emitted := false
@@ -4377,7 +4414,7 @@ md_lb_layout_block :: proc(
 					after_ch_sep := strings.builder_len(lb.plain_b)
 					// Nested lists indent by `MD_LIST_INDENT` (18 dp) per level from parent list X
 					child_x := ch.kind == .List ? (list_x + MD_LIST_INDENT) : item_text_x
-					cur_y = md_lb_layout_block(lb, &ch, child_x, cur_y, in_quote = in_quote, in_list_item = true)
+					cur_y = md_lb_layout_block(lb, &ch, child_x, cur_y, in_quote = in_quote, in_list_item = true, list_indent = list_indent + item_marker_w)
 					if strings.builder_len(lb.plain_b) == after_ch_sep {
 						resize(&lb.plain_b.buf, before_ch)
 					} else {
@@ -5181,7 +5218,7 @@ md_body_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
 	_ = ctx
 }
 
-// D6/D8: Width-independent AST-to-plain_text builder matching `md_lb_layout_block` byte-for-byte.
+// D6/D8/E6: Width-independent AST-to-plain_text builder matching `md_lb_layout_block` byte-for-byte.
 // Used for offscreen transcript entries that have no cached layout when copying across messages.
 md_block_build_plain_text :: proc(
 	blk: ^Md_Block,
@@ -5189,6 +5226,7 @@ md_block_build_plain_text :: proc(
 	list_items: ^[dynamic]Md_List_Item_Meta,
 	code_ranges: ^[dynamic]Md_Code_Range,
 	allocator := context.temp_allocator,
+	list_indent: int = 0,
 ) {
 	switch blk.kind {
 	case .Paragraph, .Heading:
@@ -5220,7 +5258,7 @@ md_block_build_plain_text :: proc(
 				strings.write_string(plain_b, "\n\n")
 			}
 			after_sep := strings.builder_len(plain_b^)
-			md_block_build_plain_text(&ch, plain_b, list_items, code_ranges, allocator)
+			md_block_build_plain_text(&ch, plain_b, list_items, code_ranges, allocator, list_indent = list_indent)
 			if strings.builder_len(plain_b^) == after_sep {
 				resize(&plain_b.buf, before)
 			} else {
@@ -5237,13 +5275,17 @@ md_block_build_plain_text :: proc(
 			}
 			item_t0 := u32(strings.builder_len(plain_b^))
 			item_slot := -1
+			item_marker_w := md_list_item_marker_width(blk, &it, ii)
 			if list_items != nil {
 				item_slot = len(list_items^)
-				pref := blk.ordered ? fmt.aprintf("%d. ", blk.list_start + ii, allocator = allocator) : strings.clone("- ", allocator)
+				pref, mw := md_list_item_prefix(blk, &it, ii, allocator)
+				item_marker_w = mw
 				append(list_items, Md_List_Item_Meta{
-					text_start = item_t0,
-					text_end   = item_t0,
-					prefix     = pref,
+					text_start   = item_t0,
+					text_end     = item_t0,
+					indent_cols  = u16(list_indent),
+					marker_width = u16(mw),
+					prefix       = pref,
 				})
 			}
 			item_emitted := false
@@ -5253,7 +5295,7 @@ md_block_build_plain_text :: proc(
 					strings.write_string(plain_b, ch.kind == .List ? "\n" : "\n\n")
 				}
 				after_ch_sep := strings.builder_len(plain_b^)
-				md_block_build_plain_text(&ch, plain_b, list_items, code_ranges, allocator)
+				md_block_build_plain_text(&ch, plain_b, list_items, code_ranges, allocator, list_indent = list_indent + item_marker_w)
 				if strings.builder_len(plain_b^) == after_ch_sep {
 					resize(&plain_b.buf, before_ch)
 				} else {
@@ -5264,6 +5306,7 @@ md_block_build_plain_text :: proc(
 			if !item_emitted {
 				resize(&plain_b.buf, before_item)
 				if list_items != nil && item_slot >= 0 && item_slot < len(list_items^) {
+					delete(list_items^[item_slot].prefix, allocator)
 					ordered_remove(list_items, item_slot)
 				}
 			} else {
@@ -5418,9 +5461,9 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 	hov_link_id: u32 = 0
 	hov_url := ""
 
-	// D3/C9: Shared occlusion check (overlays + Scroll-to-Bottom button) prevents links and tables
-	// underneath from hovering, scrolling, or activating.
-	if ui_point_occluded(&sh.ui, sh.ui.mouse, LAYER_MAIN, include_local_controls = true) && sh.ui.mouse_pressed[1] {
+	// D3/C9/E1: Shared occlusion check (overlays + Scroll-to-Bottom button) prevents links and tables
+	// underneath from hovering, scrolling, or activating. Check press state first to avoid idle scans.
+	if sh.ui.mouse_pressed[1] && sh.md_pressed_link.active && ui_point_occluded(&sh.ui, sh.ui.mouse, LAYER_MAIN, include_local_controls = true) {
 		md_pressed_link_clear(&sh.md_pressed_link)
 	}
 
@@ -5429,9 +5472,6 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 		if body == nil || fd.cache == nil || (.Hidden in body.flags) do continue
 		vis_clip := rect_intersect(body.scissor_rect, body.rect)
 		if rect_is_empty(vis_clip) do continue
-
-		body_occluded_overlay := ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer)
-		body_occluded_ctrl := ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer, include_local_controls = true)
 
 		// C7: Accessible name is rendered plain text (no asterisks, backticks, or raw link URLs).
 		plain := ui_frame_string(&sh.ui, md_entry_cache_plain_text(fd.cache, context.temp_allocator))
@@ -5514,7 +5554,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 					if was_a11y_click {
 						shell_open_external(sh, lnk.url)
 					}
-					if sig.hovered && !body_occluded_ctrl && !sh.md_table_drag.active {
+					if sig.hovered && !sh.md_table_drag.active && !ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer, include_local_controls = true) {
 						fd.hovered_block_idx = bi
 						fd.hovered_link_id = lnk.link_id
 						sh.ui.desired_cursor = .Pointer
@@ -5551,7 +5591,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 
 				if tb.has_hscroll {
 					// Horizontal wheel over the table (vertical wheel passes straight through to transcript!)
-					if !body_occluded_overlay && rect_contains(rect_intersect(full_t_rect, vis_clip), sh.ui.mouse) && abs(sh.ui.wheel_delta.x) > 0.001 {
+					if abs(sh.ui.wheel_delta.x) > 0.001 && rect_contains(rect_intersect(full_t_rect, vis_clip), sh.ui.mouse) && !ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer) {
 						new_sx := clamp(sx - sh.ui.wheel_delta.x * 28.0, 0.0, max_sx)
 						if abs(new_sx - sx) > 0.01 {
 							shell_set_table_scroll_x(sh, tkey, new_sx)
@@ -5568,7 +5608,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 					thumb_x0 := t_rect.x0 + travel * ratio
 					thumb_x1 := thumb_x0 + thumb_w
 
-					if !body_occluded_ctrl && sh.ui.scrollbar_drag_key.u64 == 0 && !rect_is_empty(track_hit) && rect_contains(track_hit, sh.ui.mouse) {
+					if sh.ui.scrollbar_drag_key.u64 == 0 && !rect_is_empty(track_hit) && rect_contains(track_hit, sh.ui.mouse) && !ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer, include_local_controls = true) {
 						sh.ui.desired_cursor = .Pointer
 						if sh.ui.mouse_pressed[1] {
 							md_table_hscroll_drag_clear(&sh.md_table_drag)
@@ -5591,7 +5631,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 					}
 
 					if sh.md_table_drag.active && sh.md_table_drag.key == tkey && sh.ui.mouse_down[1] {
-						if body_occluded_overlay {
+						if ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer) {
 							md_table_hscroll_drag_clear(&sh.md_table_drag)
 						} else {
 							sh.ui.desired_cursor = .Pointer
@@ -5641,7 +5681,7 @@ shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
 							if was_a11y_click {
 								shell_open_external(sh, lnk.url)
 							}
-							if sig.hovered && !body_occluded_ctrl && !sh.md_table_drag.active {
+							if sig.hovered && !sh.md_table_drag.active && !ui_point_occluded(&sh.ui, sh.ui.mouse, body.effective_layer, include_local_controls = true) {
 								fd.hovered_block_idx = bi
 								fd.hovered_link_id = lnk.link_id
 								sh.ui.desired_cursor = .Pointer

@@ -101,6 +101,10 @@ Content_Selection :: struct {
 	anchor_lo:          Selection_Pos,
 	anchor_hi:          Selection_Pos,
 
+	// E2: Clock-driven edge auto-scroll state (independent of pointer event rate)
+	autoscroll_active:  bool,
+	autoscroll_last_s:  f64,
+
 	// Scope & invalidation stamps (D6)
 	session_id:         string,
 	file_path:          string,
@@ -191,6 +195,10 @@ shell_clear_selection :: proc(sh: ^Shell, keep_caret: bool = false) {
 	sel.pending_press = false
 	sel.press_in_selection = false
 	sel.granularity = .Char
+	sel.autoscroll_active = false
+	sel.autoscroll_last_s = 0
+	sh.transcript_sel_started_at_bottom = false
+	sh.transcript_sel_scrolled = false
 	selection_pos_destroy(&sel.anchor)
 	selection_pos_destroy(&sel.focus)
 	selection_pos_destroy(&sel.press_content_pos)
@@ -493,10 +501,24 @@ sel_record_stamp :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	}
 }
 
-// D6: Validates active selection against live store state.
+@(private)
+shell_selection_region_displayed :: proc(sh: ^Shell, region: Selection_Region) -> bool {
+	for tgt in sh.sel_targets {
+		if tgt.region != region do continue
+		if tgt.content_box == nil || (.Hidden in tgt.content_box.flags) do continue
+		if tgt.scroll_box != nil && ((.Hidden in tgt.scroll_box.flags) || rect_is_empty(tgt.scroll_box.rect)) do continue
+		return true
+	}
+	return false
+}
+
+// D6/E3: Validates active selection against live store state and whether its region is displayed.
 // - Streaming appends outside the selected range keep the selection intact;
-// - Mutations to the selected text, missing entries, collapsing anchor/focus parts,
-//   session switches, file switches/revisions, or diff updates clear the selection.
+// - Overlays (Settings, Account, Palette, Menu, Dropdown, Confirm modal) keep rendering the
+//   underlying page so `sel_targets` retains the region and selection is preserved;
+// - Hiding the selection's region (tab switch, pane close/zoom, page switch), mutating the
+//   selected text, missing entries, collapsing anchor/focus parts, session switches, file
+//   switches/revisions, or diff updates clear the selection.
 shell_validate_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	sel := &sh.selection
 	if !sel.active do return
@@ -507,6 +529,12 @@ shell_validate_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	if store.active_session_id != sel.session_id {
 		shell_clear_selection(sh)
 		return
+	}
+	if sh.ui.frame_index > 0 && sh.sel_targets_built_frame == sh.ui.frame_index {
+		if !shell_selection_region_displayed(sh, sel.region) {
+			shell_clear_selection(sh)
+			return
+		}
 	}
 
 	switch sel.region {
@@ -568,7 +596,14 @@ shell_validate_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 // ============================================================================
 
 @(private)
-sel_write_fenced_code :: proc(out: ^strings.Builder, code: string, language: string) {
+sel_write_spaces :: proc(out: ^strings.Builder, count: int) {
+	for _ in 0 ..< count {
+		strings.write_byte(out, ' ')
+	}
+}
+
+@(private)
+sel_write_fenced_code :: proc(out: ^strings.Builder, code: string, language: string, indent: int = 0) {
 	// Choose a backtick fence strictly longer than any backtick run inside `code`.
 	max_ticks := 0
 	cur_ticks := 0
@@ -581,6 +616,7 @@ sel_write_fenced_code :: proc(out: ^strings.Builder, code: string, language: str
 		}
 	}
 	fence_len := max(3, max_ticks + 1)
+	sel_write_spaces(out, indent)
 	for _ in 0 ..< fence_len do strings.write_byte(out, '`')
 	if len(language) > 0 do strings.write_string(out, language)
 	strings.write_byte(out, '\n')
@@ -588,9 +624,86 @@ sel_write_fenced_code :: proc(out: ^strings.Builder, code: string, language: str
 	if strings.has_suffix(trimmed, "\n") {
 		trimmed = trimmed[:len(trimmed) - 1]
 	}
-	strings.write_string(out, trimmed)
-	strings.write_byte(out, '\n')
+	if indent > 0 {
+		pos := 0
+		for pos <= len(trimmed) {
+			rel := strings.index_byte(trimmed[pos:], '\n')
+			end := rel >= 0 ? pos + rel : len(trimmed)
+			if end > pos {
+				sel_write_spaces(out, indent)
+				strings.write_string(out, trimmed[pos:end])
+			}
+			strings.write_byte(out, '\n')
+			if rel < 0 do break
+			pos = end + 1
+		}
+	} else {
+		strings.write_string(out, trimmed)
+		strings.write_byte(out, '\n')
+	}
+	sel_write_spaces(out, indent)
 	for _ in 0 ..< fence_len do strings.write_byte(out, '`')
+}
+
+// E6: Computes the outermost list indentation among all list items whose start falls inside `[full_lo, full_hi)`.
+@(private)
+sel_compute_list_base_indent :: proc(list_items: []Md_List_Item_Meta, full_lo, full_hi: int) -> (base_indent: int, has_opened: bool) {
+	for li in list_items {
+		if li.text_end <= li.text_start do continue
+		istart := int(li.text_start)
+		if istart < full_lo || istart >= full_hi do continue
+		ind := int(li.indent_cols)
+		if !has_opened || ind < base_indent {
+			base_indent = ind
+			has_opened = true
+		}
+	}
+	return base_indent, has_opened
+}
+
+// E6: Returns the continuation indentation (relative to `base_indent`) for content at byte `pos`
+// inside the deepest list item opened within `[full_lo, full_hi)`. Returns 0 when `pos` is not
+// inside an opened list item (e.g., selection began mid-item).
+@(private)
+sel_opened_list_content_indent :: proc(
+	list_items: []Md_List_Item_Meta,
+	full_lo, full_hi, base_indent, pos: int,
+) -> int {
+	content_indent := 0
+	for li in list_items {
+		if li.text_end <= li.text_start do continue
+		istart := int(li.text_start)
+		iend := int(li.text_end)
+		if istart < full_lo || istart >= full_hi do continue
+		if istart <= pos && pos < iend {
+			content_indent = max(0, int(li.indent_cols) - base_indent) + int(li.marker_width)
+		}
+	}
+	return content_indent
+}
+
+@(private)
+sel_emit_list_markers_at :: proc(
+	out: ^strings.Builder,
+	list_items: []Md_List_Item_Meta,
+	full_lo, full_hi, base_indent, pos: int,
+) -> bool {
+	emitted := false
+	for li in list_items {
+		if li.text_end <= li.text_start do continue
+		istart := int(li.text_start)
+		if istart < full_lo || istart >= full_hi do continue
+		if istart > pos do break
+		if istart == pos {
+			if emitted {
+				strings.write_byte(out, '\n')
+			}
+			sel_write_spaces(out, max(0, int(li.indent_cols) - base_indent))
+			strings.write_string(out, li.prefix)
+			emitted = true
+		}
+	}
+	return emitted
 }
 
 @(private)
@@ -604,8 +717,11 @@ sel_extract_block_slice :: proc(
 	hi := clamp(s1, lo, len(bv.plain_text))
 	if lo >= hi do return
 
+	base_indent, has_opened_list := sel_compute_list_base_indent(bv.list_items, lo, hi)
+
 	if for_quote && len(bv.code_ranges) > 0 {
-		// Emit non-code segments with list prefixes and wrap code sub-ranges in markdown fences.
+		// Emit non-code segments with list prefixes & continuation indentation, and wrap code
+		// sub-ranges in markdown fences indented to stay inside any opened enclosing list item.
 		pos := lo
 		for cr in bv.code_ranges {
 			c0 := int(cr.text_start)
@@ -613,50 +729,106 @@ sel_extract_block_slice :: proc(
 			if c1 <= pos do continue
 			if c0 >= hi do break
 			if c0 > pos {
-				sel_extract_block_plain_with_lists(out, bv, pos, min(c0, hi))
+				sel_extract_block_plain_with_lists(out, bv, pos, min(c0, hi), lo, hi, base_indent, has_opened_list, indent_continuations = true)
 			}
 			clo := max(pos, c0)
 			chi := min(hi, c1)
 			if clo < chi {
-				sel_write_fenced_code(out, bv.plain_text[clo:chi], cr.language)
+				if has_opened_list && clo == c0 {
+					// List item whose very first child is a code block: emit its marker before the fenced block.
+					if sel_emit_list_markers_at(out, bv.list_items, lo, hi, base_indent, clo) {
+						strings.write_byte(out, '\n')
+					}
+				}
+				code_indent := has_opened_list ? sel_opened_list_content_indent(bv.list_items, lo, hi, base_indent, clo) : 0
+				sel_write_fenced_code(out, bv.plain_text[clo:chi], cr.language, indent = code_indent)
 			}
 			pos = chi
 		}
 		if pos < hi {
-			sel_extract_block_plain_with_lists(out, bv, pos, hi)
+			sel_extract_block_plain_with_lists(out, bv, pos, hi, lo, hi, base_indent, has_opened_list, indent_continuations = true)
 		}
 		return
 	}
 
-	sel_extract_block_plain_with_lists(out, bv, lo, hi)
+	sel_extract_block_plain_with_lists(out, bv, lo, hi, lo, hi, base_indent, has_opened_list, indent_continuations = for_quote)
 }
 
 @(private)
 sel_extract_block_plain_with_lists :: proc(
 	out: ^strings.Builder,
 	bv: Sel_Md_Block_View,
-	lo, hi: int,
+	seg_lo, seg_hi: int,
+	full_lo, full_hi: int,
+	base_indent: int,
+	has_opened_list: bool,
+	indent_continuations: bool,
 ) {
-	if lo >= hi do return
-	if len(bv.list_items) == 0 {
-		strings.write_string(out, bv.plain_text[lo:hi])
+	if seg_lo >= seg_hi do return
+	if !has_opened_list || len(bv.list_items) == 0 {
+		strings.write_string(out, bv.plain_text[seg_lo:seg_hi])
 		return
 	}
-	pos := lo
-	for li in bv.list_items {
-		if li.text_end <= li.text_start do continue
-		istart := int(li.text_start)
-		if istart < lo do continue
-		if istart >= hi do break
-		if istart > pos {
-			strings.write_string(out, bv.plain_text[pos:istart])
-			pos = istart
+	// Advance `li_idx` to the first opened list item at or after `seg_lo`.
+	li_idx := 0
+	for li_idx < len(bv.list_items) {
+		li := bv.list_items[li_idx]
+		if li.text_end > li.text_start && int(li.text_start) >= seg_lo {
+			break
 		}
-		// D8: Prepend `- ` or numbering ONLY when selected from the start of the list item.
-		strings.write_string(out, li.prefix)
+		li_idx += 1
 	}
-	if pos < hi {
-		strings.write_string(out, bv.plain_text[pos:hi])
+
+	txt := bv.plain_text
+	chunk_start := seg_lo
+	for i := seg_lo; i < seg_hi; i += 1 {
+		// Check if one or more opened list items begin at offset `i`.
+		starts_item := false
+		for li_idx < len(bv.list_items) {
+			li := bv.list_items[li_idx]
+			if li.text_end <= li.text_start {
+				li_idx += 1
+				continue
+			}
+			istart := int(li.text_start)
+			if istart < i {
+				li_idx += 1
+				continue
+			}
+			if istart == i && istart >= full_lo && istart < full_hi {
+				if !starts_item {
+					if i > chunk_start {
+						strings.write_string(out, txt[chunk_start:i])
+					}
+					chunk_start = i
+				} else {
+					strings.write_byte(out, '\n')
+				}
+				sel_write_spaces(out, max(0, int(li.indent_cols) - base_indent))
+				strings.write_string(out, li.prefix)
+				starts_item = true
+				li_idx += 1
+				continue
+			}
+			break
+		}
+		if starts_item do continue
+
+		// E6: When quoting, indent non-empty continuation lines (e.g. subsequent paragraphs)
+		// that belong to an opened enclosing list item so Markdown keeps them inside the item.
+		if indent_continuations && i > full_lo && txt[i - 1] == '\n' && txt[i] != '\n' {
+			ci := sel_opened_list_content_indent(bv.list_items, full_lo, full_hi, base_indent, i)
+			if ci > 0 {
+				if i > chunk_start {
+					strings.write_string(out, txt[chunk_start:i])
+				}
+				sel_write_spaces(out, ci)
+				chunk_start = i
+			}
+		}
+	}
+	if seg_hi > chunk_start {
+		strings.write_string(out, txt[chunk_start:seg_hi])
 	}
 }
 
@@ -1374,10 +1546,14 @@ sel_hit_test_region :: proc(
 	mouse: Vec2,
 	clamp_to_bounds: bool,
 ) -> (pos: Selection_Pos, hit_region: Selection_Region, ok: bool) {
-	// 1. Exact hit first
+	// 1. Exact hit first: reject by visible geometry before querying occlusion (E1).
 	for tgt in sh.sel_targets {
 		if region != .None && tgt.region != region do continue
-		if ui_point_occluded(&sh.ui, mouse, tgt.layer, include_local_controls = true) && !clamp_to_bounds {
+		box := tgt.content_box
+		if box == nil || rect_is_empty(box.rect) do continue
+		clip := rect_intersect(box.rect, box.scissor_rect)
+		if rect_is_empty(clip) || !rect_contains(clip, mouse) do continue
+		if !clamp_to_bounds && ui_point_occluded(&sh.ui, mouse, tgt.layer, include_local_controls = true) {
 			continue
 		}
 		if p, hit := sel_hit_test_target(sh, store, tgt, mouse, clamp_to_bounds = false); hit {
@@ -1451,11 +1627,19 @@ sel_scroll_box_for_region :: proc(sh: ^Shell, region: Selection_Region) -> ^UI_B
 }
 
 // ============================================================================
-// Per-Frame Selection Interaction & Auto-Scroll (D7)
+// Per-Frame Selection Interaction & Auto-Scroll (D7, E2, E5)
 // ============================================================================
 
-shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
-	_ = now_s
+@(private)
+sel_begin_transcript_drag_tracking :: proc(sh: ^Shell, region: Selection_Region) {
+	if region == .Transcript {
+		sh.transcript_sel_started_at_bottom = (sh.transcript_scroll_mode == .Follow_Bottom)
+		sh.transcript_sel_scrolled = false
+		sh.transcript_was_dragging_sel = true
+	}
+}
+
+shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64, advance_clock: bool = true) {
 	shell_validate_selection(sh, store)
 
 	sel := &sh.selection
@@ -1496,6 +1680,9 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				sel.active = selection_pos_compare(lo, hi, hit_reg, store) != 0
 				sel.dragging = true
 				sel.pending_press = false
+				sel.autoscroll_active = false
+				sel.autoscroll_last_s = 0
+				sel_begin_transcript_drag_tracking(sh, hit_reg)
 				if sel.active {
 					shell_clear_text_input_selections(sh, store)
 					sel_record_stamp(sh, store)
@@ -1517,6 +1704,9 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				sel.active = selection_pos_compare(lo, hi, hit_reg, store) != 0
 				sel.dragging = true
 				sel.pending_press = false
+				sel.autoscroll_active = false
+				sel.autoscroll_last_s = 0
+				sel_begin_transcript_drag_tracking(sh, hit_reg)
 				if sel.active {
 					shell_clear_text_input_selections(sh, store)
 					sel_record_stamp(sh, store)
@@ -1534,6 +1724,9 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 				sel.active = selection_pos_compare(sel.anchor, sel.focus, hit_reg, store) != 0
 				sel.dragging = true
 				sel.pending_press = false
+				sel.autoscroll_active = false
+				sel.autoscroll_last_s = 0
+				sel_begin_transcript_drag_tracking(sh, hit_reg)
 				if sel.active {
 					shell_clear_text_input_selections(sh, store)
 					sel_record_stamp(sh, store)
@@ -1581,6 +1774,9 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 			sel.dragging = true
 			sel.region = sel.press_region
 			sel.granularity = .Char
+			sel.autoscroll_active = false
+			sel.autoscroll_last_s = 0
+			sel_begin_transcript_drag_tracking(sh, sel.press_region)
 			selection_pos_assign(&sel.anchor, sel.press_content_pos)
 			selection_pos_assign(&sel.focus, sel.press_content_pos)
 			// D7: Dragging from a link selects text and cancels link click activation.
@@ -1590,32 +1786,56 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 		}
 	}
 
-	// 3. Active drag update + edge auto-scroll (D7)
+	// 3. Active drag update + clock-driven edge auto-scroll (D7, E2)
 	if sel.dragging && sh.ui.mouse_down[1] {
-		// Edge auto-scroll outside scroll container top/bottom
+		// E2: Pointer-triggered rebuilds (`advance_clock == false`) never advance scroll distance;
+		// scrolling happens strictly on clock-advancing frames using real elapsed time.
+		in_autoscroll_edge := false
 		if sb := sel_scroll_box_for_region(sh, sel.region); sb != nil && !rect_is_empty(sb.rect) {
 			vh := rect_h(sb.rect)
 			max_sy := max(0.0, sb.view_bounds.y - vh)
 			if max_sy > 0.5 && (mouse.y < sb.rect.y0 || mouse.y > sb.rect.y1) {
 				above := mouse.y < sb.rect.y0
-				dist := above ? (sb.rect.y0 - mouse.y) : (mouse.y - sb.rect.y1)
-				speed := clamp(SEL_AUTOSCROLL_MIN_V + dist * SEL_AUTOSCROLL_GAIN, SEL_AUTOSCROLL_MIN_V, SEL_AUTOSCROLL_MAX_V)
-				dt := clamp(sh.ui.dt_s, f32(1.0 / 120.0), f32(0.1))
-				step := speed * dt
-				new_sy := clamp(above ? (sb.scroll.y - step) : (sb.scroll.y + step), 0.0, max_sy)
-				if abs(new_sy - sb.scroll.y) > 0.01 {
-					ui_shift_scroll_children_y(sb, new_sy)
-					sb.scroll_target.y = new_sy
-					if sel.region == .Transcript {
-						sh.transcript_prev_scroll_y = new_sy
-						if sh.transcript_scroll_mode == .Follow_Bottom {
-							sh.transcript_scroll_mode = .Reader_Place
+				can_scroll := above ? (sb.scroll.y > 0.01) : (sb.scroll.y < max_sy - 0.01)
+				if can_scroll {
+					in_autoscroll_edge = true
+					if !sel.autoscroll_active {
+						sel.autoscroll_active = true
+						sel.autoscroll_last_s = now_s
+					}
+					if advance_clock {
+						elapsed := now_s > sel.autoscroll_last_s ? (now_s - sel.autoscroll_last_s) : 0.0
+						sel.autoscroll_last_s = now_s
+						dt := clamp(f32(elapsed), f32(0.0), f32(0.1))
+						if dt > 0.0 {
+							dist := above ? (sb.rect.y0 - mouse.y) : (mouse.y - sb.rect.y1)
+							speed := clamp(SEL_AUTOSCROLL_MIN_V + dist * SEL_AUTOSCROLL_GAIN, SEL_AUTOSCROLL_MIN_V, SEL_AUTOSCROLL_MAX_V)
+							step := speed * dt
+							new_sy := clamp(above ? (sb.scroll.y - step) : (sb.scroll.y + step), 0.0, max_sy)
+							if abs(new_sy - sb.scroll.y) > 0.01 {
+								ui_shift_scroll_children_y(sb, new_sy)
+								sb.scroll_target.y = new_sy
+								if sel.region == .Transcript {
+									sh.transcript_prev_scroll_y = new_sy
+									sh.transcript_sel_scrolled = true
+									if sh.transcript_scroll_mode == .Follow_Bottom {
+										sh.transcript_scroll_mode = .Reader_Place
+									}
+								}
+								sh.effects.dirty = true
+							}
 						}
 					}
-					sh.ui.animating = true
-					sh.effects.dirty = true
+					still_can_scroll := above ? (sb.scroll.y > 0.01) : (sb.scroll.y < max_sy - 0.01)
+					if still_can_scroll {
+						sh.ui.animating = true
+					}
 				}
 			}
+		}
+		if !in_autoscroll_edge {
+			sel.autoscroll_active = false
+			sel.autoscroll_last_s = 0
 		}
 
 		// Update `focus` to current pointer position (with word / paragraph granularity when applicable)
@@ -1656,16 +1876,21 @@ shell_update_selection :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f6
 		if sel.dragging {
 			was_transcript := sel.region == .Transcript
 			sel.dragging = false
+			sel.autoscroll_active = false
+			sel.autoscroll_last_s = 0
 			if sel.active {
 				sel_record_stamp(sh, store)
 			}
-			// D7: Immediately re-evaluate C8 bottom rule on the release frame so subsequent
-			// arrivals don't see a stale `transcript_was_dragging_sel` flag.
-			if was_transcript {
+			// D7/E5: Fallback in case `shell_sync_transcript_scroll` did not already finalize the
+			// release on this frame (e.g., single-frame press+release or transient nil scroll box).
+			if was_transcript && sh.transcript_was_dragging_sel {
 				sh.transcript_was_dragging_sel = false
+				resume_follow := sh.transcript_sel_started_at_bottom && !sh.transcript_sel_scrolled
+				sh.transcript_sel_started_at_bottom = false
+				sh.transcript_sel_scrolled = false
 				if sb := sh.transcript_scroll_box; sb != nil && !rect_is_empty(sb.rect) {
 					max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
-					if max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
+					if resume_follow || max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
 						sh.transcript_scroll_mode = .Follow_Bottom
 						ui_shift_scroll_children_y(sb, max_sy)
 						sb.scroll_target.y = sb.scroll.y

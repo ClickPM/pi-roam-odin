@@ -37,6 +37,7 @@ ui_layout :: proc(ctx: ^UI_Context) {
 	ctx.root.scissor_rect = root_clip
 	layout_position_children(ctx, ctx.root, root_clip)
 	ctx.layout_done_frame = ctx.frame_index
+	ui_invalidate_occlusion_cache(ctx)
 
 	// Update interactive scrollbar thumb dragging if active.
 	handle_scrollbar_drag(ctx, ctx.root)
@@ -83,6 +84,9 @@ ui_replace_child_box :: proc(ctx: ^UI_Context, parent, old_child, new_child: ^UI
 	old_child.flags += {.Hidden}
 	if ctx.frame_index > 0 {
 		old_child.last_frame_touched = ctx.frame_index - 1
+	}
+	if old_child.effective_layer > LAYER_MAIN || new_child.effective_layer > LAYER_MAIN {
+		ui_invalidate_occlusion_cache(ctx)
 	}
 }
 

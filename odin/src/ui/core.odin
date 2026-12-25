@@ -399,12 +399,20 @@ UI_Context :: struct {
 	// Retained-key integrity diagnostic: count of non-null keys built twice in one frame.
 	key_conflicts_this_frame:      u32,
 
-	// D3: Shared overlay occlusion state (populated by Shell before pointer/build/layout,
+	// D3/E1: Shared overlay occlusion state (populated by Shell before pointer/build/layout,
 	// paired with `layout_done_frame` so wheel, scrollbars, follow-bottom, tables, links,
-	// and selection all share one occlusion predicate).
+	// and selection all share one occlusion predicate) + per-frame result cache invalidated
+	// whenever blockers, layout, elevated boxes, or pointer coordinates change.
 	overlay_blockers:              [16]UI_Overlay_Blocker,
 	overlay_blocker_count:         int,
 	layout_done_frame:             u64,
+	occlusion_epoch:               u64,
+	occlusion_cache:               [8]UI_Occlusion_Cache_Entry,
+	occlusion_cache_count:         int,
+	occlusion_cache_frame:         u64,
+	occlusion_cache_layout_frame:  u64,
+	occlusion_cache_epoch:         u64,
+	occlusion_box_scans:           u64,
 }
 
 UI_Overlay_Blocker :: struct {
@@ -412,44 +420,101 @@ UI_Overlay_Blocker :: struct {
 	rect:  Rect,
 }
 
+UI_Occlusion_Cache_Entry :: struct {
+	pos:                    Vec2,
+	layer:                  i32,
+	include_local_controls: bool,
+	occluded:               bool,
+}
+
+ui_invalidate_occlusion_cache :: proc(ctx: ^UI_Context) {
+	if ctx == nil do return
+	ctx.occlusion_epoch += 1
+	ctx.occlusion_cache_count = 0
+}
+
 ui_clear_overlay_blockers :: proc(ctx: ^UI_Context) {
 	ctx.overlay_blocker_count = 0
+	ui_invalidate_occlusion_cache(ctx)
 }
 
 ui_push_overlay_blocker :: proc(ctx: ^UI_Context, layer: i32, rect: Rect) {
 	if ctx.overlay_blocker_count >= len(ctx.overlay_blockers) do return
 	ctx.overlay_blockers[ctx.overlay_blocker_count] = UI_Overlay_Blocker{layer = layer, rect = rect}
 	ctx.overlay_blocker_count += 1
+	ui_invalidate_occlusion_cache(ctx)
 }
 
-// D3: Shared occlusion predicate. Returns true when `pos` is covered by an active overlay
+// D3/E1: Shared occlusion predicate. Returns true when `pos` is covered by an active overlay
 // (command palette, context menu, dropdown, settings, account, confirm modal, toast) above `layer`.
 // When `include_local_controls` is true, also considers higher-layer floating controls such as the
 // Scroll-to-Bottom button (`LAYER_MAIN + 1`). Overlay-owned lists at `box_layer == overlay.layer`
 // are never occluded (`blk.layer > layer` is false) and scroll normally.
+// Caches results per `(frame_index, layout_done_frame, occlusion_epoch, pos, layer, include_local_controls)`
+// so repeated queries within the same frame/state never re-scan `box_cache`.
 ui_point_occluded :: proc(ctx: ^UI_Context, pos: Vec2, layer: i32, include_local_controls: bool = false) -> bool {
 	if ctx == nil do return false
+
+	if ctx.occlusion_cache_frame == ctx.frame_index &&
+	   ctx.occlusion_cache_layout_frame == ctx.layout_done_frame &&
+	   ctx.occlusion_cache_epoch == ctx.occlusion_epoch {
+		for i in 0 ..< ctx.occlusion_cache_count {
+			e := ctx.occlusion_cache[i]
+			if e.layer == layer && e.include_local_controls == include_local_controls &&
+			   e.pos.x == pos.x && e.pos.y == pos.y {
+				return e.occluded
+			}
+		}
+	} else {
+		ctx.occlusion_cache_count = 0
+		ctx.occlusion_cache_frame = ctx.frame_index
+		ctx.occlusion_cache_layout_frame = ctx.layout_done_frame
+		ctx.occlusion_cache_epoch = ctx.occlusion_epoch
+	}
+
+	occluded := false
 	for i in 0 ..< ctx.overlay_blocker_count {
 		blk := ctx.overlay_blockers[i]
 		if blk.layer > layer && rect_contains(blk.rect, pos) {
-			return true
+			occluded = true
+			break
 		}
 	}
-	if ctx.layout_done_frame == 0 do return false
-	for _, b in ctx.box_cache {
-		if b.last_frame_touched < ctx.layout_done_frame do continue
-		if (.Hidden in b.flags) || (.No_Touchy in b.flags) || (.Disabled in b.flags) do continue
-		if b.effective_layer <= layer do continue
-		if !include_local_controls && b.effective_layer < LAYER_FLOATING_BASE do continue
-		is_blocker := (.Mouse_Sink in b.flags) || (include_local_controls && ((.Clickable in b.flags) || (.Draggable in b.flags)))
-		if !is_blocker do continue
-		if rect_is_empty(b.rect) || rect_is_empty(b.scissor_rect) do continue
-		vis := rect_intersect(b.rect, b.scissor_rect)
-		if rect_contains(vis, pos) {
-			return true
+	if !occluded && ctx.layout_done_frame != 0 {
+		for _, b in ctx.box_cache {
+			ctx.occlusion_box_scans += 1
+			if b.last_frame_touched < ctx.layout_done_frame do continue
+			if (.Hidden in b.flags) || (.No_Touchy in b.flags) || (.Disabled in b.flags) do continue
+			if b.effective_layer <= layer do continue
+			if !include_local_controls && b.effective_layer < LAYER_FLOATING_BASE do continue
+			is_blocker := (.Mouse_Sink in b.flags) || (include_local_controls && ((.Clickable in b.flags) || (.Draggable in b.flags)))
+			if !is_blocker do continue
+			if rect_is_empty(b.rect) || rect_is_empty(b.scissor_rect) do continue
+			vis := rect_intersect(b.rect, b.scissor_rect)
+			if rect_contains(vis, pos) {
+				occluded = true
+				break
+			}
 		}
 	}
-	return false
+
+	slot := ctx.occlusion_cache_count
+	if slot < len(ctx.occlusion_cache) {
+		ctx.occlusion_cache_count += 1
+	} else {
+		// Evict oldest entry when cache is full (rare: >8 distinct (pos, layer, local) queries in one epoch)
+		for i in 1 ..< len(ctx.occlusion_cache) {
+			ctx.occlusion_cache[i - 1] = ctx.occlusion_cache[i]
+		}
+		slot = len(ctx.occlusion_cache) - 1
+	}
+	ctx.occlusion_cache[slot] = UI_Occlusion_Cache_Entry{
+		pos                    = pos,
+		layer                  = layer,
+		include_local_controls = include_local_controls,
+		occluded               = occluded,
+	}
+	return occluded
 }
 
 ui_ctx_init :: proc(ctx: ^UI_Context) {
@@ -483,6 +548,7 @@ ui_frame_new :: proc(ctx: ^UI_Context, $T: typeid) -> ^T {
 
 ui_begin_frame :: proc(ctx: ^UI_Context, win_w, win_h, dpi_scale: f32, now_s: f64) {
 	ctx.frame_index += 1
+	ui_invalidate_occlusion_cache(ctx)
 	if ctx.now_s > 0 && now_s > ctx.now_s {
 		ctx.dt_s = clamp(f32(now_s - ctx.now_s), 0.0, 0.1)
 	} else {
@@ -544,6 +610,9 @@ ui_end_frame :: proc(ctx: ^UI_Context) {
 			free(b)
 			delete_key(&ctx.box_cache, k)
 		}
+	}
+	if len(stale) > 0 {
+		ui_invalidate_occlusion_cache(ctx)
 	}
 
 	// Clear one-shot edge triggers (mouse_pressed / mouse_released / wheel_delta / a11y click)
@@ -613,6 +682,12 @@ ui_make_box :: proc(ctx: ^UI_Context, key: UI_Key, flags: UI_Box_Flags = {}) -> 
 		append(&ctx.transient_boxes, box)
 	}
 
+	top_layer := ui_top_layer(ctx)
+	if box.effective_layer > LAYER_MAIN || box.style.layer_index > LAYER_MAIN || top_layer > LAYER_MAIN ||
+	   (.Mouse_Sink in box.flags) || (.Mouse_Sink in flags) {
+		ui_invalidate_occlusion_cache(ctx)
+	}
+
 	// Reset per-frame fields while preserving retained `rect`, `scroll`, `hot_t`, `active_t`, `first_*_touched`!
 	box.first_child = nil
 	box.last_child = nil
@@ -625,7 +700,7 @@ ui_make_box :: proc(ctx: ^UI_Context, key: UI_Key, flags: UI_Box_Flags = {}) -> 
 	box.build_order = ctx.next_build_order
 	box.flags = flags
 	box.style = ui_style_default()
-	box.style.layer_index = ui_top_layer(ctx)
+	box.style.layer_index = top_layer
 	box.text = ""
 	box.icon = .None
 	box.icon_size = 0
@@ -801,26 +876,27 @@ ui_signal_from_box :: proc(ctx: ^UI_Context, box: ^UI_Box) -> UI_Signal {
 		}
 	}
 
-	// Scroll wheel routing for scroll containers (when mouse is inside container rect and not occluded by an overlay)
-	if ((.Scroll_Y in box.flags) || (.Scroll_X in box.flags)) && !rect_is_empty(box.rect) && rect_contains(box.rect, ctx.mouse) && !ui_point_occluded(ctx, ctx.mouse, box_layer) {
-		if abs(ctx.wheel_delta.y) > 0.001 || abs(ctx.wheel_delta.x) > 0.001 {
-			sig.scroll_delta = ctx.wheel_delta
-			// Wheel input accumulates into `scroll_target`; the layout pass eases the
-			// visible `scroll` offset toward it with exponential damping (instant when
-			// animations are disabled for this frame).
-			if .Scroll_Y in box.flags {
-				max_sy := max(0.0, box.view_bounds.y - rect_h(box.rect))
-				box.scroll_target.y = clamp(box.scroll_target.y - ctx.wheel_delta.y * 28.0, 0.0, max_sy)
-				if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame {
-					box.scroll.y = box.scroll_target.y
-				}
+	// Scroll wheel routing for scroll containers (when wheel delta is present, mouse is inside container rect, and not occluded by an overlay)
+	if (abs(ctx.wheel_delta.y) > 0.001 || abs(ctx.wheel_delta.x) > 0.001) &&
+	   ((.Scroll_Y in box.flags) || (.Scroll_X in box.flags)) &&
+	   !rect_is_empty(box.rect) && rect_contains(box.rect, ctx.mouse) &&
+	   !ui_point_occluded(ctx, ctx.mouse, box_layer) {
+		sig.scroll_delta = ctx.wheel_delta
+		// Wheel input accumulates into `scroll_target`; the layout pass eases the
+		// visible `scroll` offset toward it with exponential damping (instant when
+		// animations are disabled for this frame).
+		if .Scroll_Y in box.flags {
+			max_sy := max(0.0, box.view_bounds.y - rect_h(box.rect))
+			box.scroll_target.y = clamp(box.scroll_target.y - ctx.wheel_delta.y * 28.0, 0.0, max_sy)
+			if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame {
+				box.scroll.y = box.scroll_target.y
 			}
-			if .Scroll_X in box.flags {
-				max_sx := max(0.0, box.view_bounds.x - rect_w(box.rect))
-				box.scroll_target.x = clamp(box.scroll_target.x - ctx.wheel_delta.x * 28.0, 0.0, max_sx)
-				if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame {
-					box.scroll.x = box.scroll_target.x
-				}
+		}
+		if .Scroll_X in box.flags {
+			max_sx := max(0.0, box.view_bounds.x - rect_w(box.rect))
+			box.scroll_target.x = clamp(box.scroll_target.x - ctx.wheel_delta.x * 28.0, 0.0, max_sx)
+			if box.first_frame_touched == ctx.frame_index || ctx.disable_animations_this_frame {
+				box.scroll.x = box.scroll_target.x
 			}
 		}
 	}

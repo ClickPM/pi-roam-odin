@@ -332,10 +332,13 @@ Shell :: struct {
 	transcript_pre_layout_target_y:    f32,
 	transcript_was_dragging_sb:        bool,
 	transcript_was_dragging_sel:       bool,
+	transcript_sel_started_at_bottom:  bool,
+	transcript_sel_scrolled:           bool,
 
-	// S5-D Content selection & per-frame selectable targets
+	// S5-D/E Content selection & per-frame selectable targets
 	selection:                 Content_Selection,
 	sel_targets:               [dynamic]Sel_Target,
+	sel_targets_built_frame:   u64,
 
 	// S5-B/C Markdown & transcript wrap caches (per-entry keyed by entry ID, freed on session switch / shell_destroy)
 	md_caches:                 map[string]^Md_Entry_Cache,
@@ -1677,6 +1680,8 @@ shell_reset_transcript_scroll :: proc(sh: ^Shell) {
 	sh.transcript_pre_layout_target_y = 0
 	sh.transcript_was_dragging_sb = false
 	sh.transcript_was_dragging_sel = false
+	sh.transcript_sel_started_at_bottom = false
+	sh.transcript_sel_scrolled = false
 	sh.transcript_prev_scroll_y = 0
 	shell_clear_transcript_anchors(sh)
 }
@@ -1724,7 +1729,7 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 	vh := rect_h(sb.rect)
 	max_sy := max(0.0, sb.view_bounds.y - vh)
 	dragging_sb := ui_key_eq(sh.ui.scrollbar_drag_key, sb.key)
-	dragging_sel := sh.selection.dragging && sh.selection.region == .Transcript
+	dragging_sel := sh.selection.dragging && sh.selection.region == .Transcript && sh.ui.mouse_down[1] && !sh.ui.mouse_released[1]
 
 	// 1. Newly triggered C9 Scroll-to-Bottom click
 	if sh.transcript_glide_pending {
@@ -1768,17 +1773,26 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 		sh.transcript_reader_scrolled_dn = false
 		sh.transcript_wheel_easing_to_bottom = false
 	} else if dragging_sel {
-		// D7: Pause transcript follow-bottom during active text drag selection.
+		// D7/E5: Pause transcript follow-bottom during active text drag selection.
+		// Track whether the viewport actually scrolled while dragging.
+		if abs(sb.scroll.y - sh.transcript_prev_scroll_y) > 0.5 {
+			sh.transcript_sel_scrolled = true
+		}
 		sh.transcript_wheel_easing_to_bottom = false
 		if sh.transcript_scroll_mode == .Glide_To_Bottom {
 			sh.transcript_scroll_mode = .Reader_Place
 		}
 		sh.transcript_was_dragging_sel = true
 	} else if sh.transcript_was_dragging_sel {
-		// D7: After text drag release, re-evaluate C8 bottom rule.
+		// D7/E5: After text drag release, resume Follow_Bottom on the SAME frame if the drag
+		// started in Follow_Bottom without scrolling; otherwise re-evaluate the C8 bottom rule.
 		sh.transcript_was_dragging_sel = false
 		sh.transcript_wheel_easing_to_bottom = false
-		if max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP {
+		resume_follow := (sh.transcript_sel_started_at_bottom && !sh.transcript_sel_scrolled) ||
+		                 (max_sy - sb.scroll.y <= TRANSCRIPT_AT_END_DP)
+		sh.transcript_sel_started_at_bottom = false
+		sh.transcript_sel_scrolled = false
+		if resume_follow {
 			sh.transcript_scroll_mode = .Follow_Bottom
 			ui_shift_scroll_children_y(sb, max_sy)
 			sb.scroll_target.y = sb.scroll.y
@@ -1960,6 +1974,7 @@ shell_sync_transcript_scroll :: proc(sh: ^Shell, store: ^proto.Stream_Store, now
 				stb.role = .None
 			}
 		}
+		ui_invalidate_occlusion_cache(&sh.ui)
 	}
 }
 
@@ -3604,6 +3619,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	// 4. 5-Pass Flex Layout Solver (refresh blockers in case an overlay opened/closed during build)
 	shell_sync_overlay_blockers(sh, store)
 	ui_layout(&sh.ui)
+	sh.sel_targets_built_frame = sh.ui.frame_index
 
 	// C8/C9/B7: Same-frame follow-bottom, reader-anchor preservation, 300ms glide, jump, and Scroll-to-Bottom button.
 	shell_sync_transcript_scroll(sh, store, now_s)
@@ -3616,9 +3632,9 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	// using finalized post-layout rects so off-screen content allocates zero buttons/a11y nodes.
 	shell_finalize_markdown_interactive(sh, now_s)
 
-	// D6/D7: Update text selection drag, multi-click, edge auto-scroll, and IBeam cursor
+	// D6/D7/E2: Update text selection drag, multi-click, time-based edge auto-scroll, and IBeam cursor
 	// using finalized post-layout rects before emitting the draw list.
-	shell_update_selection(sh, store, now_s)
+	shell_update_selection(sh, store, now_s, advance_clock)
 
 	// 5. Reset Draw_List with L1 premultiplied translucent clear (`theme.background * 0.50`)
 	l1_alpha: f32 = sh.backdrop == .None ? 1.0 : sh.theme.background_opacity
@@ -4664,6 +4680,9 @@ shell_handle_pointer :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree: 
 			}
 			// Only vertical wheel affects transcript follow-bottom/glide; horizontal wheel (e.g. tables) does not.
 			if abs(ev.dy) > 0.001 {
+				if sh.selection.dragging && sh.selection.region == .Transcript {
+					sh.transcript_sel_scrolled = true
+				}
 				sh.transcript_wheel_dy_frame += ev.dy
 				max_sy := max(0.0, sb.view_bounds.y - rect_h(sb.rect))
 				if ev.dy > 0.001 {
@@ -4901,6 +4920,26 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 		return false
 	}
 
+	// D9 / E4: Quote transcript selection into Composer (`⌥⌘Q` on macOS, `Ctrl+Alt+Q` on Windows).
+	// On macOS Coding page (including when any overlay like command palette, menu, dropdown,
+	// settings, or account modal floats above it), always consume `⌥⌘Q` so system "Quit and Keep
+	// Windows" cannot fire; when an overlay is open, do nothing.
+	if exact_quote {
+		_, page_kind := proto.overlay_page_route(store, context.temp_allocator)
+		if shell_has_blocking_overlay(sh, store) {
+			return is_mac && page_kind == .Coding_Session
+		}
+		shell_validate_selection(sh, store)
+		if sh.selection.active && sh.selection.region == .Transcript && store.route_kind == .Coding_Session {
+			_ = shell_quote_content_selection(sh, store)
+			return true
+		}
+		if is_mac && store.route_kind == .Coding_Session {
+			return true
+		}
+		return false
+	}
+
 	if sh.menu.open && sh.menu.show_search {
 		if is_bs && len(sh.menu.search_query) > 0 {
 			cut := 0
@@ -5061,21 +5100,6 @@ shell_handle_key :: proc(sh: ^Shell, store: ^proto.Stream_Store, ev: Key_Input) 
 				palette_rebuild_entries(&sh.palette, store, &sh.catalog, &sh.i18n)
 				sh.effects.dirty = true
 			}
-			return true
-		}
-		return false
-	}
-
-	// D9: Quote transcript selection into Composer (`⌥⌘Q` on macOS, `Ctrl+Alt+Q` on Windows).
-	// On macOS Coding page, consume `⌥⌘Q` even with no selection so system "Quit and Keep Windows"
-	// cannot fire accidentally; outside Coding page (or on Windows without selection), do not intercept.
-	if exact_quote && !shell_has_blocking_overlay(sh, store) {
-		shell_validate_selection(sh, store)
-		if sh.selection.active && sh.selection.region == .Transcript && store.route_kind == .Coding_Session {
-			_ = shell_quote_content_selection(sh, store)
-			return true
-		}
-		if is_mac && store.route_kind == .Coding_Session {
 			return true
 		}
 		return false
