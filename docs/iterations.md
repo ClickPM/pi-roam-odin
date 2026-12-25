@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（`e69cd87`）的代码已完成。S1–S3 仅差真机验收。S4 进行中，S4-A（`c467f6d`）、S4-B（`fc1708f`）与 S4-C（`d52b2b1`）已完成。
-> **基线**：代码基于 `d52b2b1`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）与 S3 收尾（`e69cd87`）的代码已完成。S1–S3 仅差真机验收。S4 进行中，S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）与 S4 收尾（`7eea7fc`）已完成，收尾二进行中。
+> **基线**：代码基于 `7eea7fc`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -97,10 +97,10 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-24，S4-C `d52b2b1`） |
+| 检查 | 结果（2026-12-24，S4 收尾 `7eea7fc`） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
-| Odin 单测 | 136 / 136，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
+| Odin 单测 | 141 / 141，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
 | 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 57 / 57（46 项服务端 + 11 项页面，含 12 项真实 Pi 测试，连跑 3 次没有偶发失败，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 63 / 63（13 suites，链接当日重编的静态库） |
 | `visual-review` | 130 / 130 帧通过（en / zh-Hans 各 65 帧，新增场景 60–65） |
@@ -948,6 +948,20 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 - [x] **X6 小问题**：`live.test.ts` 的 "carries a question whole…" 里有一行重复的 `assert.ok(conv.view !== undefined, …)`，删掉一行。
 - [x] **X7 测试**：X1–X5 各有回归测试，先确认在修复前会失败。X1 要覆盖每条离开路径，以及失去焦点后按 `Enter` 不发送；X2 要覆盖 C5 的三种情况、与单条撤回重叠、换会话。
 
+### S4 收尾二：X 系列审查
+
+文件：`ui/shell.odin`、`engine.odin`。新测试放进 `s4d_test.odin`。
+
+来自审查 `7eea7fc`，都已用探针复现，并与 `fc1708f` 对比确认是 S4-C 引入的。
+
+- [ ] **Y1 切到别的程序时，Composer 里没选完的拼音丢了** — `shell_active_text_target`、`view_set_focus`、`shell_sync_ime_target`
+  - 复现：Composer 组字期间窗口失去焦点，再收到上屏的文字，结果是 `abc`；`fc1708f` 与现在的答复框都是 `ab拼c`。macOS 宿主先发失去焦点，AppKit 再让输入法上屏，这次上屏被丢掉。
+  - 窗口失去焦点不算换输入框：组字保留，此时上屏的文字进原来的输入框，Composer 与答复框一致。窗口重新获得焦点后继续输入。Windows 宿主会先主动取消组字，行为不变。
+- [ ] **Y2 被动失去焦点后换会话，打字没有反应** — `shell_on_route_or_session_changed`
+  - 复现：正在答复时请求被别人处理，然后打开另一个会话打字，没有输入框收到，要点一下 Composer 才行。
+  - "被动失去后不交给 Composer"只管当前页面。用户换到别的页面或会话之后，Composer 可见就得到焦点，不可见就等可见时得到。在原页面上仍按 X1，切换窗口、开关弹层都不算换页面。
+- [ ] **Y3 测试**：Y1、Y2 各有回归测试，先确认在修复前会失败；X1、X4 的现有断言不变。
+
 **完成标准**
 1. 切换模型后，经典模式显示相同模型，下一次运行确由新模型执行。
 2. Agent 分别提出带选项和不带选项的问题，原生作答后 Agent 收到的文字与所选完全一致。
@@ -985,6 +999,7 @@ S1-C 的假数据清理已达标。审查 `42a6c1a` 时发现下列问题，多�
 - [ ] 硬换行与自动折行，高度在 `32–180 dp` 间变化，超出后内部滚动。Inbox 的答复框一起改成多行，届时去掉 S4-B V7 对它的换行处理。
 - [ ] 鼠标定位与拖选、上下方向键、剪切、撤销与重做。
 - [ ] IME 候选框跟随当前行。
+- [ ] 换输入框时让系统输入法也结束组字。S4 收尾的 X4 只清掉了 Odin 这一侧，宿主不知道：macOS 的 `markedText` 与候选框还在，继续打字会把整段拼音带进新的输入框（读代码发现，待真机确认）。需要在 C ABI 加一个由 Odin 通知宿主取消组字的回调，双端一起改，**动手前先由用户确认**。
 - [ ] Composer 悬浮 Dock 与渐隐（G3）。
 - [ ] `@` 引用文件：先用已加载的 `files.tree`。
 - [ ] 底栏右侧的上下文用量与费用，对照 `Composer` 画板与 `design-system.md` 的窄宽规则。先给协议加一个只含这几个数字的轻量字段，不能让 `session.info` 常驻订阅（见 S4-A 的 A2）。
