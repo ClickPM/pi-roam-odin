@@ -1,6 +1,6 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）、S7 收尾（`34fd0f9`、`bb40d50`）与 SD-A（`a4db0dd`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 进行中（SD-A → SD-B → SD-C）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）、S7 收尾（`34fd0f9`、`bb40d50`）、SD-A（`a4db0dd`）与 SD-B（`5de8950`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 进行中（SD-A → SD-B → SD-C）。
 > **基线**：代码基于 `bb40d50`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
@@ -1669,6 +1669,8 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 | 主题与背板的位置 | `Your Settings → Preferences` | `Settings` 里还有一个 `Appearance` 分区 | B |
 | 分屏方向 | 右、下、左、上 | 只有左右两组，`Split Right` 打开的是 `Session Info` | C |
 | Windows 界面字体 | Segoe UI Variable Text，其次 Segoe UI | 只加载 `segoeui.ttf` | C |
+| Inbox 左栏宽 | `452` | `min(390, 28%)` | C |
+| 账户与设置弹窗 | `1000 × 676`，导航 `212` | 账户 `980 × 650`、`210`；设置的导航 `216` | C |
 
 已经一致、不用改的：Windows 三键的宽度与颜色（`PiWindow.Remastered.cs`）；等宽字体 Cascadia Mono；放不下时未选中的标签只留图标。
 
@@ -1679,7 +1681,7 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 - **macOS 真机的标题栏**：官方原生工具栏会占用标题栏一段宽度，安全区以宿主上报为准，画板的 `38` 是没有工具栏时的高度。
 - **字号**：画布的界面字号比程序内大 `2 px`，不算差异，本迭代不改字阶。
 - **`Shortcuts` 页没有搜索框**：重制版只有十几个快捷键，一屏放得下。自定义与重置走经典模式。
-- **Inbox 左栏宽**：画板 `InboxList` 是 `452`，现在是 `min(390, 28%)`，留到 SD-C 逐张对照时决定。
+- **`移动到` 里没有 `Another session`**：重制版还不能把视图开到另一个会话里，先只列相邻的窗格组。
 
 ### SD-A：外壳、标签条与侧栏
 
@@ -1845,22 +1847,97 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
 
 ### SD-C：四向分屏、Windows 字体与逐张对照
 
-SD-B 审查后补全细节，这里先定范围与做法。
+文件：`odin/src/ui/panes.odin`、`shell.odin`、`shortcuts.odin`、`menu.odin`、`titlebar.odin`、`selection.odin`、`virtual_lines.odin`、`board_chat.odin`、`board_changes.odin`、`board_review.odin`、`board_collab.odin`、`board_settings.odin`、`board_inbox.odin`、`odin/src/subscriptions.odin`、`odin/src/engine.odin`、`odin/src/proto/stream.odin`、`odin/src/gpu/font*.odin`、`odin/tools/pane_cases/`、`odin/tools/visual_review/main.odin`、`odin/build.ps1`、`scripts/`、`.github/workflows/ci.yml`、`docs/`。对照画板：`ContextMenu`、`AccountKeys`、`AccountPreferences`、`AccountNav`、`SettingsNav`、`Settings`、`Inbox`、`InboxList`、`Main`，以及各自的 `Win*`。
 
-- [ ] **四向分屏**（`panes.odin` 及所有用到两组布局的地方）
-  - 现在的两组布局表达不了"Chat 在左，Changes 在右上，Terminals 在右下"，默认布局下 `Split Down` 就需要第三组。改为最多四组的二叉树，参照上游 `plugins/layout/tree.ts`：节点是横向或纵向切分加比例，叶子是一组标签。
-  - 分屏把当前标签移到新的一组，与上游一致；一组只有一个标签时不能再分，菜单项与快捷键都不可用。现在的 `Split Right` 打开 `Session Info`，要改掉。
-  - 一轮做不完就保留左右两组，`Down`、`Left`、`Up` 不显示，差异写进上面"有意不同的地方"。
-- [ ] **Windows 字体**：Segoe UI Variable 是可变字体，现在 Windows 用的 `stb_truetype` 不能选字重与光学尺寸。试 DirectWrite 光栅化，做法对应 `font_darwin.odin`，任何一步失败都退回现在的实现；在 CI 的 Windows 任务里跑测试并产出截图来看效果。不可行就保留 Segoe UI，它是稿子字体栈的第二项，并在 `design-system.md` 写明原因。
-- [ ] **逐张对照**：SD-A 新增的截图与画板并排看一遍，剩余差异要么改掉，要么写进"有意不同的地方"。
+这一轮不改协议、C ABI、控制消息、宿主与插件代码。先做 C1–C4（SD-B 审查与 CI 发现的问题），再做 C5–C12。
+
+**先修**
+
+- [ ] **C1 Windows CI 有 5 个 Odin 测试失败**（`5de8950` 的 CI，已在 macOS 上原样复现）
+  - 4 个是测试把修饰键写死成 `modifiers = 8`（`⌘`），按键又取自默认平台，在 Windows 上变成 `Win+,`：`engine_test.odin` 的 `test_d5_global_and_session_settings_targets`、`test_d8_d9_d10_…`、`test_e2_user_input_never_disappears`、`test_j3_window_refocus_…`。改成从 `ui.shortcut_binding_for(平台, 命令)` 取。其他测试里凡是没有先发 `host` 消息又写死修饰键的，一并改。
+  - 第 5 个是 `test_l1_virtualized_512kb_…`：Windows 默认给三键留 `146`，`880` 宽时只放得下一组窗格，显示的是 `Chat` 而不是 `Files`。测试里先让右侧组成为当前组，断言不变。
+  - 让这类问题在本机就能发现：默认平台现在分散在五处 `ODIN_OS` 判断里（`proto/stream.odin` 的 `store_init`、`shell.odin` 的初始背板与文本编辑键、`shortcuts.odin` 两处、`titlebar.odin`）。收成 `proto` 里的一个函数，并接受编译开关 `-define:PI_ODIN_DEFAULT_PLATFORM=windows|macos`，不给就按编译目标。`odin test odin/src -all-packages -define:ODIN_TEST_THREADS=1 -define:PI_ODIN_DEFAULT_PLATFORM=windows` 在 macOS 上必须全绿。
+  - 新增 `scripts/check-windows-target.sh`：在临时目录搭一个 `ODIN_ROOT`，其余内容用符号链接指回真正的 Odin，只给 `vendor/stb`、`vendor/wgpu` 补上空的 `.lib` 占位文件，然后运行 `odin check odin/src -no-entry-point -target:windows_amd64`。不改 Homebrew 目录。C10 的 Windows 专用代码靠它在 macOS 上做类型检查。
+  - 两条命令写进本文件的"统一验证命令"和 `AGENTS.md`。
+- [ ] **C2 标签条滚不动**（复现）
+  - 复现：Windows `480` 宽，标签区只有 `161`，右端的 `Terminals` 被裁掉一截。连续滚动八次，偏移一直是 `0`。
+  - 原因：`shell_sync_pane_tab_scroll` 每一帧都把选中的标签拉回可见范围。这是 B2 的要求写错了：上游只在选中项变化时才滚过去。
+  - 改为只在选中的标签、标签集合或可用宽度变化时滚入可见范围，其余时候由用户自己滚。标签条只能横滚，竖向滚轮也当作横滚；这条只对标签条生效，不影响对话里的表格与代码块。
+  - 测试：滚动后停在原处；切换标签、改变窗口宽度后重新完整可见；滚动停下后不请求帧。
+- [ ] **C3 右键菜单作用在错误的窗格上**（复现）
+  - 复现：当前组是左侧的 `Chat`，在右侧窗格里点右键，菜单里没有"关闭窗格"，"放大窗格"放大的是左侧。原因是指针事件只在左键时更新当前组。
+  - 右键与左键一样，先把所在的组设为当前组；点在标签上时先切到那个标签，再打开菜单。右键不改变输入焦点。合并成一条标签的窄窗口同样适用。
+- [ ] **C4 小项**
+  - `Shortcuts` 页的 `⌥Enter` 一行只写着"排队"，看不出是什么动作。新增文字键，写作 `Send as a follow-up`、"排队发送"。
+  - 关掉选中的标签后，接着显示它**后面**的那个，没有才显示前面的，与上游一致；现在显示的是前面的。
+  - `⌘B` 在侧栏被强制收起时仍要吃掉这个键，现在交还给了系统。
+
+**四向分屏**
+
+- [ ] **C5 窗格树**（`panes.odin`）
+  - 照上游 `plugins/layout/tree.ts` 的结构做：节点是横排或竖排的切分，带两个或更多子节点与各自的份额；叶子是一组标签。整理规则也相同：空组去掉，份额给前一个邻居（没有才给后一个）；只剩一个子节点的切分由子节点代替；方向相同的切分并进父节点。
+  - 组数上限取 `6`，即 `Chat` 加五个可选视图，所以实际上没有限制。用固定大小的数组，不为节点单独分配内存。
+  - 操作：把当前标签分到某一侧（只有一个标签的组不能分）、把当前标签移到某一侧的相邻组、关闭、打开、切换、拖动分隔条。相邻组的判断照上游 `neighbourOf`。打开视图时没有指定组，就照上游 `openPane`：放进第一个不含 `Chat` 的组，没有这样的组就在 `Chat` 右侧新开一组。`+` 仍加到它所在的组。
+  - `Chat` 在任何组里都不能关，现在只有左侧组有这条限制。
+  - 组的槽位编号会用在盒子的 ID 与行缓存里，换了槽位，滚动位置就丢了。所以分屏与移动时，**正在看的那个视图留在原来的槽位**，换槽位的是其余的标签。
+  - `panes_split_right` 不再打开 `Session Info`。`split_count` 与固定的 `groups[2]` 去掉，长度为 `2` 的数组（`virtual_file`、`virtual_prompt`、`pod_bridge_draws`、`pane_pod_boxes` 等）与 `slot = pane_idx == 1 ? 1 : 0` 这类写法一并改掉。
+  - 对照用例：新增 `odin/tools/pane_cases/gen.mjs`，用 Node 直接加载上游的 `tree.ts`（只读，不复制进仓库），以固定种子生成几百段随机操作，记录每一步之后的树形、份额、各组标签、选中项与焦点，存成 `plugin/test/fixtures/panes.cases.json`，Odin 逐步比较。文件控制在 `300 KB` 以内。
+  - 不变量测试：同样的随机操作里，每个视图最多出现一次，`Chat` 恰好一次，没有空组，每个槽位最多被引用一次，当前组有效，零泄漏。
+- [ ] **C6 布局与绘制**（`shell.odin`）
+  - 由一个函数算出各组与分隔条的矩形，绘制、`Composer` 宽度、`Changes` 与 `Files` 的可用宽高、指针命中都用它，不再各自估算。
+  - 组间距 `6`。贴着窗口顶边的组，标签条在标题栏里；其余的组，标签条高 `32`，画在窗格上方，不是标题栏的拖动区。
+  - macOS 的左侧让位只给左上角的组，右侧控件与让位只给右上角的组；同一组可以两样都有。标题栏与内容区的无障碍地标各只有一个。
+  - 每组的最小宽为 `280`；右上角的组沿用 B2 的规则，左上角的组沿用 B2 的左侧规则。最小高为标签条加 `120`。嵌套的切分逐层累加。
+  - 放不下时与现在一样：只显示当前组，标签条合并列出全部标签，顺序按树的先后。含左右切分时仍要求窗口宽不小于 `860`。放得下以后恢复原样，保存的份额不改写。
+  - 每个切分的分隔条都能拖，只影响两侧相邻的部分，按最小尺寸收紧；左右切分用左右光标，上下切分用上下光标。去掉 `0.28–0.72` 的固定范围。
+  - 订阅、选区、输入焦点、`changes_handle_scroll_key` 等所有问"谁可见"的地方，用同一个结果。
+- [ ] **C7 菜单与快捷键**
+
+  | 命令 | macOS | Windows |
+  | :--- | :--- | :--- |
+  | 向右分屏 | `⌘\` | `Ctrl+\` |
+  | 向下分屏 | `⇧⌘\` | `Ctrl+Shift+\` |
+  | 向左分屏 | `⌥⌘←` | `Ctrl+Alt+←` |
+  | 向上分屏 | `⌥⌘↑` | `Ctrl+Alt+↑` |
+
+  - 加进 B6 的表，`Panes` 分组。生效条件与 `⌘W` 相同，要排在文本编辑键之前。Coding 页没有弹层时，不能分也要吃掉这个键，不发出提示音。
+  - `拆分窗格` 子菜单依次是右、下、左、上、分隔线、放大、关闭，图标与标注照 `ContextMenu`。不能分的情况：这一组只有一个标签、分完放不下、窗口窄得只显示一组。不能分时四项灰显，用现有的 `disabled` 样式，不响应点击。放大状态下可以分，分完退出放大。
+  - 新增 `移动到` 子菜单：列出确实存在的相邻组，文字用 `menu.move.group_left`、`group_right`，另加上方、下方两个键。没有相邻组时整项不显示。画板里的 `Another session` 要等跨会话打开视图，先不做，写进"有意不同的地方"。
+  - 右键菜单中段的顺序按画板调整：拆分窗格、切换主题、移动到，然后是系统背板、添加视图。菜单最小宽由 `216` 改为 `188`，内容更宽时照常撑开。
+  - 命令面板加入"向右拆分窗格""向下拆分窗格"（`menu.split_right_full`、`split_down_full`），不能分时不出现。`Shortcuts` 页四个方向都列，左、上两个补上同样格式的文字键。
+
+**对照画板**
+
+- [ ] **C8 设置与账户弹窗**
+  - 两个弹窗最大都是 `1000 × 676`，左侧导航宽 `212`。账户弹窗现在是 `980 × 650` 与 `210`，设置的导航是 `216`。标题区高、正文内边距按画板核对。
+  - 账户导航的顶部：有名字时显示头像首字母（颜色与标题栏的头像相同，直径 `32`）和名字，没有名字时才用现在的图标加"你"。导航项按"你""你的偏好设置""登录与安全"分三组。`Sign in another device` 与 `Sign out` 还没有功能，不显示。
+  - `Shortcuts` 页的行高由 `26` 改为 `40`，内边距 `7 × 12`，键帽高 `20`。一屏放不下就滚动。
+  - `Preferences` 的主题卡片照画板重画：上面是高 `64` 的色块，里面三条线表示文字、面板与强调色；下面一行名称，选中时右侧打勾、外圈是 `1.5` 的强调色。名称用 `account.preferences.theme.*`。语言一行放进带边框的卡片：图标、标题加说明、宽 `172` 的下拉；背板材质用同样的卡片，右侧放选项。完整的 43 套调色板保留在最下面。
+- [ ] **C9 Inbox**
+  - 左栏宽改为 `min(452, max(300, 可用宽 × 0.3825))`，`1440` 宽时是 `452`。可用宽指去掉侧栏与右边距以后的宽度。
+  - 标签行高 `36`；列表内边距 `6`、行间距 `2`、每行内边距 `12 × 14`；右侧标题行高 `44`，两个按钮 `22`，间距 `8`。
+- [ ] **C10 Windows 界面字体**（新增 `odin/src/gpu/font_windows.odin`，`font_other.odin` 改为既不是 macOS 也不是 Windows 时才编译）
+  - 用 GDI，不用 DirectWrite：Odin 没有 DirectWrite 的绑定，要手写一批 COM 虚表，错一个槽位就会崩溃。GDI 能按名字选到可变字体的固定实例。CI 的 Windows Server 2025 上已确认有 `SegUIVar.ttf`，也列得出 `Segoe UI Variable Text` 与 `Segoe UI Variable Text Semibold`（31 个字符，刚好放得进 `LF_FACESIZE`）。
+  - 只有非等宽的界面文字走 GDI。汉字、符号、等宽字体，以及 GDI 字体里没有的字形，仍走现在的 `stb_truetype`。两条路径按字符选择，不能一刀切；测量与绘制必须选同一条。
+  - 选中字体后用 `GetTextFaceW` 核对名字，GDI 找不到时会悄悄换成别的字体。任何一步失败就整体退回现在的 Segoe UI。
+  - 字形用 `GetGlyphOutlineW`：按字形编号、不做字形微调、灰度 65 级，换算成 `0–255`。横向放大 `4` 倍取样再合并，得到现有的四个 `1/4` 像素位置。步进宽度按设计单位换算，不能用取整后的宽度，否则长文本会越排越偏。基线与 `stb` 一致，中英文混排才对得齐。
+  - `core:sys/windows` 里没有的几个 GDI 函数自己声明。所有 GDI 句柄在 `font_platform_destroy` 里释放。
+  - 测试（只在 Windows 编译）：`SegUIVar.ttf` 存在时必须用上 GDI；大小写字母、数字、标点有位图；Semibold 与常规不同；四个 `1/4` 像素位置的重心依次右移约 `0.25`；一段文字的测量宽度等于各字符步进之和，与设计宽度的误差小于 `0.5`；汉字仍有位图；反复创建与销毁后 GDI 句柄数不增加。
+  - CI 的 Windows 任务在测试之后运行画板截图，用 `actions/upload-artifact` 上传，供审查时看字体效果。给 `visual_review` 加 `--only <名称片段,…>`，CI 只渲染约十张 Windows 场景，`build.ps1` 同步支持。这一步失败不影响后面的步骤，但要在日志里看得见。
+  - `design-system.md` 的字体栈写明 Windows 实际用的字体、退回条件与原因。
+- [ ] **C11 外壳坐标表**：新增一条测试，`1440 × 900`、macOS 与 Windows 各一遍，把下面这些区域的实际矩形与画板数值逐项比较，误差不超过 `1`：侧栏、新建与搜索两行、第一个标签、窗格、右侧控件的右缘、窗格下缘与右缘、Inbox 左右两栏、设置与账户弹窗及其导航。数值从画板的 HTML 里取，写在测试旁边并注明文件名。对不上的先改代码；确实有理由不同的写进"有意不同的地方"。
+- [ ] **C12 收尾**
+  - 新增截图（中英文各一张）：三组（`Chat` 在左，右侧上下两组），macOS 与 Windows 各一；四组；`Chat` 上下切分；拆分窗格子菜单的可用与灰显两种；`移动到` 子菜单；`Shortcuts` 页；`Preferences` 页；`Inbox` 左栏新宽度。
+  - 现有测试与截图里直接改 `split_count`、`groups` 的地方，改用一个设置布局的辅助函数。断言不能减少，也不能放宽。
+  - 文档同步：`docs/architecture.md`、`docs/design-system.md`、`README.md` 里关于两组窗格、快捷键与字体的描述。
 
 **完成标准**
 1. 上面差异表的每一行都已对齐，或写明为什么暂时不对齐。
 2. 新增截图与设计稿并排对照，外壳各区的位置误差不超过 `1 dp`。画布的界面字号比程序内大 `2 px`，不算差异。
-3. Odin 测试覆盖：两个平台的快捷键写法、修饰键精确匹配、`Ctrl+Alt+G` 与 `AltGr`、安全区缺失与全屏时的标题栏高。
+3. Odin 测试覆盖：两个平台的快捷键写法、修饰键精确匹配、`Ctrl+Alt+G` 与 `AltGr`、安全区缺失与全屏时的标题栏高；窗格树与上游逐步一致。
 4. 真机：Windows 上 `F5` 与 `Ctrl+Alt+G` 在两种模式下都能来回切换；最大化、还原、全屏后标题栏没有错位。
 5. 界面上每个快捷键标注都能触发对应动作。
-6. 统一验证命令全绿。
+6. 统一验证命令全绿，包括默认平台设为 Windows 的那一遍；CI 四个任务全绿。
 
 ---
 
