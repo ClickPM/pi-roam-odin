@@ -142,9 +142,10 @@ UI_Shadow :: struct {
 }
 
 UI_Font_Spec :: struct {
-	size_dp: f32,
-	weight:  i32,
-	is_mono: bool,
+	size_dp:   f32,
+	weight:    i32,
+	is_mono:   bool,
+	is_italic: bool,
 }
 
 UI_Style :: struct {
@@ -259,6 +260,7 @@ UI_Aria :: struct {
 }
 
 UI_Custom_Draw_Proc :: #type proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List)
+UI_Measure_Height_Proc :: #type proc(ctx: ^UI_Context, box: ^UI_Box, avail_w: f32) -> f32
 
 UI_Box :: struct {
 	// Tree links (rebuilt every frame)
@@ -297,9 +299,12 @@ UI_Box :: struct {
 	a11y_focus_req_id: string, // frame-arena request ID when `.Text_Input` belongs to an Inbox answer box (W7)
 	float_pos:     [2]f32,
 
-	// Custom draw hook (e.g., composer caret / IME preedit underline)
-	custom_draw:   UI_Custom_Draw_Proc,
-	custom_user:   rawptr,
+	// Custom draw hook (e.g., composer caret / IME preedit underline / virtualized markdown)
+	custom_draw:    UI_Custom_Draw_Proc,
+	custom_user:    rawptr,
+	// Post-X-pass exact height measurement hook (runs in `layout_wrap_text_pass` with live width)
+	measure_height: UI_Measure_Height_Proc,
+	measure_user:   rawptr,
 
 	// Computed layout & rendering state (retained for next-frame hit-test & scrolling!)
 	computed_size:    [2]f32,
@@ -416,6 +421,10 @@ ui_ctx_destroy :: proc(ctx: ^UI_Context) {
 ui_frame_string :: proc(ctx: ^UI_Context, s: string) -> string {
 	if len(s) == 0 do return ""
 	return strings.clone(s, virtual.arena_allocator(&ctx.frame_arena))
+}
+
+ui_frame_new :: proc(ctx: ^UI_Context, $T: typeid) -> ^T {
+	return new(T, virtual.arena_allocator(&ctx.frame_arena))
 }
 
 ui_begin_frame :: proc(ctx: ^UI_Context, win_w, win_h, dpi_scale: f32, now_s: f64) {
@@ -575,6 +584,8 @@ ui_make_box :: proc(ctx: ^UI_Context, key: UI_Key, flags: UI_Box_Flags = {}) -> 
 	box.float_pos = {0, 0}
 	box.custom_draw = nil
 	box.custom_user = nil
+	box.measure_height = nil
+	box.measure_user = nil
 	box.wrapped_lines = nil
 	box.draw_opacity = 1.0
 	box.draw_scale = 1.0

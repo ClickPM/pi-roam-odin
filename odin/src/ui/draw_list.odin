@@ -99,6 +99,7 @@ Text_Cmd :: struct {
 	color:        Color,
 	is_mono:      bool,
 	is_bold:      bool,
+	is_italic:    bool,
 	clip_rect:    Rect,
 }
 
@@ -351,7 +352,7 @@ dl_push_backdrop_draw :: proc(dl: ^Draw_List, rect: Rect, radii: [4]f32, sigma_d
 	})
 }
 
-dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32, color: Color, is_mono: bool = false, clip := NO_CLIP, is_bold: bool = false) {
+dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32, color: Color, is_mono: bool = false, clip := NO_CLIP, is_bold: bool = false, is_italic: bool = false) {
 	if len(text) == 0 || color.a <= 0.0001 do return
 	c, ok := resolve_draw_clip(dl, clip)
 	if !ok do return
@@ -368,6 +369,7 @@ dl_push_text :: proc(dl: ^Draw_List, x, y: f32, text: string, font_size_dp: f32,
 			color        = color,
 			is_mono      = is_mono,
 			is_bold      = is_bold,
+			is_italic    = is_italic,
 			clip_rect    = c,
 		},
 	})

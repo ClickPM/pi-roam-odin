@@ -212,6 +212,7 @@ Shell_Effects :: struct {
 	cursor:             Ui_Cursor_Kind,
 	a11y_changed:       bool,
 	clipboard_set:      string,
+	open_external_url:  string,
 	request_paste:      bool,
 	dirty:              bool,
 }
@@ -277,6 +278,15 @@ Shell :: struct {
 	pending_jump:              Pending_Transcript_Jump,
 	transcript_scroll_box:     ^UI_Box,
 	pending_jump_target_box:   ^UI_Box,
+	transcript_prev_scroll_y:  f32,
+
+	// S5-B Markdown & transcript wrap caches (per-entry keyed by entry ID, freed on session switch / shell_destroy)
+	md_caches:                 map[string]^Md_Entry_Cache,
+	plain_wrap_caches:         map[string]^Plain_Wrap_Cache,
+	md_cache_session:          string,
+	md_frame_bodies:           [dynamic]^Md_Body_Frame_Data,
+	md_pressed_link:           Md_Pressed_Link,
+	md_stats:                  Md_Stats,
 
 	// Stable ID-keyed accessibility node maps (C0.7 + D11 recycling without same-frame reuse)
 	a11y_session_ids:              map[string]u64,
@@ -438,6 +448,11 @@ shell_destroy :: proc(sh: ^Shell) {
 	for &vc in sh.virtual_file do virtual_file_cache_destroy(&vc)
 	for &dc in sh.virtual_diff do virtual_diff_cache_destroy(&dc)
 	for &pc in sh.virtual_prompt do virtual_file_cache_destroy(&pc)
+	shell_clear_transcript_caches(sh)
+	delete(sh.md_caches)
+	delete(sh.plain_wrap_caches)
+	delete(sh.md_frame_bodies)
+	if len(sh.md_cache_session) > 0 do delete(sh.md_cache_session)
 	for k in sh.plugin_pending_toggles do delete(k)
 	delete(sh.plugin_pending_toggles)
 	for k, v in sh.plugin_row_errors {
@@ -504,6 +519,10 @@ shell_effects_clear :: proc(fx: ^Shell_Effects) {
 	if len(fx.clipboard_set) > 0 {
 		delete(fx.clipboard_set)
 		fx.clipboard_set = ""
+	}
+	if len(fx.open_external_url) > 0 {
+		delete(fx.open_external_url)
+		fx.open_external_url = ""
 	}
 	fx.retry_topics = {}
 	fx.titlebar_changed = false
@@ -1323,6 +1342,7 @@ shell_stop_session :: proc(sh: ^Shell, store: ^proto.Stream_Store, session_id: s
 // unconfirmed withdrawals when `transcript.entries` updates or snapshots.
 shell_on_transcript_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_snapshot: bool) {
 	if store == nil || len(store.transcript_session) == 0 do return
+	shell_prune_transcript_caches(sh, store, is_snapshot)
 
 	// Prune accepted/gone withdrawals once the item has left the session's queue.
 	wi := 0
@@ -1389,6 +1409,119 @@ shell_on_transcript_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store, is_s
 
 	if restored_any {
 		shell_show_toast(sh, shell_tr(sh, .Composer_Queued_Unconfirmed), 0)
+	}
+}
+
+shell_clear_transcript_caches :: proc(sh: ^Shell) {
+	for k, ec in sh.md_caches {
+		if ec != nil {
+			md_entry_cache_destroy(ec)
+			free(ec)
+		}
+		delete(k)
+	}
+	clear(&sh.md_caches)
+	for k, pc in sh.plain_wrap_caches {
+		if pc != nil {
+			plain_wrap_cache_destroy(pc)
+			free(pc)
+		}
+		delete(k)
+	}
+	clear(&sh.plain_wrap_caches)
+	md_pressed_link_clear(&sh.md_pressed_link)
+}
+
+shell_md_stats_reset :: proc(sh: ^Shell) {
+	sh.md_stats = {}
+}
+
+shell_open_external :: proc(sh: ^Shell, url: string) {
+	safe, ok := md_safe_href(url, context.allocator)
+	if !ok do return
+	if len(sh.effects.open_external_url) > 0 {
+		delete(sh.effects.open_external_url)
+	}
+	sh.effects.open_external_url = safe
+	sh.effects.dirty = true
+}
+
+shell_get_md_cache :: proc(sh: ^Shell, entry_key: string) -> ^Md_Entry_Cache {
+	if ec, ok := sh.md_caches[entry_key]; ok {
+		return ec
+	}
+	ec := new(Md_Entry_Cache)
+	sh.md_caches[strings.clone(entry_key)] = ec
+	return ec
+}
+
+shell_get_plain_wrap_cache :: proc(sh: ^Shell, cache_key: string) -> ^Plain_Wrap_Cache {
+	if pc, ok := sh.plain_wrap_caches[cache_key]; ok {
+		return pc
+	}
+	pc := new(Plain_Wrap_Cache)
+	sh.plain_wrap_caches[strings.clone(cache_key)] = pc
+	return pc
+}
+
+shell_prune_transcript_caches :: proc(sh: ^Shell, store: ^proto.Stream_Store, prune_missing: bool) {
+	cur_sess := len(store.transcript_session) > 0 ? store.transcript_session : store.active_session_id
+	if cur_sess != sh.md_cache_session {
+		shell_clear_transcript_caches(sh)
+		if len(sh.md_cache_session) > 0 {
+			delete(sh.md_cache_session)
+			sh.md_cache_session = ""
+		}
+		if len(cur_sess) > 0 {
+			sh.md_cache_session = strings.clone(cur_sess)
+		}
+		return
+	}
+	if !prune_missing do return
+	if len(sh.md_caches) == 0 && len(sh.plain_wrap_caches) == 0 do return
+
+	live_md := make(map[string]bool, len(store.transcript_entries) + 1, context.temp_allocator)
+	live_plain := make(map[string]bool, len(store.transcript_entries) * 2 + 1, context.temp_allocator)
+	for e, idx in store.transcript_entries {
+		ek := len(e.id) > 0 ? e.id : fmt.tprintf("__idx_%d", idx)
+		if e.role == "user" {
+			live_plain[fmt.tprintf("u:%s", ek)] = true
+		} else if e.role == "tool" {
+			if len(e.text) > 0 do live_plain[fmt.tprintf("t:%s", ek)] = true
+		} else {
+			if len(e.text) > 0 do live_md[ek] = true
+			if len(e.thinking) > 0 do live_plain[fmt.tprintf("k:%s", ek)] = true
+		}
+	}
+
+	stale_md := make([dynamic]string, 0, 4, context.temp_allocator)
+	for k in sh.md_caches {
+		if !live_md[k] do append(&stale_md, k)
+	}
+	for k in stale_md {
+		if ec, ok := sh.md_caches[k]; ok {
+			if ec != nil {
+				md_entry_cache_destroy(ec)
+				free(ec)
+			}
+			delete_key(&sh.md_caches, k)
+			delete(k)
+		}
+	}
+
+	stale_plain := make([dynamic]string, 0, 4, context.temp_allocator)
+	for k in sh.plain_wrap_caches {
+		if !live_plain[k] do append(&stale_plain, k)
+	}
+	for k in stale_plain {
+		if pc, ok := sh.plain_wrap_caches[k]; ok {
+			if pc != nil {
+				plain_wrap_cache_destroy(pc)
+				free(pc)
+			}
+			delete_key(&sh.plain_wrap_caches, k)
+			delete(k)
+		}
 	}
 }
 
@@ -1814,6 +1947,7 @@ shell_on_sessions_updated :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 
 shell_on_route_or_session_changed :: proc(sh: ^Shell, store: ^proto.Stream_Store) {
 	shell_sync_coding_session_state(sh, store)
+	shell_prune_transcript_caches(sh, store, prune_missing = false)
 	shell_sync_composer_draft(sh, store)
 	// X5: Switching underlying page or session blurs any focused answer input as a voluntary leave;
 	// overlays (Settings / Account) keep the same underlying page and do NOT blur it.
@@ -2869,6 +3003,7 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 	ui_begin_frame(&sh.ui, sh.win_w, sh.win_h, sh.dpi_scale, now_s)
 	sh.transcript_scroll_box = nil
 	sh.pending_jump_target_box = nil
+	clear(&sh.md_frame_bodies)
 	shell_reclaim_a11y_session_ids(sh, store)
 	sh.ui.root.aria.label = len(store.pi_name) > 0 ? ui_frame_string(&sh.ui, store.pi_name) : ui_frame_string(&sh.ui, shell_tr(sh, .Window_App_Title))
 	// Reset live caret every frame so non-text routes (Inbox, Home) clear stale IME coordinates (`M-14`, `W-04`)!
@@ -3041,6 +3176,14 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 		shell_clear_transcript_jump(sh)
 		ui_layout(&sh.ui)
 	}
+
+	if sh.transcript_scroll_box != nil {
+		sh.transcript_prev_scroll_y = sh.transcript_scroll_box.scroll.y
+	}
+
+	// B5/B6: Populate visible Markdown interactive controls (code Copy buttons & link segments)
+	// using finalized post-layout rects so off-screen content allocates zero buttons/a11y nodes.
+	shell_finalize_markdown_interactive(sh, now_s)
 
 	// 5. Reset Draw_List with L1 premultiplied translucent clear (`theme.background * 0.50`)
 	l1_alpha: f32 = sh.backdrop == .None ? 1.0 : sh.theme.background_opacity

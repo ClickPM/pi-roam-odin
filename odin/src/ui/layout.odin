@@ -253,11 +253,20 @@ layout_resolve_axis :: proc(ctx: ^UI_Context, box: ^UI_Box, axis: UI_Axis) {
 	}
 }
 
-// Wraps `.Text_Wrap` boxes once their X width is resolved so their Y height is exact before Y Children_Sum!
+// Wraps `.Text_Wrap` boxes (and invokes `measure_height` hooks) once their X width is resolved so Y height is exact before Y Children_Sum!
 @(private)
 layout_wrap_text_pass :: proc(ctx: ^UI_Context, box: ^UI_Box) {
 	if .Hidden in box.flags do return
-	if (.Text_Wrap in box.flags) && len(box.text) > 0 {
+	if box.measure_height != nil {
+		pad_x := box.style.padding[0] + box.style.padding[2]
+		pad_y := box.style.padding[1] + box.style.padding[3]
+		avail_w := max(48.0, box.computed_size[0] - pad_x)
+		measured_h := box.measure_height(ctx, box, avail_w)
+		if box.style.size.height.kind == .Text_Content || box.style.size.height.kind == .Children_Sum {
+			box.computed_size[1] = measured_h + pad_y + box.style.size.height.value
+			clamp_box_min_max(box, .Y)
+		}
+	} else if (.Text_Wrap in box.flags) && len(box.text) > 0 {
 		pad_x := box.style.padding[0] + box.style.padding[2]
 		pad_y := box.style.padding[1] + box.style.padding[3]
 		avail_w := max(48.0, box.computed_size[0] - pad_x)
@@ -657,11 +666,12 @@ emit_box_subtree :: proc(
 		font_sz := box.style.font.size_dp * cur_scale.x
 
 		is_bold := box.style.font.weight >= 600
+		is_italic := box.style.font.is_italic
 		if (.Text_Wrap in box.flags) && len(box.wrapped_lines) > 0 {
 			line_h := max(font_sz * 1.52, 16.0)
 			half_leading := max(0.0, (line_h - font_sz) * 0.5)
 			ty := r.y0 + box.style.padding[1] + half_leading - 0.25
-			line_spec := UI_Font_Spec{size_dp = font_sz, weight = box.style.font.weight, is_mono = box.style.font.is_mono}
+			line_spec := UI_Font_Spec{size_dp = font_sz, weight = box.style.font.weight, is_mono = box.style.font.is_mono, is_italic = is_italic}
 			for line in box.wrapped_lines {
 				if ty + line_h - half_leading >= text_clip.y0 && ty - half_leading <= text_clip.y1 {
 					tx := r.x0 + left_pad
@@ -674,7 +684,7 @@ emit_box_subtree :: proc(
 						tx = r.x1 - right_pad - lw
 					case .None, .Center_Left, .Top_Left, .Bottom_Left:
 					}
-					dl_push_text(dl, tx, ty, line, font_sz, tc, box.style.font.is_mono, text_clip, is_bold)
+					dl_push_text(dl, tx, ty, line, font_sz, tc, box.style.font.is_mono, text_clip, is_bold, is_italic)
 				}
 				ty += line_h
 			}
@@ -701,7 +711,7 @@ emit_box_subtree :: proc(
 				ty = r.y1 - box.style.padding[3] - font_sz
 			case .None, .Center, .Center_Left, .Center_Right:
 			}
-			dl_push_text(dl, tx, ty, draw_str, font_sz, tc, box.style.font.is_mono, text_clip, is_bold)
+			dl_push_text(dl, tx, ty, draw_str, font_sz, tc, box.style.font.is_mono, text_clip, is_bold, is_italic)
 		}
 	}
 

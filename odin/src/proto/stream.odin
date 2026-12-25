@@ -165,14 +165,16 @@ Session_Row :: struct {
 }
 
 Transcript_Entry :: struct {
-	id:            string,
-	role:          string, // "user" | "assistant" | "tool" | "system"
-	text:          string,
-	thinking:      string,
-	tool_name:     string,
-	tool_status:   string,
-	author:        string,
-	created_at_ms: i64,
+	id:               string,
+	role:             string, // "user" | "assistant" | "tool" | "system"
+	text:             string,
+	thinking:         string,
+	tool_name:        string,
+	tool_status:      string,
+	author:           string,
+	created_at_ms:    i64,
+	content_version:  u64, // Odin-only monotonic revision incremented on text change or replace
+	thinking_version: u64, // Odin-only monotonic revision incremented on thinking change or replace
 }
 
 Queued_Input :: struct {
@@ -622,6 +624,7 @@ Stream_Store :: struct {
 	transcript_run_error:     Run_Error,
 	transcript_entries:       [dynamic]Transcript_Entry,
 	transcript_queue:         [dynamic]Queued_Input,
+	next_entry_version:       u64,
 	inbox_waiting:        [dynamic]Inbox_Item,
 	inbox_history:        [dynamic]Inbox_History_Item,
 	inbox_unread_count:   int,
@@ -2065,7 +2068,11 @@ apply_transcript_snap :: proc(s: ^Stream_Store, data: json.Object) {
 		if arr, is_arr := ev.(json.Array); is_arr {
 			for item in arr {
 				if eo, is_o := item.(json.Object); is_o {
-					append(&s.transcript_entries, parse_entry_obj(eo))
+					entry := parse_entry_obj(eo)
+					s.next_entry_version += 1
+					entry.content_version = s.next_entry_version
+					entry.thinking_version = s.next_entry_version
+					append(&s.transcript_entries, entry)
 				}
 			}
 		}
@@ -3539,21 +3546,27 @@ append_entry_field :: proc(s: ^Stream_Store, entry_id, delta: string, is_thinkin
 	}
 	for &e in s.transcript_entries {
 		if e.id == entry_id {
+			s.next_entry_version += 1
 			if is_thinking {
 				joined := strings.concatenate({e.thinking, delta})
 				free_str(&e.thinking)
 				e.thinking = joined
+				e.thinking_version = s.next_entry_version
 			} else {
 				joined := strings.concatenate({e.text, delta})
 				free_str(&e.text)
 				e.text = joined
+				e.content_version = s.next_entry_version
 			}
 			return
 		}
 	}
+	s.next_entry_version += 1
 	entry := Transcript_Entry{
-		id   = strings.clone(entry_id),
-		role = strings.clone("assistant"),
+		id               = strings.clone(entry_id),
+		role             = strings.clone("assistant"),
+		content_version  = s.next_entry_version,
+		thinking_version = s.next_entry_version,
 	}
 	if is_thinking {
 		entry.thinking = strings.clone(delta)
@@ -3565,14 +3578,18 @@ append_entry_field :: proc(s: ^Stream_Store, entry_id, delta: string, is_thinkin
 
 @(private)
 upsert_transcript_entry :: proc(s: ^Stream_Store, entry: Transcript_Entry) {
+	updated := entry
+	s.next_entry_version += 1
+	updated.content_version = s.next_entry_version
+	updated.thinking_version = s.next_entry_version
 	for &existing in s.transcript_entries {
-		if existing.id == entry.id {
+		if existing.id == updated.id {
 			free_transcript_entry(&existing)
-			existing = entry
+			existing = updated
 			return
 		}
 	}
-	append(&s.transcript_entries, entry)
+	append(&s.transcript_entries, updated)
 }
 
 @(private)

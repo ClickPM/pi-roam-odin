@@ -2097,7 +2097,80 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.store.host_ctx.platform == .Windows && len(view.store.transcript_queue) == 2 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		fmt.printf("[%s 65/65] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		fmt.printf("[%s 65/68] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 66. 66-s5b-markdown-rich-dark (B7: Dark, headings, nested lists, blockquote, inline styles, HR)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":0,"y":0,"w":1440,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":78},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		ime.text_buffer_clear(&view.shell.composer)
+		send_sub_snap(view, .Inbox_List, `{"kind":"snap","subId":"$SUB","topic":"inbox.list","data":{"unreadCount":0,"waiting":[],"history":[]}}`)
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md66_u","role":"user","text":"总结一下这次 Markdown 排版引擎的核心改动。","createdAt":1766536200000},{"id":"md66_a","role":"assistant","text":"# 排版引擎摘要\n\n本次更新覆盖了 **加粗**、*斜体*、***加粗斜体***、~~删除线~~ 与行内代码 ` + "`md_entry_cache_sync`" + `，同时支持中文标点旁的 **重要。**然后 以及 ` + "`snake_case_name`" + `。\n\n## 结构与嵌套\n\n1. 顶层有序项，折行后与正文左缘保持对齐，避免挂在编号下方。\n2. 嵌套无序列表：\n   - 二级条目支持 *中文合成斜体* 与 **加粗强调**。\n   - 三级嵌套：\n     - 超过 32 层时退回纯文本，不丢字也不溢出栈。\n\n---\n\n### 引用说明\n\n> 静止帧的解析与折行次数为 0，静止后不再请求帧。\n> > 二级引用：宽窄切换与 DPI 变化都在同一帧算准高度。","createdAt":1766536260000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md66_u","role":"user","text":"Summarize the core changes in the native Markdown layout engine.","createdAt":1766536200000},{"id":"md66_a","role":"assistant","text":"# Layout Engine Summary\n\nThis update renders **bold**, *italic*, ***bold italic***, ~~strikethrough~~, and inline code ` + "`md_entry_cache_sync`" + `, while preserving ` + "`snake_case_name`" + ` and CJK-adjacent **重要。**然后 emphasis.\n\n## Structure & Nesting\n\n1. Ordered items align wrapped continuation lines cleanly under the text start rather than hanging beneath the number.\n2. Nested unordered lists:\n   - Second-level items support *synthetic italic* and **strong emphasis**.\n   - Third-level nesting:\n     - Nesting past 32 levels degrades safely to literal text without dropping characters.\n\n---\n\n### Design Note\n\n> Idle frames perform zero parses and zero wraps and request zero frames.\n> > Nested quote: width and DPI changes compute exact height in the very same frame.","createdAt":1766536260000}],"queue":[]}}`)
+		view.dirty = true
+
+		base := "66-s5b-markdown-rich-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 66.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 66/68] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 67. 67-s5b-markdown-code-links-tasks-light (B7: Light, narrow split pane, code block, long links, task list)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"light"}`)
+		view.shell.panes.split_count = 2
+		view.shell.panes.divider.ratio = 0.50
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.groups[1].active_tab = .Files
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md67_u","role":"user","text":"给出代码块、长链接与任务清单的窄窗格检查样例。","createdAt":1766536300000},{"id":"md67_a","role":"assistant","text":"## 验收清单\n\n- [x] 代码块复制原文（不含围栏），支持 4 空格制表符\n- [x] 只允许 [官方文档与安全链接说明（长链接在窄分屏窗格中自动折行，每一段都可点击且联动悬停下划线）](https://example.com/docs/markdown/safety/long-wrapped-link-check) 与 <mailto:team@example.com>\n- [ ] 表格渲染留待 S5-C 完成\n\n直接网址 https://example.com/path。后面文字不进链接，危险地址 [忽略](javascript:alert(1)) 只显示文字。\n\n` + "```odin\\nmd_safe_href :: proc(href: string) -> (safe: string, ok: bool) {\\n\\t// Long line verifying wrapping inside a narrow split pane without horizontal overflow\\n\\treturn normalize_scheme_and_percent_encode(href)\\n}\\n```" + `","createdAt":1766536360000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"idle","entries":[{"id":"md67_u","role":"user","text":"Show a narrow split-pane sample with code blocks, long links, and task lists.","createdAt":1766536300000},{"id":"md67_a","role":"assistant","text":"## Verification Checklist\n\n- [x] Code block copies raw source without fences and expands tabs to 4 spaces\n- [x] Allow only [documentation and safe external link specification wrapping cleanly across multiple lines inside a narrow split pane](https://example.com/docs/markdown/safety/long-wrapped-link-check) and <mailto:team@example.com>\n- [ ] Tables remain scheduled for S5-C\n\nBare URL https://example.com/path stops cleanly; unsafe [ignored](javascript:alert(1)) renders as plain text.\n\n` + "```odin\\nmd_safe_href :: proc(href: string) -> (safe: string, ok: bool) {\\n\\t// Long line verifying wrapping inside a narrow split pane without horizontal overflow\\n\\treturn normalize_scheme_and_percent_encode(href)\\n}\\n```" + `","createdAt":1766536360000}],"queue":[]}}`)
+		view.dirty = true
+
+		base := "67-s5b-markdown-code-links-tasks-light"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 67.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), LIGHT_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && !view.shell.theme.is_dark && view.shell.panes.split_count == 2 && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 67/68] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// 68. 68-s5b-markdown-streaming-unclosed-code-dark (B7: Dark, run=busy, unclosed fenced code block at tail)
+	// =========================================================================
+	{
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		view.shell.panes.split_count = 1
+		view.shell.panes.groups[0].active_tab = .Chat
+		view.shell.panes.active_group = 0
+		send_sub_snap(view, .Transcript_Entries, lang_pref == .Zh_Hans ? `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"md68_u","role":"user","text":"写一个带缓存检查的流式解析示例。","createdAt":1766536400000},{"id":"md68_a","role":"assistant","text":"正在生成流式修复示例，**前面的段落已经稳定**：\n\n- 没闭合的围栏持续按代码块显示\n- 正在输入的结束围栏先隐藏，避免闪烁\n\n` + "```odin\\nstream_update :: proc(cache: ^Md_Entry_Cache, delta: string) {\\n\\trepaired := md_repair_open_end(delta)\\n\\t// 仍在输出下一行…\\n``" + `","createdAt":1766536460000}],"queue":[]}}` : `{"kind":"snap","subId":"$SUB","topic":"transcript.entries","data":{"session":"ses_deploy","conversation":"conv_deploy","run":"busy","entries":[{"id":"md68_u","role":"user","text":"Write a streaming repair example with cache verification.","createdAt":1766536400000},{"id":"md68_a","role":"assistant","text":"Generating the streaming repair example; **earlier blocks are already settled**:\n\n- Unclosed fenced code renders continuously as a code block\n- A half-typed closing fence is held back so raw backticks never flash\n\n` + "```odin\\nstream_update :: proc(cache: ^Md_Entry_Cache, delta: string) {\\n\\trepaired := md_repair_open_end(delta)\\n\\t// still streaming next line…\\n``" + `","createdAt":1766536460000}],"queue":[]}}`)
+		view.dirty = true
+
+		base := "68-s5b-markdown-streaming-unclosed-code-dark"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 68.20)
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && view.shell.theme.is_dark && view.store.transcript_run == .Busy && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		fmt.printf("[%s 68/68] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

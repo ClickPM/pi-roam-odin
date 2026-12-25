@@ -252,12 +252,15 @@ build_chat_pane :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f64) {
 			}
 			ui_pop_parent(&sh.ui)
 		}
+		// Keep transcript caches synced with the active session (clears on session switch).
+		shell_prune_transcript_caches(sh, store, prune_missing = false)
 		for entry, idx in store.transcript_entries {
-			entry_box := build_transcript_entry_box(sh, store, entry, idx, now_s)
-			if sh.pending_jump.active &&
+			is_jump_target := sh.pending_jump.active &&
 			   store.active_session_id == sh.pending_jump.session_id &&
 			   len(entry.id) > 0 && entry.id == sh.pending_jump.entry_id &&
-			   (len(sh.pending_jump.conversation) == 0 || (len(store.transcript_conv) > 0 && sh.pending_jump.conversation == store.transcript_conv)) {
+			   (len(sh.pending_jump.conversation) == 0 || (len(store.transcript_conv) > 0 && sh.pending_jump.conversation == store.transcript_conv))
+			entry_box := build_transcript_entry_box(sh, store, entry, idx, tr_scroll, is_jump_target, now_s)
+			if is_jump_target {
 				sh.pending_jump_target_box = entry_box
 			}
 			// B6/W9: Anchored waiting & settled cards right after their transcript entry (only when present).
@@ -742,234 +745,318 @@ build_quoted_reply :: proc(text: string, allocator := context.temp_allocator) ->
 }
 
 @(private)
-build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: proto.Transcript_Entry, idx: int, now_s: f64) -> ^UI_Box {
+transcript_entry_near_viewport :: proc(sh: ^Shell, tr_scroll: ^UI_Box, entry_box: ^UI_Box) -> bool {
+	if tr_scroll == nil || entry_box == nil do return true
+	if entry_box.first_frame_touched == sh.ui.frame_index do return true
+	if rect_is_empty(tr_scroll.rect) || rect_is_empty(entry_box.rect) do return true
+	scroll_delta := tr_scroll.scroll.y - sh.transcript_prev_scroll_y
+	est_y0 := entry_box.rect.y0 - scroll_delta
+	est_y1 := entry_box.rect.y1 - scroll_delta
+	return est_y1 >= tr_scroll.rect.y0 - MD_OVERSCAN_DP && est_y0 <= tr_scroll.rect.y1 + MD_OVERSCAN_DP
+}
+
+@(private)
+attach_cached_plain_wrap :: proc(sh: ^Shell, box: ^UI_Box, cache_key: string, text: string, content_version: u64, font: UI_Font_Spec, color: Color) {
+	pc := shell_get_plain_wrap_cache(sh, cache_key)
+	fd := ui_frame_new(&sh.ui, Plain_Wrap_Frame_Data)
+	fd^ = Plain_Wrap_Frame_Data{
+		sh              = sh,
+		cache           = pc,
+		source_text     = text,
+		content_version = content_version,
+		font            = font,
+		color           = color,
+	}
+	box.measure_height = plain_wrap_measure_height
+	box.measure_user = fd
+	box.custom_draw = plain_wrap_custom_draw
+	box.custom_user = fd
+}
+
+@(private)
+build_transcript_entry_box :: proc(sh: ^Shell, store: ^proto.Stream_Store, entry: proto.Transcript_Entry, idx: int, tr_scroll: ^UI_Box, force_full: bool, now_s: f64) -> ^UI_Box {
+	entry_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__idx_%d", idx)
 	switch entry.role {
 	case "user":
-		wrap := ui_make_box_f(&sh.ui, {}, "##msg_u_wrap_%d", idx)
+		wrap := ui_make_box_f(&sh.ui, {}, "##msg_u_wrap_%d_%s", idx, entry_key)
 		wrap.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		wrap.style.direction = .Y
 		wrap.style.align = {.End, .Start}
 		wrap.style.gap = 4.0
+		near := force_full || transcript_entry_near_viewport(sh, tr_scroll, wrap)
 		ui_push_parent(&sh.ui, wrap)
 
 		u_ts := shell_format_time(sh, entry.created_at_ms)
 		if len(u_ts) > 0 {
-			who := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_u_who_%d", idx)
-			who.text = ui_frame_string(&sh.ui, u_ts)
-			who.style.size = {ui_text_sz(0, 1.0), ui_px(14.0)}
-			who.style.font = {size_dp = 9.5}
-			who.style.text_color = sh.theme.text_muted_color
+			if near {
+				who := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_u_who_%d_%s", idx, entry_key)
+				who.text = ui_frame_string(&sh.ui, u_ts)
+				who.style.size = {ui_text_sz(0, 1.0), ui_px(14.0)}
+				who.style.font = {size_dp = 9.5}
+				who.style.text_color = sh.theme.text_muted_color
+			} else {
+				sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_u_who_sp_%d_%s", idx, entry_key)
+				sp.style.size = {ui_px(1.0), ui_px(14.0)}
+			}
 		}
 
-		bub := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border, .Draw_Text, .Text_Wrap}, "##msg_u_%d", idx)
-		bub.text = ui_frame_string(&sh.ui, entry.text)
+		bub := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##msg_u_%d_%s", idx, entry_key)
 		bub.role = .Paragraph
+		if near {
+			bub.text = ui_frame_string(&sh.ui, entry.text)
+		}
 		bub.style.size = {ui_pct(0.82, 0.0), ui_text_sz(0, 1.0)}
 		bub.style.padding = {12.0, 8.0, 12.0, 8.0}
 		bub.style.border_radius = {8.0, 8.0, 8.0, 8.0}
 		bub.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, sh.theme.is_dark ? 0.08 : 0.06)
 		bub.style.border_color = sh.theme.hairline_color
 		bub.style.border_width = 1.0
-		bub.style.font = {size_dp = 12.0}
+		u_font := UI_Font_Spec{size_dp = 12.0}
+		bub.style.font = u_font
 		bub.style.text_color = sh.theme.text_color
+		attach_cached_plain_wrap(sh, bub, fmt.tprintf("u:%s", entry_key), entry.text, entry.content_version, u_font, sh.theme.text_color)
 		ui_pop_parent(&sh.ui)
 		return wrap
 
 	case "tool":
-		entry_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__tool_%d", idx)
+		fold_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__tool_%d", idx)
 		has_output := len(entry.text) > 0
-		tool_open := has_output && shell_is_tool_expanded(sh, entry_key, entry.tool_status)
+		tool_open := has_output && shell_is_tool_expanded(sh, fold_key, entry.tool_status)
 
-		card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##msg_t_%d", idx)
+		card := ui_make_box_f(&sh.ui, {.Draw_Background, .Draw_Border}, "##msg_t_%d_%s", idx, entry_key)
 		card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		card.style.direction = .Y
 		card.style.border_radius = {6.0, 6.0, 6.0, 6.0}
 		card.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.03)
 		card.style.border_color = sh.theme.hairline_color
 		card.style.border_width = 1.0
+		near := force_full || transcript_entry_near_viewport(sh, tr_scroll, card)
 		ui_push_parent(&sh.ui, card)
 
-		thdr_flags := has_output ? UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} : UI_Box_Flags{}
-		thdr := ui_make_box_f(&sh.ui, thdr_flags, "##msg_th_%d", idx)
-		thdr.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
-		thdr.style.direction = .X
-		thdr.style.align = {.Start, .Center}
-		thdr.style.padding = {10.0, 0, 10.0, 0}
-		thdr.style.gap = 8.0
-		if has_output {
-			thdr.role = .Button
-			thdr.aria.label = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Transcript_Output))
-			thdr.aria.expanded = tool_open
-			thdr.style.cursor = .Pointer
-			tsig := ui_signal_from_box(&sh.ui, thdr)
-			thdr.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * thdr.hot_t)
-			if tsig.clicked {
-				shell_set_tool_expanded(sh, entry_key, !tool_open)
-				sh.effects.dirty = true
+		if near {
+			thdr_flags := has_output ? UI_Box_Flags{.Clickable, .Hoverable, .Draw_Background} : UI_Box_Flags{}
+			thdr := ui_make_box_f(&sh.ui, thdr_flags, "##msg_th_%d_%s", idx, entry_key)
+			thdr.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
+			thdr.style.direction = .X
+			thdr.style.align = {.Start, .Center}
+			thdr.style.padding = {10.0, 0, 10.0, 0}
+			thdr.style.gap = 8.0
+			if has_output {
+				thdr.role = .Button
+				thdr.aria.label = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Transcript_Output))
+				thdr.aria.expanded = tool_open
+				thdr.style.cursor = .Pointer
+				tsig := ui_signal_from_box(&sh.ui, thdr)
+				thdr.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.06 * thdr.hot_t)
+				if tsig.clicked {
+					shell_set_tool_expanded(sh, fold_key, !tool_open)
+					sh.effects.dirty = true
+				}
 			}
-		}
-		ui_push_parent(&sh.ui, thdr)
+			ui_push_parent(&sh.ui, thdr)
 
-		tic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tic_%d", idx)
-		tic.icon = .Terminal
-		tic.icon_size = 13.0
-		tic.icon_color = sh.theme.text_muted_color
-		tic.style.size = {ui_px(14.0), ui_px(14.0)}
+			tic := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tic_%d_%s", idx, entry_key)
+			tic.icon = .Terminal
+			tic.icon_size = 13.0
+			tic.icon_color = sh.theme.text_muted_color
+			tic.style.size = {ui_px(14.0), ui_px(14.0)}
 
-		tn := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##msg_tn_%d", idx)
-		tn.text = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Common_Details))
-		tn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
-		tn.style.font = {size_dp = 11.0, is_mono = true}
-		tn.style.text_color = sh.theme.text_color
+			tn := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##msg_tn_%d_%s", idx, entry_key)
+			tn.text = ui_frame_string(&sh.ui, len(entry.tool_name) > 0 ? entry.tool_name : shell_tr(sh, .Common_Details))
+			tn.style.size = {ui_grow(1.0, 0.0), ui_px(20.0)}
+			tn.style.font = {size_dp = 11.0, is_mono = true}
+			tn.style.text_color = sh.theme.text_color
 
-		if len(entry.tool_status) > 0 {
-			st_lbl := ""
-			st_tone := Pill_Tone.Neutral
-			switch entry.tool_status {
-			case "running":
-				st_lbl = shell_tr(sh, .Transcript_Step_Running)
-				st_tone = .Accent
-			case "done", "ok":
-				st_lbl = shell_tr(sh, .Common_Done)
-				st_tone = .Green
-			case "error", "failed":
-				st_lbl = shell_tr(sh, .Transcript_Status_Failed)
-				st_tone = .Red
+			if len(entry.tool_status) > 0 {
+				st_lbl := ""
+				st_tone := Pill_Tone.Neutral
+				switch entry.tool_status {
+				case "running":
+					st_lbl = shell_tr(sh, .Transcript_Step_Running)
+					st_tone = .Accent
+				case "done", "ok":
+					st_lbl = shell_tr(sh, .Common_Done)
+					st_tone = .Green
+				case "error", "failed":
+					st_lbl = shell_tr(sh, .Transcript_Status_Failed)
+					st_tone = .Red
+				}
+				if len(st_lbl) > 0 {
+					_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d_%s", idx, entry_key), st_lbl, st_tone)
+				}
 			}
-			if len(st_lbl) > 0 {
-				_ = ui_pill_badge(&sh.ui, &sh.theme, fmt.tprintf("##msg_ts_%d", idx), st_lbl, st_tone)
-			}
-		}
 
-		if has_output {
-			tchev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tchev_%d", idx)
-			tchev.icon = tool_open ? .Chevron_Down : .Chevron_Right
-			tchev.icon_size = 12.0
-			tchev.icon_color = sh.theme.text_muted_color
-			tchev.style.size = {ui_px(13.0), ui_px(13.0)}
+			if has_output {
+				tchev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_tchev_%d_%s", idx, entry_key)
+				tchev.icon = tool_open ? .Chevron_Down : .Chevron_Right
+				tchev.icon_size = 12.0
+				tchev.icon_color = sh.theme.text_muted_color
+				tchev.style.size = {ui_px(13.0), ui_px(13.0)}
+			}
+			ui_pop_parent(&sh.ui) // thdr
+		} else {
+			thdr_sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_th_sp_%d_%s", idx, entry_key)
+			thdr_sp.style.size = {ui_pct(1.0, 0.0), ui_px(30.0, 1.0)}
 		}
-		ui_pop_parent(&sh.ui) // thdr
 
 		if tool_open {
-			_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##msg_td_%d", idx), true, true)
-			tb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##msg_tb_%d", idx)
-			tb.text = ui_frame_string(&sh.ui, entry.text)
+			_ = ui_divider(&sh.ui, &sh.theme, fmt.tprintf("##msg_td_%d_%s", idx, entry_key), true, true)
+			tb := ui_make_box_f(&sh.ui, {}, "##msg_tb_%d_%s", idx, entry_key)
+			if near {
+				tb.text = ui_frame_string(&sh.ui, entry.text)
+			}
 			tb.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 			tb.style.padding = {12.0, 6.0, 12.0, 6.0}
-			tb.style.font = {size_dp = 11.0, is_mono = true}
+			t_font := UI_Font_Spec{size_dp = 11.0, is_mono = true}
+			tb.style.font = t_font
 			tb.style.text_color = sh.theme.text_muted_color
+			attach_cached_plain_wrap(sh, tb, fmt.tprintf("t:%s", entry_key), entry.text, entry.content_version, t_font, sh.theme.text_muted_color)
 		}
 		ui_pop_parent(&sh.ui)
 		return card
 
 	case:
-		entry_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__asst_%d", idx)
-		grp := ui_make_box_f(&sh.ui, {}, "##msg_a_%d", idx)
+		fold_key := len(entry.id) > 0 ? entry.id : fmt.tprintf("__asst_%d", idx)
+		grp := ui_make_box_f(&sh.ui, {}, "##msg_a_%d_%s", idx, entry_key)
 		grp.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 		grp.style.direction = .Y
 		grp.style.gap = 6.0
+		near := force_full || transcript_entry_near_viewport(sh, tr_scroll, grp)
 		ui_push_parent(&sh.ui, grp)
 
 		if len(entry.thinking) > 0 {
-			thk_open := shell_is_thinking_expanded(sh, entry_key)
-			th_hdr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable}, "##msg_thk_hdr_%d", idx)
-			th_hdr.role = .Button
-			th_hdr.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
-			th_hdr.aria.expanded = thk_open
-			th_hdr.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
-			th_hdr.style.direction = .X
-			th_hdr.style.align = {.Start, .Center}
-			th_hdr.style.gap = 5.0
-			th_hdr.style.cursor = .Pointer
-			tsig := ui_signal_from_box(&sh.ui, th_hdr)
-			if tsig.clicked {
-				shell_set_thinking_expanded(sh, entry_key, !thk_open)
-				sh.effects.dirty = true
+			thk_open := shell_is_thinking_expanded(sh, fold_key)
+			if near {
+				th_hdr := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable}, "##msg_thk_hdr_%d_%s", idx, entry_key)
+				th_hdr.role = .Button
+				th_hdr.aria.label = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
+				th_hdr.aria.expanded = thk_open
+				th_hdr.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
+				th_hdr.style.direction = .X
+				th_hdr.style.align = {.Start, .Center}
+				th_hdr.style.gap = 5.0
+				th_hdr.style.cursor = .Pointer
+				tsig := ui_signal_from_box(&sh.ui, th_hdr)
+				if tsig.clicked {
+					shell_set_thinking_expanded(sh, fold_key, !thk_open)
+					sh.effects.dirty = true
+				}
+				ui_push_parent(&sh.ui, th_hdr)
+				chev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_thk_c_%d_%s", idx, entry_key)
+				chev.icon = thk_open ? .Chevron_Down : .Chevron_Right
+				chev.icon_size = 12.0
+				chev.icon_color = sh.theme.text_muted_color
+				chev.style.size = {ui_px(13.0), ui_px(13.0)}
+				tl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_thk_l_%d_%s", idx, entry_key)
+				tl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
+				tl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
+				tl.style.font = {size_dp = 10.5}
+				tl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, th_hdr.hot_t)
+				ui_pop_parent(&sh.ui)
+			} else {
+				th_sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_thk_sp_%d_%s", idx, entry_key)
+				th_sp.style.size = {ui_pct(1.0, 0.0), ui_px(22.0)}
 			}
-			ui_push_parent(&sh.ui, th_hdr)
-			chev := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_thk_c_%d", idx)
-			chev.icon = thk_open ? .Chevron_Down : .Chevron_Right
-			chev.icon_size = 12.0
-			chev.icon_color = sh.theme.text_muted_color
-			chev.style.size = {ui_px(13.0), ui_px(13.0)}
-			tl := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_thk_l_%d", idx)
-			tl.text = ui_frame_string(&sh.ui, shell_tr(sh, .Transcript_Thought))
-			tl.style.size = {ui_text_sz(0, 1.0), ui_px(18.0)}
-			tl.style.font = {size_dp = 10.5}
-			tl.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, th_hdr.hot_t)
-			ui_pop_parent(&sh.ui)
 
 			if thk_open {
-				th_row := ui_make_box_f(&sh.ui, {}, "##msg_thk_row_%d", idx)
+				th_row := ui_make_box_f(&sh.ui, {}, "##msg_thk_row_%d_%s", idx, entry_key)
 				th_row.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 				th_row.style.direction = .X
 				th_row.style.padding = {6.0, 0, 0, 2.0}
 				th_row.style.gap = 10.0
 				ui_push_parent(&sh.ui, th_row)
 
-				bar := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##msg_thk_bar_%d", idx)
+				bar := ui_make_box_f(&sh.ui, {.Draw_Background, .No_Touchy}, "##msg_thk_bar_%d_%s", idx, entry_key)
 				bar.style.size = {ui_px(2.0), ui_pct(1.0, 0.0)}
 				bar.style.border_radius = {1.0, 1.0, 1.0, 1.0}
 				bar.style.background_color = color_with_alpha(sh.theme.accent_color, 0.50)
 
-				th_txt := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##msg_thk_txt_%d", idx)
-				th_txt.text = ui_frame_string(&sh.ui, entry.thinking)
+				th_txt := ui_make_box_f(&sh.ui, {}, "##msg_thk_txt_%d_%s", idx, entry_key)
+				if near {
+					th_txt.text = ui_frame_string(&sh.ui, entry.thinking)
+				}
 				th_txt.style.size = {ui_grow(1.0, 0.0), ui_text_sz(0, 1.0)}
-				th_txt.style.font = {size_dp = 10.5}
+				k_font := UI_Font_Spec{size_dp = 10.5}
+				th_txt.style.font = k_font
 				th_txt.style.text_color = sh.theme.text_muted_color
+				attach_cached_plain_wrap(sh, th_txt, fmt.tprintf("k:%s", entry_key), entry.thinking, entry.thinking_version, k_font, sh.theme.text_muted_color)
 				ui_pop_parent(&sh.ui)
 			}
 		}
 
 		if len(entry.text) > 0 {
-			body := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap}, "##msg_a_txt_%d", idx)
-			body.text = ui_frame_string(&sh.ui, entry.text)
+			is_streaming := store.transcript_run == .Busy && idx == len(store.transcript_entries) - 1 && entry.role == "assistant"
+			md_cache := shell_get_md_cache(sh, entry_key)
+			fd := ui_frame_new(&sh.ui, Md_Body_Frame_Data)
+			body := ui_make_box_f(&sh.ui, {}, "##msg_a_txt_%d_%s", idx, entry_key)
 			body.role = .Paragraph
+			if near {
+				body.text = ui_frame_string(&sh.ui, entry.text)
+			}
 			body.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
-			body.style.font = {size_dp = 12.0}
-			body.style.text_color = sh.theme.foreground
-
-			// Footer actions: Copy to clipboard, Quote into Composer, real timestamp
-			ft := ui_make_box_f(&sh.ui, {}, "##msg_a_ft_%d", idx)
-			ft.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
-			ft.style.direction = .X
-			ft.style.align = {.Start, .Center}
-			ft.style.gap = 4.0
-			ui_push_parent(&sh.ui, ft)
-
-			cp_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_cp_%d", idx), .Copy, shell_tr(sh, .Common_Copy), 20.0)
-			if cp_sig.clicked {
-				if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
-				sh.effects.clipboard_set = strings.clone(entry.text)
-				shell_show_toast(sh, shell_tr(sh, .Common_Copied), now_s)
-				sh.effects.dirty = true
+			fd^ = Md_Body_Frame_Data{
+				sh                = sh,
+				cache             = md_cache,
+				entry_key         = ui_frame_string(&sh.ui, entry_key),
+				source_text       = entry.text,
+				content_version   = entry.content_version,
+				streaming         = is_streaming,
+				body_box          = body,
+				hovered_block_idx = -1,
+				hovered_link_id   = 0,
 			}
+			body.measure_height = md_body_measure_height
+			body.measure_user = fd
+			body.custom_draw = md_body_custom_draw
+			body.custom_user = fd
+			append(&sh.md_frame_bodies, fd)
 
-			qt_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_qt_%d", idx), .Quote, shell_tr(sh, .Common_Quote), 20.0)
-			if qt_sig.clicked {
-				shell_blur_inbox_answer(sh)
-				shell_sync_composer_draft(sh, store)
-				quoted := build_quoted_reply(entry.text)
-				cur_txt := ime.text_buffer_string(&sh.composer)
-				lo, _ := ime.text_buffer_selection_range(&sh.composer)
-				to_insert := quoted
-				if lo > 0 && cur_txt[lo - 1] != '\n' {
-					to_insert = strings.concatenate({"\n", quoted}, context.temp_allocator)
+			// Footer actions: Copy to clipboard (raw Markdown), Quote into Composer (raw Markdown), real timestamp
+			if near {
+				ft := ui_make_box_f(&sh.ui, {}, "##msg_a_ft_%d_%s", idx, entry_key)
+				ft.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
+				ft.style.direction = .X
+				ft.style.align = {.Start, .Center}
+				ft.style.gap = 4.0
+				ui_push_parent(&sh.ui, ft)
+
+				cp_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_cp_%d_%s", idx, entry_key), .Copy, shell_tr(sh, .Common_Copy), 20.0)
+				if cp_sig.clicked {
+					if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
+					sh.effects.clipboard_set = strings.clone(entry.text)
+					shell_show_toast(sh, shell_tr(sh, .Common_Copied), now_s)
+					sh.effects.dirty = true
 				}
-				sh.composer_focused = true
-				shell_insert_text(sh, store, to_insert)
-				sh.effects.dirty = true
-			}
 
-			a_ts := shell_format_time(sh, entry.created_at_ms)
-			if len(a_ts) > 0 {
-				st := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_st_%d", idx)
-				st.text = ui_frame_string(&sh.ui, a_ts)
-				st.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
-				st.style.font = {size_dp = 9.5}
-				st.style.text_color = sh.theme.text_muted_color
+				qt_sig := ui_icon_button(&sh.ui, &sh.theme, fmt.tprintf("##msg_qt_%d_%s", idx, entry_key), .Quote, shell_tr(sh, .Common_Quote), 20.0)
+				if qt_sig.clicked {
+					shell_blur_inbox_answer(sh)
+					shell_sync_composer_draft(sh, store)
+					quoted := build_quoted_reply(entry.text)
+					cur_txt := ime.text_buffer_string(&sh.composer)
+					lo, _ := ime.text_buffer_selection_range(&sh.composer)
+					to_insert := quoted
+					if lo > 0 && cur_txt[lo - 1] != '\n' {
+						to_insert = strings.concatenate({"\n", quoted}, context.temp_allocator)
+					}
+					sh.composer_focused = true
+					shell_insert_text(sh, store, to_insert)
+					sh.effects.dirty = true
+				}
+
+				a_ts := shell_format_time(sh, entry.created_at_ms)
+				if len(a_ts) > 0 {
+					st := ui_make_box_f(&sh.ui, {.Draw_Text, .No_Touchy}, "##msg_st_%d_%s", idx, entry_key)
+					st.text = ui_frame_string(&sh.ui, a_ts)
+					st.style.size = {ui_text_sz(4.0, 1.0), ui_px(18.0)}
+					st.style.font = {size_dp = 9.5}
+					st.style.text_color = sh.theme.text_muted_color
+				}
+				ui_pop_parent(&sh.ui)
+			} else {
+				ft_sp := ui_make_box_f(&sh.ui, {.No_Touchy}, "##msg_a_ft_sp_%d_%s", idx, entry_key)
+				ft_sp.style.size = {ui_pct(1.0, 0.0), ui_px(20.0)}
 			}
-			ui_pop_parent(&sh.ui)
 		}
 		ui_pop_parent(&sh.ui)
 		return grp

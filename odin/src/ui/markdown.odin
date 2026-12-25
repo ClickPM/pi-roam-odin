@@ -1,0 +1,4127 @@
+package pi_odin_ui
+
+import "base:runtime"
+import "core:fmt"
+import "core:math"
+import "core:strings"
+import "core:unicode/utf8"
+
+// S5-B Markdown Engine:
+// - B1: Linear-time, bounded-nesting CommonMark/GFM+CJK block & inline parser (zero third-party deps, zero text loss).
+// - B2: Streaming open-end repair (`md_repair_open_end`) matching upstream `@earendil-works/elanor-markdown`.
+// - B3/B4/B5/B6: Cached layout, incremental block reuse, viewport-virtualized rendering, code copy, and safe links.
+
+MD_MAX_NESTING           :: 32
+MD_MAX_INLINE_NESTING    :: 32
+MD_MAX_INLINE_LENGTH     :: 100_000
+MD_MAX_ADDRESS_LENGTH    :: 2_048
+MD_MAX_HELD_LINK_TEXT    :: 200
+MD_REPAIR_MAX_PASSES     :: 4
+
+// ============================================================================
+// B1 AST & Data Model
+// ============================================================================
+
+Md_Span :: struct {
+	text:       string,
+	bold:       bool,
+	italic:     bool,
+	strike:     bool,
+	code:       bool,
+	is_break:   bool,
+	link_url:   string, // Normalized safe href (http/https/mailto), empty if not a link
+	link_id:    u32,    // Unique within an entry's block so wrapped segments share hover/click identity
+}
+
+Md_Block_Kind :: enum u8 {
+	Paragraph = 0,
+	Heading,
+	Code_Block,
+	Block_Quote,
+	List,
+	Thematic_Break,
+}
+
+Md_List_Item :: struct {
+	is_task:  bool,
+	checked:  bool,
+	children: [dynamic]Md_Block,
+}
+
+Md_Block :: struct {
+	kind:          Md_Block_Kind,
+	heading_level: u8,     // 1..6 for .Heading
+	ordered:       bool,   // for .List
+	list_start:    int,    // starting number for ordered .List
+	language:      string, // first word of info string for .Code_Block
+	code:          string, // raw code text (no fences) for .Code_Block
+	fence_closed:  bool,   // true if fenced code block had a closing fence (or is indented)
+	inlines:       [dynamic]Md_Span,
+	children:      [dynamic]Md_Block,     // for .Block_Quote
+	items:         [dynamic]Md_List_Item, // for .List
+
+	// Raw source range in normalized input for incremental B3 reuse
+	raw_start:     u32,
+	raw_end:       u32,
+	ends_blank:    bool,
+}
+
+Md_Doc :: struct {
+	blocks: [dynamic]Md_Block,
+}
+
+Md_Repaired_End :: struct {
+	text: string,
+	held: string,
+}
+
+md_span_destroy :: proc(sp: ^Md_Span) {
+	if len(sp.text) > 0 do delete(sp.text)
+	if len(sp.link_url) > 0 do delete(sp.link_url)
+	sp^ = {}
+}
+
+md_block_destroy :: proc(b: ^Md_Block) {
+	if len(b.language) > 0 do delete(b.language)
+	if len(b.code) > 0 do delete(b.code)
+	for &sp in b.inlines do md_span_destroy(&sp)
+	delete(b.inlines)
+	for &ch in b.children do md_block_destroy(&ch)
+	delete(b.children)
+	for &it in b.items {
+		for &ch in it.children do md_block_destroy(&ch)
+		delete(it.children)
+	}
+	delete(b.items)
+	b^ = {}
+}
+
+md_doc_destroy :: proc(doc: ^Md_Doc) {
+	for &b in doc.blocks do md_block_destroy(&b)
+	delete(doc.blocks)
+	doc^ = {}
+}
+
+md_repaired_destroy :: proc(r: ^Md_Repaired_End) {
+	if len(r.text) > 0 do delete(r.text)
+	if len(r.held) > 0 do delete(r.held)
+	r^ = {}
+}
+
+// ============================================================================
+// Safe Link Normalization (matches upstream `safety.js`)
+// ============================================================================
+
+@(private)
+is_hex_digit :: #force_inline proc(b: u8) -> bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+@(private)
+is_safe_url_unencoded_byte :: #force_inline proc(b: u8) -> bool {
+	if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+		return true
+	}
+	switch b {
+	case ';', '/', '?', ':', '@', '&', '=', '+', '$', ',', '-', '_', '.', '!', '~', '*', '\'', '(', ')', '#':
+		return true
+	}
+	return false
+}
+
+// Validates and percent-encodes `href` matching upstream `safety.js`:
+// - Strips leading/trailing spaces and C0 controls (<= 0x20) and removes all \t, \n, \r;
+// - Checks case-insensitive scheme is strictly `http`, `https`, or `mailto`;
+// - Percent-encodes non-ASCII and unsafe ASCII bytes without double-encoding valid `%XX`.
+md_safe_href :: proc(href: string, allocator := context.allocator) -> (safe: string, ok: bool) {
+	if len(href) == 0 do return "", false
+
+	// Trim leading/trailing <= 0x20
+	s := 0
+	e := len(href)
+	for s < e && href[s] <= 0x20 do s += 1
+	for e > s && href[e - 1] <= 0x20 do e -= 1
+	if s >= e do return "", false
+
+	// Strip embedded \t, \n, \r into temp buffer
+	clean_b: strings.Builder
+	strings.builder_init(&clean_b, 0, e - s, context.temp_allocator)
+	for i := s; i < e; i += 1 {
+		b := href[i]
+		if b == '\t' || b == '\n' || b == '\r' do continue
+		strings.write_byte(&clean_b, b)
+	}
+	addr := strings.to_string(clean_b)
+	if len(addr) == 0 do return "", false
+
+	// Parse scheme: ^[A-Za-z][A-Za-z0-9+.-]*:
+	colon := -1
+	if !((addr[0] >= 'A' && addr[0] <= 'Z') || (addr[0] >= 'a' && addr[0] <= 'z')) {
+		return "", false
+	}
+	for i := 1; i < len(addr); i += 1 {
+		b := addr[i]
+		if b == ':' {
+			colon = i
+			break
+		}
+		is_scheme_ch := (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '.' || b == '-'
+		if !is_scheme_ch do return "", false
+	}
+	if colon <= 0 do return "", false
+
+	scheme := strings.to_lower(addr[:colon], context.temp_allocator)
+	if scheme != "http" && scheme != "https" && scheme != "mailto" {
+		return "", false
+	}
+
+	// Percent-encode while preserving valid `%XX` escapes
+	hex_chars := "0123456789ABCDEF"
+	out: strings.Builder
+	strings.builder_init(&out, 0, len(addr) + 16, allocator)
+	i := 0
+	for i < len(addr) {
+		b := addr[i]
+		if b == '%' {
+			if i + 2 < len(addr) && is_hex_digit(addr[i + 1]) && is_hex_digit(addr[i + 2]) {
+				strings.write_string(&out, addr[i:i + 3])
+				i += 3
+				continue
+			}
+			strings.write_string(&out, "%25")
+			i += 1
+			continue
+		}
+		if b < 0x80 && is_safe_url_unencoded_byte(b) {
+			strings.write_byte(&out, b)
+			i += 1
+			continue
+		}
+		if b < 0x80 {
+			strings.write_byte(&out, '%')
+			strings.write_byte(&out, hex_chars[b >> 4])
+			strings.write_byte(&out, hex_chars[b & 0x0F])
+			i += 1
+			continue
+		}
+		// Multi-byte UTF-8 rune: validate via decode_rune so invalid bytes become %EF%BF%BD
+		r, rlen := utf8.decode_rune_in_string(addr[i:])
+		if r == utf8.RUNE_ERROR && rlen == 1 {
+			strings.write_string(&out, "%EF%BF%BD")
+			i += 1
+			continue
+		}
+		for k := 0; k < rlen; k += 1 {
+			ub := addr[i + k]
+			strings.write_byte(&out, '%')
+			strings.write_byte(&out, hex_chars[ub >> 4])
+			strings.write_byte(&out, hex_chars[ub & 0x0F])
+		}
+		i += rlen
+	}
+	return strings.to_string(out), true
+}
+
+// ============================================================================
+// Character Classification & Entities (CommonMark + CJK)
+// ============================================================================
+
+@(private)
+md_normalize_line_breaks :: proc(src: string, allocator := context.temp_allocator) -> string {
+	if strings.index_byte(src, '\r') < 0 {
+		return src
+	}
+	b: strings.Builder
+	strings.builder_init(&b, 0, len(src), allocator)
+	for i := 0; i < len(src); i += 1 {
+		if src[i] == '\r' {
+			strings.write_byte(&b, '\n')
+			if i + 1 < len(src) && src[i + 1] == '\n' {
+				i += 1
+			}
+		} else {
+			strings.write_byte(&b, src[i])
+		}
+	}
+	return strings.to_string(b)
+}
+
+@(private)
+md_is_ascii_punct :: #force_inline proc(r: rune) -> bool {
+	if r < 0x21 || r > 0x7E do return false
+	return (r >= '!' && r <= '/') || (r >= ':' && r <= '@') || (r >= '[' && r <= '`') || (r >= '{' && r <= '~')
+}
+
+@(private)
+md_is_whitespace :: #force_inline proc(r: rune) -> bool {
+	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f' || r == '\v' || r == 0x00A0 || r == 0x3000
+}
+
+@(private)
+md_is_ascii_alpha :: #force_inline proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+@(private)
+md_is_ascii_digit :: #force_inline proc(b: u8) -> bool {
+	return b >= '0' && b <= '9'
+}
+
+@(private)
+md_is_letter_or_digit :: proc(r: rune) -> bool {
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') do return true
+	if r >= 0x00C0 && r <= 0x024F do return true // Latin extended
+	if r >= 0x3040 && r <= 0x309F do return true // Hiragana
+	if r >= 0x30A0 && r <= 0x30FF do return true // Katakana
+	if r >= 0x3400 && r <= 0x9FFF do return true // CJK Unified Ideographs + Ext A
+	if r >= 0xAC00 && r <= 0xD7AF do return true // Hangul
+	if r >= 0xF900 && r <= 0xFAFF do return true // CJK Compatibility Ideographs
+	if r >= 0x20000 && r <= 0x2FA1F do return true
+	return false
+}
+
+// Matches upstream `cjk.js` `cjkPunctuation` plus full-width/CJK brackets & quotation marks.
+@(private)
+md_is_cjk_punct :: proc(r: rune) -> bool {
+	if r >= 0x3001 && r <= 0x303F do return true // 、。〃々〆〇〈〉《》「」『』【】〒〓〔〕〖〗〘〙〚〛〜〝〞〟
+	if r >= 0xFF01 && r <= 0xFF0F do return true // ！＂＃＄％＆＇（）＊＋，－．／
+	if r >= 0xFF1A && r <= 0xFF20 do return true // ：；＜＝＞？＠
+	if r >= 0xFF3B && r <= 0xFF40 do return true // ［＼］＾＿｀
+	if r >= 0xFF5B && r <= 0xFF65 do return true // ｛｜｝～｟｠｡｢｣､･
+	switch r {
+	case '“', '”', '‘', '’', '…', '—', '–', '·', '•':
+		return true
+	}
+	return false
+}
+
+@(private)
+md_prev_rune :: proc(s: string, byte_idx: int) -> rune {
+	if byte_idx <= 0 || byte_idx > len(s) do return 0
+	r, _ := utf8.decode_last_rune_in_string(s[:byte_idx])
+	return r
+}
+
+@(private)
+md_next_rune :: proc(s: string, byte_idx: int) -> rune {
+	if byte_idx < 0 || byte_idx >= len(s) do return 0
+	r, _ := utf8.decode_rune_in_string(s[byte_idx:])
+	return r
+}
+
+// Decodes HTML character reference starting at `s[pos] == '&'`.
+// Supports `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`, common typographic entities,
+// decimal `&#123;`, and hexadecimal `&#x1A;` / `&#X1a;`.
+@(private)
+md_decode_entity_at :: proc(s: string, pos: int) -> (decoded: string, consumed: int, ok: bool) {
+	if pos >= len(s) || s[pos] != '&' do return "", 0, false
+	semi := -1
+	max_scan := min(len(s), pos + 34)
+	for i := pos + 1; i < max_scan; i += 1 {
+		b := s[i]
+		if b == ';' {
+			semi = i
+			break
+		}
+		if b == '&' || b == ' ' || b == '\n' || b == '\t' || b == '<' {
+			break
+		}
+	}
+	if semi <= pos + 1 do return "", 0, false
+	body := s[pos + 1:semi]
+	total := semi - pos + 1
+
+	if body[0] == '#' {
+		if len(body) < 2 do return "", 0, false
+		cp: u32 = 0
+		if body[1] == 'x' || body[1] == 'X' {
+			hex := body[2:]
+			if len(hex) == 0 || len(hex) > 6 do return "", 0, false
+			for j := 0; j < len(hex); j += 1 {
+				b := hex[j]
+				d: u32
+				if b >= '0' && b <= '9' {
+					d = u32(b - '0')
+				} else if b >= 'a' && b <= 'f' {
+					d = u32(b - 'a' + 10)
+				} else if b >= 'A' && b <= 'F' {
+					d = u32(b - 'A' + 10)
+				} else {
+					return "", 0, false
+				}
+				cp = (cp << 4) | d
+			}
+		} else {
+			dec := body[1:]
+			if len(dec) == 0 || len(dec) > 7 do return "", 0, false
+			for j := 0; j < len(dec); j += 1 {
+				b := dec[j]
+				if b < '0' || b > '9' do return "", 0, false
+				cp = cp * 10 + u32(b - '0')
+			}
+		}
+		r: rune = utf8.RUNE_ERROR
+		if cp != 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF) {
+			r = rune(cp)
+		}
+		buf, n := utf8.encode_rune(r)
+		return strings.clone(string(buf[:n]), context.temp_allocator), total, true
+	}
+
+	switch body {
+	case "amp":    return "&", total, true
+	case "lt":     return "<", total, true
+	case "gt":     return ">", total, true
+	case "quot":   return "\"", total, true
+	case "apos":   return "'", total, true
+	case "nbsp":   return "\u00A0", total, true
+	case "ndash":  return "–", total, true
+	case "mdash":  return "—", total, true
+	case "hellip": return "…", total, true
+	case "copy":   return "©", total, true
+	case "reg":    return "®", total, true
+	case "trade":  return "™", total, true
+	case "times":  return "×", total, true
+	case "rarr":   return "→", total, true
+	case "larr":   return "←", total, true
+	case "laquo":  return "«", total, true
+	case "raquo":  return "»", total, true
+	case "lsquo":  return "‘", total, true
+	case "rsquo":  return "’", total, true
+	case "ldquo":  return "“", total, true
+	case "rdquo":  return "”", total, true
+	case "bull":   return "•", total, true
+	case "middot": return "·", total, true
+	}
+	return "", 0, false
+}
+
+// Decodes backslash escapes and HTML entities in link destinations / info strings.
+@(private)
+md_unescape_string :: proc(src: string, allocator := context.temp_allocator) -> string {
+	if strings.index_byte(src, '\\') < 0 && strings.index_byte(src, '&') < 0 {
+		return src
+	}
+	b: strings.Builder
+	strings.builder_init(&b, 0, len(src), allocator)
+	i := 0
+	for i < len(src) {
+		if src[i] == '\\' && i + 1 < len(src) && md_is_ascii_punct(rune(src[i + 1])) {
+			strings.write_byte(&b, src[i + 1])
+			i += 2
+			continue
+		}
+		if src[i] == '&' {
+			if dec, cons, ok := md_decode_entity_at(src, i); ok {
+				strings.write_string(&b, dec)
+				i += cons
+				continue
+			}
+		}
+		strings.write_byte(&b, src[i])
+		i += 1
+	}
+	return strings.to_string(b)
+}
+
+// ============================================================================
+// B1 Block Parser
+// ============================================================================
+
+@(private)
+Md_Line :: struct {
+	start: int, // byte offset of line start in normalized text
+	end:   int, // byte offset of '\n' (or len(src) if last line without '\n')
+	next:  int, // byte offset of next line start (end + 1, or len(src))
+}
+
+@(private)
+md_split_lines :: proc(src: string, allocator := context.temp_allocator) -> []Md_Line {
+	lines := make([dynamic]Md_Line, 0, 16, allocator)
+	if len(src) == 0 do return lines[:]
+	pos := 0
+	for pos < len(src) {
+		rel := strings.index_byte(src[pos:], '\n')
+		if rel < 0 {
+			append(&lines, Md_Line{start = pos, end = len(src), next = len(src)})
+			break
+		}
+		append(&lines, Md_Line{start = pos, end = pos + rel, next = pos + rel + 1})
+		pos = pos + rel + 1
+	}
+	return lines[:]
+}
+
+// Returns leading visual column indent (tab -> next multiple of 4) and byte offset of first non-space/tab char.
+@(private)
+md_line_indent :: proc(line: string) -> (col: int, idx: int) {
+	for idx < len(line) {
+		b := line[idx]
+		if b == ' ' {
+			col += 1
+			idx += 1
+		} else if b == '\t' {
+			col += 4 - (col % 4)
+			idx += 1
+		} else {
+			break
+		}
+	}
+	return col, idx
+}
+
+// Strips up to `cols` visual columns from the start of `line` (splitting tabs cleanly into spaces if partial).
+@(private)
+md_strip_indent_cols :: proc(line: string, cols: int, allocator := context.temp_allocator) -> string {
+	if cols <= 0 || len(line) == 0 do return line
+	col := 0
+	i := 0
+	for i < len(line) && col < cols {
+		if line[i] == ' ' {
+			col += 1
+			i += 1
+		} else if line[i] == '\t' {
+			next_col := col + (4 - (col % 4))
+			if next_col > cols {
+				rem := next_col - cols
+				b: strings.Builder
+				strings.builder_init(&b, 0, rem + len(line) - i - 1, allocator)
+				for _ in 0 ..< rem do strings.write_byte(&b, ' ')
+				strings.write_string(&b, line[i + 1:])
+				return strings.to_string(b)
+			}
+			col = next_col
+			i += 1
+		} else {
+			break
+		}
+	}
+	return line[i:]
+}
+
+@(private)
+md_is_blank_line :: proc(line: string) -> bool {
+	_, idx := md_line_indent(line)
+	return idx >= len(line)
+}
+
+@(private)
+md_is_thematic_break :: proc(line: string) -> bool {
+	col, idx := md_line_indent(line)
+	if col > 3 || idx >= len(line) do return false
+	ch := line[idx]
+	if ch != '-' && ch != '*' && ch != '_' do return false
+	count := 0
+	for i := idx; i < len(line); i += 1 {
+		b := line[i]
+		if b == ch {
+			count += 1
+		} else if b != ' ' && b != '\t' {
+			return false
+		}
+	}
+	return count >= 3
+}
+
+@(private)
+md_setext_underline_level :: proc(line: string) -> u8 {
+	col, idx := md_line_indent(line)
+	if col > 3 || idx >= len(line) do return 0
+	ch := line[idx]
+	if ch != '=' && ch != '-' do return 0
+	i := idx
+	for i < len(line) && line[i] == ch do i += 1
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') do i += 1
+	if i != len(line) do return 0
+	return ch == '=' ? 1 : 2
+}
+
+@(private)
+md_parse_atx_heading :: proc(line: string) -> (level: u8, content: string, ok: bool) {
+	col, idx := md_line_indent(line)
+	if col > 3 || idx >= len(line) || line[idx] != '#' do return 0, "", false
+	i := idx
+	for i < len(line) && line[i] == '#' && (i - idx) < 7 do i += 1
+	hashes := i - idx
+	if hashes < 1 || hashes > 6 do return 0, "", false
+	if i < len(line) && line[i] != ' ' && line[i] != '\t' do return 0, "", false
+
+	rest := strings.trim(line[i:], " \t")
+	// Strip optional closing sequence of `#` preceded by space/tab (or entire content is `#`)
+	end := len(rest)
+	for end > 0 && rest[end - 1] == '#' do end -= 1
+	if end < len(rest) {
+		if end == 0 {
+			rest = ""
+		} else if rest[end - 1] == ' ' || rest[end - 1] == '\t' {
+			rest = strings.trim_right(rest[:end], " \t")
+		}
+	}
+	return u8(hashes), rest, true
+}
+
+@(private)
+md_parse_fence_open :: proc(line: string) -> (fence_char: u8, fence_len: int, indent: int, language: string, ok: bool) {
+	col, idx := md_line_indent(line)
+	if col > 3 || idx >= len(line) do return 0, 0, 0, "", false
+	ch := line[idx]
+	if ch != '`' && ch != '~' do return 0, 0, 0, "", false
+	i := idx
+	for i < len(line) && line[i] == ch do i += 1
+	flen := i - idx
+	if flen < 3 do return 0, 0, 0, "", false
+	info := line[i:]
+	if ch == '`' && strings.index_byte(info, '`') >= 0 {
+		return 0, 0, 0, "", false
+	}
+	trimmed := strings.trim(info, " \t")
+	lang := trimmed
+	for k := 0; k < len(trimmed); k += 1 {
+		if trimmed[k] == ' ' || trimmed[k] == '\t' {
+			lang = trimmed[:k]
+			break
+		}
+	}
+	return ch, flen, col, lang, true
+}
+
+@(private)
+md_is_fence_close :: proc(line: string, fence_char: u8, min_len: int) -> bool {
+	col, idx := md_line_indent(line)
+	if col > 3 || idx >= len(line) || line[idx] != fence_char do return false
+	i := idx
+	for i < len(line) && line[i] == fence_char do i += 1
+	if (i - idx) < min_len do return false
+	for i < len(line) {
+		if line[i] != ' ' && line[i] != '\t' do return false
+		i += 1
+	}
+	return true
+}
+
+@(private)
+md_is_blockquote_line :: proc(line: string) -> (rest: string, ok: bool) {
+	col, idx := md_line_indent(line)
+	if col > 3 || idx >= len(line) || line[idx] != '>' do return "", false
+	after := idx + 1
+	if after < len(line) {
+		if line[after] == ' ' {
+			after += 1
+		} else if line[after] == '\t' {
+			// A tab after `>` counts as 1 optional space plus 3 remaining spaces (or tab stop).
+			rem_col := 4 - ((col + 1) % 4)
+			if rem_col > 1 {
+				b: strings.Builder
+				strings.builder_init(&b, 0, (rem_col - 1) + len(line) - after - 1, context.temp_allocator)
+				for _ in 0 ..< (rem_col - 1) do strings.write_byte(&b, ' ')
+				strings.write_string(&b, line[after + 1:])
+				return strings.to_string(b), true
+			}
+			after += 1
+		}
+	}
+	return line[after:], true
+}
+
+@(private)
+Md_List_Marker :: struct {
+	ordered:     bool,
+	delim:       u8,  // '-', '*', '+', '.', ')'
+	start:       int,
+	content_col: int, // column where item content begins
+	rest:        string,
+	empty_line:  bool,
+}
+
+@(private)
+md_parse_list_marker :: proc(line: string) -> (m: Md_List_Marker, ok: bool) {
+	col, idx := md_line_indent(line)
+	if col > 3 || idx >= len(line) do return {}, false
+
+	ch := line[idx]
+	if ch == '-' || ch == '*' || ch == '+' {
+		after := idx + 1
+		if after < len(line) && line[after] != ' ' && line[after] != '\t' {
+			return {}, false
+		}
+		m.ordered = false
+		m.delim = ch
+		m.start = 1
+		// Compute content column
+		after_col := col + 1
+		if after >= len(line) {
+			m.content_col = after_col + 1
+			m.rest = ""
+			m.empty_line = true
+			return m, true
+		}
+		sp_col, sp_idx := md_line_indent(line[after:])
+		if after + sp_idx >= len(line) {
+			m.content_col = after_col + 1
+			m.rest = ""
+			m.empty_line = true
+			return m, true
+		}
+		if sp_col >= 5 {
+			// Indented code inside list item: only 1 column consumed as separator
+			m.content_col = after_col + 1
+			m.rest = md_strip_indent_cols(line[after:], 1)
+		} else {
+			m.content_col = after_col + sp_col
+			m.rest = line[after + sp_idx:]
+		}
+		return m, true
+	}
+
+	if md_is_ascii_digit(ch) {
+		i := idx
+		num := 0
+		digits := 0
+		for i < len(line) && md_is_ascii_digit(line[i]) && digits < 9 {
+			num = num * 10 + int(line[i] - '0')
+			i += 1
+			digits += 1
+		}
+		if digits == 0 || i >= len(line) do return {}, false
+		delim := line[i]
+		if delim != '.' && delim != ')' do return {}, false
+		after := i + 1
+		if after < len(line) && line[after] != ' ' && line[after] != '\t' {
+			return {}, false
+		}
+		m.ordered = true
+		m.delim = delim
+		m.start = num
+		after_col := col + digits + 1
+		if after >= len(line) {
+			m.content_col = after_col + 1
+			m.rest = ""
+			m.empty_line = true
+			return m, true
+		}
+		sp_col, sp_idx := md_line_indent(line[after:])
+		if after + sp_idx >= len(line) {
+			m.content_col = after_col + 1
+			m.rest = ""
+			m.empty_line = true
+			return m, true
+		}
+		if sp_col >= 5 {
+			m.content_col = after_col + 1
+			m.rest = md_strip_indent_cols(line[after:], 1)
+		} else {
+			m.content_col = after_col + sp_col
+			m.rest = line[after + sp_idx:]
+		}
+		return m, true
+	}
+
+	return {}, false
+}
+
+// Parses Markdown into a tree of `Md_Block`s. Never depends on `UI_Context`.
+// Guarantees linear time, nesting capped at `MD_MAX_NESTING`, UTF-8 safety, and zero text loss.
+md_parse :: proc(source: string, allocator := context.allocator) -> Md_Doc {
+	doc: Md_Doc
+	if len(source) == 0 do return doc
+	norm := md_normalize_line_breaks(source, context.temp_allocator)
+	next_link_id: u32 = 1
+	md_parse_blocks_into(norm, 0, &doc.blocks, &next_link_id, allocator)
+	return doc
+}
+
+@(private)
+md_make_literal_paragraph :: proc(raw: string, raw_start, raw_end: u32, ends_blank: bool, allocator: runtime.Allocator) -> Md_Block {
+	blk := Md_Block{
+		kind       = .Paragraph,
+		raw_start  = raw_start,
+		raw_end    = raw_end,
+		ends_blank = ends_blank,
+	}
+	blk.inlines = make([dynamic]Md_Span, 0, 4, allocator)
+	// Preserve line breaks inside literal fallback paragraphs so nothing runs together.
+	pos := 0
+	for pos < len(raw) {
+		nl := strings.index_byte(raw[pos:], '\n')
+		if nl < 0 {
+			if len(raw[pos:]) > 0 {
+				append(&blk.inlines, Md_Span{text = strings.clone(raw[pos:], allocator)})
+			}
+			break
+		}
+		if nl > 0 {
+			append(&blk.inlines, Md_Span{text = strings.clone(raw[pos:pos + nl], allocator)})
+		}
+		append(&blk.inlines, Md_Span{is_break = true})
+		pos = pos + nl + 1
+	}
+	return blk
+}
+
+@(private)
+md_parse_blocks_into :: proc(
+	src: string,
+	depth: int,
+	out: ^[dynamic]Md_Block,
+	next_link_id: ^u32,
+	allocator: runtime.Allocator,
+) {
+	if len(src) == 0 do return
+
+	// Hard nesting limit (upstream `limits.js` `maxNesting = 32`): deeper structures show as literal text.
+	if depth >= MD_MAX_NESTING {
+		trimmed := strings.trim_right(src, "\n")
+		if len(trimmed) > 0 {
+			append(out, md_make_literal_paragraph(trimmed, 0, u32(len(src)), false, allocator))
+		}
+		return
+	}
+
+	lines := md_split_lines(src, context.temp_allocator)
+	n := len(lines)
+	i := 0
+	for i < n {
+		// Skip leading blank lines (and attach trailing blank lines to previous block for B3 settlement).
+		if md_is_blank_line(src[lines[i].start:lines[i].end]) {
+			if len(out^) > 0 {
+				last := &out^[len(out^) - 1]
+				last.raw_end = u32(lines[i].next)
+				last.ends_blank = true
+			}
+			i += 1
+			continue
+		}
+
+		line_str := src[lines[i].start:lines[i].end]
+		block_start := lines[i].start
+
+		// 1. ATX Heading
+		if lvl, hcontent, is_h := md_parse_atx_heading(line_str); is_h {
+			blk := Md_Block{
+				kind          = .Heading,
+				heading_level = lvl,
+				raw_start     = u32(block_start),
+				raw_end       = u32(lines[i].next),
+			}
+			md_parse_inlines_into(hcontent, 0, false, &blk.inlines, next_link_id, allocator)
+			append(out, blk)
+			i += 1
+			continue
+		}
+
+		// 2. Fenced Code Block
+		if fch, flen, findent, flang, is_fence := md_parse_fence_open(line_str); is_fence {
+			i += 1
+			code_b: strings.Builder
+			strings.builder_init(&code_b, 0, 128, context.temp_allocator)
+			closed := false
+			first_code_line := true
+			last_end := lines[i - 1].next
+			for i < n {
+				cl := src[lines[i].start:lines[i].end]
+				if md_is_fence_close(cl, fch, flen) {
+					closed = true
+					last_end = lines[i].next
+					i += 1
+					break
+				}
+				if !first_code_line {
+					strings.write_byte(&code_b, '\n')
+				}
+				first_code_line = false
+				strings.write_string(&code_b, md_strip_indent_cols(cl, findent))
+				last_end = lines[i].next
+				i += 1
+			}
+			blk := Md_Block{
+				kind         = .Code_Block,
+				language     = len(flang) > 0 ? strings.clone(md_unescape_string(flang), allocator) : "",
+				code         = strings.clone(strings.to_string(code_b), allocator),
+				fence_closed = closed,
+				raw_start    = u32(block_start),
+				raw_end      = u32(last_end),
+			}
+			append(out, blk)
+			continue
+		}
+
+		// 3. Thematic Break (checked before list so `- - -` / `* * *` are thematic breaks)
+		if md_is_thematic_break(line_str) {
+			blk := Md_Block{
+				kind      = .Thematic_Break,
+				raw_start = u32(block_start),
+				raw_end   = u32(lines[i].next),
+			}
+			append(out, blk)
+			i += 1
+			continue
+		}
+
+		// 4. Block Quote
+		if qrest, is_q := md_is_blockquote_line(line_str); is_q {
+			qb: strings.Builder
+			strings.builder_init(&qb, 0, 128, context.temp_allocator)
+			strings.write_string(&qb, qrest)
+			last_end := lines[i].next
+			prev_blank := md_is_blank_line(qrest)
+			i += 1
+			for i < n {
+				nl := src[lines[i].start:lines[i].end]
+				if r2, is_q2 := md_is_blockquote_line(nl); is_q2 {
+					strings.write_byte(&qb, '\n')
+					strings.write_string(&qb, r2)
+					prev_blank = md_is_blank_line(r2)
+					last_end = lines[i].next
+					i += 1
+					continue
+				}
+				// Lazy continuation line inside blockquote paragraph
+				if !prev_blank && !md_is_blank_line(nl) && !md_line_starts_block(nl, interrupt_para = true) {
+					strings.write_byte(&qb, '\n')
+					strings.write_string(&qb, nl)
+					last_end = lines[i].next
+					i += 1
+					continue
+				}
+				break
+			}
+			blk := Md_Block{
+				kind      = .Block_Quote,
+				raw_start = u32(block_start),
+				raw_end   = u32(last_end),
+			}
+			if depth + 1 >= MD_MAX_NESTING {
+				// Past max nesting: preserve full raw quote source (markers included) as literal text.
+				raw_slice := strings.trim_right(src[block_start:last_end], "\n")
+				blk.kind = .Paragraph
+				blk = md_make_literal_paragraph(raw_slice, u32(block_start), u32(last_end), false, allocator)
+			} else {
+				md_parse_blocks_into(strings.to_string(qb), depth + 1, &blk.children, next_link_id, allocator)
+			}
+			append(out, blk)
+			continue
+		}
+
+		// 5. List (Unordered / Ordered / Task)
+		if lm, is_list := md_parse_list_marker(line_str); is_list {
+			blk := Md_Block{
+				kind       = .List,
+				ordered    = lm.ordered,
+				list_start = lm.start,
+				raw_start  = u32(block_start),
+			}
+			last_end := lines[i].next
+
+			if depth + 1 >= MD_MAX_NESTING {
+				// Collect list lines and emit verbatim as literal paragraph (zero loss, no stack overflow).
+				end_i := i + 1
+				for end_i < n {
+					nl := src[lines[end_i].start:lines[end_i].end]
+					if md_is_blank_line(nl) do break
+					end_i += 1
+				}
+				last_end = lines[end_i - 1].next
+				raw_slice := strings.trim_right(src[block_start:last_end], "\n")
+				append(out, md_make_literal_paragraph(raw_slice, u32(block_start), u32(last_end), false, allocator))
+				i = end_i
+				continue
+			}
+
+			for i < n {
+				cur_line := src[lines[i].start:lines[i].end]
+				if md_is_thematic_break(cur_line) do break
+				item_m, ok_m := md_parse_list_marker(cur_line)
+				if !ok_m || item_m.ordered != lm.ordered || item_m.delim != lm.delim {
+					break
+				}
+
+				ib: strings.Builder
+				strings.builder_init(&ib, 0, 128, context.temp_allocator)
+				strings.write_string(&ib, item_m.rest)
+				item_end := lines[i].next
+				prev_blank := item_m.empty_line
+				i += 1
+
+				// Track if an open fence exists inside this item so indented/unindented fence lines stay grouped.
+				in_fence := false
+				in_fence_ch: u8 = 0
+				in_fence_len := 0
+				if fc, fl, _, _, ok_f := md_parse_fence_open(item_m.rest); ok_f {
+					in_fence = true
+					in_fence_ch = fc
+					in_fence_len = fl
+				}
+
+				for i < n {
+					nl := src[lines[i].start:lines[i].end]
+					if md_is_blank_line(nl) {
+						// Look ahead to see if blank line is followed by indented continuation or another item of same list.
+						j := i + 1
+						for j < n && md_is_blank_line(src[lines[j].start:lines[j].end]) do j += 1
+						if j >= n do break
+						next_nonblank := src[lines[j].start:lines[j].end]
+						ncol, _ := md_line_indent(next_nonblank)
+						if ncol >= item_m.content_col {
+							for k := i; k < j; k += 1 {
+								strings.write_byte(&ib, '\n')
+								item_end = lines[k].next
+							}
+							prev_blank = true
+							i = j
+							continue
+						}
+						// Blank line followed by next sibling item of same list -> end this item, let outer loop pick up sibling
+						if !md_is_thematic_break(next_nonblank) {
+							if sib_m, ok_sib := md_parse_list_marker(next_nonblank); ok_sib && sib_m.ordered == lm.ordered && sib_m.delim == lm.delim {
+								item_end = lines[j - 1].next
+								i = j
+							}
+						}
+						break
+					}
+
+					ncol, _ := md_line_indent(nl)
+					if ncol >= item_m.content_col {
+						stripped := md_strip_indent_cols(nl, item_m.content_col)
+						strings.write_byte(&ib, '\n')
+						strings.write_string(&ib, stripped)
+						if in_fence {
+							if md_is_fence_close(stripped, in_fence_ch, in_fence_len) {
+								in_fence = false
+							}
+						} else if fc, fl, _, _, ok_f := md_parse_fence_open(stripped); ok_f {
+							in_fence = true
+							in_fence_ch = fc
+							in_fence_len = fl
+						}
+						prev_blank = false
+						item_end = lines[i].next
+						i += 1
+						continue
+					}
+
+					if in_fence {
+						// Fence inside list item that wasn't indented enough still ends at closing fence or continues
+						strings.write_byte(&ib, '\n')
+						strings.write_string(&ib, nl)
+						if md_is_fence_close(nl, in_fence_ch, in_fence_len) {
+							in_fence = false
+						}
+						prev_blank = false
+						item_end = lines[i].next
+						i += 1
+						continue
+					}
+
+					// Any list marker starts a new sibling item or a new list (never a lazy continuation).
+					if _, is_next_item := md_parse_list_marker(nl); is_next_item {
+						break
+					}
+
+					// Lazy continuation line for item paragraph
+					if !prev_blank && !md_line_starts_block(nl, interrupt_para = true) {
+						strings.write_byte(&ib, '\n')
+						strings.write_string(&ib, nl)
+						item_end = lines[i].next
+						i += 1
+						continue
+					}
+					break
+				}
+
+				last_end = item_end
+				item_text := strings.to_string(ib)
+				item := Md_List_Item{}
+
+				// Task list marker detection at start of item (`[ ] `, `[x] `, `[X] `)
+				if len(item_text) >= 3 && item_text[0] == '[' && (item_text[1] == ' ' || item_text[1] == 'x' || item_text[1] == 'X') && item_text[2] == ']' {
+					if len(item_text) == 3 || item_text[3] == ' ' || item_text[3] == '\t' || item_text[3] == '\n' {
+						item.is_task = true
+						item.checked = item_text[1] == 'x' || item_text[1] == 'X'
+						cut_at := 3
+						if cut_at < len(item_text) && (item_text[cut_at] == ' ' || item_text[cut_at] == '\t') {
+							cut_at += 1
+						}
+						item_text = item_text[cut_at:]
+					}
+				}
+
+				md_parse_blocks_into(item_text, depth + 1, &item.children, next_link_id, allocator)
+				append(&blk.items, item)
+			}
+
+			blk.raw_end = u32(last_end)
+			append(out, blk)
+			continue
+		}
+
+		// 6. Indented Code Block (4+ columns, cannot interrupt a paragraph)
+		if col, _ := md_line_indent(line_str); col >= 4 {
+			cb: strings.Builder
+			strings.builder_init(&cb, 0, 128, context.temp_allocator)
+			last_nonblank_i := i
+			j := i
+			for j < n {
+				cl := src[lines[j].start:lines[j].end]
+				if md_is_blank_line(cl) {
+					j += 1
+					continue
+				}
+				c_col, _ := md_line_indent(cl)
+				if c_col >= 4 {
+					last_nonblank_i = j
+					j += 1
+					continue
+				}
+				break
+			}
+			for k := i; k <= last_nonblank_i; k += 1 {
+				if k > i do strings.write_byte(&cb, '\n')
+				cl := src[lines[k].start:lines[k].end]
+				if md_is_blank_line(cl) {
+					strings.write_string(&cb, md_strip_indent_cols(cl, 4))
+				} else {
+					strings.write_string(&cb, md_strip_indent_cols(cl, 4))
+				}
+			}
+			blk := Md_Block{
+				kind         = .Code_Block,
+				code         = strings.clone(strings.to_string(cb), allocator),
+				fence_closed = true,
+				raw_start    = u32(block_start),
+				raw_end      = u32(lines[last_nonblank_i].next),
+			}
+			append(out, blk)
+			i = last_nonblank_i + 1
+			continue
+		}
+
+		// 7. Paragraph (or Setext Heading if followed by `===` / `---`)
+		pb: strings.Builder
+		strings.builder_init(&pb, 0, 128, context.temp_allocator)
+		strings.write_string(&pb, strings.trim_left(line_str, " \t"))
+		last_end := lines[i].next
+		setext_lvl: u8 = 0
+		i += 1
+		for i < n {
+			nl := src[lines[i].start:lines[i].end]
+			if md_is_blank_line(nl) do break
+			if sl := md_setext_underline_level(nl); sl > 0 {
+				setext_lvl = sl
+				last_end = lines[i].next
+				i += 1
+				break
+			}
+			if md_line_starts_block(nl, interrupt_para = true) do break
+			strings.write_byte(&pb, '\n')
+			strings.write_string(&pb, strings.trim_left(nl, " \t"))
+			last_end = lines[i].next
+			i += 1
+		}
+		para_text := strings.trim_right(strings.to_string(pb), " \t")
+		blk := Md_Block{
+			kind          = setext_lvl > 0 ? .Heading : .Paragraph,
+			heading_level = setext_lvl,
+			raw_start     = u32(block_start),
+			raw_end       = u32(last_end),
+		}
+		md_parse_inlines_into(para_text, 0, false, &blk.inlines, next_link_id, allocator)
+		append(out, blk)
+	}
+}
+
+@(private)
+md_line_starts_block :: proc(line: string, interrupt_para: bool) -> bool {
+	if _, _, ok := md_parse_atx_heading(line); ok do return true
+	if _, _, _, _, ok := md_parse_fence_open(line); ok do return true
+	if md_is_thematic_break(line) do return true
+	if _, ok := md_is_blockquote_line(line); ok do return true
+	if lm, ok := md_parse_list_marker(line); ok {
+		if !interrupt_para do return true
+		// CommonMark: empty list item or ordered list with start != 1 does not interrupt a paragraph.
+		if lm.empty_line do return false
+		if lm.ordered && lm.start != 1 do return false
+		return true
+	}
+	return false
+}
+
+// ============================================================================
+// B1 Inline Parser (CommonMark Delimiter Stack + CJK-Friendly + Autolinks)
+// ============================================================================
+
+@(private)
+Md_Inline_Tok_Kind :: enum u8 {
+	Text = 0,
+	Code,
+	Break,
+	Delim,
+	Sub_Spans,
+}
+
+@(private)
+Md_Inline_Tok :: struct {
+	kind:       Md_Inline_Tok_Kind,
+	text:       string, // temp-allocated text for .Text / .Code
+	delim_ch:   u8,     // '*', '_', '~'
+	delim_orig: int,
+	delim_rem:  int,
+	can_open:   bool,
+	can_close:  bool,
+	bold:       bool,
+	italic:     bool,
+	strike:     bool,
+	sub_start:  int, // index into sub_spans pool
+	sub_count:  int,
+}
+
+@(private)
+md_parse_link_dest_and_title :: proc(src: string, from: int) -> (dest: string, rparen: int, ok: bool) {
+	i := from
+	for i < len(src) && (src[i] == ' ' || src[i] == '\t' || src[i] == '\n') do i += 1
+	if i >= len(src) do return "", -1, false
+
+	// Empty destination `()`
+	if src[i] == ')' {
+		return "", i, true
+	}
+
+	dest_start := i
+	dest_end := i
+	if src[i] == '<' {
+		i += 1
+		dest_start = i
+		for i < len(src) {
+			b := src[i]
+			if b == '\\' && i + 1 < len(src) {
+				i += 2
+				continue
+			}
+			if b == '<' || b == '\n' do return "", -1, false
+			if b == '>' {
+				dest_end = i
+				i += 1
+				break
+			}
+			i += 1
+		}
+		if dest_end == dest_start && (i == 0 || src[i - 1] != '>') do return "", -1, false
+		if i > len(src) || src[i - 1] != '>' do return "", -1, false
+	} else {
+		paren_depth := 0
+		for i < len(src) {
+			b := src[i]
+			if b == '\\' && i + 1 < len(src) {
+				i += 2
+				continue
+			}
+			if b <= 0x20 do break
+			if b == '(' {
+				paren_depth += 1
+				if paren_depth > 32 do return "", -1, false
+			} else if b == ')' {
+				if paren_depth == 0 do break
+				paren_depth -= 1
+			}
+			i += 1
+		}
+		if paren_depth != 0 do return "", -1, false
+		dest_end = i
+	}
+
+	raw_dest := src[dest_start:dest_end]
+
+	// Optional whitespace + optional title (`"..."`, `'...'`, `(...)`) + `)`
+	ws_before_title := 0
+	for i < len(src) && (src[i] == ' ' || src[i] == '\t' || src[i] == '\n') {
+		ws_before_title += 1
+		i += 1
+	}
+	if i >= len(src) do return "", -1, false
+	if src[i] == ')' {
+		return raw_dest, i, true
+	}
+	if ws_before_title == 0 do return "", -1, false
+
+	// Parse optional title
+	open_q := src[i]
+	close_q: u8 = 0
+	switch open_q {
+	case '"':  close_q = '"'
+	case '\'': close_q = '\''
+	case '(':  close_q = ')'
+	case:      return "", -1, false
+	}
+	i += 1
+	for i < len(src) {
+		b := src[i]
+		if b == '\\' && i + 1 < len(src) {
+			i += 2
+			continue
+		}
+		if b == close_q {
+			i += 1
+			break
+		}
+		if open_q == '(' && b == '(' do return "", -1, false
+		i += 1
+	}
+	for i < len(src) && (src[i] == ' ' || src[i] == '\t' || src[i] == '\n') do i += 1
+	if i < len(src) && src[i] == ')' {
+		return raw_dest, i, true
+	}
+	return "", -1, false
+}
+
+// Scans from `[` at `open_pos` for the matching `]`, respecting inline code, escapes, and nested `[...]`.
+@(private)
+md_find_matching_rbracket :: proc(src: string, open_pos: int) -> int {
+	depth := 1
+	i := open_pos + 1
+	for i < len(src) {
+		b := src[i]
+		if b == '\\' && i + 1 < len(src) {
+			i += 2
+			continue
+		}
+		if b == '`' {
+			// Skip inline code span inside link label
+			run := 0
+			for i + run < len(src) && src[i + run] == '`' do run += 1
+			j := i + run
+			matched := false
+			for j < len(src) {
+				if src[j] == '`' {
+					crun := 0
+					for j + crun < len(src) && src[j + crun] == '`' do crun += 1
+					if crun == run {
+						i = j + crun
+						matched = true
+						break
+					}
+					j += crun
+					continue
+				}
+				j += 1
+			}
+			if !matched {
+				i += run
+			}
+			continue
+		}
+		if b == '[' {
+			depth += 1
+			if depth > MD_MAX_INLINE_NESTING do return -1
+		} else if b == ']' {
+			depth -= 1
+			if depth == 0 do return i
+		}
+		i += 1
+	}
+	return -1
+}
+
+// Parses `<https://...>`, `<http://...>`, `<mailto:...>`, or `<user@host.tld>` starting at `<`.
+@(private)
+md_try_angle_autolink :: proc(src: string, pos: int) -> (display: string, safe_url: string, end_pos: int, ok: bool) {
+	if pos >= len(src) || src[pos] != '<' do return "", "", pos, false
+	limit := min(len(src), pos + MD_MAX_ADDRESS_LENGTH + 2)
+	gt := -1
+	for i := pos + 1; i < limit; i += 1 {
+		b := src[i]
+		if b == '>' {
+			gt = i
+			break
+		}
+		if b <= 0x20 || b == '<' {
+			return "", "", pos, false
+		}
+	}
+	if gt <= pos + 2 do return "", "", pos, false
+	inner := src[pos + 1:gt]
+	if url, is_safe := md_safe_href(inner, context.temp_allocator); is_safe {
+		// Ensure it's not empty after scheme (e.g. `http:`)
+		colon := strings.index_byte(inner, ':')
+		if colon > 0 && colon + 1 < len(inner) {
+			return inner, url, gt + 1, true
+		}
+	}
+	// Email autolink `<user@domain.tld>`
+	at := strings.index_byte(inner, '@')
+	if at > 0 && at + 3 < len(inner) && strings.index_byte(inner[at + 1:], '@') < 0 {
+		dot := strings.index_byte(inner[at + 1:], '.')
+		if dot > 0 && at + 1 + dot + 1 < len(inner) {
+			mailto := strings.concatenate({"mailto:", inner}, context.temp_allocator)
+			if url, is_safe := md_safe_href(mailto, context.temp_allocator); is_safe {
+				return inner, url, gt + 1, true
+			}
+		}
+	}
+	return "", "", pos, false
+}
+
+@(private)
+md_has_prefix_ci :: proc(s: string, prefix_lower: string) -> bool {
+	if len(s) < len(prefix_lower) do return false
+	for i := 0; i < len(prefix_lower); i += 1 {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' do b += 32
+		if b != prefix_lower[i] do return false
+	}
+	return true
+}
+
+// Parses a bare GFM+CJK autolink (`https://...`, `http://...`, `www....`) starting at `pos`.
+// Stops at CJK punctuation (`https://example.com。后面` -> `https://example.com`) and trims trailing punctuation.
+@(private)
+md_try_bare_autolink :: proc(src: string, pos: int) -> (display: string, safe_url: string, end_pos: int, ok: bool) {
+	if pos > 0 {
+		prev_r := md_prev_rune(src, pos)
+		if md_is_letter_or_digit(prev_r) do return "", "", pos, false
+	}
+	rest := src[pos:]
+	is_www := false
+	prefix_len := 0
+	if md_has_prefix_ci(rest, "https://") {
+		prefix_len = 8
+	} else if md_has_prefix_ci(rest, "http://") {
+		prefix_len = 7
+	} else if md_has_prefix_ci(rest, "www.") {
+		prefix_len = 4
+		is_www = true
+	} else {
+		return "", "", pos, false
+	}
+
+	limit := min(len(src), pos + MD_MAX_ADDRESS_LENGTH)
+	i := pos + prefix_len
+	for i < limit {
+		r, rlen := utf8.decode_rune_in_string(src[i:])
+		if rlen <= 0 do break
+		if r <= 0x20 || r == '<' || r == '>' || r == '`' || md_is_whitespace(r) || md_is_cjk_punct(r) {
+			break
+		}
+		i += rlen
+	}
+	if i - pos > MD_MAX_ADDRESS_LENGTH {
+		return "", "", pos, false
+	}
+
+	// Trim trailing GFM punctuation and unbalanced `)`
+	end := i
+	for end > pos + prefix_len {
+		last := src[end - 1]
+		switch last {
+		case '?', '!', '.', ',', ':', '*', '_', '~', '\'', '"', ';':
+			end -= 1
+			continue
+		case ')':
+			// Trim `)` only if there are more `)` than `(` in the URL
+			opens := 0
+			closes := 0
+			for k := pos; k < end; k += 1 {
+				if src[k] == '(' do opens += 1
+				else if src[k] == ')' do closes += 1
+			}
+			if closes > opens {
+				end -= 1
+				continue
+			}
+		}
+		break
+	}
+
+	raw := src[pos:end]
+	if len(raw) <= prefix_len do return "", "", pos, false
+
+	// Validate host part has at least one dot (or `localhost`) with non-empty labels
+	host_part := raw[prefix_len:]
+	host_end := len(host_part)
+	for k := 0; k < len(host_part); k += 1 {
+		b := host_part[k]
+		if b == '/' || b == '?' || b == '#' || b == ':' {
+			host_end = k
+			break
+		}
+	}
+	host := host_part[:host_end]
+	if len(host) == 0 do return "", "", pos, false
+	dot := strings.index_byte(host, '.')
+	if dot <= 0 || dot >= len(host) - 1 {
+		if strings.to_lower(host, context.temp_allocator) != "localhost" {
+			return "", "", pos, false
+		}
+	}
+
+	candidate := is_www ? strings.concatenate({"http://", raw}, context.temp_allocator) : raw
+	url, is_safe := md_safe_href(candidate, context.temp_allocator)
+	if !is_safe do return "", "", pos, false
+	return raw, url, end, true
+}
+
+// Extracts plain text from an inline slice (used for image alt text).
+@(private)
+md_inline_plain_text :: proc(src: string, allocator := context.temp_allocator) -> string {
+	b: strings.Builder
+	strings.builder_init(&b, 0, len(src), allocator)
+	i := 0
+	for i < len(src) {
+		if src[i] == '\\' && i + 1 < len(src) && md_is_ascii_punct(rune(src[i + 1])) {
+			strings.write_byte(&b, src[i + 1])
+			i += 2
+			continue
+		}
+		if src[i] == '&' {
+			if dec, cons, ok := md_decode_entity_at(src, i); ok {
+				strings.write_string(&b, dec)
+				i += cons
+				continue
+			}
+		}
+		strings.write_byte(&b, src[i])
+		i += 1
+	}
+	return strings.to_string(b)
+}
+
+@(private)
+md_push_inline_text_tok :: proc(toks: ^[dynamic]Md_Inline_Tok, s: string) {
+	if len(s) == 0 do return
+	if len(toks^) > 0 && toks^[len(toks^) - 1].kind == .Text {
+		toks^[len(toks^) - 1].text = strings.concatenate({toks^[len(toks^) - 1].text, s}, context.temp_allocator)
+		return
+	}
+	append(toks, Md_Inline_Tok{kind = .Text, text = s})
+}
+
+@(private)
+md_parse_inlines_into :: proc(
+	src: string,
+	inline_depth: int,
+	in_link: bool,
+	out: ^[dynamic]Md_Span,
+	next_link_id: ^u32,
+	allocator: runtime.Allocator,
+) {
+	if len(src) == 0 do return
+
+	// Hard limits from `limits.js`: `maxInlineLength = 100_000`, `maxInlineNesting = 32`
+	if len(src) > MD_MAX_INLINE_LENGTH || inline_depth >= MD_MAX_INLINE_NESTING {
+		pos := 0
+		for pos < len(src) {
+			nl := strings.index_byte(src[pos:], '\n')
+			if nl < 0 {
+				append(out, Md_Span{text = strings.clone(src[pos:], allocator)})
+				break
+			}
+			if nl > 0 {
+				append(out, Md_Span{text = strings.clone(src[pos:pos + nl], allocator)})
+			}
+			append(out, Md_Span{is_break = true})
+			pos = pos + nl + 1
+		}
+		return
+	}
+
+	toks := make([dynamic]Md_Inline_Tok, 0, 16, context.temp_allocator)
+	sub_pool := make([dynamic]Md_Span, 0, 8, context.temp_allocator)
+	delim_indices := make([dynamic]int, 0, 16, context.temp_allocator)
+
+	// Linear-time guards so thousands of unmatched backticks or `[` stay strictly O(N).
+	no_backtick_len: [64]bool
+	no_more_rbracket := false
+
+	i := 0
+	for i < len(src) {
+		b := src[i]
+
+		// 1. Line break (`breaks: true` per upstream `elanor-markdown`)
+		if b == '\n' {
+			// Trim trailing spaces/tabs before the line break
+			if len(toks) > 0 && toks[len(toks) - 1].kind == .Text {
+				toks[len(toks) - 1].text = strings.trim_right(toks[len(toks) - 1].text, " \t")
+			}
+			append(&toks, Md_Inline_Tok{kind = .Break})
+			i += 1
+			for i < len(src) && (src[i] == ' ' || src[i] == '\t') do i += 1
+			continue
+		}
+
+		// 2. Backslash escape
+		if b == '\\' {
+			if i + 1 < len(src) {
+				nb := src[i + 1]
+				if nb == '\n' {
+					append(&toks, Md_Inline_Tok{kind = .Break})
+					i += 2
+					for i < len(src) && (src[i] == ' ' || src[i] == '\t') do i += 1
+					continue
+				}
+				if md_is_ascii_punct(rune(nb)) {
+					md_push_inline_text_tok(&toks, src[i + 1:i + 2])
+					i += 2
+					continue
+				}
+			}
+			md_push_inline_text_tok(&toks, "\\")
+			i += 1
+			continue
+		}
+
+		// 3. HTML character entity (`&amp;`, `&#123;`, `&#x1A;`, ...)
+		if b == '&' {
+			if dec, cons, ok := md_decode_entity_at(src, i); ok {
+				md_push_inline_text_tok(&toks, dec)
+				i += cons
+				continue
+			}
+			md_push_inline_text_tok(&toks, "&")
+			i += 1
+			continue
+		}
+
+		// 4. Inline code span (multiple backticks supported, O(N) guaranteed)
+		if b == '`' {
+			run := 0
+			for i + run < len(src) && src[i + run] == '`' do run += 1
+			found_close := -1
+			if run >= 64 || !no_backtick_len[run] {
+				j := i + run
+				for j < len(src) {
+					if src[j] == '`' {
+						crun := 0
+						for j + crun < len(src) && src[j + crun] == '`' do crun += 1
+						if crun == run {
+							found_close = j
+							break
+						}
+						j += crun
+						continue
+					}
+					j += 1
+				}
+				if found_close < 0 && run < 64 {
+					no_backtick_len[run] = true
+				}
+			}
+			if found_close >= 0 {
+				raw_code := src[i + run:found_close]
+				// CommonMark: convert line breaks to spaces; strip 1 leading+trailing space if non-empty & not all spaces
+				cb: strings.Builder
+				strings.builder_init(&cb, 0, len(raw_code), context.temp_allocator)
+				all_spaces := true
+				for k := 0; k < len(raw_code); k += 1 {
+					c := raw_code[k] == '\n' ? u8(' ') : raw_code[k]
+					if c != ' ' do all_spaces = false
+					strings.write_byte(&cb, c)
+				}
+				code_s := strings.to_string(cb)
+				if len(code_s) >= 2 && code_s[0] == ' ' && code_s[len(code_s) - 1] == ' ' && !all_spaces {
+					code_s = code_s[1:len(code_s) - 1]
+				}
+				append(&toks, Md_Inline_Tok{kind = .Code, text = code_s})
+				i = found_close + run
+				continue
+			}
+			md_push_inline_text_tok(&toks, src[i:i + run])
+			i += run
+			continue
+		}
+
+		// 5. Image `![alt](dest "title")` (rendered as link with alt text per B1)
+		if b == '!' && i + 1 < len(src) && src[i + 1] == '[' && !no_more_rbracket {
+			rb := md_find_matching_rbracket(src, i + 1)
+			if rb < 0 {
+				no_more_rbracket = true
+			} else if rb + 1 < len(src) && src[rb + 1] == '(' {
+				if raw_dest, rp, ok_d := md_parse_link_dest_and_title(src, rb + 2); ok_d {
+					alt := md_inline_plain_text(src[i + 2:rb], context.temp_allocator)
+					unesc_dest := md_unescape_string(raw_dest, context.temp_allocator)
+					label := len(alt) > 0 ? alt : unesc_dest
+					sub_start := len(sub_pool)
+					if safe_url, is_safe := md_safe_href(unesc_dest, context.temp_allocator); is_safe && !in_link {
+						lid := next_link_id^
+						next_link_id^ += 1
+						append(&sub_pool, Md_Span{text = label, link_url = safe_url, link_id = lid})
+					} else {
+						append(&sub_pool, Md_Span{text = label})
+					}
+					append(&toks, Md_Inline_Tok{kind = .Sub_Spans, sub_start = sub_start, sub_count = len(sub_pool) - sub_start})
+					i = rp + 1
+					continue
+				}
+			}
+			md_push_inline_text_tok(&toks, "!")
+			i += 1
+			continue
+		}
+
+		// 6. Link `[text](dest "title")`
+		if b == '[' && !in_link && !no_more_rbracket {
+			rb := md_find_matching_rbracket(src, i)
+			if rb < 0 {
+				no_more_rbracket = true
+			} else if rb + 1 < len(src) && src[rb + 1] == '(' {
+				if raw_dest, rp, ok_d := md_parse_link_dest_and_title(src, rb + 2); ok_d {
+					inner_src := src[i + 1:rb]
+					unesc_dest := md_unescape_string(raw_dest, context.temp_allocator)
+					inner_spans := make([dynamic]Md_Span, 0, 4, context.temp_allocator)
+					md_parse_inlines_into(inner_src, inline_depth + 1, true, &inner_spans, next_link_id, context.temp_allocator)
+
+					safe_url, is_safe := md_safe_href(unesc_dest, context.temp_allocator)
+					lid: u32 = 0
+					if is_safe {
+						lid = next_link_id^
+						next_link_id^ += 1
+					}
+					sub_start := len(sub_pool)
+					for sp in inner_spans {
+						sp_copy := sp
+						if is_safe {
+							sp_copy.link_url = safe_url
+							sp_copy.link_id = lid
+						}
+						append(&sub_pool, sp_copy)
+					}
+					append(&toks, Md_Inline_Tok{kind = .Sub_Spans, sub_start = sub_start, sub_count = len(sub_pool) - sub_start})
+					i = rp + 1
+					continue
+				}
+			}
+			md_push_inline_text_tok(&toks, "[")
+			i += 1
+			continue
+		}
+
+		// 7. Angle autolink `<https://...>` / `<mailto:...>`
+		if b == '<' && !in_link {
+			if disp, safe_url, end_pos, ok_a := md_try_angle_autolink(src, i); ok_a {
+				lid := next_link_id^
+				next_link_id^ += 1
+				sub_start := len(sub_pool)
+				append(&sub_pool, Md_Span{text = disp, link_url = safe_url, link_id = lid})
+				append(&toks, Md_Inline_Tok{kind = .Sub_Spans, sub_start = sub_start, sub_count = 1})
+				i = end_pos
+				continue
+			}
+			md_push_inline_text_tok(&toks, "<")
+			i += 1
+			continue
+		}
+
+		// 8. Bare URL autolink (`https://...`, `http://...`, `www....`)
+		if !in_link && (b == 'h' || b == 'H' || b == 'w' || b == 'W') {
+			if disp, safe_url, end_pos, ok_u := md_try_bare_autolink(src, i); ok_u {
+				lid := next_link_id^
+				next_link_id^ += 1
+				sub_start := len(sub_pool)
+				append(&sub_pool, Md_Span{text = disp, link_url = safe_url, link_id = lid})
+				append(&toks, Md_Inline_Tok{kind = .Sub_Spans, sub_start = sub_start, sub_count = 1})
+				i = end_pos
+				continue
+			}
+		}
+
+		// 9. Emphasis / Strong / Strikethrough delimiters (`*`, `_`, `~~`)
+		if b == '*' || b == '_' || b == '~' {
+			run := 0
+			for i + run < len(src) && src[i + run] == b do run += 1
+			if b == '~' && run != 2 {
+				// Strict GFM strikethrough (matches `strikethrough.js`): only exact `~~`.
+				md_push_inline_text_tok(&toks, src[i:i + run])
+				i += run
+				continue
+			}
+			before_r := md_prev_rune(src, i)
+			after_r := md_next_rune(src, i + run)
+			before_ws := before_r == 0 || md_is_whitespace(before_r)
+			after_ws := after_r == 0 || md_is_whitespace(after_r)
+
+			can_open := false
+			can_close := false
+			if b == '~' {
+				can_open = !after_ws && after_r != '~'
+				can_close = !before_ws && before_r != '~'
+			} else {
+				before_cjk_p := md_is_cjk_punct(before_r)
+				after_cjk_p := md_is_cjk_punct(after_r)
+				before_p := before_cjk_p || md_is_ascii_punct(before_r)
+				after_p := after_cjk_p || md_is_ascii_punct(after_r)
+				left_flank := !after_ws && (!after_p || before_ws || before_p || after_cjk_p)
+				right_flank := !before_ws && (!before_p || after_ws || after_p || before_cjk_p)
+				if b == '*' {
+					can_open = left_flank
+					can_close = right_flank
+				} else {
+					// CommonMark `_`: intraword `snake_case_name` neither opens nor closes.
+					can_open = left_flank && (!right_flank || before_p)
+					can_close = right_flank && (!left_flank || after_p)
+				}
+			}
+
+			if can_open || can_close {
+				append(&delim_indices, len(toks))
+				append(&toks, Md_Inline_Tok{
+					kind       = .Delim,
+					text       = src[i:i + run],
+					delim_ch   = b,
+					delim_orig = run,
+					delim_rem  = run,
+					can_open   = can_open,
+					can_close  = can_close,
+				})
+			} else {
+				md_push_inline_text_tok(&toks, src[i:i + run])
+			}
+			i += run
+			continue
+		}
+
+		// 10. Plain text run (UTF-8 rune-safe, stops at special bytes)
+		text_start := i
+		_, first_rlen := utf8.decode_rune_in_string(src[i:])
+		i += max(first_rlen, 1)
+		for i < len(src) {
+			nb := src[i]
+			if nb == '\n' || nb == '\\' || nb == '&' || nb == '`' || nb == '!' || nb == '[' || nb == '<' || nb == '*' || nb == '_' || nb == '~' {
+				break
+			}
+			if !in_link && (nb == 'h' || nb == 'H' || nb == 'w' || nb == 'W') {
+				if md_has_prefix_ci(src[i:], "http://") || md_has_prefix_ci(src[i:], "https://") || md_has_prefix_ci(src[i:], "www.") {
+					break
+				}
+			}
+			if nb < 0x80 {
+				i += 1
+			} else {
+				_, rlen := utf8.decode_rune_in_string(src[i:])
+				i += max(rlen, 1)
+			}
+		}
+		md_push_inline_text_tok(&toks, src[text_start:i])
+	}
+
+	// CommonMark O(N) delimiter matching pass (`openers_bottom` prevents quadratic scans)
+	if len(delim_indices) > 0 {
+		// Indexed by [ch_slot: 0='*', 1='_', 2='~'][closer_orig % 3][closer_can_open ? 1 : 0]
+		openers_bottom: [3][3][2]int
+		for c in 0 ..< 3 {
+			for m in 0 ..< 3 {
+				openers_bottom[c][m][0] = -1
+				openers_bottom[c][m][1] = -1
+			}
+		}
+
+		delim_ch_slot :: #force_inline proc(ch: u8) -> int {
+			if ch == '*' do return 0
+			if ch == '_' do return 1
+			return 2
+		}
+
+		ci := 0
+		for ci < len(delim_indices) {
+			c_tok_idx := delim_indices[ci]
+			closer := &toks[c_tok_idx]
+			if !closer.can_close || closer.delim_rem == 0 {
+				ci += 1
+				continue
+			}
+
+			slot := delim_ch_slot(closer.delim_ch)
+			mod3 := closer.delim_orig % 3
+			co := closer.can_open ? 1 : 0
+			bottom := openers_bottom[slot][mod3][co]
+
+			// Search backwards for matching opener
+			oi := ci - 1
+			matched := false
+			for oi > bottom {
+				o_tok_idx := delim_indices[oi]
+				opener := &toks[o_tok_idx]
+				if opener.can_open && opener.delim_rem > 0 && opener.delim_ch == closer.delim_ch {
+					// CommonMark rule 9/10 for `*` and `_`
+					odd_match := false
+					if closer.delim_ch != '~' && (opener.can_close || closer.can_open) {
+						if (opener.delim_orig + closer.delim_orig) % 3 == 0 && (opener.delim_orig % 3 != 0 || closer.delim_orig % 3 != 0) {
+							odd_match = true
+						}
+					}
+					if !odd_match {
+						matched = true
+						break
+					}
+				}
+				oi -= 1
+			}
+
+			if !matched {
+				openers_bottom[slot][mod3][co] = ci - 1
+				if !closer.can_open {
+					closer.can_close = false
+				}
+				ci += 1
+				continue
+			}
+
+			o_tok_idx := delim_indices[oi]
+			opener := &toks[o_tok_idx]
+			use_delims := 1
+			if closer.delim_ch == '~' {
+				use_delims = 2
+			} else if opener.delim_rem >= 2 && closer.delim_rem >= 2 {
+				use_delims = 2
+			}
+
+			opener.delim_rem -= use_delims
+			closer.delim_rem -= use_delims
+
+			// Apply style to all tokens strictly between opener and closer
+			for t_idx := o_tok_idx + 1; t_idx < c_tok_idx; t_idx += 1 {
+				tk := &toks[t_idx]
+				if closer.delim_ch == '~' {
+					tk.strike = true
+				} else if use_delims == 2 {
+					tk.bold = true
+				} else {
+					tk.italic = true
+				}
+			}
+
+			// Neutralize any unmatched delimiters strictly between opener and closer
+			for mid := oi + 1; mid < ci; mid += 1 {
+				m_tok := &toks[delim_indices[mid]]
+				m_tok.can_open = false
+				m_tok.can_close = false
+			}
+
+			// Keep `ci` on the same closer if it still has remaining delimiters (e.g. `***`)
+			if closer.delim_rem == 0 {
+				ci += 1
+			}
+		}
+	}
+
+	// Emit flattened & coalesced `Md_Span`s
+	emit_span :: proc(out: ^[dynamic]Md_Span, sp: Md_Span, allocator: runtime.Allocator) {
+		if !sp.is_break && len(sp.text) == 0 do return
+		if !sp.is_break && !sp.code && len(out^) > 0 {
+			prev := &out^[len(out^) - 1]
+			if !prev.is_break && !prev.code &&
+			   prev.bold == sp.bold &&
+			   prev.italic == sp.italic &&
+			   prev.strike == sp.strike &&
+			   prev.link_id == sp.link_id &&
+			   prev.link_url == sp.link_url {
+				joined := strings.concatenate({prev.text, sp.text}, allocator)
+				delete(prev.text)
+				prev.text = joined
+				return
+			}
+		}
+		append(out, Md_Span{
+			text     = len(sp.text) > 0 ? strings.clone(sp.text, allocator) : "",
+			bold     = sp.bold,
+			italic   = sp.italic,
+			strike   = sp.strike,
+			code     = sp.code,
+			is_break = sp.is_break,
+			link_url = len(sp.link_url) > 0 ? strings.clone(sp.link_url, allocator) : "",
+			link_id  = sp.link_id,
+		})
+	}
+
+	for tk in toks {
+		switch tk.kind {
+		case .Text:
+			emit_span(out, Md_Span{text = tk.text, bold = tk.bold, italic = tk.italic, strike = tk.strike}, allocator)
+		case .Code:
+			emit_span(out, Md_Span{text = tk.text, bold = tk.bold, italic = tk.italic, strike = tk.strike, code = true}, allocator)
+		case .Break:
+			emit_span(out, Md_Span{is_break = true}, allocator)
+		case .Delim:
+			if tk.delim_rem > 0 {
+				emit_span(out, Md_Span{text = tk.text[:tk.delim_rem], bold = tk.bold, italic = tk.italic, strike = tk.strike}, allocator)
+			}
+		case .Sub_Spans:
+			for k := 0; k < tk.sub_count; k += 1 {
+				sp := sub_pool[tk.sub_start + k]
+				sp.bold = sp.bold || tk.bold
+				sp.italic = sp.italic || tk.italic
+				sp.strike = sp.strike || tk.strike
+				emit_span(out, sp, allocator)
+			}
+		}
+	}
+}
+
+// ============================================================================
+// B2 Streaming Open-End Repair (matches upstream `repair.js`)
+// ============================================================================
+
+@(private)
+Md_Opener :: struct {
+	ch:       u8, // '*', '_', '~', '`'
+	count:    int,
+	pos:      int,
+	opening:  int,
+}
+
+@(private)
+md_line_start_at :: proc(s: string, idx: int) -> int {
+	if idx <= 0 do return 0
+	clamped := min(idx, len(s))
+	nl := strings.last_index_byte(s[:clamped], '\n')
+	return nl < 0 ? 0 : nl + 1
+}
+
+// Strips leading container markers (`>`, `- `, `* `, `+ `, `1. `) from a line for fence/marker checks.
+@(private)
+md_strip_container_markers :: proc(line: string) -> (rest: string, had_quote: bool) {
+	i := 0
+	for i < len(line) {
+		if line[i] == ' ' || line[i] == '\t' {
+			i += 1
+		} else if line[i] == '>' {
+			had_quote = true
+			i += 1
+		} else {
+			break
+		}
+	}
+	if i < len(line) {
+		ch := line[i]
+		if (ch == '-' || ch == '*' || ch == '+') && i + 1 < len(line) && (line[i + 1] == ' ' || line[i + 1] == '\t') {
+			i += 2
+			for i < len(line) && (line[i] == ' ' || line[i] == '\t') do i += 1
+		} else if md_is_ascii_digit(ch) {
+			j := i
+			digits := 0
+			for j < len(line) && md_is_ascii_digit(line[j]) && digits < 9 {
+				j += 1
+				digits += 1
+			}
+			if j < len(line) && (line[j] == '.' || line[j] == ')') && j + 1 < len(line) && (line[j + 1] == ' ' || line[j + 1] == '\t') {
+				i = j + 2
+				for i < len(line) && (line[i] == ' ' || line[i] == '\t') do i += 1
+			}
+		}
+	}
+	return line[i:], had_quote
+}
+
+// Checks if a line consists ONLY of block markers (`- `, `> `, `## `, `1. `, `- [ ]`, `--`, etc.).
+@(private)
+md_is_markers_only_line :: proc(line: string) -> bool {
+	if len(line) == 0 do return false
+	// Pure thematic break being typed: `--`, `**`, `__`, `- -`
+	{
+		idx := 0
+		for idx < len(line) && (line[idx] == ' ' || line[idx] == '\t') do idx += 1
+		if idx < len(line) && (line[idx] == '-' || line[idx] == '*' || line[idx] == '_') {
+			ch := line[idx]
+			all_same := true
+			for k := idx; k < len(line); k += 1 {
+				if line[k] != ch && line[k] != ' ' && line[k] != '\t' {
+					all_same = false
+					break
+				}
+			}
+			if all_same do return true
+		}
+	}
+
+	i := 0
+	matched_any := false
+	for i < len(line) {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') do i += 1
+		if i >= len(line) do break
+
+		ch := line[i]
+		if ch == '>' {
+			matched_any = true
+			i += 1
+			continue
+		}
+		if ch == '-' || ch == '*' || ch == '+' {
+			if i + 1 == len(line) || line[i + 1] == ' ' || line[i + 1] == '\t' {
+				matched_any = true
+				i += 1
+				continue
+			}
+			return false
+		}
+		if ch == '#' {
+			j := i
+			for j < len(line) && line[j] == '#' && (j - i) < 6 do j += 1
+			if j == len(line) || line[j] == ' ' || line[j] == '\t' {
+				matched_any = true
+				i = j
+				continue
+			}
+			return false
+		}
+		if md_is_ascii_digit(ch) {
+			j := i
+			digits := 0
+			for j < len(line) && md_is_ascii_digit(line[j]) && digits < 9 {
+				j += 1
+				digits += 1
+			}
+			if j < len(line) && (line[j] == '.' || line[j] == ')') && (j + 1 == len(line) || line[j + 1] == ' ' || line[j + 1] == '\t') {
+				matched_any = true
+				i = j + 1
+				continue
+			}
+			return false
+		}
+		// Task marker being typed: `[`, `[ `, `[x`, `[ ]`, `[x]`
+		if ch == '[' {
+			j := i + 1
+			if j < len(line) && (line[j] == ' ' || line[j] == 'x' || line[j] == 'X') do j += 1
+			if j < len(line) && line[j] == ']' do j += 1
+			if j == len(line) || line[j] == ' ' || line[j] == '\t' {
+				matched_any = true
+				i = j
+				continue
+			}
+			return false
+		}
+		return false
+	}
+	return matched_any
+}
+
+// Finds the last top-level block start & open fence state in `src`.
+@(private)
+md_repair_find_last_block :: proc(src: string) -> (
+	block_start: int,
+	has_open_fence: bool,
+	fence_line_start: int,
+	fence_char: u8,
+	fence_len: int,
+	fence_quoted: bool,
+	blank_after: bool,
+) {
+	lines := md_split_lines(src, context.temp_allocator)
+	if len(lines) == 0 do return 0, false, 0, 0, 0, false, false
+
+	// Walk lines tracking open fences (even inside quotes/lists) and last blank-separated block start.
+	in_fence := false
+	f_line := 0
+	f_ch: u8 = 0
+	f_len := 0
+	f_quoted := false
+
+	cur_block_start := 0
+	in_block := false
+	ended_with_blank := false
+
+	for ln in lines {
+		lstr := src[ln.start:ln.end]
+		if !in_fence {
+			if md_is_blank_line(lstr) {
+				if in_block {
+					ended_with_blank = true
+				}
+				continue
+			}
+			if !in_block || ended_with_blank {
+				cur_block_start = ln.start
+				in_block = true
+				ended_with_blank = false
+			}
+			content, quoted := md_strip_container_markers(lstr)
+			if fc, fl, _, _, ok_f := md_parse_fence_open(content); ok_f {
+				in_fence = true
+				f_line = ln.start
+				f_ch = fc
+				f_len = fl
+				f_quoted = quoted
+			}
+		} else {
+			content, _ := md_strip_container_markers(lstr)
+			if md_is_fence_close(content, f_ch, f_len) {
+				in_fence = false
+			}
+		}
+	}
+
+	if !in_block {
+		return 0, false, 0, 0, 0, false, true
+	}
+	return cur_block_start, in_fence, f_line, f_ch, f_len, f_quoted, ended_with_blank
+}
+
+@(private)
+md_repair_partial_closing_fence :: proc(line: string, fence_char: u8) -> bool {
+	content, _ := md_strip_container_markers(line)
+	if len(content) == 0 || content[0] != fence_char do return false
+	i := 0
+	for i < len(content) && content[i] == fence_char do i += 1
+	for i < len(content) && (content[i] == ' ' || content[i] == '\t') do i += 1
+	return i == len(content)
+}
+
+@(private)
+md_repair_emphasis_start :: proc(src: string, start, end: int) -> int {
+	// Start of the last list item within [start, end), or `start`.
+	last := start
+	pos := start
+	for pos < end {
+		nl := strings.index_byte(src[pos:end], '\n')
+		lend := nl < 0 ? end : pos + nl
+		lstr := src[pos:lend]
+		// Strip leading spaces/tabs/`>`
+		i := 0
+		for i < len(lstr) && (lstr[i] == ' ' || lstr[i] == '\t' || lstr[i] == '>') do i += 1
+		if i < len(lstr) {
+			ch := lstr[i]
+			if (ch == '-' || ch == '*' || ch == '+') && i + 1 < len(lstr) && (lstr[i + 1] == ' ' || lstr[i + 1] == '\t') {
+				last = pos
+			} else if md_is_ascii_digit(ch) {
+				j := i
+				digits := 0
+				for j < len(lstr) && md_is_ascii_digit(lstr[j]) && digits < 9 {
+					j += 1
+					digits += 1
+				}
+				if j < len(lstr) && (lstr[j] == '.' || lstr[j] == ')') && j + 1 < len(lstr) && (lstr[j + 1] == ' ' || lstr[j + 1] == '\t') {
+					last = pos
+				}
+			}
+		}
+		if nl < 0 do break
+		pos = lend + 1
+	}
+	return last
+}
+
+@(private)
+md_repair_destination_close :: proc(src: string, from, end: int) -> int {
+	depth := 0
+	for i := from; i < end; i += 1 {
+		b := src[i]
+		if b == '\\' {
+			i += 1
+		} else if b == '\n' {
+			return -1
+		} else if b == '(' {
+			depth += 1
+		} else if b == ')' {
+			if depth == 0 do return i
+			depth -= 1
+		}
+	}
+	return -1
+}
+
+@(private)
+md_repair_held_bracket :: proc(src: string, brackets: []int, end: int) -> int {
+	for pos in brackets {
+		if end - pos <= MD_MAX_HELD_LINK_TEXT && strings.index_byte(src[pos:end], '\n') < 0 {
+			return pos
+		}
+	}
+	return -1
+}
+
+@(private)
+md_repair_backslashes_before :: proc(src: string, end: int) -> int {
+	s := end
+	for s > 0 && src[s - 1] == '\\' do s -= 1
+	return end - s
+}
+
+@(private)
+md_repair_delimiter :: proc(src: string, idx, length, text_end: int, openers: ^[dynamic]Md_Opener) {
+	marker := src[idx]
+	before_r := idx > 0 ? md_prev_rune(src, idx) : rune(' ')
+	after_r := idx + length < text_end ? md_next_rune(src, idx + length) : rune(0)
+
+	can_close := !md_is_whitespace(before_r) && (marker != '_' || !md_is_letter_or_digit(after_r))
+	if can_close && len(openers^) > 0 && openers^[len(openers^) - 1].ch == marker {
+		rest := length
+		for rest > 0 && len(openers^) > 0 && openers^[len(openers^) - 1].ch == marker {
+			top := &openers^[len(openers^) - 1]
+			closed := min(top.count, rest)
+			top.count -= closed
+			rest -= closed
+			if top.count == 0 {
+				pop(openers)
+			}
+		}
+		return
+	}
+
+	at_end := after_r == 0
+	intraword := md_is_letter_or_digit(before_r) && md_is_letter_or_digit(after_r)
+	can_open := !md_is_whitespace(after_r) &&
+	            !(marker == '_' && md_is_letter_or_digit(before_r)) &&
+	            !(marker == '*' && intraword) &&
+	            (at_end || (length <= 3 && (marker != '~' || length == 2)))
+	if can_open {
+		append(openers, Md_Opener{ch = marker, count = length, pos = idx, opening = length})
+	}
+}
+
+@(private)
+md_repair_once :: proc(src: string, allocator := context.temp_allocator) -> (text: string, held_start: int) {
+	if len(src) == 0 do return "", 0
+
+	block_start, has_open_fence, fence_line, fence_ch, _, fence_quoted, blank_after := md_repair_find_last_block(src)
+	if blank_after && !has_open_fence {
+		return src, len(src)
+	}
+
+	cut := len(src)
+	has_code := false
+	code_opener: Md_Opener
+	openers := make([dynamic]Md_Opener, 0, 8, context.temp_allocator)
+
+	if has_open_fence {
+		// Check if opening fence line has no `\n` yet
+		nl_rel := strings.index_byte(src[fence_line:], '\n')
+		if nl_rel < 0 {
+			cut = fence_line
+		} else {
+			code_start := fence_line + nl_rel + 1
+			last_ls := md_line_start_at(src, len(src))
+			code_end := len(src)
+			if last_ls >= code_start && md_repair_partial_closing_fence(src[last_ls:], fence_ch) {
+				code_end = last_ls
+			}
+			// If code so far is empty/blank, hold the entire opening fence line so an empty code block doesn't flash.
+			code_body := src[code_start:code_end]
+			all_blank := true
+			for k := 0; k < len(code_body); k += 1 {
+				b := code_body[k]
+				if b == ' ' || b == '\t' || b == '\n' || b == '\r' || (fence_quoted && b == '>') {
+					continue
+				}
+				all_blank = false
+				break
+			}
+			if all_blank {
+				cut = fence_line
+			} else {
+				cut = code_end
+			}
+		}
+	} else {
+		// Check setext heading underline being typed on the last line
+		last_ls := md_line_start_at(src, cut)
+		if last_ls > block_start && md_setext_underline_level(src[last_ls:cut]) > 0 {
+			prev_ls := md_line_start_at(src, last_ls - 1)
+			if !md_is_blank_line(src[prev_ls:last_ls - 1]) {
+				cut = last_ls
+			}
+		}
+
+		// Check if the block is an indented code block (4+ cols on its first line)
+		first_nl := strings.index_byte(src[block_start:cut], '\n')
+		first_line := first_nl < 0 ? src[block_start:cut] : src[block_start:block_start + first_nl]
+		first_col, _ := md_line_indent(first_line)
+
+		if first_col < 4 {
+			// Scan inline constructs in [block_start, cut)
+			emphasis_from := md_repair_emphasis_start(src, block_start, cut)
+			text_end := block_start + len(strings.trim_right(src[block_start:cut], " \t\n\r"))
+			brackets := make([dynamic]int, 0, 8, context.temp_allocator)
+			no_backtick_len: [64]bool
+			plain_from := block_start
+			hold_at := -1
+
+			i := block_start
+			for i < cut {
+				b := src[i]
+				if b == '\\' {
+					i = min(i + 2, cut)
+					continue
+				}
+				if b == '`' {
+					run := 0
+					for i + run < cut && src[i + run] == '`' do run += 1
+					found := -1
+					if run >= 64 || !no_backtick_len[run] {
+						j := i + run
+						for j < cut {
+							if src[j] == '`' {
+								crun := 0
+								for j + crun < cut && src[j + crun] == '`' do crun += 1
+								if crun == run {
+									found = j
+									break
+								}
+								j += crun
+								continue
+							}
+							j += 1
+						}
+						if found < 0 && run < 64 do no_backtick_len[run] = true
+					}
+					if found < 0 {
+						hb := md_repair_held_bracket(src, brackets[:], cut)
+						if hb >= 0 {
+							hold_at = hb
+						} else {
+							has_code = true
+							code_opener = Md_Opener{ch = '`', count = run, pos = i, opening = run}
+						}
+						break
+					}
+					i = found + run
+					plain_from = i
+					continue
+				}
+				if b == '[' {
+					pos := (i > block_start && src[i - 1] == '!') ? i - 1 : i
+					append(&brackets, pos)
+					i += 1
+					continue
+				}
+				if b == ']' {
+					if len(brackets) > 0 {
+						opening := pop(&brackets)
+						if i + 1 < cut && src[i + 1] == '(' {
+							dest_close := md_repair_destination_close(src, i + 2, cut)
+							if dest_close < 0 {
+								hold_at = opening
+								break
+							}
+							i = dest_close + 1
+							plain_from = i
+							continue
+						}
+						// `[text]` right at the end may become `[text](...)`
+						if i + 1 == cut {
+							hold_at = opening
+							break
+						}
+					}
+					i += 1
+					continue
+				}
+				if b == '<' {
+					// If `<https://...` is unclosed on the last line, hold from `<`
+					if md_has_prefix_ci(src[i + 1:cut], "http://") || md_has_prefix_ci(src[i + 1:cut], "https://") || md_has_prefix_ci(src[i + 1:cut], "mailto:") {
+						gt := strings.index_byte(src[i + 1:cut], '>')
+						nl := strings.index_byte(src[i + 1:cut], '\n')
+						if gt < 0 || (nl >= 0 && nl < gt) {
+							hold_at = i
+							break
+						}
+						i = i + 1 + gt + 1
+						plain_from = i
+						continue
+					}
+					i += 1
+					continue
+				}
+				// Skip completed bare URLs so `_` inside URLs doesn't open emphasis
+				if (b == 'h' || b == 'H' || b == 'w' || b == 'W') &&
+				   (md_has_prefix_ci(src[i:cut], "http://") || md_has_prefix_ci(src[i:cut], "https://") || md_has_prefix_ci(src[i:cut], "www.")) {
+					prev_r := i > 0 ? md_prev_rune(src, i) : rune(0)
+					if !md_is_letter_or_digit(prev_r) {
+						j := i
+						for j < cut {
+							r, rlen := utf8.decode_rune_in_string(src[j:cut])
+							if rlen <= 0 || r <= 0x20 || r == '<' || r == '`' || md_is_whitespace(r) || md_is_cjk_punct(r) {
+								break
+							}
+							j += rlen
+						}
+						// Back off trailing emphasis/sentence punctuation so `https://x.com**` still sees `**`
+						for j > i && (src[j - 1] == '*' || src[j - 1] == '_' || src[j - 1] == '~') {
+							j -= 1
+						}
+						i = j
+						continue
+					}
+				}
+				if b == '*' || b == '_' || b == '~' {
+					run := 0
+					for i + run < cut && src[i + run] == b do run += 1
+					if i >= emphasis_from {
+						md_repair_delimiter(src, i, run, text_end, &openers)
+					}
+					i += run
+					continue
+				}
+				if b < 0x80 {
+					i += 1
+				} else {
+					_, rlen := utf8.decode_rune_in_string(src[i:cut])
+					i += max(rlen, 1)
+				}
+			}
+
+			if hold_at < 0 && !has_code {
+				hold_at = md_repair_held_bracket(src, brackets[:], cut)
+			}
+			if hold_at >= 0 {
+				cut = hold_at
+			}
+			if has_code {
+				// Trim partial closing backticks being typed at the end of an open code span
+				content_start := code_opener.pos + code_opener.opening
+				content := strings.trim_right(src[content_start:cut], " \t\n\r")
+				trailing_bt := 0
+				for trailing_bt < len(content) && content[len(content) - 1 - trailing_bt] == '`' {
+					trailing_bt += 1
+				}
+				if trailing_bt > 0 {
+					cut = content_start + len(content) - trailing_bt
+				}
+			}
+
+			// Filter out openers past `cut`
+			kept_openers := 0
+			for op in openers {
+				if op.pos < cut {
+					openers[kept_openers] = op
+					kept_openers += 1
+				}
+			}
+			resize(&openers, kept_openers)
+
+			// Trailing single backslash escaping what hasn't arrived yet
+			if !has_code && cut > max(block_start, plain_from) {
+				if md_repair_backslashes_before(src, cut) % 2 == 1 {
+					cut -= 1
+				}
+			}
+		}
+	}
+
+	// Merge code opener with emphasis openers; hold any opener with nothing non-space after it
+	if has_code {
+		append(&openers, code_opener)
+	}
+	for len(openers) > 0 {
+		top := openers[len(openers) - 1]
+		if top.pos >= cut || len(strings.trim_space(src[top.pos + top.opening:cut])) == 0 {
+			cut = min(cut, top.pos)
+			pop(&openers)
+		} else {
+			break
+		}
+	}
+
+	// Hold a last line containing ONLY block markers (`- `, `> `, `## `, `1. `, `- [ ]`, `--`)
+	last_ls := md_line_start_at(src, cut)
+	if last_ls >= block_start && cut > last_ls && md_is_markers_only_line(src[last_ls:cut]) {
+		cut = last_ls
+	}
+
+	// Don't let an odd trailing backslash escape the inserted closing markers
+	closing_n := len(openers)
+	end := cut
+	body := len(strings.trim_right(src[:end], " \t\n\r"))
+	for {
+		for closing_n > 0 && openers[closing_n - 1].pos >= end {
+			closing_n -= 1
+		}
+		if closing_n == 0 do break
+		first := openers[closing_n - 1]
+		if first.ch == '`' || md_repair_backslashes_before(src, body) % 2 == 0 {
+			break
+		}
+		end = body - 1
+		body = len(strings.trim_right(src[:end], " \t\n\r"))
+	}
+
+	if closing_n == 0 {
+		return src[:end], end
+	}
+
+	out_b: strings.Builder
+	strings.builder_init(&out_b, 0, end + 16, allocator)
+	strings.write_string(&out_b, src[:body])
+	for k := closing_n - 1; k >= 0; k -= 1 {
+		op := openers[k]
+		for _ in 0 ..< op.count {
+			strings.write_byte(&out_b, op.ch)
+		}
+	}
+	strings.write_string(&out_b, src[body:end])
+	return strings.to_string(out_b), end
+}
+
+// Repairs the open tail of a streaming Markdown message so half-typed syntax never flashes:
+// - Closes unclosed bold/italic/strikethrough/inline code before trailing spaces;
+// - Holds back half-typed links `[text](…`, markers-only lines (`- `, `> `, `## `),
+//   opening fences with no code yet, partial closing fences, and potential setext underlines (`-`, `=`).
+md_repair_open_end :: proc(source: string, allocator := context.allocator) -> Md_Repaired_End {
+	if len(source) == 0 {
+		return Md_Repaired_End{}
+	}
+	norm := md_normalize_line_breaks(source, context.temp_allocator)
+
+	kept := norm
+	repaired_txt, held_at := md_repair_once(kept, context.temp_allocator)
+	for pass := 1; pass < MD_REPAIR_MAX_PASSES && held_at < len(kept); pass += 1 {
+		kept = kept[:held_at]
+		repaired_txt, held_at = md_repair_once(kept, context.temp_allocator)
+	}
+
+	return Md_Repaired_End{
+		text = strings.clone(repaired_txt, allocator),
+		held = held_at < len(norm) ? strings.clone(norm[held_at:], allocator) : "",
+	}
+}
+
+// ============================================================================
+// B3/B4/B5/B6: Cached Layout, Incremental Reuse, Virtualization & Rendering
+// ============================================================================
+
+MD_BODY_FONT_SIZE      :: f32(12.0)
+MD_BODY_LINE_HEIGHT    :: f32(20.0)
+MD_H1_FONT_SIZE        :: f32(18.0)
+MD_H2_FONT_SIZE        :: f32(16.0)
+MD_H3_FONT_SIZE        :: f32(13.5)
+MD_HEADING_LINE_MULT   :: f32(1.3)
+MD_INLINE_CODE_SIZE    :: f32(10.5)
+MD_INLINE_CODE_PAD_X   :: f32(5.0)
+MD_INLINE_CODE_PAD_Y   :: f32(1.0)
+MD_INLINE_CODE_RADIUS  :: f32(4.0)
+MD_CODE_FONT_SIZE      :: f32(11.0)
+MD_CODE_LINE_HEIGHT    :: f32(18.0)
+MD_CODE_HEADER_HEIGHT  :: f32(28.0)
+MD_CODE_PAD_X          :: f32(12.0)
+MD_CODE_PAD_Y          :: f32(8.0)
+MD_CODE_RADIUS         :: f32(6.0)
+MD_LIST_INDENT         :: f32(18.0)
+MD_LIST_MARKER_GAP     :: f32(8.0)
+MD_LIST_ITEM_GAP       :: f32(6.0)
+MD_QUOTE_BAR_W         :: f32(2.0)
+MD_QUOTE_INDENT        :: f32(10.0)
+MD_PARA_GAP            :: f32(8.0)
+MD_HEADING_TOP_GAP     :: f32(14.0)
+MD_HEADING_BOT_GAP     :: f32(6.0)
+MD_HR_GAP              :: f32(10.0)
+MD_TASK_BOX_SIZE       :: f32(13.0)
+MD_OVERSCAN_DP         :: f32(140.0)
+
+Md_Stats :: struct {
+	parse_blocks: u64,
+	wrap_blocks:  u64,
+	plain_wraps:  u64,
+}
+
+Md_Layout_Run :: struct {
+	x0:          f32,
+	x1:          f32,
+	text_x:      f32,
+	text_y:      f32,
+	font_size:   f32,
+	text_start:  u32, // byte range inside `Md_Cached_Block.plain_text` (reused by S5-D selection)
+	text_end:    u32,
+	bold:        bool,
+	italic:      bool,
+	strike:      bool,
+	is_mono:     bool,
+	has_code_bg: bool,
+	is_muted:    bool,
+	is_heading:  bool,
+	link_id:     u32, // 0 if not a link
+	link_idx:    i32, // index into `Md_Cached_Block.links`, or -1
+}
+
+Md_Layout_Line :: struct {
+	y0:         f32, // relative to top-level block y0
+	y1:         f32,
+	text_y:     f32,
+	font_size:  f32,
+	text_start: u32, // byte range inside `Md_Cached_Block.plain_text` (reused by S5-D selection)
+	text_end:   u32,
+	run_start:  u32,
+	run_count:  u32,
+}
+
+Md_Decoration_Kind :: enum u8 {
+	Quote_Bar = 0,
+	Thematic_Rule,
+	List_Bullet,
+	List_Number,
+	Task_Checkbox,
+}
+
+Md_Decoration :: struct {
+	kind:      Md_Decoration_Kind,
+	x0:        f32,
+	y0:        f32,
+	x1:        f32,
+	y1:        f32,
+	font_size: f32,
+	checked:   bool,
+	text:      string, // owned for .List_Number
+}
+
+Md_Layout_Code_Box :: struct {
+	x0:          f32,
+	y0:          f32,
+	x1:          f32,
+	y1:          f32,
+	header_y1:   f32,
+	language:    string, // owned copy
+	code:        string, // owned raw code (without fences) for B5 Copy
+}
+
+Md_Layout_Link :: struct {
+	link_id:   u32,
+	url:       string, // owned normalized safe href
+	label:     string, // owned display text for A11y `.Button`
+	seg_start: u32,
+	seg_count: u32,
+}
+
+Md_Link_Seg :: struct {
+	link_idx:    u32,
+	x0:          f32,
+	y0:          f32,
+	x1:          f32,
+	y1:          f32,
+	underline_y: f32,
+}
+
+Md_Cached_Block :: struct {
+	raw_source:  string,
+	settled:     bool,
+	ast:         Md_Block,
+
+	laid_out:    bool,
+	layout_w:    f32,
+	layout_dpi:  f32,
+	height:      f32,
+	y0:          f32, // relative to entry body top
+	y1:          f32,
+
+	plain_text:  string,
+	lines:       [dynamic]Md_Layout_Line,
+	runs:        [dynamic]Md_Layout_Run,
+	decorations: [dynamic]Md_Decoration,
+	code_blocks: [dynamic]Md_Layout_Code_Box,
+	links:       [dynamic]Md_Layout_Link,
+	link_segs:   [dynamic]Md_Link_Seg,
+}
+
+Md_Entry_Cache :: struct {
+	valid:           bool,
+	content_version: u64,
+	streaming:       bool,
+	avail_w:         f32,
+	dpi_scale:       f32,
+	total_height:    f32,
+	next_link_id:    u32,
+	blocks:          [dynamic]Md_Cached_Block,
+}
+
+Md_Pressed_Link :: struct {
+	active:    bool,
+	entry_key: string,
+	block_idx: int,
+	link_id:   u32,
+	url:       string,
+}
+
+Md_Body_Frame_Data :: struct {
+	sh:                ^Shell,
+	cache:             ^Md_Entry_Cache,
+	entry_key:         string, // frame-arena string
+	source_text:       string, // points into live `store.transcript_entries[idx].text`
+	content_version:   u64,
+	streaming:         bool,
+	body_box:          ^UI_Box,
+	hovered_block_idx: int,
+	hovered_link_id:   u32,
+}
+
+// Cached plain-text line wrap for user messages, thinking text, and tool outputs (B3).
+Plain_Wrap_Cache :: struct {
+	valid:           bool,
+	content_version: u64,
+	avail_w:         f32,
+	font:            UI_Font_Spec,
+	dpi_scale:       f32,
+	line_h:          f32,
+	total_height:    f32,
+	lines:           [dynamic]UI_Wrap_Span,
+}
+
+Plain_Wrap_Frame_Data :: struct {
+	sh:              ^Shell,
+	cache:           ^Plain_Wrap_Cache,
+	source_text:     string,
+	content_version: u64,
+	font:            UI_Font_Spec,
+	color:           Color,
+}
+
+md_pressed_link_clear :: proc(pl: ^Md_Pressed_Link) {
+	pl.active = false
+	if len(pl.entry_key) > 0 {
+		delete(pl.entry_key)
+		pl.entry_key = ""
+	}
+	if len(pl.url) > 0 {
+		delete(pl.url)
+		pl.url = ""
+	}
+	pl.block_idx = -1
+	pl.link_id = 0
+}
+
+md_cached_block_clear_layout :: proc(cb: ^Md_Cached_Block) {
+	if len(cb.plain_text) > 0 {
+		delete(cb.plain_text)
+		cb.plain_text = ""
+	}
+	clear(&cb.lines)
+	clear(&cb.runs)
+	for &d in cb.decorations {
+		if len(d.text) > 0 do delete(d.text)
+	}
+	clear(&cb.decorations)
+	for &c in cb.code_blocks {
+		if len(c.language) > 0 do delete(c.language)
+		if len(c.code) > 0 do delete(c.code)
+	}
+	clear(&cb.code_blocks)
+	for &l in cb.links {
+		if len(l.url) > 0 do delete(l.url)
+		if len(l.label) > 0 do delete(l.label)
+	}
+	clear(&cb.links)
+	clear(&cb.link_segs)
+	cb.laid_out = false
+	cb.height = 0
+}
+
+md_cached_block_destroy :: proc(cb: ^Md_Cached_Block) {
+	if len(cb.raw_source) > 0 do delete(cb.raw_source)
+	md_block_destroy(&cb.ast)
+	md_cached_block_clear_layout(cb)
+	delete(cb.lines)
+	delete(cb.runs)
+	delete(cb.decorations)
+	delete(cb.code_blocks)
+	delete(cb.links)
+	delete(cb.link_segs)
+	cb^ = {}
+}
+
+md_entry_cache_destroy :: proc(ec: ^Md_Entry_Cache) {
+	for &cb in ec.blocks {
+		md_cached_block_destroy(&cb)
+	}
+	delete(ec.blocks)
+	ec^ = {}
+}
+
+plain_wrap_cache_destroy :: proc(pc: ^Plain_Wrap_Cache) {
+	delete(pc.lines)
+	pc^ = {}
+}
+
+// ============================================================================
+// Block & Inline Layout Engine (B3 + B4)
+// ============================================================================
+
+@(private)
+md_block_gap :: proc(prev_kind, cur_kind: Md_Block_Kind, in_list_item: bool) -> f32 {
+	if cur_kind == .Heading do return MD_HEADING_TOP_GAP
+	if prev_kind == .Heading do return MD_HEADING_BOT_GAP
+	if prev_kind == .Thematic_Break || cur_kind == .Thematic_Break do return MD_HR_GAP
+	if in_list_item do return MD_LIST_ITEM_GAP
+	return MD_PARA_GAP
+}
+
+@(private)
+Md_Layout_Builder :: struct {
+	ctx:          ^UI_Context,
+	cb:           ^Md_Cached_Block,
+	plain_b:      strings.Builder,
+	link_map:     map[u32]int, // link_id -> index in `cb.links`
+	link_labels:  [dynamic]strings.Builder,
+	total_w:      f32,
+	// Per-block rune width caches (temp allocated)
+	rc_body:      UI_Rune_Width_Cache,
+	rc_body_b:    UI_Rune_Width_Cache,
+	rc_icode:     UI_Rune_Width_Cache,
+	rc_code:      UI_Rune_Width_Cache,
+	rc_body_init: bool,
+	rc_body_b_in: bool,
+	rc_icode_in:  bool,
+	rc_code_init: bool,
+}
+
+@(private)
+md_lb_measure_rune :: proc(lb: ^Md_Layout_Builder, font: UI_Font_Spec, r: rune, r_str: string) -> f32 {
+	if font.is_mono && abs(font.size_dp - MD_CODE_FONT_SIZE) < 0.05 {
+		if !lb.rc_code_init {
+			ui_rune_width_cache_init(&lb.rc_code, font, context.temp_allocator)
+			lb.rc_code_init = true
+		}
+		return ui_rune_width_cached(lb.ctx, &lb.rc_code, r, r_str)
+	}
+	if font.is_mono && abs(font.size_dp - MD_INLINE_CODE_SIZE) < 0.05 {
+		if !lb.rc_icode_in {
+			ui_rune_width_cache_init(&lb.rc_icode, font, context.temp_allocator)
+			lb.rc_icode_in = true
+		}
+		return ui_rune_width_cached(lb.ctx, &lb.rc_icode, r, r_str)
+	}
+	if !font.is_mono && abs(font.size_dp - MD_BODY_FONT_SIZE) < 0.05 {
+		if font.weight >= 600 {
+			if !lb.rc_body_b_in {
+				ui_rune_width_cache_init(&lb.rc_body_b, font, context.temp_allocator)
+				lb.rc_body_b_in = true
+			}
+			return ui_rune_width_cached(lb.ctx, &lb.rc_body_b, r, r_str)
+		}
+		if !lb.rc_body_init {
+			ui_rune_width_cache_init(&lb.rc_body, font, context.temp_allocator)
+			lb.rc_body_init = true
+		}
+		return ui_rune_width_cached(lb.ctx, &lb.rc_body, r, r_str)
+	}
+	return ui_measure_text(lb.ctx, r_str, font)
+}
+
+@(private)
+md_lb_ensure_link :: proc(lb: ^Md_Layout_Builder, link_id: u32, url: string) -> i32 {
+	if link_id == 0 || len(url) == 0 do return -1
+	if idx, ok := lb.link_map[link_id]; ok {
+		return i32(idx)
+	}
+	idx := len(lb.cb.links)
+	append(&lb.cb.links, Md_Layout_Link{
+		link_id = link_id,
+		url     = strings.clone(url),
+	})
+	lb.link_map[link_id] = idx
+	sb: strings.Builder
+	strings.builder_init(&sb, 0, 32, context.temp_allocator)
+	append(&lb.link_labels, sb)
+	return i32(idx)
+}
+
+// Lays out inline spans into `lb.cb.lines` and `lb.cb.runs` starting at `(x_indent, y_cur)`.
+// Returns the new Y coordinate after the laid-out lines.
+@(private)
+md_lb_layout_inlines :: proc(
+	lb: ^Md_Layout_Builder,
+	spans: []Md_Span,
+	x_indent: f32,
+	y_start: f32,
+	font_size: f32,
+	line_h: f32,
+	base_weight: i32,
+	is_muted: bool,
+	is_heading: bool,
+) -> f32 {
+	avail_w := max(48.0, lb.total_w - x_indent)
+	half_leading := max(0.0, (line_h - font_size) * 0.5)
+	code_size := min(MD_INLINE_CODE_SIZE, font_size * 0.875)
+	if abs(font_size - MD_BODY_FONT_SIZE) < 0.05 {
+		code_size = MD_INLINE_CODE_SIZE
+	}
+
+	Pending_Run :: struct {
+		x0, x1:      f32,
+		text_x:      f32,
+		text_y_off:  f32,
+		font_size:   f32,
+		text_start:  u32,
+		text_end:    u32,
+		bold:        bool,
+		italic:      bool,
+		strike:      bool,
+		is_mono:     bool,
+		has_code_bg: bool,
+		link_id:     u32,
+		link_idx:    i32,
+	}
+
+	line_runs := make([dynamic]Pending_Run, 0, 8, context.temp_allocator)
+	cur_x: f32 = 0.0
+	cur_y := y_start
+	emitted_any_line := false
+
+	flush_line :: proc(
+		lb: ^Md_Layout_Builder,
+		line_runs: ^[dynamic]Pending_Run,
+		cur_y: ^f32,
+		cur_x: ^f32,
+		font_size, line_h, half_leading: f32,
+		is_muted, is_heading: bool,
+		emitted_any: ^bool,
+	) {
+		text_y := cur_y^ + half_leading - 0.25
+		run_start := u32(len(lb.cb.runs))
+		line_t0 := u32(strings.builder_len(lb.plain_b))
+		line_t1 := line_t0
+		if len(line_runs^) > 0 {
+			line_t0 = line_runs^[0].text_start
+			line_t1 = line_runs^[len(line_runs^) - 1].text_end
+		}
+
+		// Track merged link hit segments per link_idx on this line
+		prev_link_idx: i32 = -1
+		prev_seg_idx := -1
+
+		for pr in line_runs^ {
+			ry := text_y + pr.text_y_off
+			append(&lb.cb.runs, Md_Layout_Run{
+				x0          = pr.x0,
+				x1          = pr.x1,
+				text_x      = pr.text_x,
+				text_y      = ry,
+				font_size   = pr.font_size,
+				text_start  = pr.text_start,
+				text_end    = pr.text_end,
+				bold        = pr.bold,
+				italic      = pr.italic,
+				strike      = pr.strike,
+				is_mono     = pr.is_mono,
+				has_code_bg = pr.has_code_bg,
+				is_muted    = is_muted,
+				is_heading  = is_heading,
+				link_id     = pr.link_id,
+				link_idx    = pr.link_idx,
+			})
+			if pr.link_idx >= 0 {
+				if pr.link_idx == prev_link_idx && prev_seg_idx >= 0 {
+					lb.cb.link_segs[prev_seg_idx].x1 = max(lb.cb.link_segs[prev_seg_idx].x1, pr.x1)
+				} else {
+					prev_seg_idx = len(lb.cb.link_segs)
+					prev_link_idx = pr.link_idx
+					append(&lb.cb.link_segs, Md_Link_Seg{
+						link_idx    = u32(pr.link_idx),
+						x0          = pr.x0,
+						y0          = cur_y^,
+						x1          = pr.x1,
+						y1          = cur_y^ + line_h,
+						underline_y = text_y + font_size * 0.96,
+					})
+				}
+			} else {
+				prev_link_idx = -1
+				prev_seg_idx = -1
+			}
+		}
+
+		// Record newline separator in `plain_text` between visual lines for clean S5-D copying
+		if emitted_any^ {
+			// Line range already points to exact slice before any separator
+		}
+
+		append(&lb.cb.lines, Md_Layout_Line{
+			y0         = cur_y^,
+			y1         = cur_y^ + line_h,
+			text_y     = text_y,
+			font_size  = font_size,
+			text_start = line_t0,
+			text_end   = line_t1,
+			run_start  = run_start,
+			run_count  = u32(len(line_runs^)),
+		})
+		clear(line_runs)
+		cur_x^ = 0.0
+		cur_y^ += line_h
+		emitted_any^ = true
+	}
+
+	for sp in spans {
+		if sp.is_break {
+			flush_line(lb, &line_runs, &cur_y, &cur_x, font_size, line_h, half_leading, is_muted, is_heading, &emitted_any_line)
+			strings.write_byte(&lb.plain_b, '\n')
+			continue
+		}
+		if len(sp.text) == 0 do continue
+
+		link_idx := md_lb_ensure_link(lb, sp.link_id, sp.link_url)
+		if link_idx >= 0 {
+			strings.write_string(&lb.link_labels[link_idx], sp.text)
+		}
+
+		if sp.code {
+			code_font := UI_Font_Spec{size_dp = code_size, weight = 400, is_mono = true}
+			code_y_off := (font_size - code_size) * 0.84
+			pad2 := MD_INLINE_CODE_PAD_X * 2.0
+			full_w := ui_measure_text(lb.ctx, sp.text, code_font)
+			if cur_x > 0 && cur_x + full_w + pad2 > avail_w && full_w + pad2 <= avail_w {
+				flush_line(lb, &line_runs, &cur_y, &cur_x, font_size, line_h, half_leading, is_muted, is_heading, &emitted_any_line)
+			}
+			if cur_x + full_w + pad2 <= avail_w {
+				t0 := u32(strings.builder_len(lb.plain_b))
+				strings.write_string(&lb.plain_b, sp.text)
+				t1 := u32(strings.builder_len(lb.plain_b))
+				append(&line_runs, Pending_Run{
+					x0          = x_indent + cur_x,
+					x1          = x_indent + cur_x + full_w + pad2,
+					text_x      = x_indent + cur_x + MD_INLINE_CODE_PAD_X,
+					text_y_off  = code_y_off,
+					font_size   = code_size,
+					text_start  = t0,
+					text_end    = t1,
+					bold        = sp.bold,
+					italic      = sp.italic,
+					strike      = sp.strike,
+					is_mono     = true,
+					has_code_bg = true,
+					link_id     = sp.link_id,
+					link_idx    = link_idx,
+				})
+				cur_x += full_w + pad2
+			} else {
+				// Wrap long inline code across lines; every segment gets its own pill background
+				if cur_x > 0 {
+					flush_line(lb, &line_runs, &cur_y, &cur_x, font_size, line_h, half_leading, is_muted, is_heading, &emitted_any_line)
+				}
+				inner_limit := max(24.0, avail_w - pad2)
+				rc: UI_Rune_Width_Cache
+				ui_rune_width_cache_init(&rc, code_font, context.temp_allocator)
+				wspans := make([dynamic]UI_Wrap_Span, 0, 4, context.temp_allocator)
+				ui_wrap_para_spans(lb.ctx, sp.text, inner_limit, code_font, &rc, &wspans)
+				for ws, wi in wspans {
+					if wi > 0 {
+						flush_line(lb, &line_runs, &cur_y, &cur_x, font_size, line_h, half_leading, is_muted, is_heading, &emitted_any_line)
+					}
+					seg := sp.text[ws.start:ws.end]
+					sw := ui_measure_text(lb.ctx, seg, code_font)
+					t0 := u32(strings.builder_len(lb.plain_b))
+					strings.write_string(&lb.plain_b, seg)
+					t1 := u32(strings.builder_len(lb.plain_b))
+					append(&line_runs, Pending_Run{
+						x0          = x_indent + cur_x,
+						x1          = x_indent + cur_x + sw + pad2,
+						text_x      = x_indent + cur_x + MD_INLINE_CODE_PAD_X,
+						text_y_off  = code_y_off,
+						font_size   = code_size,
+						text_start  = t0,
+						text_end    = t1,
+						bold        = sp.bold,
+						italic      = sp.italic,
+						strike      = sp.strike,
+						is_mono     = true,
+						has_code_bg = true,
+						link_id     = sp.link_id,
+						link_idx    = link_idx,
+					})
+					cur_x += sw + pad2
+				}
+			}
+			continue
+		}
+
+		// Styled text run (bold, italic, strike, link, normal)
+		eff_weight: i32 = sp.bold ? 600 : base_weight
+		run_font := UI_Font_Spec{size_dp = font_size, weight = eff_weight, is_mono = false}
+
+		pos := 0
+		for pos < len(sp.text) {
+			if cur_x == 0 && len(line_runs) == 0 {
+				// Skip leading spaces after a soft wrap (but keep spaces on the very first run if explicit)
+				if emitted_any_line {
+					for pos < len(sp.text) && (sp.text[pos] == ' ' || sp.text[pos] == '\t') {
+						pos += 1
+					}
+					if pos >= len(sp.text) do break
+				}
+			}
+
+			rem_w := max(0.0, avail_w - cur_x)
+			start := pos
+			last_ok := start
+			last_break := start
+			prev_r: rune = 0
+			prev_prev_r: rune = 0
+			accum_w: f32 = 0.0
+			cut := len(sp.text)
+			broke := false
+
+			i := start
+			for i < len(sp.text) {
+				r, rlen := utf8.decode_rune_in_string(sp.text[i:])
+				if rlen <= 0 do rlen = 1
+				next_i := i + rlen
+
+				if i > start {
+					w := accum_w
+					if w > rem_w {
+						exact := ui_measure_text(lb.ctx, sp.text[start:i], run_font)
+						if exact <= rem_w {
+							accum_w = exact
+							w = exact
+						}
+					}
+					if w <= rem_w {
+						last_ok = i
+						if can_break_between(prev_prev_r, prev_r, r) {
+							last_break = i
+						}
+					} else {
+						if last_break > start {
+							cut = last_break
+						} else if cur_x > 0 {
+							// Word didn't fit on the remainder of this line: flush line first and retry at x = 0!
+							flush_line(lb, &line_runs, &cur_y, &cur_x, font_size, line_h, half_leading, is_muted, is_heading, &emitted_any_line)
+							cut = start
+						} else if last_ok > start {
+							cut = last_ok
+						} else {
+							cut = i
+						}
+						broke = true
+						break
+					}
+				}
+
+				accum_w += md_lb_measure_rune(lb, run_font, r, sp.text[i:next_i])
+				prev_prev_r = prev_r
+				prev_r = r
+				i = next_i
+			}
+
+			if broke && cut == start {
+				// Retrying this word on a fresh line
+				continue
+			}
+
+			if !broke {
+				tail_w := accum_w
+				if tail_w > rem_w {
+					tail_w = ui_measure_text(lb.ctx, sp.text[start:], run_font)
+				}
+				if tail_w <= rem_w {
+					cut = len(sp.text)
+				} else if last_break > start {
+					cut = last_break
+					broke = true
+				} else if cur_x > 0 {
+					flush_line(lb, &line_runs, &cur_y, &cur_x, font_size, line_h, half_leading, is_muted, is_heading, &emitted_any_line)
+					continue
+				} else if last_ok > start {
+					cut = last_ok
+					broke = true
+				} else {
+					// Single rune wider than line: force forward progress by 1 rune
+					_, rlen := utf8.decode_rune_in_string(sp.text[start:])
+					cut = min(len(sp.text), start + max(rlen, 1))
+					broke = true
+				}
+			}
+
+			seg_end := cut
+			if broke {
+				for seg_end > start && (sp.text[seg_end - 1] == ' ' || sp.text[seg_end - 1] == '\t') {
+					seg_end -= 1
+				}
+			}
+
+			if seg_end > start {
+				piece := sp.text[start:seg_end]
+				pw := ui_measure_text(lb.ctx, piece, run_font)
+				t0 := u32(strings.builder_len(lb.plain_b))
+				strings.write_string(&lb.plain_b, piece)
+				t1 := u32(strings.builder_len(lb.plain_b))
+				append(&line_runs, Pending_Run{
+					x0         = x_indent + cur_x,
+					x1         = x_indent + cur_x + pw,
+					text_x     = x_indent + cur_x,
+					text_y_off = 0,
+					font_size  = font_size,
+					text_start = t0,
+					text_end   = t1,
+					bold       = sp.bold || (base_weight >= 600),
+					italic     = sp.italic,
+					strike     = sp.strike,
+					link_id    = sp.link_id,
+					link_idx   = link_idx,
+				})
+				cur_x += pw
+			}
+
+			next_pos := cut
+			if broke {
+				flush_line(lb, &line_runs, &cur_y, &cur_x, font_size, line_h, half_leading, is_muted, is_heading, &emitted_any_line)
+				for next_pos < len(sp.text) && (sp.text[next_pos] == ' ' || sp.text[next_pos] == '\t') {
+					next_pos += 1
+				}
+			}
+			if next_pos <= pos {
+				// Defensive forward-progress guarantee
+				_, rlen := utf8.decode_rune_in_string(sp.text[pos:])
+				next_pos = min(len(sp.text), pos + max(rlen, 1))
+			}
+			pos = next_pos
+		}
+	}
+
+	if len(line_runs) > 0 || !emitted_any_line {
+		flush_line(lb, &line_runs, &cur_y, &cur_x, font_size, line_h, half_leading, is_muted, is_heading, &emitted_any_line)
+	}
+	return cur_y
+}
+
+@(private)
+md_lb_layout_block :: proc(
+	lb: ^Md_Layout_Builder,
+	blk: ^Md_Block,
+	x_indent: f32,
+	y_start: f32,
+	in_quote: bool,
+	in_list_item: bool,
+) -> f32 {
+	switch blk.kind {
+	case .Paragraph:
+		return md_lb_layout_inlines(
+			lb, blk.inlines[:], x_indent, y_start,
+			MD_BODY_FONT_SIZE, MD_BODY_LINE_HEIGHT, 400,
+			is_muted = in_quote, is_heading = false,
+		)
+
+	case .Heading:
+		fs := MD_H3_FONT_SIZE
+		if blk.heading_level == 1 {
+			fs = MD_H1_FONT_SIZE
+		} else if blk.heading_level == 2 {
+			fs = MD_H2_FONT_SIZE
+		}
+		lh := math.round(fs * MD_HEADING_LINE_MULT * 10.0) / 10.0
+		return md_lb_layout_inlines(
+			lb, blk.inlines[:], x_indent, y_start,
+			fs, lh, 600,
+			is_muted = false, is_heading = true,
+		)
+
+	case .Thematic_Break:
+		append(&lb.cb.decorations, Md_Decoration{
+			kind = .Thematic_Rule,
+			x0   = x_indent,
+			y0   = y_start,
+			x1   = lb.total_w,
+			y1   = y_start + 1.0,
+		})
+		return y_start + 1.0
+
+	case .Block_Quote:
+		inner_x := x_indent + MD_QUOTE_BAR_W + MD_QUOTE_INDENT
+		cur_y := y_start
+		prev_kind := Md_Block_Kind.Paragraph
+		for &ch, ci in blk.children {
+			if ci > 0 {
+				cur_y += md_block_gap(prev_kind, ch.kind, false)
+			}
+			cur_y = md_lb_layout_block(lb, &ch, inner_x, cur_y, in_quote = true, in_list_item = false)
+			prev_kind = ch.kind
+		}
+		if cur_y <= y_start {
+			cur_y = y_start + MD_BODY_LINE_HEIGHT
+		}
+		append(&lb.cb.decorations, Md_Decoration{
+			kind = .Quote_Bar,
+			x0   = x_indent,
+			y0   = y_start + 2.0,
+			x1   = x_indent + MD_QUOTE_BAR_W,
+			y1   = max(y_start + 4.0, cur_y - 2.0),
+		})
+		return cur_y
+
+	case .List:
+		list_x := in_list_item ? x_indent : x_indent
+		// Compute marker width for ordered lists so numbers align cleanly
+		marker_w: f32 = 6.0
+		num_font := UI_Font_Spec{size_dp = MD_BODY_FONT_SIZE, weight = 400, is_mono = false}
+		if blk.ordered {
+			marker_w = 0
+			for _, ii in blk.items {
+				lbl := fmt.tprintf("%d.", blk.list_start + ii)
+				w := ui_measure_text(lb.ctx, lbl, num_font)
+				if w > marker_w do marker_w = w
+			}
+		}
+
+		cur_y := y_start
+		for &it, ii in blk.items {
+			if ii > 0 {
+				cur_y += MD_LIST_ITEM_GAP
+			}
+			item_y0 := cur_y
+			item_text_x: f32
+			if it.is_task {
+				box_y0 := item_y0 + (MD_BODY_LINE_HEIGHT - MD_TASK_BOX_SIZE) * 0.5
+				append(&lb.cb.decorations, Md_Decoration{
+					kind    = .Task_Checkbox,
+					x0      = list_x,
+					y0      = box_y0,
+					x1      = list_x + MD_TASK_BOX_SIZE,
+					y1      = box_y0 + MD_TASK_BOX_SIZE,
+					checked = it.checked,
+				})
+				item_text_x = list_x + MD_TASK_BOX_SIZE + MD_LIST_MARKER_GAP
+			} else if blk.ordered {
+				lbl := fmt.tprintf("%d.", blk.list_start + ii)
+				half_l := max(0.0, (MD_BODY_LINE_HEIGHT - MD_BODY_FONT_SIZE) * 0.5)
+				append(&lb.cb.decorations, Md_Decoration{
+					kind      = .List_Number,
+					x0        = list_x,
+					y0        = item_y0 + half_l - 0.25,
+					x1        = list_x + marker_w,
+					y1        = item_y0 + MD_BODY_LINE_HEIGHT,
+					font_size = MD_BODY_FONT_SIZE,
+					text      = strings.clone(lbl),
+				})
+				item_text_x = list_x + marker_w + MD_LIST_MARKER_GAP
+			} else {
+				// Crisp bullet circle centered vertically on the first line
+				append(&lb.cb.decorations, Md_Decoration{
+					kind = .List_Bullet,
+					x0   = list_x + 2.0,
+					y0   = item_y0 + MD_BODY_LINE_HEIGHT * 0.5,
+					x1   = 2.2, // radius
+					y1   = 0,
+				})
+				item_text_x = list_x + 6.0 + MD_LIST_MARKER_GAP
+			}
+
+			if len(it.children) == 0 {
+				cur_y = item_y0 + MD_BODY_LINE_HEIGHT
+			} else {
+				prev_ck := Md_Block_Kind.Paragraph
+				for &ch, ci in it.children {
+					if ci > 0 {
+						cur_y += md_block_gap(prev_ck, ch.kind, true)
+					}
+					// Nested lists indent by `MD_LIST_INDENT` (18 dp) per level from parent list X
+					child_x := ch.kind == .List ? (list_x + MD_LIST_INDENT) : item_text_x
+					cur_y = md_lb_layout_block(lb, &ch, child_x, cur_y, in_quote = in_quote, in_list_item = true)
+					prev_ck = ch.kind
+				}
+			}
+		}
+		return cur_y
+
+	case .Code_Block:
+		card_x0 := x_indent
+		card_x1 := max(card_x0 + 80.0, lb.total_w)
+		header_y1 := y_start + MD_CODE_HEADER_HEIGHT
+		code_x0 := card_x0 + MD_CODE_PAD_X
+		code_avail_w := max(48.0, (card_x1 - card_x0) - MD_CODE_PAD_X * 2.0)
+		code_font := UI_Font_Spec{size_dp = MD_CODE_FONT_SIZE, weight = 400, is_mono = true}
+		half_l := max(0.0, (MD_CODE_LINE_HEIGHT - MD_CODE_FONT_SIZE) * 0.5)
+
+		if !lb.rc_code_init {
+			ui_rune_width_cache_init(&lb.rc_code, code_font, context.temp_allocator)
+			lb.rc_code_init = true
+		}
+
+		cur_y := header_y1 + MD_CODE_PAD_Y
+		wspans := make([dynamic]UI_Wrap_Span, 0, 4, context.temp_allocator)
+
+		if len(blk.code) == 0 {
+			append(&lb.cb.lines, Md_Layout_Line{
+				y0        = cur_y,
+				y1        = cur_y + MD_CODE_LINE_HEIGHT,
+				text_y    = cur_y + half_l - 0.25,
+				font_size = MD_CODE_FONT_SIZE,
+				run_start = u32(len(lb.cb.runs)),
+				run_count = 0,
+			})
+			cur_y += MD_CODE_LINE_HEIGHT
+		} else {
+			pos := 0
+			src_line_idx := 0
+			for pos <= len(blk.code) {
+				rel := strings.index_byte(blk.code[pos:], '\n')
+				end := rel >= 0 ? pos + rel : len(blk.code)
+				if rel < 0 && pos == len(blk.code) && src_line_idx > 0 {
+					break
+				}
+				src_line_idx += 1
+				raw_line := blk.code[pos:end]
+				if len(raw_line) == 0 {
+					t_off := u32(strings.builder_len(lb.plain_b))
+					append(&lb.cb.lines, Md_Layout_Line{
+						y0         = cur_y,
+						y1         = cur_y + MD_CODE_LINE_HEIGHT,
+						text_y     = cur_y + half_l - 0.25,
+						font_size  = MD_CODE_FONT_SIZE,
+						text_start = t_off,
+						text_end   = t_off,
+						run_start  = u32(len(lb.cb.runs)),
+						run_count  = 0,
+					})
+					strings.write_byte(&lb.plain_b, '\n')
+					cur_y += MD_CODE_LINE_HEIGHT
+				} else {
+					clear(&wspans)
+					ui_wrap_para_spans(lb.ctx, raw_line, code_avail_w, code_font, &lb.rc_code, &wspans)
+					for ws in wspans {
+						seg := raw_line[ws.start:ws.end]
+						sw := ui_measure_text(lb.ctx, seg, code_font)
+						t0 := u32(strings.builder_len(lb.plain_b))
+						strings.write_string(&lb.plain_b, seg)
+						t1 := u32(strings.builder_len(lb.plain_b))
+						ty := cur_y + half_l - 0.25
+						rstart := u32(len(lb.cb.runs))
+						append(&lb.cb.runs, Md_Layout_Run{
+							x0         = code_x0,
+							x1         = code_x0 + sw,
+							text_x     = code_x0,
+							text_y     = ty,
+							font_size  = MD_CODE_FONT_SIZE,
+							text_start = t0,
+							text_end   = t1,
+							is_mono    = true,
+						})
+						append(&lb.cb.lines, Md_Layout_Line{
+							y0         = cur_y,
+							y1         = cur_y + MD_CODE_LINE_HEIGHT,
+							text_y     = ty,
+							font_size  = MD_CODE_FONT_SIZE,
+							text_start = t0,
+							text_end   = t1,
+							run_start  = rstart,
+							run_count  = 1,
+						})
+						cur_y += MD_CODE_LINE_HEIGHT
+					}
+					strings.write_byte(&lb.plain_b, '\n')
+				}
+				if rel < 0 do break
+				pos = end + 1
+			}
+		}
+
+		card_y1 := cur_y + MD_CODE_PAD_Y
+		append(&lb.cb.code_blocks, Md_Layout_Code_Box{
+			x0        = card_x0,
+			y0        = y_start,
+			x1        = card_x1,
+			y1        = card_y1,
+			header_y1 = header_y1,
+			language  = len(blk.language) > 0 ? strings.clone(blk.language) : "",
+			code      = len(blk.code) > 0 ? strings.clone(blk.code) : "",
+		})
+		return card_y1
+	}
+	return y_start
+}
+
+@(private)
+md_cached_block_layout :: proc(cb: ^Md_Cached_Block, ctx: ^UI_Context, avail_w: f32, stats: ^Md_Stats) {
+	md_cached_block_clear_layout(cb)
+	if stats != nil {
+		stats.wrap_blocks += 1
+	}
+
+	lb := Md_Layout_Builder{
+		ctx      = ctx,
+		cb       = cb,
+		total_w  = avail_w,
+		link_map = make(map[u32]int, 4, context.temp_allocator),
+	}
+	strings.builder_init(&lb.plain_b, 0, 128, context.temp_allocator)
+	lb.link_labels = make([dynamic]strings.Builder, 0, 4, context.temp_allocator)
+
+	cb.height = md_lb_layout_block(&lb, &cb.ast, 0.0, 0.0, in_quote = false, in_list_item = false)
+	cb.plain_text = strings.clone(strings.to_string(lb.plain_b))
+
+	// Finalize link labels and group link_segs indices
+	for &lnk, li in cb.links {
+		lbl := strings.to_string(lb.link_labels[li])
+		lnk.label = len(lbl) > 0 ? strings.clone(lbl) : strings.clone(lnk.url)
+	}
+
+	cb.laid_out = true
+	cb.layout_w = avail_w
+	cb.layout_dpi = ctx.dpi_scale
+}
+
+// Synchronizes `ec` with `(source, content_version, streaming, avail_w, ctx.dpi_scale)`:
+// - Idle frame (all parameters match): 0 parses, 0 wraps!
+// - Width / DPI change only: 0 parses, re-wraps blocks from cached AST!
+// - Streaming append: reuses prefix settled blocks (0 re-parse, 0 re-wrap), only parses & lays out changed tail!
+md_entry_cache_sync :: proc(
+	ec: ^Md_Entry_Cache,
+	ctx: ^UI_Context,
+	source: string,
+	content_version: u64,
+	streaming: bool,
+	avail_w: f32,
+	stats: ^Md_Stats,
+) {
+	clamped_w := math.round(max(avail_w, 48.0))
+	if ec.valid &&
+	   ec.content_version == content_version &&
+	   ec.streaming == streaming &&
+	   abs(ec.avail_w - clamped_w) < 0.5 &&
+	   abs(ec.dpi_scale - ctx.dpi_scale) < 0.01 {
+		return
+	}
+
+	content_changed := !ec.valid || ec.content_version != content_version || ec.streaming != streaming
+	if content_changed {
+		effective_src: string
+		if streaming {
+			rep := md_repair_open_end(source, context.temp_allocator)
+			effective_src = rep.text
+		} else {
+			effective_src = md_normalize_line_breaks(source, context.temp_allocator)
+		}
+
+		// Incremental prefix reuse: keep already-settled prefix blocks whose raw source matches verbatim
+		reuse_count := 0
+		prefix_len := 0
+		for i := 0; i < len(ec.blocks); i += 1 {
+			cb := &ec.blocks[i]
+			if !cb.settled do break
+			rlen := len(cb.raw_source)
+			if rlen == 0 || prefix_len + rlen > len(effective_src) do break
+			if effective_src[prefix_len:prefix_len + rlen] != cb.raw_source do break
+			// Keep the last block open for re-parse if nothing follows it (so e.g. a setext underline or continuation works)
+			if prefix_len + rlen == len(effective_src) && !(cb.ast.kind == .Code_Block && cb.ast.fence_closed) {
+				break
+			}
+			prefix_len += rlen
+			reuse_count += 1
+		}
+
+		// Destroy non-reused tail blocks
+		for i := reuse_count; i < len(ec.blocks); i += 1 {
+			md_cached_block_destroy(&ec.blocks[i])
+		}
+		resize(&ec.blocks, reuse_count)
+
+		if ec.next_link_id == 0 {
+			ec.next_link_id = 1
+		}
+		if reuse_count == 0 {
+			ec.next_link_id = 1
+		}
+
+		tail := effective_src[prefix_len:]
+		if len(tail) > 0 {
+			new_blocks := make([dynamic]Md_Block, 0, 8, context.temp_allocator)
+			md_parse_blocks_into(tail, 0, &new_blocks, &ec.next_link_id, context.allocator)
+			for &nb in new_blocks {
+				if stats != nil {
+					stats.parse_blocks += 1
+				}
+				r0 := min(int(nb.raw_start), len(tail))
+				r1 := min(int(nb.raw_end), len(tail))
+				raw_slice := r1 > r0 ? tail[r0:r1] : ""
+				settled := nb.ends_blank || (nb.kind == .Code_Block && nb.fence_closed)
+				append(&ec.blocks, Md_Cached_Block{
+					raw_source = len(raw_slice) > 0 ? strings.clone(raw_slice) : "",
+					settled    = settled,
+					ast        = nb,
+				})
+			}
+		}
+
+		ec.content_version = content_version
+		ec.streaming = streaming
+	}
+
+	// Layout any block whose width/DPI is stale (or newly parsed), and compute cumulative Y offsets
+	cur_y: f32 = 0.0
+	prev_kind := Md_Block_Kind.Paragraph
+	for &cb, bi in ec.blocks {
+		if !cb.laid_out || abs(cb.layout_w - clamped_w) >= 0.5 || abs(cb.layout_dpi - ctx.dpi_scale) >= 0.01 {
+			md_cached_block_layout(&cb, ctx, clamped_w, stats)
+		}
+		if bi > 0 {
+			cur_y += md_block_gap(prev_kind, cb.ast.kind, false)
+		}
+		cb.y0 = cur_y
+		cb.y1 = cur_y + cb.height
+		cur_y = cb.y1
+		prev_kind = cb.ast.kind
+	}
+
+	ec.valid = true
+	ec.avail_w = clamped_w
+	ec.dpi_scale = ctx.dpi_scale
+	ec.total_height = cur_y
+}
+
+// O(log B) binary search for visible top-level cached blocks intersecting `[vis_y0, vis_y1]`.
+@(private)
+md_visible_block_range :: proc(blocks: []Md_Cached_Block, vis_y0, vis_y1: f32) -> (first, last: int) {
+	n := len(blocks)
+	if n == 0 do return 0, 0
+	lo := 0
+	hi := n
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if blocks[mid].y1 <= vis_y0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	first = clamp(lo, 0, n)
+
+	lo = first
+	hi = n
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if blocks[mid].y0 < vis_y1 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	last = clamp(lo, first, n)
+	return first, last
+}
+
+// O(log L) binary search for visible lines inside a block intersecting `[rel_y0, rel_y1]`.
+@(private)
+md_visible_line_range :: proc(lines: []Md_Layout_Line, rel_y0, rel_y1: f32) -> (first, last: int) {
+	n := len(lines)
+	if n == 0 do return 0, 0
+	lo := 0
+	hi := n
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if lines[mid].y1 <= rel_y0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	first = clamp(lo, 0, n)
+
+	lo = first
+	hi = n
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if lines[mid].y0 < rel_y1 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	last = clamp(lo, first, n)
+	return first, last
+}
+
+// ============================================================================
+// UI_Box Hooks: Markdown Measure, Custom Draw, and Post-Layout Interactive Boxes
+// ============================================================================
+
+md_body_measure_height :: proc(ctx: ^UI_Context, box: ^UI_Box, avail_w: f32) -> f32 {
+	fd := (^Md_Body_Frame_Data)(box.measure_user)
+	if fd == nil || fd.cache == nil do return 0
+	md_entry_cache_sync(fd.cache, ctx, fd.source_text, fd.content_version, fd.streaming, avail_w, &fd.sh.md_stats)
+	return fd.cache.total_height
+}
+
+md_body_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	fd := (^Md_Body_Frame_Data)(box.custom_user)
+	if fd == nil || fd.cache == nil || fd.sh == nil do return
+	theme := &fd.sh.theme
+	eff_op := box.draw_opacity
+	if eff_op <= 0.001 do return
+
+	r := box.draw_rect
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do return
+
+	vis_y0 := max(0.0, clip.y0 - r.y0)
+	vis_y1 := max(vis_y0, clip.y1 - r.y0)
+
+	first_b, last_b := md_visible_block_range(fd.cache.blocks[:], vis_y0, vis_y1)
+	code_card_bg := color_with_alpha(theme.overlay_tint_color, 0.03 * eff_op)
+	icode_bg := color_with_alpha(theme.overlay_tint_color, (theme.is_dark ? 0.07 : 0.06) * eff_op)
+	hair_col := color_with_alpha(theme.hairline_color, theme.hairline_color.a * eff_op)
+	div_col := color_with_alpha(theme.divider_color, theme.divider_color.a * eff_op)
+	fg_col := color_with_alpha(theme.foreground, theme.foreground.a * eff_op)
+	txt_col := color_with_alpha(theme.text_color, theme.text_color.a * eff_op)
+	muted_col := color_with_alpha(theme.text_muted_color, theme.text_muted_color.a * eff_op)
+	accent_col := color_with_alpha(theme.accent_color, theme.accent_color.a * eff_op)
+
+	for bi := first_b; bi < last_b; bi += 1 {
+		cb := &fd.cache.blocks[bi]
+		bx := r.x0
+		by := r.y0 + cb.y0
+		rel_y0 := max(0.0, vis_y0 - cb.y0)
+		rel_y1 := max(rel_y0, vis_y1 - cb.y0)
+
+		// 1. Code block frames & headers (drawn behind code lines)
+		for &cbox in cb.code_blocks {
+			if cbox.y1 < rel_y0 || cbox.y0 > rel_y1 do continue
+			fr := Rect{bx + cbox.x0, by + cbox.y0, bx + cbox.x1, by + cbox.y1}
+			dl_push_rect(dl, fr, code_card_bg, MD_CODE_RADIUS, clip)
+			dl_push_border(dl, fr, hair_col, MD_CODE_RADIUS, 1.0, clip)
+			// Header bottom hairline
+			hy := by + cbox.header_y1
+			if hy >= clip.y0 - 2.0 && hy <= clip.y1 + 2.0 {
+				dl_push_rect(dl, Rect{fr.x0 + 1.0, hy, fr.x1 - 1.0, hy + 1.0}, hair_col, 0, clip)
+			}
+			// Language label (left side of 28dp header; clipped before copy button)
+			if len(cbox.language) > 0 && cbox.header_y1 >= rel_y0 && cbox.y0 <= rel_y1 {
+				lang_max_w := max(0.0, (cbox.x1 - cbox.x0) - 96.0)
+				if lang_max_w > 12.0 {
+					lang_clip := rect_intersect(clip, Rect{fr.x0 + MD_CODE_PAD_X, fr.y0, fr.x0 + MD_CODE_PAD_X + lang_max_w, hy})
+					if !rect_is_empty(lang_clip) {
+						lang_sz: f32 = 10.5
+						lang_ty := fr.y0 + (MD_CODE_HEADER_HEIGHT - lang_sz) * 0.5 - 0.25
+						dl_push_text(dl, fr.x0 + MD_CODE_PAD_X, lang_ty, cbox.language, lang_sz, muted_col, true, lang_clip, false, false)
+					}
+				}
+			}
+		}
+
+		// 2. Structural decorations (quote bars, horizontal rules, list markers, read-only task checkboxes)
+		for &dec in cb.decorations {
+			switch dec.kind {
+			case .Quote_Bar:
+				if dec.y1 < rel_y0 || dec.y0 > rel_y1 do continue
+				dl_push_rect(dl, Rect{bx + dec.x0, by + dec.y0, bx + dec.x1, by + dec.y1}, div_col, 1.0, clip)
+			case .Thematic_Rule:
+				if dec.y1 < rel_y0 || dec.y0 > rel_y1 do continue
+				dl_push_rect(dl, Rect{bx + dec.x0, by + dec.y0, bx + dec.x1, by + dec.y1}, hair_col, 0, clip)
+			case .List_Bullet:
+				rad := dec.x1
+				if dec.y0 + rad < rel_y0 || dec.y0 - rad > rel_y1 do continue
+				cx := bx + dec.x0
+				cy := by + dec.y0
+				dl_push_rect(dl, Rect{cx - rad, cy - rad, cx + rad, cy + rad}, muted_col, rad, clip)
+			case .List_Number:
+				if dec.y1 < rel_y0 || dec.y0 > rel_y1 do continue
+				dl_push_text(dl, bx + dec.x0, by + dec.y0, dec.text, dec.font_size, muted_col, false, clip, false, false)
+			case .Task_Checkbox:
+				if dec.y1 < rel_y0 || dec.y0 > rel_y1 do continue
+				tr := Rect{bx + dec.x0, by + dec.y0, bx + dec.x1, by + dec.y1}
+				if dec.checked {
+					dl_push_rect(dl, tr, color_with_alpha(theme.accent_color, 0.20 * eff_op), 3.0, clip)
+					dl_push_border(dl, tr, color_with_alpha(theme.accent_color, 0.70 * eff_op), 3.0, 1.0, clip)
+					draw_vector_icon(dl, .Check, {(tr.x0 + tr.x1) * 0.5, (tr.y0 + tr.y1) * 0.5}, 9.0, accent_col, clip)
+				} else {
+					dl_push_rect(dl, tr, color_with_alpha(theme.overlay_tint_color, 0.03 * eff_op), 3.0, clip)
+					dl_push_border(dl, tr, div_col, 3.0, 1.0, clip)
+				}
+			}
+		}
+
+		// 3. Visible lines & runs (O(log L) virtualized even inside huge paragraphs / code blocks)
+		first_l, last_l := md_visible_line_range(cb.lines[:], rel_y0, rel_y1)
+		for li := first_l; li < last_l; li += 1 {
+			ln := cb.lines[li]
+			r_end := ln.run_start + ln.run_count
+			for ri := ln.run_start; ri < r_end; ri += 1 {
+				run := cb.runs[ri]
+				if run.text_end <= run.text_start || int(run.text_end) > len(cb.plain_text) do continue
+				txt := cb.plain_text[run.text_start:run.text_end]
+
+				if run.has_code_bg {
+					pill := Rect{
+						bx + run.x0,
+						by + run.text_y - MD_INLINE_CODE_PAD_Y,
+						bx + run.x1,
+						by + run.text_y + run.font_size + MD_INLINE_CODE_PAD_Y,
+					}
+					dl_push_rect(dl, pill, icode_bg, MD_INLINE_CODE_RADIUS, clip)
+				}
+
+				col := fg_col
+				if run.link_id != 0 {
+					col = accent_col
+				} else if run.is_heading {
+					col = txt_col
+				} else if run.is_muted {
+					col = muted_col
+				}
+
+				dl_push_text(dl, bx + run.text_x, by + run.text_y, txt, run.font_size, col, run.is_mono, clip, run.bold, run.italic)
+
+				if run.strike {
+					sy := by + run.text_y + run.font_size * 0.54
+					dl_push_rect(dl, Rect{bx + run.x0, sy, bx + run.x1, sy + 1.0}, color_with_alpha(col, col.a * 0.85), 0, clip)
+				}
+			}
+		}
+
+		// 4. Link hover underlines across ALL visible wrapped segments of the hovered link
+		if fd.hovered_block_idx == bi && fd.hovered_link_id != 0 {
+			for &seg in cb.link_segs {
+				if seg.y1 < rel_y0 || seg.y0 > rel_y1 do continue
+				if int(seg.link_idx) < len(cb.links) && cb.links[seg.link_idx].link_id == fd.hovered_link_id {
+					uy := by + seg.underline_y
+					dl_push_rect(dl, Rect{bx + seg.x0, uy, bx + seg.x1, uy + 1.0}, accent_col, 0, clip)
+				}
+			}
+		}
+	}
+	_ = ctx
+}
+
+// Post-layout pass: creates interactive child `UI_Box`es ONLY for visible code-block Copy buttons
+// and visible Link segments (so off-screen content allocates zero buttons/a11y nodes, while every
+// visible Copy button and Link has exact coordinates, smooth hover, click handling, and A11y).
+shell_finalize_markdown_interactive :: proc(sh: ^Shell, now_s: f64) {
+	if len(sh.md_frame_bodies) == 0 {
+		if !sh.ui.mouse_down[1] && sh.md_pressed_link.active {
+			md_pressed_link_clear(&sh.md_pressed_link)
+		}
+		return
+	}
+
+	copy_lbl := shell_tr(sh, .Common_Copy)
+	copy_font := UI_Font_Spec{size_dp = 10.5, weight = 400, is_mono = false}
+	copy_text_w := ui_measure_text(&sh.ui, copy_lbl, copy_font)
+	copy_btn_w := clamp(copy_text_w + 11.5 + 6.0 + 14.0, 48.0, 96.0)
+	copy_btn_h: f32 = 22.0
+
+	any_link_hovered := false
+	hov_entry := ""
+	hov_block_idx := -1
+	hov_link_id: u32 = 0
+	hov_url := ""
+
+	for fd in sh.md_frame_bodies {
+		body := fd.body_box
+		if body == nil || fd.cache == nil || (.Hidden in body.flags) do continue
+		vis_clip := rect_intersect(body.scissor_rect, body.rect)
+		if rect_is_empty(vis_clip) do continue
+
+		vis_y0 := max(0.0, vis_clip.y0 - body.rect.y0)
+		vis_y1 := max(vis_y0, vis_clip.y1 - body.rect.y0)
+		first_b, last_b := md_visible_block_range(fd.cache.blocks[:], vis_y0, vis_y1)
+		if first_b >= last_b do continue
+
+		ui_push_parent(&sh.ui, body)
+		for bi := first_b; bi < last_b; bi += 1 {
+			cb := &fd.cache.blocks[bi]
+			bx := body.rect.x0
+			by := body.rect.y0 + cb.y0
+			rel_y0 := max(0.0, vis_y0 - cb.y0)
+			rel_y1 := max(rel_y0, vis_y1 - cb.y0)
+
+			// B5: Visible code-block Copy buttons
+			for &cbox, ci in cb.code_blocks {
+				if cbox.header_y1 < rel_y0 || cbox.y0 > rel_y1 do continue
+				btn_x1 := bx + cbox.x1 - 6.0
+				btn_x0 := max(bx + cbox.x0 + 6.0, btn_x1 - copy_btn_w)
+				btn_y0 := by + cbox.y0 + (MD_CODE_HEADER_HEIGHT - copy_btn_h) * 0.5
+				btn_rect := Rect{btn_x0, btn_y0, btn_x1, btn_y0 + copy_btn_h}
+				if rect_is_empty(rect_intersect(btn_rect, vis_clip)) do continue
+
+				btn := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Background, .Draw_Text}, "##md_cp_%s_%d_%d", fd.entry_key, bi, ci)
+				btn.role = .Button
+				btn.text = ui_frame_string(&sh.ui, copy_lbl)
+				btn.aria.label = btn.text
+				btn.icon = .Copy
+				btn.icon_size = 11.5
+				btn.style.padding = {7.0, 0, 7.0, 0}
+				btn.style.border_radius = {4.0, 4.0, 4.0, 4.0}
+				btn.style.font = copy_font
+				btn.style.cursor = .Pointer
+				btn.rect = btn_rect
+				btn.computed_size = {rect_w(btn_rect), rect_h(btn_rect)}
+				btn.scissor_rect = vis_clip
+				btn.effective_layer = body.effective_layer
+
+				sig := ui_signal_from_box(&sh.ui, btn)
+				btn.style.background_color = color_with_alpha(sh.theme.overlay_tint_color, 0.10 * btn.hot_t + 0.06 * btn.active_t)
+				btn.style.text_color = color_lerp(sh.theme.text_muted_color, sh.theme.text_color, btn.hot_t)
+				btn.icon_color = btn.style.text_color
+				if sig.clicked {
+					if len(sh.effects.clipboard_set) > 0 do delete(sh.effects.clipboard_set)
+					sh.effects.clipboard_set = strings.clone(cbox.code)
+					shell_show_toast(sh, shell_tr(sh, .Common_Copied), now_s)
+					sh.effects.dirty = true
+				}
+			}
+
+			// B6: Visible link segments (grouped by `link_id` for unified hover & press/release)
+			if len(cb.link_segs) > 0 && len(cb.links) > 0 {
+				a11y_emitted := make([]bool, len(cb.links), context.temp_allocator)
+				for &seg, si in cb.link_segs {
+					if seg.y1 < rel_y0 || seg.y0 > rel_y1 do continue
+					if int(seg.link_idx) >= len(cb.links) do continue
+					lnk := &cb.links[seg.link_idx]
+					seg_rect := Rect{bx + seg.x0, by + seg.y0, bx + seg.x1, by + seg.y1}
+					if rect_is_empty(rect_intersect(seg_rect, vis_clip)) do continue
+
+					sb := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable}, "##md_lnk_%s_%d_%d_%d", fd.entry_key, bi, lnk.link_id, si)
+					sb.style.cursor = .Pointer
+					sb.rect = seg_rect
+					sb.computed_size = {rect_w(seg_rect), rect_h(seg_rect)}
+					sb.scissor_rect = vis_clip
+					sb.effective_layer = body.effective_layer
+					if !a11y_emitted[seg.link_idx] {
+						a11y_emitted[seg.link_idx] = true
+						sb.role = .Button
+						sb.aria.label = ui_frame_string(&sh.ui, lnk.label)
+					}
+
+					was_a11y_click := sb.key.u64 != 0 && ui_key_eq(sh.ui.pending_a11y_click_key, sb.key)
+					sig := ui_signal_from_box(&sh.ui, sb)
+					if was_a11y_click {
+						shell_open_external(sh, lnk.url)
+					}
+					if sig.hovered {
+						fd.hovered_block_idx = bi
+						fd.hovered_link_id = lnk.link_id
+						sh.ui.desired_cursor = .Pointer
+						any_link_hovered = true
+						hov_entry = fd.entry_key
+						hov_block_idx = bi
+						hov_link_id = lnk.link_id
+						hov_url = lnk.url
+						if sh.ui.mouse_pressed[1] {
+							md_pressed_link_clear(&sh.md_pressed_link)
+							sh.md_pressed_link = Md_Pressed_Link{
+								active    = true,
+								entry_key = strings.clone(fd.entry_key),
+								block_idx = bi,
+								link_id   = lnk.link_id,
+								url       = strings.clone(lnk.url),
+							}
+						}
+					}
+				}
+			}
+		}
+		ui_pop_parent(&sh.ui)
+	}
+
+	// Open link ONLY when pressed and released on the SAME link (possibly a different wrapped segment).
+	if sh.ui.mouse_released[1] {
+		if sh.md_pressed_link.active &&
+		   any_link_hovered &&
+		   md_pressed_link_matches(&sh.md_pressed_link, hov_entry, hov_block_idx, hov_link_id) {
+			url := len(sh.md_pressed_link.url) > 0 ? sh.md_pressed_link.url : hov_url
+			shell_open_external(sh, url)
+		}
+		md_pressed_link_clear(&sh.md_pressed_link)
+	} else if !sh.ui.mouse_down[1] && sh.md_pressed_link.active {
+		md_pressed_link_clear(&sh.md_pressed_link)
+	}
+}
+
+@(private)
+md_pressed_link_matches :: proc(pl: ^Md_Pressed_Link, entry_key: string, block_idx: int, link_id: u32) -> bool {
+	return pl.active && pl.entry_key == entry_key && pl.block_idx == block_idx && pl.link_id == link_id
+}
+
+// ============================================================================
+// Plain-Text Cached Wrapping & Virtualized Draw (User, Thinking, Tool Output)
+// ============================================================================
+
+plain_wrap_cache_sync :: proc(
+	pc: ^Plain_Wrap_Cache,
+	ctx: ^UI_Context,
+	text: string,
+	content_version: u64,
+	avail_w: f32,
+	font: UI_Font_Spec,
+	stats: ^Md_Stats,
+) {
+	clamped_w := math.round(max(avail_w, 48.0))
+	if pc.valid &&
+	   pc.content_version == content_version &&
+	   abs(pc.avail_w - clamped_w) < 0.5 &&
+	   pc.font == font &&
+	   abs(pc.dpi_scale - ctx.dpi_scale) < 0.01 {
+		return
+	}
+
+	clear(&pc.lines)
+	pc.valid = true
+	pc.content_version = content_version
+	pc.avail_w = clamped_w
+	pc.font = font
+	pc.dpi_scale = ctx.dpi_scale
+	pc.line_h = max(font.size_dp * 1.52, 16.0)
+	if stats != nil {
+		stats.plain_wraps += 1
+	}
+
+	if len(text) == 0 {
+		append(&pc.lines, UI_Wrap_Span{0, 0})
+		pc.total_height = pc.line_h
+		return
+	}
+
+	rc: UI_Rune_Width_Cache
+	ui_rune_width_cache_init(&rc, font, context.temp_allocator)
+	spans := make([dynamic]UI_Wrap_Span, 0, 8, context.temp_allocator)
+
+	pos := 0
+	line_count := 0
+	for pos <= len(text) {
+		rel := strings.index_byte(text[pos:], '\n')
+		end := rel >= 0 ? pos + rel : len(text)
+		line_end := end
+		if line_end > pos && text[line_end - 1] == '\r' {
+			line_end -= 1
+		}
+		if rel < 0 && pos == len(text) && line_count > 0 {
+			break
+		}
+		line_count += 1
+		para := text[pos:line_end]
+		if len(para) == 0 {
+			append(&pc.lines, UI_Wrap_Span{u32(pos), u32(line_end)})
+		} else {
+			clear(&spans)
+			ui_wrap_para_spans(ctx, para, clamped_w, font, &rc, &spans)
+			for sp in spans {
+				append(&pc.lines, UI_Wrap_Span{u32(pos) + sp.start, u32(pos) + sp.end})
+			}
+		}
+		if rel < 0 do break
+		pos = end + 1
+	}
+	if len(pc.lines) == 0 {
+		append(&pc.lines, UI_Wrap_Span{0, 0})
+	}
+	pc.total_height = f32(len(pc.lines)) * pc.line_h
+}
+
+plain_wrap_measure_height :: proc(ctx: ^UI_Context, box: ^UI_Box, avail_w: f32) -> f32 {
+	fd := (^Plain_Wrap_Frame_Data)(box.measure_user)
+	if fd == nil || fd.cache == nil do return 0
+	plain_wrap_cache_sync(fd.cache, ctx, fd.source_text, fd.content_version, avail_w, fd.font, &fd.sh.md_stats)
+	return fd.cache.total_height
+}
+
+plain_wrap_custom_draw :: proc(ctx: ^UI_Context, box: ^UI_Box, dl: ^Draw_List) {
+	fd := (^Plain_Wrap_Frame_Data)(box.custom_user)
+	if fd == nil || fd.cache == nil || len(fd.source_text) == 0 do return
+	eff_op := box.draw_opacity
+	if eff_op <= 0.001 do return
+
+	r := box.draw_rect
+	clip := rect_intersect(box.scissor_rect, r)
+	if rect_is_empty(clip) do return
+
+	pc := fd.cache
+	if len(pc.lines) == 0 || pc.line_h <= 0 do return
+
+	content_y0 := r.y0 + box.style.padding[1]
+	vis_y0 := max(0.0, clip.y0 - content_y0)
+	vis_y1 := max(vis_y0, clip.y1 - content_y0)
+	first := clamp(int(math.floor(vis_y0 / pc.line_h)), 0, len(pc.lines))
+	last := clamp(int(math.ceil(vis_y1 / pc.line_h)), first, len(pc.lines))
+
+	col := color_with_alpha(fd.color, fd.color.a * eff_op)
+	half_leading := max(0.0, (pc.line_h - fd.font.size_dp) * 0.5)
+	tx := r.x0 + box.style.padding[0]
+	is_bold := fd.font.weight >= 600
+
+	for li := first; li < last; li += 1 {
+		sp := pc.lines[li]
+		if sp.end <= sp.start || int(sp.end) > len(fd.source_text) do continue
+		ty := content_y0 + f32(li) * pc.line_h + half_leading - 0.25
+		dl_push_text(dl, tx, ty, fd.source_text[sp.start:sp.end], fd.font.size_dp, col, fd.font.is_mono, clip, is_bold, fd.font.is_italic)
+	}
+	_ = ctx
+}

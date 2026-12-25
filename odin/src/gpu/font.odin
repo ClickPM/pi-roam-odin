@@ -20,6 +20,7 @@ ATLAS_SIZE     :: 2048
 ATLAS_PAD      :: 2
 OVERSAMPLE_MAX :: u16(40)
 SUBPIXEL_MAX   :: u16(20)
+ITALIC_SHEAR   :: f32(0.2)
 
 Font_Face :: struct {
 	loaded:  bool,
@@ -36,6 +37,7 @@ Glyph_Key :: struct {
 	sub_x:     u8, // 0..3 -> 0.00, 0.25, 0.50, 0.75 px horizontal phase
 	is_mono:   bool,
 	is_bold:   bool,
+	is_italic: bool,
 }
 
 Glyph_Entry :: struct {
@@ -340,6 +342,7 @@ font_atlas_emit_text_instances :: proc(
 	is_mono: bool,
 	dpi_scale: f32,
 	is_bold: bool = false,
+	is_italic: bool = false,
 ) {
 	if len(text) == 0 do return
 	s := dpi_scale > 0 ? dpi_scale : 1.0
@@ -384,7 +387,7 @@ font_atlas_emit_text_instances :: proc(
 			px_floor = math.round(pen_x)
 		}
 
-		g := font_atlas_get_glyph(fa, r, size_px, sub_x, is_mono, is_bold)
+		g := font_atlas_get_glyph(fa, r, size_px, sub_x, is_mono, is_bold, is_italic)
 		if g.has_bitmap && g.w > 0 && g.h > 0 {
 			gx0 := px_floor + g.xoff
 			gy0 := baseline_y + g.yoff
@@ -408,11 +411,91 @@ font_atlas_emit_text_instances :: proc(
 	}
 }
 
-font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, sub_x: u8 = 0, is_mono: bool = false, is_bold: bool = false) -> Glyph_Entry {
+// Cross-platform synthetic italic: horizontally shears an already-rasterized upright glyph bitmap
+// around the baseline (`y = 0`) with slope `ITALIC_SHEAR` (0.2). Advance width stays identical to upright.
+@(private)
+font_atlas_shear_italic_glyph :: proc(fa: ^Font_Atlas, reg: Glyph_Entry) -> Glyph_Entry {
+	if !reg.has_bitmap || reg.w <= 0 || reg.h <= 0 {
+		return Glyph_Entry{advance_px = reg.advance_px, has_bitmap = false}
+	}
+	src_x0 := int(math.round(reg.u0 * f32(ATLAS_SIZE)))
+	src_y0 := int(math.round(reg.v0 * f32(ATLAS_SIZE)))
+	rw := int(math.round(reg.w))
+	rh := int(math.round(reg.h))
+	if src_x0 < 0 || src_y0 < 0 || src_x0 + rw > ATLAS_SIZE || src_y0 + rh > ATLAS_SIZE || rw <= 0 || rh <= 0 {
+		return Glyph_Entry{advance_px = reg.advance_px, has_bitmap = false}
+	}
+
+	// dy is relative to baseline (negative above baseline, positive below baseline).
+	// A pixel at (gx, dy) shifts to gx' = gx + (-dy) * ITALIC_SHEAR.
+	dy_top := reg.yoff
+	dy_bot := reg.yoff + f32(rh)
+	shift_top := -dy_top * ITALIC_SHEAR
+	shift_bot := -dy_bot * ITALIC_SHEAR
+	min_shift := min(shift_top, shift_bot)
+	max_shift := max(shift_top, shift_bot)
+
+	out_x0 := int(math.floor(reg.xoff + min_shift)) - 1
+	out_x1 := int(math.ceil(reg.xoff + f32(rw) + max_shift)) + 1
+	gw := out_x1 - out_x0
+	gh := rh
+	if gw <= 0 || gh <= 0 || gw > 384 || gh > 384 {
+		return Glyph_Entry{advance_px = reg.advance_px, has_bitmap = false}
+	}
+
+	dst_x, dst_y, alloc_ok := font_atlas_alloc_rect(fa, gw, gh)
+	if !alloc_ok {
+		return Glyph_Entry{advance_px = reg.advance_px, has_bitmap = false}
+	}
+
+	for y in 0 ..< gh {
+		dy := reg.yoff + f32(y) + 0.5
+		src_row := (src_y0 + y) * ATLAS_SIZE + src_x0
+		dst_row := (dst_y + y) * ATLAS_SIZE + dst_x
+		// Inverse map: dest_gx = out_x0 + x + 0.5 -> src_gx = dest_gx + dy * ITALIC_SHEAR
+		base_src_fx := f32(out_x0) + dy * ITALIC_SHEAR - reg.xoff
+		for x in 0 ..< gw {
+			src_fx := base_src_fx + f32(x)
+			ix0 := int(math.floor(src_fx))
+			frac := src_fx - f32(ix0)
+			ix1 := ix0 + 1
+			s0: f32 = (ix0 >= 0 && ix0 < rw) ? f32(fa.pixels[src_row + ix0]) : 0.0
+			s1: f32 = (ix1 >= 0 && ix1 < rw) ? f32(fa.pixels[src_row + ix1]) : 0.0
+			val := s0 * (1.0 - frac) + s1 * frac
+			fa.pixels[dst_row + x] = u8(clamp(math.round(val), 0.0, 255.0))
+		}
+	}
+	font_atlas_mark_dirty_rows(fa, dst_y, dst_y + gh)
+
+	inv := f32(1.0) / f32(ATLAS_SIZE)
+	return Glyph_Entry{
+		u0         = f32(dst_x) * inv,
+		v0         = f32(dst_y) * inv,
+		u1         = f32(dst_x + gw) * inv,
+		v1         = f32(dst_y + gh) * inv,
+		xoff       = f32(out_x0),
+		yoff       = reg.yoff,
+		w          = f32(gw),
+		h          = f32(gh),
+		advance_px = reg.advance_px,
+		has_bitmap = true,
+	}
+}
+
+font_atlas_get_glyph :: proc(fa: ^Font_Atlas, codepoint: rune, size_px: u16, sub_x: u8 = 0, is_mono: bool = false, is_bold: bool = false, is_italic: bool = false) -> Glyph_Entry {
 	eff_sub := size_px <= SUBPIXEL_MAX ? (sub_x & 3) : 0
-	key := Glyph_Key{codepoint = codepoint, size_px = size_px, sub_x = eff_sub, is_mono = is_mono, is_bold = is_bold}
+	key := Glyph_Key{codepoint = codepoint, size_px = size_px, sub_x = eff_sub, is_mono = is_mono, is_bold = is_bold, is_italic = is_italic}
 	if existing, ok := fa.glyphs[key]; ok {
 		return existing
+	}
+
+	if is_italic {
+		reg := font_atlas_get_glyph(fa, codepoint, size_px, eff_sub, is_mono, is_bold, false)
+		ent := font_atlas_shear_italic_glyph(fa, reg)
+		if !fa.needs_reset {
+			fa.glyphs[key] = ent
+		}
+		return ent
 	}
 
 	if font_platform_is_ready(&fa.platform) {

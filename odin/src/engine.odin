@@ -660,6 +660,9 @@ flush_shell_effects :: proc(v: ^View) {
 	if len(fx.clipboard_set) > 0 && v.engine.host.clipboard_set != nil {
 		v.engine.host.clipboard_set(v.engine.host.user_data, string_to_str(fx.clipboard_set))
 	}
+	if len(fx.open_external_url) > 0 && v.engine.host.open_external != nil {
+		v.engine.host.open_external(v.engine.host.user_data, string_to_str(fx.open_external_url))
+	}
 
 	want_paste := fx.request_paste
 	want_dirty := fx.dirty
