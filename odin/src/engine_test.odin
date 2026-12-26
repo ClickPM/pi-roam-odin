@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
+import "core:log"
 import "core:math"
 import "core:slice"
 import "core:strings"
@@ -34,9 +35,17 @@ Mock_Host_State :: struct {
 	transport_sends:     [dynamic]string,
 	logs:                [dynamic]string,
 	clipboard:           string,
+	allow_invalid_json:  bool,
 }
 
 mock_host_destroy :: proc(m: ^Mock_Host_State) {
+	if !m.allow_invalid_json {
+		for s in m.logs {
+			if strings.has_prefix(s, "Invalid JSON in ") {
+				log.errorf("unexpected invalid JSON warning: %s", s)
+			}
+		}
+	}
 	delete(m.titlebar_rects)
 	for s in m.page_sends do delete(s)
 	delete(m.page_sends)

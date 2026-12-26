@@ -337,41 +337,63 @@ gpu_surface_configure :: proc(ctx: ^Gpu_Context, gs: ^Gpu_Surface, css_w, css_h,
 	ensure_offscreen_resources(ctx, gs)
 }
 
+Gpu_Frame_Result :: enum u8 {
+	Skipped = 0, // Headless, unconfigured, occluded, error, etc.
+	Presented,   // Swapchain frame acquired, encoded, and presented
+	Needs_Retry, // Transient Outdated / Lost (reconfigured) or Timeout
+}
+
+gpu_classify_surface_texture_status :: proc(status: wgpu.SurfaceGetCurrentTextureStatus, has_texture: bool) -> Gpu_Frame_Result {
+	switch status {
+	case .SuccessOptimal, .SuccessSuboptimal:
+		return has_texture ? .Presented : .Skipped
+	case .Outdated, .Lost, .Timeout:
+		return .Needs_Retry
+	case .Occluded, .Error:
+		return .Skipped
+	}
+	return .Skipped
+}
+
 // Executes the unified `R_Instance` + `R_Backdrop_Part` draw list onto `scene_color_tex`,
 // then blits premultiplied result to the platform swapchain.
-gpu_surface_render_frame :: proc(ctx: ^Gpu_Context, gs: ^Gpu_Surface, dl: ^ui.Draw_List) -> bool {
+gpu_surface_render_frame :: proc(ctx: ^Gpu_Context, gs: ^Gpu_Surface, dl: ^ui.Draw_List) -> Gpu_Frame_Result {
 	if gs.headless || !gs.configured || gs.surface == nil || !ctx.gpu_ready {
-		return false
+		return .Skipped
 	}
 
 	if gs.offscreen_size != gs.phys_size || gs.scene_color_tex == nil {
 		ensure_offscreen_resources(ctx, gs)
 	}
 	if gs.scene_color_tex == nil || gs.blur_src_tex == nil || gs.blur_temp_tex == nil {
-		return false
+		return .Skipped
 	}
 
 	st := wgpu.SurfaceGetCurrentTexture(gs.surface)
 	if st.status == .Outdated || st.status == .Lost {
 		if st.texture != nil do wgpu.TextureRelease(st.texture)
 		gpu_surface_configure(ctx, gs, dl.width_dp, dl.height_dp, dl.dpi_scale)
-		return false
+		return .Needs_Retry
 	}
-	if (st.status != .SuccessOptimal && st.status != .SuccessSuboptimal) || st.texture == nil {
+	if st.status == .Timeout {
 		if st.texture != nil do wgpu.TextureRelease(st.texture)
-		return false
+		return .Needs_Retry
+	}
+	if gpu_classify_surface_texture_status(st.status, st.texture != nil) != .Presented {
+		if st.texture != nil do wgpu.TextureRelease(st.texture)
+		return .Skipped
 	}
 	defer wgpu.TextureRelease(st.texture)
 
 	swap_view := wgpu.TextureCreateView(st.texture)
-	if swap_view == nil do return false
+	if swap_view == nil do return .Skipped
 	defer wgpu.TextureViewRelease(swap_view)
 
 	if !encode_draw_list_to_scene(ctx, gs, dl, swap_view, nil, 0) {
-		return false
+		return .Skipped
 	}
 	_ = wgpu.SurfacePresent(gs.surface)
-	return true
+	return .Presented
 }
 
 // Headless offscreen GPU smoke test: validates compiling all WGSL shaders, font atlas upload,

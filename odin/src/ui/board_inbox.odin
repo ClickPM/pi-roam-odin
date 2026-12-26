@@ -5,11 +5,13 @@ import "core:strings"
 import proto "../proto"
 
 // Board 4: Inbox Dual-Pane Split Approval Center
-// - Left L2 Pod: `Waiting for me` (with accent count badge) & `History` tabs, honest request rows
-//   with real kind icon, session title, timestamp, decline status badge, and hover Decline action.
-// - Right L2 Pod: scrollable request detail with Previous/Next navigation, counter, `Open conversation`
-//   for that request's own session, real kind/status badges, real title/summary/session/time,
-//   and honest actions (`Decline` with 5s undo / retry + `Handle in Classic`).
+// - Left L2 Pod: `Waiting for me` (with accent count badge) & `History` tabs; request rows with
+//   kind icon, requester, session title, timestamp, title, reason, and hover Decline / status badge
+//   (history rows show status pill + outcome line).
+// - Right L2 Pod: top navigation bar (Previous/Next + counter); scrollable detail (`584dp` content
+//   width) with unified header (icon tile, requester & session, kind · timestamp · inline
+//   `Open in session` link with anchor jump, status pill), title/reason, interactive question
+//   answering or Classic fallback, and `Decline` (5s undo / retry).
 
 @(private)
 inbox_kind_info :: proc(sh: ^Shell, kind: string) -> (label: string, icon: Icon_Kind, is_question: bool) {
@@ -18,7 +20,7 @@ inbox_kind_info :: proc(sh: ^Shell, kind: string) -> (label: string, icon: Icon_
 		return shell_tr(sh, .Inbox_Kind_Question), .Message_Square, true
 	}
 	if strings.contains(low, "elevation") {
-		return shell_tr(sh, .Inbox_Kind_Elevation), .Shield, false
+		return shell_tr(sh, .Inbox_Kind_Elevation), .Zap, false
 	}
 	if strings.contains(low, "mcp") || strings.contains(low, "sign-in") || strings.contains(low, "sign_in") {
 		return shell_tr(sh, .Inbox_Kind_Mcp_Sign_In), .Key_Round, false
@@ -157,10 +159,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	// Left Pod: Waiting for me / History Tab List (`Inbox.dc.html`: 452dp at 1440w)
 	// =========================================================================
 	avail_w := max(0.0, sh.win_w - shell_effective_rail_width(sh, store) - PANE_MARGIN_DP)
-	left_w := min(452.0, max(300.0, avail_w * 0.3825))
-	if avail_w < 600.0 {
-		left_w = clamp(avail_w * 0.42, 176.0, max(176.0, avail_w - 230.0))
-	}
+	left_w := min(452.0, max(avail_w * 0.3825, min(280.0, avail_w * 0.45)))
 	right_avail_w := max(0.0, avail_w - left_w - PANE_MARGIN_DP)
 	left := ui_make_box_s(&sh.ui, "##inbox_left_pod", {.Clip, .Draw_Background})
 	left.style.size = {ui_px(left_w, 1.0), ui_pct(1.0, 0.0)}
@@ -282,6 +281,7 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	ui_push_parent(&sh.ui, det_scr)
 
 	doc_pad_x: f32 = right_avail_w < 360.0 ? 14.0 : 28.0
+	detail_content_w := max(0.0, min(640.0, right_avail_w) - doc_pad_x * 2.0)
 	doc := ui_make_box_s(&sh.ui, "##inbox_doc", {})
 	doc.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	doc.style.max_size = {640.0, 0}
@@ -291,11 +291,11 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 	ui_push_parent(&sh.ui, doc)
 
 	if !sh.inbox_history_tab && sel_idx >= 0 && sel_idx < len(store.inbox_waiting) {
-		build_inbox_waiting_detail(sh, store, store.inbox_waiting[sel_idx], now_s)
+		build_inbox_waiting_detail(sh, store, store.inbox_waiting[sel_idx], now_s, detail_content_w)
 	} else if !sh.inbox_history_tab && settled_hist_idx >= 0 && settled_hist_idx < len(store.inbox_history) {
-		build_inbox_history_detail(sh, store, store.inbox_history[settled_hist_idx])
+		build_inbox_history_detail(sh, store, store.inbox_history[settled_hist_idx], detail_content_w)
 	} else if sh.inbox_history_tab && sel_idx >= 0 && sel_idx < len(store.inbox_history) {
-		build_inbox_history_detail(sh, store, store.inbox_history[sel_idx])
+		build_inbox_history_detail(sh, store, store.inbox_history[sel_idx], detail_content_w)
 	} else {
 		em := ui_make_box_s(&sh.ui, "##inb_det_empty", {.Draw_Text, .No_Touchy})
 		em.text = ui_frame_string(&sh.ui, shell_tr(sh, .Inbox_Select_Request))
@@ -312,12 +312,13 @@ build_inbox_split_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s: f
 }
 
 @(private)
-build_inbox_waiting_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_Item, now_s: f64) {
-	build_request_card(sh, store, item, .Inbox_Detail, now_s)
+build_inbox_waiting_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_Item, now_s: f64, detail_content_w: f32) {
+	build_request_card(sh, store, item, .Inbox_Detail, now_s, detail_content_w)
 }
 
-// Shared single-row detail header for both Waiting and History Inbox items (D8):
-// 28x28 rounded-6 icon tile + 9dp gap + 2-line origin/meta with inline accent "Open in session" link + right status pill.
+// Shared single-row detail header for both Waiting and History Inbox items (D8, SD-E E2):
+// 28x28 rounded-6 icon tile + 9dp gap + 2-line origin/meta with incompressible accent "Open in session" link
+// + right status pill (wrapping to a second line aligned with the icon tile when `detail_content_w < 420`).
 @(private)
 build_inbox_detail_header :: proc(
 	sh: ^Shell,
@@ -334,9 +335,10 @@ build_inbox_detail_header :: proc(
 	status_pill_id: string,
 	status_lbl: string,
 	status_tone: Pill_Tone,
+	detail_content_w: f32,
 ) {
 	hdr := ui_make_box_f(&sh.ui, {}, "##%s_dhdr", id_prefix)
-	narrow_hdr := sh.win_w < 620.0
+	narrow_hdr := detail_content_w < 420.0
 	hdr.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	hdr.style.min_size = {0, 33.0}
 	hdr.style.direction = narrow_hdr ? .Y : .X
@@ -407,7 +409,9 @@ build_inbox_detail_header :: proc(
 		has_prev := false
 		if len(kind_lbl) > 0 {
 			kb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##%s_dkind", id_prefix)
+			kb.role = .Text
 			kb.text = ui_frame_string(&sh.ui, kind_lbl)
+			kb.aria.label = kb.text
 			kb.style.size = {ui_text_sz(0, 0.0), ui_px(16.0, 1.0)}
 			kb.style.font = {size_dp = 10.0, weight = 400}
 			kb.style.text_color = sh.theme.text_muted_color
@@ -422,7 +426,9 @@ build_inbox_detail_header :: proc(
 				sep1.style.text_color = sh.theme.text_muted_color
 			}
 			tb := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Truncate, .No_Touchy}, "##%s_dts", id_prefix)
+			tb.role = .Text
 			tb.text = ui_frame_string(&sh.ui, time_lbl)
+			tb.aria.label = tb.text
 			tb.style.size = {ui_text_sz(0, 0.0), ui_px(16.0, 1.0)}
 			tb.style.font = {size_dp = 10.0, weight = 400}
 			tb.style.text_color = sh.theme.text_muted_color
@@ -437,11 +443,11 @@ build_inbox_detail_header :: proc(
 				sep2.style.text_color = sh.theme.text_muted_color
 			}
 			open_lbl := shell_tr(sh, .Inbox_Open_In_Session)
-			lnk := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Text, .Text_Truncate}, "##%s_open_sess", id_prefix)
+			lnk := ui_make_box_f(&sh.ui, {.Clickable, .Hoverable, .Draw_Text}, "##%s_open_sess", id_prefix)
 			lnk.role = .Button
 			lnk.text = ui_frame_string(&sh.ui, open_lbl)
 			lnk.aria.label = lnk.text
-			lnk.style.size = {ui_text_sz(0, 0.0), ui_px(16.0, 1.0)}
+			lnk.style.size = {ui_text_sz(0, 1.0), ui_px(16.0, 1.0)}
 			lnk.style.font = {size_dp = 10.0, weight = 400}
 			lnk.style.cursor = .Pointer
 			lnk.style.hit_overflow = {2.0, 4.0, 2.0, 4.0}
@@ -507,7 +513,7 @@ inbox_closed_why_label :: proc(sh: ^Shell, closed_why: string) -> string {
 }
 
 @(private)
-build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_History_Item) {
+build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item: proto.Inbox_History_Item, detail_content_w: f32) {
 	kind_lbl, kind_ic, is_question := inbox_kind_info(sh, item.kind)
 	status_lbl, status_tone := inbox_history_status_info(sh, item, is_question)
 	outcome_line := inbox_history_outcome_line(sh, item, is_question)
@@ -530,6 +536,7 @@ build_inbox_history_detail :: proc(sh: ^Shell, store: ^proto.Stream_Store, item:
 		fmt.tprintf("##inb_hpstat_%s", item.id),
 		status_lbl,
 		status_tone,
+		detail_content_w,
 	)
 
 	ui_vspacer(&sh.ui, fmt.tprintf("##inb_h_%s_sp", item.id), 16.0)
@@ -800,6 +807,14 @@ build_inbox_history_row :: proc(sh: ^Shell, item: proto.Inbox_History_Item, idx:
 		t.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
 		t.style.font = {size_dp = 11.5, weight = 600}
 		t.style.text_color = sh.theme.text_color
+	}
+
+	if len(item.why) > 0 && item.why != item.title {
+		hwhy := ui_make_box_f(&sh.ui, {.Draw_Text, .Text_Wrap, .No_Touchy}, "##inb_hsum_%d", idx)
+		hwhy.text = ui_frame_string(&sh.ui, item.why)
+		hwhy.style.size = {ui_pct(1.0, 0.0), ui_text_sz(0, 1.0)}
+		hwhy.style.font = {size_dp = 10.5}
+		hwhy.style.text_color = sh.theme.text_muted_color
 	}
 
 	outcome_line := inbox_history_outcome_line(sh, item, is_question)

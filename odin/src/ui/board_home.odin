@@ -394,7 +394,7 @@ build_home_launcher_board :: proc(sh: ^Shell, store: ^proto.Stream_Store, now_s:
 	rcol.style.gap = 0.0
 	ui_push_parent(&sh.ui, rcol)
 
-	build_providers_list_section(sh, store, "##home_prov", show_header = true, show_section_heading = false, card_radius = 6.0)
+	build_providers_list_section(sh, store, "##home_prov", show_header = true, show_section_heading = false, card_radius = 6.0, card_bg = sh.theme.background)
 
 	ui_pop_parent(&sh.ui) // rcol
 	ui_pop_parent(&sh.ui) // cols

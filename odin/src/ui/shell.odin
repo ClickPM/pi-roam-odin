@@ -4266,13 +4266,18 @@ shell_layout_and_build :: proc(sh: ^Shell, store: ^proto.Stream_Store, a11y_tree
 // Real Multi-Pane Workspace Builder (Board 1 & Board 7)
 // ============================================================================
 
-// Single source of truth for forced-collapsed rail (B2):
-// forced when window < 540dp OR expanding the rail leaves less than 124dp for the tab strip.
+// Single source of truth for forced-collapsed rail (B2, SD-E E2):
+// forced when window < 540dp, OR on Inbox when expanding the rail leaves < 420dp for Inbox,
+// OR when expanding the rail leaves less than 124dp for the tab strip.
 shell_rail_is_forced_mini :: proc(sh: ^Shell, store: ^proto.Stream_Store) -> bool {
 	if sh == nil do return false
 	if sh.win_w < 540.0 do return true
 	if store == nil do return false
 	exp_rail_w := clamp(sh.rail_width, RAIL_MIN_W_DP, min(RAIL_MAX_W_DP, sh.win_w * 0.42))
+	_, page_kind := proto.overlay_page_route(store, context.temp_allocator)
+	if page_kind == .Inbox && sh.win_w - exp_rail_w - PANE_MARGIN_DP < 420.0 {
+		return true
+	}
 	left_total := exp_rail_w
 	if titlebar_is_macos(store.host_ctx) {
 		mac_left := titlebar_compute_macos_left_inset(store.host_ctx, store.areas)

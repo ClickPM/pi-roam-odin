@@ -17,6 +17,9 @@ Engine :: struct {
 	gpu_ctx: gpu.Gpu_Context,
 }
 
+GPU_FRAME_RETRY_MAX :: 3
+ATLAS_CATCHUP_MAX   :: 1
+
 View :: struct {
 	ctx:                 runtime.Context,
 	engine:              ^Engine,
@@ -29,15 +32,18 @@ View :: struct {
 	focused:             bool,
 	in_live_resize:      bool,
 	last_close_code:     c.int32_t,
+	gpu_retry_count:     int,
+	atlas_catchup_count: int,
 
 	store:               proto.Stream_Store,
 	subs:                Subscription_Manager,
 	shell:               ui.Shell,
 	a11y_tree:           a11y.Tree,
 
-	// Diagnostics / testing counters
+	// Diagnostics / testing counters & hook
 	frames_rendered:     u64,
 	gpu_presents:        u64,
+	test_gpu_render_fn:  proc(v: ^View) -> gpu.Gpu_Frame_Result,
 }
 
 engine_create :: proc(host: Host_Callbacks) -> ^Engine {
@@ -155,6 +161,8 @@ view_set_active :: proc(v: ^View, active: bool) {
 		}
 	} else {
 		v.was_animating = false
+		v.gpu_retry_count = 0
+		v.atlas_catchup_count = 0
 		// Leaving Remastered for Classic clears pending navigate tracking so Classic jumps are always followed.
 		proto.store_clear_pending_navigates(&v.store)
 		// Switching to Classic mode or hiding the window immediately flushes any pending delayed decline.
@@ -203,9 +211,44 @@ view_retry_inbox_decline :: proc(v: ^View) {
 	flush_shell_effects(v)
 }
 
+// Reconciles the outcome of a rendered frame with retry and atlas-catchup budgets (SD-E E4):
+// - Transient GPU acquire failures (`.Needs_Retry`: Outdated/Lost/Timeout) keep `v.dirty = true`
+//   for up to `GPU_FRAME_RETRY_MAX` (3) consecutive retries; once exhausted, `v.dirty` is cleared
+//   to `false` so future `view_mark_dirty` calls can still schedule frames.
+// - Mid-frame font atlas exhaustion (`atlas_needs_reset`) schedules at most `ATLAS_CATCHUP_MAX` (1)
+//   catchup frame; if a single frame still overflows after a fresh reset, it stops requesting frames.
+view_apply_render_result :: proc(v: ^View, res: gpu.Gpu_Frame_Result, atlas_needs_reset: bool) {
+	switch res {
+	case .Presented:
+		v.gpu_presents += 1
+		v.gpu_retry_count = 0
+	case .Needs_Retry:
+		if v.gpu_retry_count < GPU_FRAME_RETRY_MAX {
+			v.gpu_retry_count += 1
+			v.dirty = true
+		} else {
+			v.gpu_retry_count = 0
+			v.dirty = false
+		}
+		return
+	case .Skipped:
+		v.gpu_retry_count = 0
+	}
+
+	if atlas_needs_reset {
+		if v.atlas_catchup_count < ATLAS_CATCHUP_MAX {
+			v.atlas_catchup_count += 1
+			v.dirty = true
+		}
+	} else {
+		v.atlas_catchup_count = 0
+	}
+}
+
 // Strict on-demand dirty-frame rendering:
 // - NEVER acquires or presents swapchain textures when `active == false`, zero-sized, or clean & idle.
-// - Returns `true` ONLY when an active animation needs the next vsync; otherwise returns `false`.
+// - Returns `true` ONLY when an active animation, GPU retry, or atlas catchup needs the next vsync;
+//   otherwise returns `false`.
 view_render_frame :: proc(v: ^View, now_seconds: f64) -> bool {
 	if !v.active || v.surface.width <= 0 || v.surface.height <= 0 {
 		return false
@@ -233,18 +276,21 @@ view_render_frame :: proc(v: ^View, now_seconds: f64) -> bool {
 	}
 
 	v.dirty = false
+	gpu.font_atlas_begin_frame(&v.engine.gpu_ctx.font)
 	ui.shell_layout_and_build(&v.shell, &v.store, &v.a11y_tree, now_seconds, advance_clock = true)
 	flush_shell_effects(v)
 
 	v.frames_rendered += 1
-	if !v.gpu_surface.headless {
-		if gpu.gpu_surface_render_frame(&v.engine.gpu_ctx, &v.gpu_surface, &v.shell.draw_list) {
-			v.gpu_presents += 1
-		}
+	gpu_res: gpu.Gpu_Frame_Result = .Skipped
+	if v.test_gpu_render_fn != nil {
+		gpu_res = v.test_gpu_render_fn(v)
+	} else if !v.gpu_surface.headless {
+		gpu_res = gpu.gpu_surface_render_frame(&v.engine.gpu_ctx, &v.gpu_surface, &v.shell.draw_list)
 	}
+	view_apply_render_result(v, gpu_res, v.engine.gpu_ctx.font.needs_reset)
 
 	// Re-check whether an active animation (e.g., 100ms popup reveal, newly opened submenu, toast reveal)
-	// requires another immediate vsync frame. Idle/static views strictly return `false`.
+	// or a scheduled retry/catchup requires another immediate vsync frame. Idle/static views strictly return `false`.
 	more := ui.shell_needs_next_frame(&v.shell, now_seconds) || v.dirty
 	v.was_animating = more
 	return more
@@ -269,6 +315,10 @@ view_handle_page_message :: proc(v: ^View, msg_json: string) {
 	ev := proto.parse_page_message(&v.store, msg_json)
 	switch ev.kind {
 	case .None:
+		return
+
+	case .Invalid_JSON:
+		host_log(v, 2, fmt.tprintf("Invalid JSON in page message (%d bytes)", len(msg_json)))
 		return
 
 	case .Host_Changed:
@@ -350,6 +400,10 @@ view_handle_transport_frame :: proc(v: ^View, payload: []u8, is_text: bool) {
 	ev := proto.parse_stream_frame(&v.store, payload, is_text)
 	switch ev.kind {
 	case .None:
+		return
+
+	case .Invalid_JSON:
+		host_log(v, 2, fmt.tprintf("Invalid JSON in stream frame (%d bytes)", len(payload)))
 		return
 
 	case .Hello_Incompatible:

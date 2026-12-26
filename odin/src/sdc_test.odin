@@ -515,7 +515,7 @@ test_sdc_c2_tab_strip_scroll_and_vertical_wheel :: proc(t: ^testing.T) {
 	testing.expect(t, len(tr_sub) > 0, "D1: transcript subscription id must be active")
 	if len(tr_sub) == 0 do return
 
-	wide_md := `| ColAlphaWideHeader | ColBetaWideHeader | ColGammaWideHeader | ColDeltaWideHeader | ColEpsilonWideHeader | ColZetaWideHeader |\n| --- | --- | --- | --- | --- | --- |\n| alpha_1111111111 | beta_2222222222 | gamma_3333333333 | delta_4444444444 | epsilon_5555555555 | zeta_6666666666 |`
+	wide_md := `| Col01AlphaWide | Col02BetaWide | Col03GammaWide | Col04DeltaWide | Col05EpsilonWide | Col06ZetaWide | Col07EtaWide | Col08ThetaWide | Col09IotaWide | Col10KappaWide | Col11LambdaWide | Col12MuWide |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| val01_11111111 | val02_22222222 | val03_33333333 | val04_44444444 | val05_55555555 | val06_66666666 | val07_77777777 | val08_88888888 | val09_99999999 | val10_aaaaaaaa | val11_bbbbbbbb | val12_cccccccc |`
 	sb_json := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb_json, `{"kind":"snap","subId":"`)
 	strings.write_string(&sb_json, tr_sub)
@@ -535,17 +535,18 @@ test_sdc_c2_tab_strip_scroll_and_vertical_wheel :: proc(t: ^testing.T) {
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.05
 	_ = pi_odin_view_frame(v, t_now); t_now += 0.05
 
-	// 1) Wide table must be parsed, rendered, and horizontally scrollable.
+	// 1) Wide table must be parsed, rendered, and horizontally scrollable (> 1.5x pane width across any font).
 	ec := v.shell.md_caches["e_tbl"]
 	testing.expect(t, ec != nil && len(ec.blocks) == 1 && len(ec.blocks[0].tables) == 1, "D1: wide Markdown table must exist in md_caches")
 	if ec == nil || len(ec.blocks) == 0 || len(ec.blocks[0].tables) == 0 do return
 	tb := &ec.blocks[0].tables[0]
-	testing.expect(t, tb.has_hscroll && tb.content_w > (tb.x1 - tb.x0) + 40.0, "D1: Markdown table must be wider than the Chat pane")
+	pane_vis_w := tb.x1 - tb.x0
+	testing.expectf(t, tb.has_hscroll && pane_vis_w > 0 && tb.content_w > pane_vis_w * 1.5, "D1: Markdown table must exceed 1.5x Chat pane width (content_w=%.1f, pane_w=%.1f)", tb.content_w, pane_vis_w)
 
 	saw_tbl_text := false
 	for cmd in v.shell.draw_list.cmds {
 		if cmd.kind != .Text do continue
-		if strings.contains(ui.draw_list_text_slice(&v.shell.draw_list, cmd.text), "ColAlphaWideHeader") {
+		if strings.contains(ui.draw_list_text_slice(&v.shell.draw_list, cmd.text), "Col01AlphaWide") {
 			saw_tbl_text = true
 			break
 		}

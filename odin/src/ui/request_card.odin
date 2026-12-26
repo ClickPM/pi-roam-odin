@@ -247,6 +247,7 @@ build_request_card :: proc(
 	item: proto.Inbox_Item,
 	scope: Request_Card_Scope,
 	now_s: f64,
+	detail_content_w: f32 = 0.0,
 ) {
 	_ = now_s
 	pfx := scope == .Inbox_Detail ? "inb_rc" : "chat_rc"
@@ -297,6 +298,7 @@ build_request_card :: proc(
 			fmt.tprintf("##%s_%s_pstat", pfx, item.id),
 			status_lbl,
 			status_tone,
+			detail_content_w,
 		)
 		ui_vspacer(&sh.ui, fmt.tprintf("##%s_%s_hsp", pfx, item.id), 16.0)
 

@@ -78,10 +78,10 @@ sdd_setup_view :: proc(
 	areas := ""
 	if is_win {
 		tw := max(100, int(w) - 146)
-		areas = fmt.tprintf(`{"type":"areas","titlebar":{"x":0,"y":0,"w":%d,"h":48},"insets":{"top":0,"right":146,"bottom":0,"left":0},"dpr":1.0}`, tw)
+		areas = fmt.tprintf(`{{"type":"areas","titlebar":{{"x":0,"y":0,"w":%d,"h":48}},"insets":{{"top":0,"right":146,"bottom":0,"left":0}},"dpr":1.0}}`, tw)
 	} else {
 		tw := max(100, int(w) - 76)
-		areas = fmt.tprintf(`{"type":"areas","titlebar":{"x":76,"y":0,"w":%d,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`, tw)
+		areas = fmt.tprintf(`{{"type":"areas","titlebar":{{"x":76,"y":0,"w":%d,"h":38}},"insets":{{"top":0,"right":0,"bottom":0,"left":76}},"dpr":1.0}}`, tw)
 	}
 	pi_odin_view_page_message(v, string_to_str(areas))
 	pi_odin_view_transport_open(v)
@@ -436,18 +436,18 @@ test_sdd_d5_home_and_wordmark :: proc(t: ^testing.T) {
 		pi_odin_view_page_message(v, string_to_str(`{"type":"route","entry":"/?app=pi.home.app"}`))
 		_ = pi_odin_view_frame(v, 1.0)
 		ho_sub := proto.store_topic_sub_id(&v.store, .Home_Overview)
-		so_sub := proto.store_topic_sub_id(&v.store, .Settings_Overview)
 		ho_snap := strings.concatenate({
 			`{"kind":"snap","subId":"`,
 			ho_sub,
 			`","topic":"home.overview","data":{"globalThings":[{"id":"t1","kind":"doc","title":"Architecture.md","status":"available"}]}}`,
 		}, context.temp_allocator)
+		pi_odin_view_transport_recv(v, raw_data(ho_snap), c.size_t(len(ho_snap)), true)
+		so_sub := proto.store_topic_sub_id(&v.store, .Settings_Overview)
 		so_snap := strings.concatenate({
 			`{"kind":"snap","subId":"`,
 			so_sub,
-			`","topic":"settings.overview","data":{"providers":[{"id":"prov_anth","name":"Anthropic","modelsCount":3,"status":"signed_in"}],"plugins":[]}}`,
+			`","topic":"settings.overview","data":{"providers":[{"id":"prov_anth","name":"Anthropic","modelsCount":3,"status":"signedIn"}],"plugins":[]}}`,
 		}, context.temp_allocator)
-		pi_odin_view_transport_recv(v, raw_data(ho_snap), c.size_t(len(ho_snap)), true)
 		pi_odin_view_transport_recv(v, raw_data(so_snap), c.size_t(len(so_snap)), true)
 		_ = pi_odin_view_frame(v, 1.2)
 		_ = pi_odin_view_frame(v, 1.3)

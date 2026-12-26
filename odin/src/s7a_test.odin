@@ -914,7 +914,7 @@ test_s7a_a9_fuzz_3000_steps :: proc(t: ^testing.T) {
 		} else {
 			entries_json = `[{"name":"sub1","path":"/repo/b/sub1","kind":"dir"},{"name":"y.odin","path":"/repo/b/y.odin","kind":"file"}]`
 		}
-		s7a_send_sub_snap(v, .Files_Tree, fmt.tprintf(`{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{"session":"ses_1","path":"%s","total":5,"entries":%s}}`, root_path, entries_json))
+		s7a_send_sub_snap(v, .Files_Tree, fmt.tprintf(`{{"kind":"snap","subId":"$SUB","topic":"files.tree","data":{{"session":"ses_1","path":"%s","total":5,"entries":%s}}}}`, root_path, entries_json))
 	}
 
 	capture_new_calls :: proc(hs: ^Mock_Host_State, from_idx: ^int, pending: ^[dynamic]Pending_List) {
@@ -976,7 +976,7 @@ test_s7a_a9_fuzz_3000_steps :: proc(t: ^testing.T) {
 				p := pending[pi]
 				ordered_remove(&pending, pi)
 				if rand.int_max(4, rng) == 0 {
-					err_frame := fmt.tprintf(`{"kind":"error","callId":"%s","code":"forbidden","message":"err_%d"}`, p.cid, step)
+					err_frame := fmt.tprintf(`{{"kind":"error","callId":"%s","code":"forbidden","message":"err_%d"}}`, p.cid, step)
 					view_handle_transport_frame(v, transmute([]u8)err_frame, true)
 				} else {
 					body := ""
@@ -985,11 +985,11 @@ test_s7a_a9_fuzz_3000_steps :: proc(t: ^testing.T) {
 					} else if p.path == "/repo/b" {
 						body = `{"path":"/repo/b","total":1,"entries":[{"name":"sub1","path":"/repo/b/sub1","kind":"dir"}]}`
 					} else if rand.int_max(2, rng) == 0 {
-						body = fmt.tprintf(`{"path":"%s","total":0,"entries":[]}`, p.path)
+						body = fmt.tprintf(`{{"path":"%s","total":0,"entries":[]}}`, p.path)
 					} else {
-						body = fmt.tprintf(`{"path":"%s","total":2,"entries":[{"name":"f.odin","path":"%s/f.odin","kind":"file"}]}`, p.path, p.path)
+						body = fmt.tprintf(`{{"path":"%s","total":2,"entries":[{{"name":"f.odin","path":"%s/f.odin","kind":"file"}}]}}`, p.path, p.path)
 					}
-					res_frame := fmt.tprintf(`{"kind":"result","callId":"%s","data":%s}`, p.cid, body)
+					res_frame := fmt.tprintf(`{{"kind":"result","callId":"%s","data":%s}}`, p.cid, body)
 					view_handle_transport_frame(v, transmute([]u8)res_frame, true)
 				}
 				delete(p.cid)

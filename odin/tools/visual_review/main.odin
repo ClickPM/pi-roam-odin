@@ -5034,7 +5034,152 @@ run_locale_suite :: proc(
 		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
 		if !sr.assertions_passed do all_passed = false
 		append(reports, sr)
-		if len(sr.file) > 0 do fmt.printf("[%s 143/143] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		if len(sr.file) > 0 do fmt.printf("[%s 143/148] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// =========================================================================
+	// SD-E Visual Review Scenarios (144..148):
+	// Inbox Waiting detail at 640 / 760 / 900w, Inbox History at 760w,
+	// and Session Info in a 300dp pane.
+	// =========================================================================
+
+	// 144. 144-sde-inbox-detail-640 (E2/E6: Inbox Waiting detail at 640w, auto-collapsed rail, wrapped status pill, full link)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":564,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 640, 800, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		send_page_msg(view, `{"type":"route","entry":"/-/~inbox?app=pi.coding.app"}`)
+		view.shell.inbox_history_tab = false
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 145.02)
+		send_sub_snap(view, .Inbox_List, s4b_inbox_json)
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_elev")
+		view.dirty = true
+
+		base := "144-sde-inbox-detail-640"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 145.25)
+		rpod := vr_find_box(view, "##inbox_right_pod")
+		lnk := vr_find_box(view, "##inb_rc_req_s4b_elev_open_sess")
+		pill := vr_find_box(view, "##inb_rc_req_s4b_elev_pstat")
+		ok_g := rpod != nil && lnk != nil && pill != nil && ui.rect_w(rpod.rect) >= 220.0 && lnk.rect.x1 <= rpod.rect.x1 + 0.5 && pill.rect.x1 <= rpod.rect.x1 + 0.5
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 144/148] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 145. 145-sde-inbox-detail-760 (E2/E6: Inbox Waiting detail at 760w, expanded rail, narrow detail header)
+	{
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":684,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		pi.pi_odin_view_resize(view, 760, 800, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		view.shell.inbox_history_tab = false
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_elev")
+		view.dirty = true
+
+		base := "145-sde-inbox-detail-760"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 146.25)
+		rpod := vr_find_box(view, "##inbox_right_pod")
+		lnk := vr_find_box(view, "##inb_rc_req_s4b_elev_open_sess")
+		pill := vr_find_box(view, "##inb_rc_req_s4b_elev_pstat")
+		ok_g := rpod != nil && lnk != nil && pill != nil && ui.rect_w(rpod.rect) >= 220.0 && lnk.rect.x1 <= rpod.rect.x1 + 0.5 && pill.rect.x1 <= rpod.rect.x1 + 0.5
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 145/148] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 146. 146-sde-inbox-detail-900 (E2/E6: Inbox Waiting detail at 900w, expanded rail, full link)
+	{
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":824,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		pi.pi_odin_view_resize(view, 900, 800, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		view.shell.inbox_history_tab = false
+		ui.shell_set_inbox_selected_id(&view.shell, "req_s4b_radio")
+		view.dirty = true
+
+		base := "146-sde-inbox-detail-900"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 147.25)
+		rpod := vr_find_box(view, "##inbox_right_pod")
+		lnk := vr_find_box(view, "##inb_rc_req_s4b_radio_open_sess")
+		pill := vr_find_box(view, "##inb_rc_req_s4b_radio_pstat")
+		ok_g := rpod != nil && lnk != nil && pill != nil && ui.rect_w(rpod.rect) >= 220.0 && lnk.rect.x1 <= rpod.rect.x1 + 0.5 && pill.rect.x1 <= rpod.rect.x1 + 0.5
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 146/148] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+	}
+
+	// 147. 147-sde-inbox-history-760 (E2/E6/E7: Inbox History at 760w with history why line & zap icon)
+	{
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":684,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		pi.pi_odin_view_resize(view, 760, 800, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		view.shell.inbox_history_tab = true
+		ui.shell_set_inbox_selected_id(&view.shell, "h_s4b_app")
+		view.dirty = true
+
+		base := "147-sde-inbox-history-760"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 148.25)
+		rpod := vr_find_box(view, "##inbox_right_pod")
+		lnk := vr_find_box(view, "##inb_h_h_s4b_app_open_sess")
+		hwhy := vr_find_box(view, "##inb_hsum_1")
+		ok_g := rpod != nil && lnk != nil && hwhy != nil && ui.rect_w(rpod.rect) >= 220.0 && lnk.rect.x1 <= rpod.rect.x1 + 0.5
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 147/148] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
+		view.shell.inbox_history_tab = false
+	}
+
+	// 148. 148-sde-session-info-300 (E5/E9: Session Info in a 300dp pane, compact header & 16dp content padding)
+	{
+		send_page_msg(view, `{"type":"host","platform":"macos","backdrop":"vibrancy","dark":true}`)
+		send_page_msg(view, `{"type":"areas","titlebar":{"x":76,"y":0,"w":924,"h":38},"insets":{"top":0,"right":0,"bottom":0,"left":76},"dpr":1.0}`)
+		send_page_msg(view, `{"type":"theme","resolved":"dark"}`)
+		pi.pi_odin_view_resize(view, 1000, 760, 1.0)
+		view.shell.rail_collapsed = false
+		view.shell.rail_width = ui.RAIL_DEFAULT_W_DP
+		send_page_msg(view, `{"type":"route","entry":"/at/w/ses_deploy?app=pi.coding.app"}`)
+		// area = 1000 - 252 - 6 = 742, gap = 6 -> left + right = 736; left = 436, right = 300 (ratio = 436/736 = 0.5924)
+		ui.panes_set_two_columns(&view.shell.panes, {.Chat}, .Chat, {.Session_Info}, .Session_Info, 436.0 / 736.0, 1)
+		view.shell.session_info_tab = .Overview
+		view.dirty = true
+		_ = pi.pi_odin_view_frame(view, 149.02)
+		feed_session_info_live(view)
+		view.dirty = true
+
+		base := "148-sde-session-info-300"
+		sr := Scenario_Report{name = scenario_name(base, lang_tag)}
+		record_common(&sr, view, hc, 149.25)
+		pod := vr_find_box(view, "##pane_pod_1")
+		hdr := vr_find_box(view, "##si_hdr_1")
+		cl := vr_find_box(view, "##si_cl_1")
+		ok_g := pod != nil && hdr != nil && cl != nil && abs(ui.rect_w(pod.rect) - 300.0) <= 1.0 && cl.rect.x1 <= hdr.rect.x1 - 7.5
+		path, w, h, ms, ok := capture_and_save_png(view, out_dir, scenario_png(base, lang_tag), DARK_BACKDROP, rgba_scratch)
+		sr.file = path; sr.width_px = w; sr.height_px = h; sr.render_ms = ms
+		sr.assertions_passed = ok && ok_g && view.shell.ui.key_conflicts_this_frame == 0 && !sr.idle_frame_returned
+		if !sr.assertions_passed do all_passed = false
+		append(reports, sr)
+		if len(sr.file) > 0 do fmt.printf("[%s 148/148] %s (%dx%d, %.1fms, ok=%v)\n", lang_tag, sr.name, w, h, ms, sr.assertions_passed)
 	}
 
 	return all_passed

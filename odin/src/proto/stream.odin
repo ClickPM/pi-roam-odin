@@ -601,6 +601,7 @@ Hello_Frame :: struct {
 
 Page_Event_Kind :: enum {
 	None,
+	Invalid_JSON,
 	Host_Changed,
 	Live,
 	Route_Changed,
@@ -617,6 +618,7 @@ Page_Event :: struct {
 
 Stream_Event_Kind :: enum {
 	None,
+	Invalid_JSON,
 	Hello_OK,
 	Hello_Incompatible,
 	Sessions_Updated,
@@ -686,6 +688,8 @@ Stream_Store :: struct {
 	pending_nav_cursor: int,
 	theme_resolved:     string,
 	painted_count:     int,
+	bad_page_json_count:   u64,
+	bad_stream_json_count: u64,
 
 	// Transport & handshake state
 	connected:       bool,
@@ -1439,6 +1443,8 @@ parse_page_message :: proc(s: ^Stream_Store, msg_json: string) -> Page_Event {
 
 	val, err := json.parse_string(msg_json)
 	if err != .None {
+		s.bad_page_json_count += 1
+		ev.kind = .Invalid_JSON
 		return ev
 	}
 	defer json.destroy_value(val)
@@ -1907,6 +1913,8 @@ parse_stream_frame :: proc(s: ^Stream_Store, payload: []u8, is_text: bool) -> St
 
 	val, err := json.parse(payload)
 	if err != .None {
+		s.bad_stream_json_count += 1
+		ev.kind = .Invalid_JSON
 		return ev
 	}
 	defer json.destroy_value(val)

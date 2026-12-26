@@ -225,6 +225,7 @@ build_providers_list_section :: proc(
 	show_section_heading: bool = false,
 	card_radius: f32 = 8.0,
 	top_offset_when_no_heading: f32 = 0.0,
+	card_bg: Color = {},
 ) {
 	st := proto.store_topic_status(store, .Settings_Overview)
 	prov_route := settings_target_route(store)
@@ -248,7 +249,7 @@ build_providers_list_section :: proc(
 		if !show_header && top_offset_when_no_heading > 0.0 {
 			_ = ui_vspacer(&sh.ui, fmt.tprintf("%s##top_sp", id_prefix), top_offset_when_no_heading)
 		}
-		build_settings_status_card(sh, store, fmt.tprintf("%s##disc", id_prefix), shell_tr(sh, .Status_Not_Connected), "", false, {}, "", card_radius)
+		build_settings_status_card(sh, store, fmt.tprintf("%s##disc", id_prefix), shell_tr(sh, .Status_Not_Connected), "", false, {}, "", card_radius, card_bg)
 		ui_pop_parent(&sh.ui)
 		return
 	}
@@ -257,7 +258,7 @@ build_providers_list_section :: proc(
 		if !show_header && top_offset_when_no_heading > 0.0 {
 			_ = ui_vspacer(&sh.ui, fmt.tprintf("%s##top_sp", id_prefix), top_offset_when_no_heading)
 		}
-		build_settings_status_card(sh, store, fmt.tprintf("%s##load", id_prefix), shell_tr(sh, .Common_Loading), "", false, {}, "", card_radius)
+		build_settings_status_card(sh, store, fmt.tprintf("%s##load", id_prefix), shell_tr(sh, .Common_Loading), "", false, {}, "", card_radius, card_bg)
 		ui_pop_parent(&sh.ui)
 		return
 	}
@@ -267,7 +268,7 @@ build_providers_list_section :: proc(
 			_ = ui_vspacer(&sh.ui, fmt.tprintf("%s##top_sp", id_prefix), top_offset_when_no_heading)
 		}
 		err_msg := proto.store_topic_error(store, .Settings_Overview)
-		build_settings_status_card(sh, store, fmt.tprintf("%s##err", id_prefix), shell_tr(sh, .Settings_Load_Failed), err_msg, true, {.Settings_Overview}, "", card_radius)
+		build_settings_status_card(sh, store, fmt.tprintf("%s##err", id_prefix), shell_tr(sh, .Settings_Load_Failed), err_msg, true, {.Settings_Overview}, "", card_radius, card_bg)
 		if !store.settings_has_providers || len(store.settings_providers) == 0 {
 			ui_pop_parent(&sh.ui)
 			return
@@ -279,7 +280,7 @@ build_providers_list_section :: proc(
 		if !show_header && top_offset_when_no_heading > 0.0 {
 			_ = ui_vspacer(&sh.ui, fmt.tprintf("%s##top_sp", id_prefix), top_offset_when_no_heading)
 		}
-		build_settings_status_card(sh, store, fmt.tprintf("%s##noacc", id_prefix), shell_tr(sh, .Settings_Providers_No_Access), "", false, {}, prov_route, card_radius)
+		build_settings_status_card(sh, store, fmt.tprintf("%s##noacc", id_prefix), shell_tr(sh, .Settings_Providers_No_Access), "", false, {}, prov_route, card_radius, card_bg)
 		ui_pop_parent(&sh.ui)
 		return
 	}
@@ -288,7 +289,7 @@ build_providers_list_section :: proc(
 		if !show_header && top_offset_when_no_heading > 0.0 {
 			_ = ui_vspacer(&sh.ui, fmt.tprintf("%s##top_sp", id_prefix), top_offset_when_no_heading)
 		}
-		build_settings_status_card(sh, store, fmt.tprintf("%s##empty", id_prefix), shell_tr(sh, .Settings_Providers_Empty), shell_tr(sh, .Settings_Providers_Classic_Hint), false, {}, prov_route, card_radius)
+		build_settings_status_card(sh, store, fmt.tprintf("%s##empty", id_prefix), shell_tr(sh, .Settings_Providers_Empty), shell_tr(sh, .Settings_Providers_Classic_Hint), false, {}, prov_route, card_radius, card_bg)
 		ui_pop_parent(&sh.ui)
 		return
 	}
@@ -298,7 +299,7 @@ build_providers_list_section :: proc(
 	}
 
 	// Real Model Providers list using shared card & row widgets (D3)
-	_ = ui_card_begin(&sh.ui, &sh.theme, fmt.tprintf("%s##list", id_prefix), radius = card_radius)
+	_ = ui_card_begin(&sh.ui, &sh.theme, fmt.tprintf("%s##list", id_prefix), radius = card_radius, bg = card_bg)
 	n_prov := len(store.settings_providers)
 	for p, pi in store.settings_providers {
 		is_last := pi == n_prov - 1
@@ -383,14 +384,18 @@ build_settings_status_card :: proc(
 	retry_topics: proto.Topic_Set,
 	classic_route: string,
 	radius: f32 = 8.0,
+	bg: Color = {},
 ) {
-	card := ui_make_box_s(&sh.ui, id, {.Draw_Border})
+	flags := UI_Box_Flags{.Draw_Border}
+	if bg.a > 0.001 do flags += {.Draw_Background}
+	card := ui_make_box_s(&sh.ui, id, flags)
 	card.style.size = {ui_pct(1.0, 0.0), ui_children_sum(1.0)}
 	card.style.direction = .Y
 	card.style.align = {.Start, .Start}
 	card.style.padding = {14.0, 12.0, 14.0, 12.0}
 	card.style.gap = 8.0
 	card.style.border_radius = {radius, radius, radius, radius}
+	card.style.background_color = bg
 	card.style.border_color = sh.theme.hairline_color
 	card.style.border_width = 1.0
 	ui_push_parent(&sh.ui, card)

@@ -1260,7 +1260,8 @@ test_s7b_b15_fuzz_3000_steps :: proc(t: ^testing.T) {
 	cur_commit := ""
 	cur_n_files := 8
 	cur_rev := 1
-	cur_range := "r0"
+	cur_range_buf: [32]u8
+	cur_range := fmt.bprintf(cur_range_buf[:], "r0")
 	connected := true
 	t_now: f64 = 1.0
 	send_cursor := len(hs.transport_sends)
@@ -1278,7 +1279,7 @@ test_s7b_b15_fuzz_3000_steps :: proc(t: ^testing.T) {
 				cur_scope = cur_scope == .Uncommitted ? .Branch : .Uncommitted
 				cur_commit = ""
 				cur_rev = 1
-				cur_range = fmt.tprintf("r%d", step)
+				cur_range = fmt.bprintf(cur_range_buf[:], "r%d", step)
 				ui.shell_set_git_scope(&v.shell, &v.store, cur_scope)
 				flush_shell_effects(v)
 				send_status(v, cur_scope, cur_commit, cur_n_files, cur_rev, file_pool[:], cur_range, false)
@@ -1287,7 +1288,7 @@ test_s7b_b15_fuzz_3000_steps :: proc(t: ^testing.T) {
 			if connected && cur_scope == .Branch {
 				cur_commit = commits_pool[next_u32(&rng) % u32(len(commits_pool))]
 				cur_rev = 1
-				cur_range = fmt.tprintf("rc%d", step)
+				cur_range = fmt.bprintf(cur_range_buf[:], "rc%d", step)
 				ui.shell_set_git_commit(&v.shell, &v.store, cur_commit)
 				flush_shell_effects(v)
 				send_status(v, cur_scope, cur_commit, cur_n_files, cur_rev, file_pool[:], cur_range, false)
