@@ -1,7 +1,7 @@
 # `pi-roam-odin` 迭代执行计划（S1–S8 与 SD）
 
-> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）、S7 收尾（`34fd0f9`、`bb40d50`）、SD-A（`a4db0dd`）、SD-B（`5de8950`）、SD-C（`cc04a81`）与 SD-D（`7e60a6b`）的代码已完成。S1–S7 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 进行中（SD-A → SD-B → SD-C → SD-D → SD-E）。
-> **基线**：代码基于 `bb40d50`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
+> **状态**：S1-A（`8f68c2b`）、S1-B（`f1306b0`）、S1-C（`42a6c1a`）、S1-D（`5bb8cb7`）、S2-A（`fd41535`）、S2-B（`ea5f305`）、S2-C（`5525dc0`）、S2-D（`438a358`）、S2 收尾（N1–N8）、S3-2（`df6c1e5`）、S3-3（`a0823f5`）、S3 收尾（`e69cd87`）、S4-A（`c467f6d`）、S4-B（`fc1708f`）、S4-C（`d52b2b1`）、S4 收尾（`7eea7fc`、`579272a`）、S5-A（`8a30f39`）、S5-B（`6dd3ec8`）、S5-C（`d8f7b6d`）、S5-D（`43fd6f2`）、S5 收尾（`69c620e`）、S6-A（`0b28c08`）、S6-B（`1a2fe59`）、S6-C（`81dd465`）、S6 收尾（`bf7be67`、`e8b3994`）、S7-A（`78c053d`）、S7-B（`8b15080`）、S7-C（`30b7659`）、S7 收尾（`34fd0f9`、`bb40d50`）、SD-A（`a4db0dd`）、SD-B（`5de8950`）、SD-C（`cc04a81`）、SD-D（`7e60a6b`）与 SD-E（`c2f2845`）的代码已完成。S1–S7 与 SD 仅差真机验收，S6 的中文输入法必须在 macOS 与 Windows 真机上各验一次，S7 要在真机上拿同一批改动与经典模式逐项对照。SD 要在 Windows 真机上验字体、标题栏与两个切换键。下一步是真机验收，S8+ 尚未开始。
+> **基线**：代码基于 `c2f2845`，设计稿共 121 张画板（`cd77e4c` 之后新增 Preferences 的两张），上游 `vendor/pi` 为 `v1.11.0`（`968e93846`）。
 > **与其他文档的关系**：[`usability-roadmap.md`](usability-roadmap.md) 说明 M1–M4 要做到什么，[`design/gap-signoff-v1.11.md`](design/gap-signoff-v1.11.md) 说明 G1–G10 的设计要求，本文说明按什么顺序做、改哪些文件、怎么算完成。范围或顺序有冲突时以本文为准；协议字段以 [`protocol.md`](protocol.md) 为准。
 
 ---
@@ -99,16 +99,16 @@ dotnet run --project hosts\windows\PiRemastered.Tests -p:Platform=x64
 
 ### 当前基线
 
-| 检查 | 结果（2026-12-25，S7 第二次收尾 `bb40d50`） |
+| 检查 | 结果（2026-12-25，SD-E `c2f2845`） |
 | :--- | :--- |
 | `check-zero-fork.sh` 与 `git diff --check` | 通过（`vendor/pi` 干净，C11/C++20 头文件校验通过） |
-| Odin 单测 | 259 / 259，`honesty_test` 两张豁免表为空，零泄漏；本地时区与 `TZ=UTC` 均通过 |
-| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 73 / 73（62 项服务端 + 11 项页面，含 16 项真实 Pi 测试，零引用泄漏），用 Node 26.15.1 运行 |
+| Odin 单测 | 295 / 295，`honesty_test` 两张豁免表为空，零泄漏；本地时区、`TZ=UTC` 与默认平台设为 Windows 三遍均通过 |
+| 插件 `npm run check` 与 `npm test` | 全部通过，含 `pi-roam plugin check .`（0 findings）；`npm test` 74 / 74（62 项服务端 + 12 项页面，含真实 Pi 测试，零引用泄漏），用 Node 26.15.1 运行 |
 | macOS `swift test` | 65 / 65（13 suites，链接当日重编的静态库） |
-| `visual-review` | 196 / 196 帧通过（en / zh-Hans 各 98 帧，新增场景 86–98） |
-| CI（`.github/workflows/ci.yml`） | `bb40d50` 四个任务一次全部通过：macOS（Odin 259 / 259，`swift test` 65 / 65）、Windows（Odin 259 / 259，宿主 `PiRemastered.Tests` 12 / 12）、插件（73 / 73）与零分叉 |
-| 插件在 1.10.0 的包上 | 类型检查通过，`npm test` 73 / 73（含 16 项真实 Pi 测试），在 `8b15080` 上运行，之后插件只改过测试用的 fixture 与生成脚本 |
-| 真机界面操作 | 未验证（Windows 与 macOS 的真机交互，包括中文输入法组字、候选框位置与换输入框时结束组字）。Files 与 Changes 的内容只和真实 Pi、真实 `git` 的输出自动核对过，没有与经典模式的界面逐项对照 |
+| `visual-review` | 296 / 296 帧通过（en / zh-Hans 各 148 帧，SD 新增场景 99–148） |
+| CI（`.github/workflows/ci.yml`） | `c2f2845` 四个任务一次全部通过：macOS（Odin 295 / 295，`swift test` 65 / 65）、Windows（Odin 296 / 296，宿主 `PiRemastered.Tests` 13 / 13）、插件（74 / 74）与零分叉 |
+| 插件在 1.10.0 的包上 | 检查通过，`npm test` 74 / 74，插件代码与 `c2f2845` 相同 |
+| 真机界面操作 | 未验证（Windows 与 macOS 的真机交互，包括中文输入法组字、候选框位置与换输入框时结束组字；Windows 的字体、标题栏与切换键）。Files 与 Changes 的内容只和真实 Pi、真实 `git` 的输出自动核对过，没有与经典模式的界面逐项对照 |
 
 **macOS CI 的备用方案**：GitHub 排不到 macOS runner 时，用 Devin Cloud 的 macOS 环境（arm64）跑统一验证命令，SWE-2.1 模型免费。2026-12-24 已在上面跑通全部步骤。每次会话要补两处：按 `ci.yml` 安装 `wgpu-native` `v29.0.1.1`；默认的 Xcode 26.6 编不过 `PiKit`，用 `DEVELOPER_DIR` 指向 `/Applications` 里的 Xcode 27。结果不会出现在 GitHub 的检查里，记录时注明提交号与来源。
 
@@ -2058,6 +2058,8 @@ S4–S7 与 SD 全部合并后，在 macOS 与 Windows 真机上各完成一次�
   - Session Info 在 `300`、`340`、`480`、`900` 宽的窗格里，标题行所有控件都在内边距以内，两种语言都测。
   - E6、E7、E8 各一条断言（图标种类、原因文字、两栏卡片底色相同）。
   - 新增截图，中英文各一张：Inbox 待回答详情 `640`、`760`、`900` 宽，Inbox 历史 `760` 宽，Session Info 在 `300` 宽窗格里。原有截图有变化的只应是 Inbox、Home 与 Session Info，其他画面变了要说明原因。
+
+**遗留**（不影响结果，下一轮顺手修）：`sde_test.odin` 与部分旧测试用 `fmt.tprintf` 拼好提示文字后又调用 `pi_odin_view_*`，后者会清空 `context.temp_allocator`，测试失败时提示文字是乱码。
 
 **完成标准**
 1. 上面差异表的每一行都已对齐，或写明为什么暂时不对齐。
